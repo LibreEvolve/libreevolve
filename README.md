@@ -1,3 +1,5 @@
+![Icon of an open-top deep emerald bin packed with rectangular blocks and a golden square at its center, on a flat pale background](assets/intro.svg)
+
 # LibreEvolve
 
 <picture>

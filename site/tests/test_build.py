@@ -60,56 +60,52 @@ class SiteBuildTests(unittest.TestCase):
             self.assertEqual(a["placeholder_origin"], "https://example.invalid")
             self.assertEqual(len(a["output_sha256"]), 22)
 
-    def test_approved_brand_assets_have_public_hashes_and_base_paths(self):
+    def test_routes_and_approved_brand_assets_at_root_and_under_base_path(self):
         for base in ("/", "/preview/"):
-            with self.subTest(base=base), temporary_directory() as tmp:
-                output = Path(tmp) / "site"
+            with temporary_directory() as tmp:
+                output = tmp / "site"
                 manifest = builder.build(output, base=base)
-                prefix = base.lstrip("/")
-                self.assertEqual(manifest["brand_assets"], {
-                    path: {"role": role, "sha256": digest}
-                    for path, (role, digest) in APPROVED_BRAND_ASSETS.items()
-                })
-                index = (output / prefix / "index.html").read_text(encoding="utf-8")
-                brand_page = (output / prefix / "brand/index.html").read_text(encoding="utf-8")
-                self.assertIn(f'href="{base}assets/brand/micro-mark.png"', index)
-                self.assertIn("Public path", brand_page)
-                self.assertIn(APPROVED_BRAND_ASSETS["assets/brand/mark-dark.png"][1], brand_page)
-                for relative, (_, expected) in APPROVED_BRAND_ASSETS.items():
-                    emitted = output / prefix / relative
-                    self.assertTrue(emitted.is_file(), relative)
-                    self.assertEqual(hashlib.sha256(emitted.read_bytes()).hexdigest(), expected)
-                    output_key = prefix + relative
-                    self.assertEqual(manifest["output_sha256"][output_key], expected)
-                    if relative != "assets/brand/micro-mark.png":
-                        self.assertIn(f'src="{base}{relative}"', index)
-                self.assertNotIn("libreevolve-private-art", index)
-
-    def test_routes_assets_fragments_and_base_path(self):
-        for base in ("/", "/preview/"):
-            with self.subTest(base=base), temporary_directory() as tmp:
-                output = Path(tmp) / "site"
-                builder.build(output, base=base)
-                for page in output.rglob("*.html"):
-                    document = Links()
-                    document.feed(page.read_text(encoding="utf-8"))
-                    for url in document.urls:
-                        parsed = urlsplit(url)
-                        if parsed.scheme or parsed.netloc:
-                            self.assertEqual(parsed.scheme, "https")
-                            continue
-                        if not parsed.path:
-                            self.assertIn(parsed.fragment, document.ids)
-                            continue
-                        self.assertTrue(parsed.path.startswith(base), url)
-                        target = output / parsed.path.lstrip("/")
-                        if parsed.path.endswith("/"):
-                            target /= "index.html"
-                        self.assertTrue(target.is_file(), f"{page}: {url}")
-                        if parsed.fragment:
-                            linked = Links()
-                            linked.feed(target.read_text(encoding="utf-8"))
-                            self.assertIn(parsed.fragment, linked.ids)
+                with self.subTest(base=base, contract="approved brand assets"):
+                    prefix = base.lstrip("/")
+                    self.assertEqual(manifest["brand_assets"], {
+                        path: {"role": role, "sha256": digest}
+                        for path, (role, digest) in APPROVED_BRAND_ASSETS.items()
+                    })
+                    index = (output / prefix / "index.html").read_text(encoding="utf-8")
+                    brand_page = (output / prefix / "brand/index.html").read_text(encoding="utf-8")
+                    self.assertIn(f'href="{base}assets/brand/micro-mark.png"', index)
+                    self.assertIn("Public path", brand_page)
+                    self.assertIn(APPROVED_BRAND_ASSETS["assets/brand/mark-dark.png"][1], brand_page)
+                    for relative, (_, expected) in APPROVED_BRAND_ASSETS.items():
+                        emitted = output / prefix / relative
+                        self.assertTrue(emitted.is_file(), relative)
+                        self.assertEqual(hashlib.sha256(emitted.read_bytes()).hexdigest(), expected)
+                        output_key = prefix + relative
+                        self.assertEqual(manifest["output_sha256"][output_key], expected)
+                        if relative != "assets/brand/micro-mark.png":
+                            self.assertIn(f'src="{base}{relative}"', index)
+                    self.assertNotIn("libreevolve-private-art", index)
+                with self.subTest(base=base, contract="local routes and fragments"):
+                    for page in output.rglob("*.html"):
+                        document = Links()
+                        document.feed(page.read_text(encoding="utf-8"))
+                        for url in document.urls:
+                            parsed = urlsplit(url)
+                            if parsed.scheme or parsed.netloc:
+                                self.assertEqual(parsed.scheme, "https")
+                                continue
+                            if not parsed.path:
+                                self.assertIn(parsed.fragment, document.ids)
+                                continue
+                            self.assertTrue(parsed.path.startswith(base), url)
+                            target = output / parsed.path.lstrip("/")
+                            if parsed.path.endswith("/"):
+                                target /= "index.html"
+                            self.assertTrue(target.is_file(), f"{page}: {url}")
+                            if parsed.fragment:
+                                linked = Links()
+                                linked.feed(target.read_text(encoding="utf-8"))
+                                self.assertIn(parsed.fragment, linked.ids)
 
     def test_local_metadata_does_not_advertise_domain_or_demo(self):
         with temporary_directory() as tmp:

@@ -764,19 +764,21 @@ def test_occupied_cells_nonempty():
     a = MAPElites(); a.add(_p())
     assert len(a.occupied_cells()) >= 1
 
-def test_sample_diverse_up_to_k():
-    a = MAPElites()
-    for i in range(5): a.add(_p(code=f"x={i}", fitness=i*0.1))
-    assert 1 <= len(a.sample_diverse(k=3)) <= 3
+def test_sample_diverse_limits_results_and_keeps_nonexcluded_cells():
+    archive = MAPElites()
+    excluded = _p(code="x=1", fitness=0.25)
+    retained = _p(code="x=2", fitness=0.75)
+    archive.add(excluded)
+    archive.add(retained)
 
-
-def test_sample_diverse_accepts_zero_and_oversized_counts():
-    a = MAPElites()
-    for i in range(2):
-        a.add(_p(code=f"x={i}", fitness=i * 0.1))
-
-    assert a.sample_diverse(k=0) == []
-    assert len(a.sample_diverse(k=10)) <= 2
+    assert archive.sample_diverse(k=0) == []
+    assert len(archive.sample_diverse(k=1)) == 1
+    samples = archive.sample_diverse(k=10)
+    assert len(samples) == 2
+    assert {program.id for program in samples} == {excluded.id, retained.id}
+    for ids in ({excluded.id}, [excluded.id, excluded.id], (excluded.id,)):
+        assert archive.sample_diverse(k=10, exclude_ids=ids) == [retained]
+    assert archive.sample_diverse(k=10, exclude_ids={excluded.id, retained.id}) == []
 
 
 @pytest.mark.parametrize("k", ["2", True, 1.5, -1])
@@ -786,22 +788,6 @@ def test_sample_diverse_rejects_invalid_counts(k):
 
     with pytest.raises(ValueError, match="MAP-Elites sample count"):
         a.sample_diverse(k=k)
-
-
-def test_sample_diverse_excludes_program_ids():
-    a = MAPElites()
-    p = _p(code="x=1", fitness=0.5)
-    a.add(p)
-    assert a.sample_diverse(k=3, exclude_ids={p.id}) == []
-
-
-def test_sample_diverse_normalizes_exclude_id_sequences():
-    a = MAPElites()
-    p = _p(code="x=1", fitness=0.5)
-    a.add(p)
-
-    assert a.sample_diverse(k=3, exclude_ids=[p.id, p.id]) == []
-    assert a.sample_diverse(k=3, exclude_ids=(p.id,)) == []
 
 
 @pytest.mark.parametrize(

@@ -927,20 +927,25 @@ def test_migration_records_canonical_reference_placements():
     assert {event["reason"] for event in repeated} == {"already_present"}
     assert p.metadata["migration_placements"] == events
 
-def test_sample_diverse_returns_list():
-    m = _m()
-    for i in range(5): m.add(_p(code=f"x={i}", fitness=i*0.1))
-    samples = m.sample_diverse(k=3)
-    assert isinstance(samples, list) and len(samples) <= 3
+@pytest.mark.parametrize("strategy", ["mixed", "random"])
+def test_sample_diverse_limits_results_and_keeps_nonexcluded_programs(strategy):
+    model = _m()
+    excluded = _p(code="x=1", fitness=0.25)
+    retained = _p(code="x=2", fitness=0.75)
+    model.add(excluded)
+    model.add(retained)
 
-
-def test_sample_diverse_accepts_zero_and_oversized_counts():
-    m = _m()
-    for i in range(2):
-        m.add(_p(code=f"x={i}", fitness=i * 0.1))
-
-    assert m.sample_diverse(k=0) == []
-    assert len(m.sample_diverse(k=10)) <= 2
+    assert model.sample_diverse(k=0, strategy=strategy) == []
+    assert len(model.sample_diverse(k=1, strategy=strategy)) == 1
+    samples = model.sample_diverse(k=10, strategy=strategy)
+    assert len(samples) == 2
+    assert {program.id for program in samples} == {excluded.id, retained.id}
+    for ids in ({excluded.id}, [excluded.id, excluded.id], (excluded.id,)):
+        selected = model.sample_diverse(k=10, exclude_ids=ids, strategy=strategy)
+        assert selected == [retained]
+    assert model.sample_diverse(
+        k=10, exclude_ids={excluded.id, retained.id}, strategy=strategy
+    ) == []
 
 
 @pytest.mark.parametrize("k", ["2", True, 1.5, -1])
@@ -950,22 +955,6 @@ def test_sample_diverse_rejects_invalid_counts(k):
 
     with pytest.raises(ValueError, match="island sample count"):
         m.sample_diverse(k=k)
-
-def test_sample_diverse_excludes_program_ids():
-    m = _m()
-    p = _p(code="x=1", fitness=0.5)
-    m.add(p)
-    assert m.sample_diverse(k=3, exclude_ids={p.id}) == []
-
-
-def test_sample_diverse_normalizes_exclude_id_sequences():
-    m = _m()
-    p = _p(code="x=1", fitness=0.5)
-    m.add(p)
-
-    assert m.sample_diverse(k=3, exclude_ids=[p.id, p.id]) == []
-    assert m.sample_diverse(k=3, exclude_ids=(p.id,)) == []
-
 
 class _ExcludesEverything:
     def __contains__(self, item):

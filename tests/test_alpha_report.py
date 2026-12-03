@@ -19,31 +19,19 @@ def baseline():
     return (reporting.BUNDLED_PROBLEM / "initial_programs/seed.py").read_bytes()
 
 
-def test_codex_usage_retains_tokens_without_fabricating_subscription_cost(tmp_path):
-    manifest = {"config": {"backends": [{"type": "codex", "model": "gpt-5.6-luna"}]},
-                "runtime": {"consumed": {"llm_calls": 1, "llm_tokens": 12,
-                                         "llm_cost_microusd": 0}}}
-    (tmp_path / "llm_calls.jsonl").write_text(json.dumps({
-        "backend_name": "codex-cli/gpt-5.6-luna",
-        "usage": {"input_tokens": 9, "output_tokens": 3, "total_tokens": 12},
-    }) + "\n", encoding="utf-8")
-    usage = reporting._usage(tmp_path, manifest, [])
-    assert usage["total_tokens"] == 12
-    assert usage["estimated_cost_usd"] is None
-    assert "does not mean zero cost" in usage["note"]
-
-
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("cost_microusd", [None, 30])
 def test_successful_call_with_reward_retains_known_usage(tmp_path, legacy, cost_microusd):
     manifest = {"config": {"backends": [{"type": "codex", "model": "gpt-5.6-luna"}]},
-                "runtime": {"consumed": {"llm_calls": 1}}}
+                "runtime": {"consumed": {"llm_calls": 1, "llm_cost_microusd": 0}}}
     call = {"id": "successful-call", "backend_name": "codex-cli/gpt-5.6-luna",
-            "backend_metadata": {"model": "gpt-5.6-luna"}, "status": "ok",
+            "status": "ok",
             "usage": {"input_tokens": 13289, "output_tokens": 6412, "total_tokens": 19701},
             "cost_estimate": None if cost_microusd is None else {"cost_microusd": cost_microusd}}
-    if not legacy:
-        call["record_type"] = "call"
+    if legacy:
+        call["model"] = "gpt-5.6-luna"
+    else:
+        call.update(record_type="call", backend_metadata={"model": "gpt-5.6-luna"})
     reward = {"record_type": "reward", "call_id": "successful-call",
               "backend_idx": 0, "reward": 0.17657723529567304, "rewarded": True}
     (tmp_path / "llm_calls.jsonl").write_text(
@@ -56,6 +44,8 @@ def test_successful_call_with_reward_retains_known_usage(tmp_path, legacy, cost_
     assert usage["observed_backend_names"] == ["codex-cli/gpt-5.6-luna"]
     assert (usage["input_tokens"], usage["output_tokens"], usage["total_tokens"]) == (13289, 6412, 19701)
     assert usage["estimated_cost_usd"] == (None if cost_microusd is None else 0.00003)
+    assert usage["recorded_cost_microusd"] == 0
+    assert "does not mean zero cost" in usage["note"]
     assert usage["status"] == ("partial" if cost_microusd is None else "complete")
     assert usage["attempt_outcomes"]["successful_calls"] == 1
     assert usage["attempt_outcomes"]["failed_calls"] == 0

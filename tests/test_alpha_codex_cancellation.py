@@ -144,8 +144,14 @@ def test_codex_alpha_interruption_reaps_child_and_saves_run(tmp_path, interrupti
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
     env["PYTHON_DOTENV_DISABLED"] = "1"
     env.pop("OPENAI_API_KEY", None)
+    # A background shell can pass SIG_IGN to pytest and its children.
+    # Restore normal Ctrl+C handling in this subprocess before running the CLI.
+    run_cli = (
+        "import runpy, signal; signal.signal(signal.SIGINT, signal.default_int_handler); "
+        "runpy.run_module('libreevolve', run_name='__main__', alter_sys=True)"
+    )
     proc = subprocess.Popen(
-        [sys.executable, "-m", "libreevolve", "run", str(task), "--run-name", "cancelled"],
+        [sys.executable, "-c", run_cli, "run", str(task), "--run-name", "cancelled"],
         cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, start_new_session=True,
     )

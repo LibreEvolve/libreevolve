@@ -196,8 +196,17 @@ def validate_validator_boundary_consistency(
 
 def validate_run_artifact_validator_boundary_consistency(
     run_dir: str | Path,
+    *,
+    require_manifest_policy: bool = False,
+    require_history: bool = True,
+    require_evaluation_attempt: bool = True,
 ) -> ValidatorBoundaryArtifactValidation:
-    """Validate persisted evaluator-boundary evidence across a run directory."""
+    """Validate persisted evaluator-boundary evidence across a run directory.
+
+    Live finalization can require the startup manifest's policy before runtime
+    metadata exists. The history and attempt options set minimum evidence
+    requirements. Any streams present are still validated.
+    """
     root = Path(run_dir)
     issues: list[ValidatorBoundaryArtifactIssue] = []
     checked_attempts = 0
@@ -220,7 +229,7 @@ def validate_run_artifact_validator_boundary_consistency(
             ],
         )
     runtime = manifest.get("runtime")
-    if runtime is None:
+    if runtime is None and not require_manifest_policy:
         return ValidatorBoundaryArtifactValidation(
             ok=True,
             schema=RUN_ARTIFACT_VALIDATOR_BOUNDARY_CONSISTENCY_SCHEMA,
@@ -260,7 +269,7 @@ def validate_run_artifact_validator_boundary_consistency(
     for stream in RUN_ARTIFACT_VALIDATOR_BOUNDARY_STREAMS:
         path = root / stream
         if not path.exists():
-            if stream == "history.jsonl":
+            if stream == "history.jsonl" and require_history:
                 issues.append(
                     ValidatorBoundaryArtifactIssue(
                         "missing_history_stream",
@@ -290,7 +299,7 @@ def validate_run_artifact_validator_boundary_consistency(
                 )
             )
 
-    if checked_attempts == 0:
+    if checked_attempts == 0 and require_evaluation_attempt:
         issues.append(
             ValidatorBoundaryArtifactIssue(
                 "missing_evaluation_attempts",
@@ -392,8 +401,8 @@ def _is_non_validator_attempt_record(
             return True
         stages = evaluation.get("stages")
         error = evaluation.get("error")
-        if isinstance(stages, list) and stages and not any(
-            isinstance(stage, dict) and stage.get("name") == "validate"
+        if isinstance(stages, list) and stages and all(
+            isinstance(stage, dict) and stage.get("name") in ("diff", "syntax")
             for stage in stages
         ):
             return True

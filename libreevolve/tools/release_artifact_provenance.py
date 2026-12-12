@@ -39,21 +39,24 @@ def collect_release_artifact_provenance(
         for path in source_files
         if (project_root / path).is_file()
     }
+    git_commit = _git_output(project_root, "rev-parse", "HEAD") or None
+    tracked_status = _git_output(
+        project_root,
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+    )
+    if git_commit is not None and tracked_status is None:
+        raise ValueError("Unable to determine tracked source status with Git")
+
     return {
         "schema": RELEASE_ARTIFACT_PROVENANCE_SCHEMA,
         "dist_dir": _relative_or_absolute(artifact_dir, project_root),
         "artifact_count": len(artifacts),
         "artifacts": artifacts,
         "source": {
-            "git_commit": _git_output(project_root, "rev-parse", "HEAD"),
-            "tracked_files_dirty": bool(
-                _git_output(
-                    project_root,
-                    "status",
-                    "--porcelain",
-                    "--untracked-files=no",
-                )
-            ),
+            "git_commit": git_commit,
+            "tracked_files_dirty": bool(tracked_status),
             "source_file_sha256": source_hashes,
         },
     }
@@ -168,11 +171,13 @@ def _git_output(root: Path, *args: str) -> str | None:
             check=True,
             capture_output=True,
             text=True,
+            timeout=5.0,
         )
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"Git {args[0]} timed out while collecting release provenance") from None
     except (OSError, subprocess.CalledProcessError):
         return None
-    value = result.stdout.strip()
-    return value or None
+    return result.stdout.strip()
 
 
 def _relative_or_absolute(path: Path, root: Path) -> str:

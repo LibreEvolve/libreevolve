@@ -52,6 +52,26 @@ def test_successful_call_with_reward_retains_known_usage(tmp_path, legacy, cost_
     assert usage["attempt_outcomes"]["status"] == "complete"
 
 
+@pytest.mark.parametrize(
+    ("observed_usage", "expected_total"),
+    [({"input_tokens": 0, "total_tokens": 0}, 0), ({"input_tokens": 0}, None)],
+    ids=["reported-zero", "missing-total"],
+)
+def test_usage_summary_distinguishes_zero_from_missing_total(
+    tmp_path, observed_usage, expected_total
+):
+    event = {"record_type": "call", "status": "ok", "usage": observed_usage}
+    (tmp_path / "llm_calls.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    manifest = {"runtime": {"consumed": {"llm_calls": 1, "llm_tokens": 0}}}
+
+    summary = reporting._usage(tmp_path, manifest, [])
+
+    assert summary["observed_call_records"] == 1
+    assert summary["input_tokens"] == summary["recorded_tokens"] == 0
+    assert summary["total_tokens"] == expected_total
+    assert summary["estimated_cost_usd"] is None
+
+
 @pytest.mark.parametrize("record_type", ["unknown", "", None, 1, [], {}])
 def test_unknown_record_type_prevents_complete_usage(tmp_path, record_type):
     call = {"record_type": "call", "usage": {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10},

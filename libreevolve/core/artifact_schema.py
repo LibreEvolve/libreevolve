@@ -352,6 +352,24 @@ def validate_run_artifact_bundle_report(report: object) -> dict:
                 "message": "full restore replay certification must remain false",
             }
         )
+    if "validator_boundary_validation" in report:
+        validator_boundary = report["validator_boundary_validation"]
+        if not isinstance(validator_boundary, Mapping) or not isinstance(
+            validator_boundary.get("ok"), bool
+        ):
+            issues.append(
+                {
+                    "code": "invalid_validator_boundary_validation",
+                    "message": "validator boundary validation must include a boolean ok flag",
+                }
+            )
+        elif not validator_boundary["ok"]:
+            issues.append(
+                {
+                    "code": "validator_boundary_validation_failed",
+                    "message": "validator boundary consistency check failed",
+                }
+            )
     report_issue_codes = [issue["code"] for issue in issues]
     promotion_gate = report.get("promotion_gate")
     if promotion_gate is not None:

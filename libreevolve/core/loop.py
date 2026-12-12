@@ -35,6 +35,7 @@ from libreevolve.core.meta_prompt import PromptDatabase
 from libreevolve.core.prompt import PromptSampler, validate_direct_context_files, validate_direct_task_description, validate_prompt_context_policy
 from libreevolve.core.provenance import git_state, problem_provenance, runtime_environment_provenance, source_provenance
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.core.validator_policy import validate_run_artifact_validator_boundary_consistency
 from libreevolve.llm.ensemble import (
     LLM_PROVIDER_DIAGNOSTICS_SCHEMA,
     LLMEnsemble,
@@ -60,6 +61,7 @@ VALID_THRESHOLD = 0.0
 CONTROLLER_STATE_VALIDATION_SCHEMA = "libreevolve.controller_state_validation.v1"
 _MAX_ABORT_MESSAGE_CHARS = 2048
 _MAX_ARTIFACT_ERROR_CHARS = 500
+_MAX_VALIDATOR_BOUNDARY_ISSUES = 8
 
 
 _MAX_DIRECT_INLINE_SEED_CHARS = 1_000_000
@@ -409,6 +411,7 @@ def evolve(
     best: Program | None = None
     llm = preflighted_llm
     phase = "initializing_evaluator"
+    validator_boundary_validation: dict | None = None
 
     try:
         evaluator = CascadeEvaluator(
@@ -1023,12 +1026,25 @@ def evolve(
 
         best = db.best()
         phase = "normal_finalization"
+        validator_boundary_validation = _finalization_validator_boundary_summary(
+            run_dir, budget, best_found=best is not None,
+        )
+        if not validator_boundary_validation["ok"]:
+            issue = validator_boundary_validation["issues"][0]
+            location = issue["stream"] or "run artifacts"
+            if issue["line_number"] is not None:
+                location = f"{location} line {issue['line_number']}"
+            raise RuntimeError(
+                "Validator boundary artifact validation failed "
+                f"({issue['code']} in {location})"
+            )
         _write_completed_runtime(
             db,
             config,
             budget,
             run_dir,
             best,
+            validator_boundary_validation=validator_boundary_validation,
             llm=llm,
             run_rng=run_rng,
             rng_resume_status=rng_resume_status,
@@ -1044,6 +1060,7 @@ def evolve(
                 run_dir,
                 phase,
                 exc,
+                validator_boundary_validation=validator_boundary_validation,
                 llm=llm,
                 run_rng=run_rng,
                 rng_resume_status=rng_resume_status,
@@ -1182,6 +1199,7 @@ def _write_completed_runtime(
     run_dir: Path,
     best: Program | None,
     *,
+    validator_boundary_validation: dict,
     llm: object | None = None,
     run_rng: random.Random,
     rng_resume_status: str,
@@ -1208,6 +1226,7 @@ def _write_completed_runtime(
     runtime["run_artifact_bundle_report"] = _run_artifact_bundle_report(
         run_dir,
         runtime,
+        validator_boundary_validation,
     )
     attach_best_artifact_export(runtime, best_export)
     _attach_runtime_summaries(
@@ -1228,6 +1247,7 @@ def _write_aborted_runtime(
     phase: str,
     exc: BaseException,
     *,
+    validator_boundary_validation: dict | None,
     llm: object | None = None,
     run_rng: random.Random,
     rng_resume_status: str,
@@ -1253,10 +1273,20 @@ def _write_aborted_runtime(
         db.log_controller_budget_event({"kind": "stop", "stop_reason": "aborted"})
     except BaseException as finalize_exc:
         _note_abort_finalization_failure(exc, finalize_exc)
-    best_export = None
+    best = None
     try:
         best = db.best()
-        if best is not None:
+    except BaseException as finalize_exc:
+        _note_abort_finalization_failure(exc, finalize_exc)
+    best_export = None
+    try:
+        if validator_boundary_validation is None:
+            validator_boundary_validation = _finalization_validator_boundary_summary(
+                run_dir, budget, best_found=best is not None,
+            )
+        if not validator_boundary_validation["ok"]:
+            abort["validator_boundary_validation"] = validator_boundary_validation
+        elif best is not None:
             best_export = export_best_artifacts(best, run_dir)
             if best_export.get("status") == "failed":
                 _note_abort_finalization_failure(
@@ -1275,10 +1305,12 @@ def _write_aborted_runtime(
             budget,
         )
         runtime["artifacts"] = _runtime_artifact_pointers(run_dir)
-        runtime["run_artifact_bundle_report"] = _run_artifact_bundle_report(
-            run_dir,
-            runtime,
-        )
+        if validator_boundary_validation is not None:
+            runtime["run_artifact_bundle_report"] = _run_artifact_bundle_report(
+                run_dir,
+                runtime,
+                validator_boundary_validation,
+            )
         _attach_runtime_summaries(
             runtime,
             db,
@@ -2482,7 +2514,33 @@ def _runtime_artifact_pointers(run_dir: Path) -> dict:
     return artifacts
 
 
-def _run_artifact_bundle_report(run_dir: Path, runtime: Mapping[str, object]) -> dict:
+def _finalization_validator_boundary_summary(
+    run_dir: Path, budget: RunBudget, *, best_found: bool,
+) -> dict:
+    validation = validate_run_artifact_validator_boundary_consistency(
+        run_dir,
+        require_manifest_policy=True,
+        require_history=budget.evaluations > 0 or best_found,
+        require_evaluation_attempt=best_found,
+    )
+    return {
+        "ok": validation.ok,
+        "manifest_policy_present": validation.manifest_policy_present,
+        "checked_attempts": validation.checked_attempts,
+        "checked_streams": validation.checked_streams,
+        "issue_count": len(validation.issues),
+        "issues": [
+            {"code": issue.code, "stream": issue.stream, "line_number": issue.line_number}
+            for issue in validation.issues[:_MAX_VALIDATOR_BOUNDARY_ISSUES]
+        ],
+    }
+
+
+def _run_artifact_bundle_report(
+    run_dir: Path,
+    runtime: Mapping[str, object],
+    validator_boundary_validation: dict,
+) -> dict:
     artifact_schema = run_artifact_schema()
     artifacts = runtime.get("artifacts")
     if not isinstance(artifacts, Mapping):
@@ -2525,6 +2583,7 @@ def _run_artifact_bundle_report(run_dir: Path, runtime: Mapping[str, object]) ->
             "checked_artifact_count"
         ],
         "non_jsonl_validation_ok": non_jsonl_validation["ok"],
+        "validator_boundary_validation": validator_boundary_validation,
         "issue_codes": sorted(set(issue_codes)),
         "accepted_state_boundary": {
             "quarantine_rows_are_diagnostics": True,

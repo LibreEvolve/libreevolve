@@ -1730,6 +1730,12 @@ class CascadeEvaluator:
                 "stderr": stderr_meta,
             },
         }
+        if results:
+            boundary = results[0].metadata.get("validator_boundary")
+            if isinstance(boundary, dict) and all(
+                sample.metadata.get("validator_boundary") == boundary for sample in results[1:]
+            ):
+                metadata["validator_boundary"] = copy.deepcopy(boundary)
         evaluator_mode = (
             results[0].metadata.get("evaluator_mode")
             if results and isinstance(results[0].metadata, dict)

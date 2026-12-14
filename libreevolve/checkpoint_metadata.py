@@ -21,7 +21,7 @@ class CheckpointMetadata:
             raise ValueError("unsupported metadata version")
         for field in fields(self)[1:]:
             value = getattr(self, field.name)
-            if not isinstance(value, str) or not value or value != value.strip() or len(value) > 256:
+            if type(value) is not str or not value or value != value.strip() or len(value) > 256:
                 raise ValueError(f"invalid {field.name} identity")
 
     def to_json(self):

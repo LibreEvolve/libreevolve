@@ -1,6 +1,6 @@
 # ANCHOR: source identity
 
-This is an initial source record, not a completed research dossier.
+This source record accompanies the [research dossier](dossier.md).
 
 - **Title:** ANCHOR: An External LLM-Driven Supervisory Module Facilitating Healthy Evolution in Self-Evolving Systems
 - **Authors:** Dianxing Shi, Bowen Wang, Junqi He, Junhao Chen, Yuta Nakashima
@@ -11,9 +11,9 @@ This is an initial source record, not a completed research dossier.
 
 The authors describe an external language-model supervisor that supplies feedback across phases of a self-evolution loop, then aggregates feedback into context for later steps (PDF pp. 1–2). They report experiments with two self-evolving frameworks across coding, mathematical reasoning, and safety (p. 1). These are the paper's claims; this record does not independently reproduce them.
 
-## Remaining work
+## Verification
 
-A full source-located audit of methods, exhibits, results, assumptions, limitations, and reproducibility gaps remains outstanding, along with relationship checks and independent review. This record does not establish that the paper's experiments can be reproduced.
+The dossier records remaining reproducibility questions. This record does not establish that the paper's experiments can be reproduced.
 
 To check the downloaded version-3 PDF locally:
 

@@ -17,6 +17,10 @@ for clone, install, offline, seed-only and live commands.
 - [Saved artifact contract](run-artifacts.md): persisted files, provenance,
   incomplete state and fail-closed behavior.
 
+## Research
+
+- [DeltaEvolve source dossier](research/2602.02919/README.md): method, reported evaluation and reproduction boundaries.
+
 ## Work on the project
 
 - [Contributing](contributing.md): focused changes, offline checks and review

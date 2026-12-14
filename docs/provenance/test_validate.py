@@ -36,6 +36,14 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('missing validation', result.stderr)
 
+    def test_non_string_kind_is_rejected_without_crashing(self):
+        for kind in ([], {}):
+            self.graph['records'][1]['kind'] = kind
+            result = self.run_graph(self.graph)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('invalid kind', result.stderr)
+            self.assertNotIn('Traceback', result.stderr)
+
     def test_missing_locator_and_classification_rejected(self):
         self.graph['records'][0]['locator'] = ''
         self.graph['records'][1]['classification'] = 'fact'

@@ -6,7 +6,7 @@ This selective, independently written source record describes author-reported wo
 
 Gergely Bérczi, *Evolving Local Corrections for Global Constructions in Combinatorics*, [arXiv:2603.06692v1](https://arxiv.org/abs/2603.06692v1), submitted 4 March 2026; [arXiv DOI](https://doi.org/10.48550/arXiv.2603.06692). The record lists 52 pages including the appendix and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). This record does not redistribute the paper or its code. Other artifacts and third-party material require separate rights checks.
 
-The locally checked [versioned PDF](https://arxiv.org/pdf/2603.06692v1) is 813,934 bytes with SHA-256 `86e39ec4ae7e93dd88e1e44a0c8484c890be682ffb5396a4edb079103a68fb6f`. The complete machine-readable pin is [pins.json](pins.json). It identifies the checked bytes; a digest alone does not establish the origin or edition of another download. The existing [source-audit tool](../../source-audit.md) checks bytes and an operator-supplied edition, not rights or research results.
+The locally checked [versioned PDF](https://arxiv.org/pdf/2603.06692v1) is 813,934 bytes with its SHA-256 recorded in [SHA256SUMS](SHA256SUMS). Run `python3 docs/research/2603.06692/verify_source.py /path/to/2603.06692v1.pdf` to compare local bytes. The checksum identifies the checked bytes; it does not establish the origin or edition of another download, rights, or research results.
 
 ## Selected observations
 

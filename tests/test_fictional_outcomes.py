@@ -23,14 +23,14 @@ class FictionalOutcomesTest(unittest.TestCase):
                 self.assertIsNone(result.score)
 
     def test_valid_scores_are_not_failure_codes(self):
-        for score in [-0.4, -0.3, -0.2, -0.1, -12, 0, 1.5]:
+        for score in [-0.4, -0.3, -0.2, -0.1, -12, 0, 1.5, 10**1000, -(10**1000)]:
             with self.subTest(score=score):
                 result = classify((False,) * 4, score)
                 self.assertIs(result.outcome, Outcome.VALID)
                 self.assertEqual(result.score, score)
 
     def test_invalid_scores(self):
-        for score in [math.nan, math.inf, -math.inf, 10**1000]:
+        for score in [math.nan, math.inf, -math.inf]:
             with self.subTest(score=score), self.assertRaises(ValueError):
                 classify((False,) * 4, score)
         for score in [None, True, '-0.4']:

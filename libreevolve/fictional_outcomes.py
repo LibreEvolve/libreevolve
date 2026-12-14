@@ -37,10 +37,6 @@ def classify_outcome(*, parse_failure: bool, unchanged: bool, no_solution: bool,
             return Classification(reason)
     if type(score) not in (int, float):
         raise TypeError("valid outcomes require a numeric score")
-    try:
-        finite = isfinite(score)
-    except OverflowError:
-        finite = False
-    if not finite:
+    if type(score) is float and not isfinite(score):
         raise ValueError("score must be finite")
     return Classification(Outcome.VALID, score)

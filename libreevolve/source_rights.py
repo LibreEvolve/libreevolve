@@ -40,8 +40,9 @@ def receipt(raw):
         rights = row["rights"]
         if not isinstance(rights, dict) or set(rights) != set(ACTIONS) or any(v not in ("stated", "denied", "unknown") for v in rights.values()):
             raise ValueError("invalid rights declarations")
-        records.append({"id": row["id"], "edition": row["edition"], "declarations": rights,
-                        "copying_blocked": any(rights[k] != "stated" for k in ACTIONS)})
+        records.append({**{k: row[k] for k in ("id", "edition", "authority", "scope", "license", "statement")},
+                        "declarations": rights,
+                        "unresolved_or_denied": any(rights[k] != "stated" for k in ACTIONS)})
     return {"input_sha256": hashlib.sha256(raw).hexdigest(), "records": sorted(records, key=lambda x: x["id"])}
 
 

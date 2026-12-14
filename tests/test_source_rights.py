@@ -23,10 +23,12 @@ class ReceiptTest(unittest.TestCase):
         raw = json.dumps([row])
         result = self.run_cli(raw)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(json.loads(result.stdout)['records'][0]['copying_blocked'])
+        self.assertFalse(json.loads(result.stdout)['records'][0]['unresolved_or_denied'])
         row['rights']['quote'] = 'unknown'
         result = self.run_cli(json.dumps([row]))
-        self.assertTrue(json.loads(result.stdout)['records'][0]['copying_blocked'])
+        self.assertTrue(json.loads(result.stdout)['records'][0]['unresolved_or_denied'])
+        row['rights']['quote'] = 'denied'
+        self.assertTrue(json.loads(self.run_cli(json.dumps([row])).stdout)['records'][0]['unresolved_or_denied'])
         self.assertNotEqual(json.loads(result.stdout)['input_sha256'], json.loads(self.run_cli(raw).stdout)['input_sha256'])
 
     def test_invalid_and_ambiguous(self):

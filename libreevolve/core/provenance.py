@@ -23,6 +23,7 @@ import tomllib
 from packaging.requirements import InvalidRequirement, Requirement
 
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.tools.git_identity_capture import GitIdentityCaptureError, capture_git_identity
 
 _COMMON_EXCLUDED_DIRS = {".git", "__pycache__", ".pytest_cache", ".mypy_cache"}
 _SOURCE_EXCLUDED_DIRS = _COMMON_EXCLUDED_DIRS | {"runs"}
@@ -1856,7 +1857,10 @@ def git_state(cwd: Path | None = None) -> dict:
     root = _git(["rev-parse", "--show-toplevel"], cwd)
     if root is None:
         return {"available": False}
-    head = _git(["rev-parse", "HEAD"], Path(root))
+    try:
+        head = capture_git_identity(Path(root))
+    except GitIdentityCaptureError:
+        head = None
     status = _git(["status", "--porcelain"], Path(root))
     status_entries = [] if not status else status.splitlines()
     safe_status_entries = []

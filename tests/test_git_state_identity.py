@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from libreevolve.core.provenance import git_state
-from libreevolve.tools.git_identity_capture import GitIdentityCaptureError
+from libreevolve.tools.git_identity_capture import GitIdentityCaptureError, capture_git_status
 
 
 class GitStateIdentityTests(unittest.TestCase):
@@ -64,3 +64,9 @@ class GitStateIdentityTests(unittest.TestCase):
         with patch("libreevolve.core.provenance.capture_git_root",
                    side_effect=GitIdentityCaptureError("fictional raw output")):
             self.assertEqual(git_state(Path.cwd()), {"available": False})
+
+    def test_incomplete_status_record_is_rejected(self):
+        with patch("libreevolve.tools.git_identity_capture._capture_fixed_git",
+                   return_value=b" M fixture.txt"):
+            with self.assertRaises(GitIdentityCaptureError):
+                capture_git_status(Path.cwd())

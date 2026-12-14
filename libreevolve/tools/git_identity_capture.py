@@ -117,6 +117,8 @@ def capture_git_root(cwd: str | Path) -> Path:
 def capture_git_status(root: str | Path) -> str:
     # Keep the runtime's existing status scope, including untracked entries.
     output = _capture_fixed_git(['status', '--porcelain'], root, limit=1_000_000)
+    if output and not output.endswith(b'\n'):
+        raise GitIdentityCaptureError('Git status output was incomplete')
     try:
         return output.decode(locale.getpreferredencoding(False))
     except UnicodeDecodeError:

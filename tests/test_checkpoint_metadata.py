@@ -19,6 +19,9 @@ class CheckpointMetadataTests(unittest.TestCase):
         self.assertTrue(metadata.same_task(CheckpointMetadata.from_json(metadata.to_json())))
 
     def test_invalid_and_mismatched_identities(self):
+        with self.assertRaises(TypeError):
+            class MutableMetadata(CheckpointMetadata):
+                pass
         class MutableString(str):
             pass
         with self.assertRaises(ValueError):

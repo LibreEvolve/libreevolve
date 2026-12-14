@@ -10,6 +10,9 @@ _FIELDS = ("version", "tokenizer", "base", "policy", "optimizer", "rollout",
 class CheckpointMetadata(namedtuple("_CheckpointMetadata", _FIELDS)):
     __slots__ = ()
 
+    def __init_subclass__(cls, **kwargs):
+        raise TypeError("metadata type cannot be subclassed")
+
     def __new__(cls, version, tokenizer, base, policy, optimizer, rollout,
                 reward_transform, archive, task, evaluator):
         values = (version, tokenizer, base, policy, optimizer, rollout,
@@ -51,6 +54,6 @@ class CheckpointMetadata(namedtuple("_CheckpointMetadata", _FIELDS)):
             raise ValueError("invalid metadata") from exc
 
     def same_task(self, other):
-        if not isinstance(other, CheckpointMetadata):
+        if type(other) is not CheckpointMetadata:
             raise TypeError("expected CheckpointMetadata")
         return (self.task, self.evaluator) == (other.task, other.evaluator)

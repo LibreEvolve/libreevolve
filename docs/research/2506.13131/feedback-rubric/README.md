@@ -1,27 +1,32 @@
 # Fictional feedback evidence gate
 
-This is a standalone fictional example for deciding whether already-recorded
-qualitative feedback is usable as evidence. It is not a model, a quality
-measurement, or a reproduction of a research system. It makes no model calls,
-reads no candidate code, and is independent of numeric scores. All examples
-below are invented. The gate accepts only structured evidence indicators, not
-free text; it does not judge whether a claim is true.
+This standalone fictional rubric decides whether already-recorded qualitative
+feedback is usable as evidence. It is an illustrative policy, not a model,
+quality measurement, or reproduction of a research system. It requires no model
+calls, candidate code, or private data. It is independent of numeric scores.
+The indicators below describe invented records; they do not establish that a
+claim is true.
 
-For each record, the indicators must be literal booleans:
+Each record has four literal boolean indicators:
 
 * `specific`: identifies a concrete observation.
 * `supported`: points to an observation already recorded in the fictional case.
 * `actionable`: states a possible next step.
 * `contradictory`: contradicts the recorded observation.
 
-Accept exactly when the first three are true and `contradictory` is false.
-Otherwise discard. Missing, extra, or non-boolean indicators are invalid and
-raise an error, rather than being silently interpreted as evidence. Numeric
-scores are not inputs to this rubric. This policy is illustrative; it does not
-establish the quality, reliability, or accuracy of real feedback.
+Accept exactly when `specific`, `supported`, and `actionable` are true and
+`contradictory` is false. Discard every other valid combination. A record with
+missing, extra, or non-boolean indicators is invalid and must be rejected rather
+than silently interpreted as evidence. A numeric score is not an input.
 
-Run the deterministic checks from the repository root:
+| Specific | Supported | Actionable | Contradictory | Result |
+| --- | --- | --- | --- | --- |
+| true | true | true | false | accept |
+| false | true | true | false | discard |
+| true | false | true | false | discard |
+| true | true | false | false | discard |
+| true | true | true | true | discard |
+| true | true | true | missing | invalid |
+| 1 | true | true | false | invalid |
 
-```sh
-python -m unittest discover -s docs/research/2506.13131/feedback-rubric -p 'test_*.py'
-```
+These examples are fictional and do not measure real feedback accuracy.

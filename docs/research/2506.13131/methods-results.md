@@ -16,6 +16,8 @@ This is a selective, independently written reading of [Novikov et al., arXiv:250
 - [§4 and Figure 8](https://arxiv.org/html/2506.13131v1#S4) compare variants without evolution, explicit context, meta-prompt evolution, full-file evolution, or the larger model on specified tasks. The figure reports averages across targets and three independent runs with different seeds. These experiments support the authors' interpretation for their chosen settings; they do not establish each component's effect on every task.
 - [§6](https://arxiv.org/html/2506.13131v1#S6) identifies the need for an automated evaluator as a principal limitation. Evaluator design, compute budgets, model access, task-specific inputs and randomness matter for reproduction. This reading does not establish that all such inputs are publicly available.
 
+For a separate bounded account of the kernel tiling case, see [§3.3.2](kernel-tiling.md).
+
 ## Local comparison and remaining work
 
 The public repository's [`libreevolve/alpha.py`](../../../libreevolve/alpha.py) describes a bounded local onboarding workflow; its name alone does not establish identity or parity with the paper's system. A full implementation and test reconciliation, inventory of figures, tables, equations and references, checking external artifacts and their rights, and independent scientific reproduction remain open. This record does not import external artifacts or execute generated code, models, providers, or benchmarks. An unresolved question is which task-specific inputs and evaluator implementations are available under suitable rights for a future reproduction.

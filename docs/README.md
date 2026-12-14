@@ -23,6 +23,7 @@ for clone, install, offline, seed-only and live commands.
 - [DeltaEvolve source dossier](research/2602.02919/README.md): method, reported evaluation and reproduction boundaries.
 - [Intentmaking and sensemaking](research/2605.05921/README.md): public-source
   study findings, limitations and possible implications.
+- [Ramsey numbers paper dossier](research/2603.09172/README.md): public-source method, evidence and reproduction gaps.
 
 ## Work on the project
 

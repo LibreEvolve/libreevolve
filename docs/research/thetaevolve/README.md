@@ -4,7 +4,7 @@
 
 [ThetaEvolve: Test-time Learning on Open Problems](https://arxiv.org/abs/2511.23473v1), Yiping Wang et al., arXiv:2511.23473v1, submitted 28 November 2025. The [versioned HTML](https://arxiv.org/html/2511.23473v1) supplies the section locators below; the [PDF](https://arxiv.org/pdf/2511.23473v1) is 30 pages and 3,949,612 bytes. Its SHA-256 is `8e74933b2a4dddbf80a063fb88438c95b62b982a5167bbb77213ce1e3839715d`. The paper declares CC BY 4.0. The [authors' public implementation](https://github.com/ypwang61/ThetaEvolve) declares Apache-2.0; this dossier does not copy its code or establish that any particular release generated the results.
 
-Run `python3 docs/research/thetaevolve/verify_source.py /path/to/2511.23473v1.pdf` to check the source bytes. A digest match is not a verification of scientific claims. This is a source-based synthesis, not an independent reproduction. The source citations below support **author-reported** methods and outcomes; reproduction questions remain open.
+Run `python3 docs/research/thetaevolve/verify_source.py /path/to/2511.23473v1.pdf` to check the source bytes against the standard [SHA-256 manifest](SHA256SUMS). A digest match is not a verification of scientific claims. This is a source-based synthesis, not an independent reproduction. The source citations below support **author-reported** methods and outcomes; reproduction questions remain open.
 
 ## Method and architecture
 

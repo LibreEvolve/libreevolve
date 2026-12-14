@@ -19,6 +19,7 @@ for clone, install, offline, seed-only and live commands.
 
 ## Research
 
+- [EvoTrace source dossier](research/2605-20086/notes.md): trace methods, reported findings and limitations.
 - [DeltaEvolve source dossier](research/2602.02919/README.md): method, reported evaluation and reproduction boundaries.
 
 ## Work on the project

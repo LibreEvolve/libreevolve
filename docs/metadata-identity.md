@@ -11,10 +11,10 @@ array of `given family` strings), `doi`, and `edition` (a string). The receipt
 is a separate object with `url` and lowercase `sha256`, the hash of the exact
 record bytes. The URL must be the Crossref Works endpoint for the candidate DOI.
 The record must contain Crossref's `message.title`, `message.author`,
-`message.DOI`, and `message.version`. The comparison is exact and deliberately
+`message.DOI`, and `message.edition-number`. The comparison is exact and deliberately
 fails closed if an author has no given and family name, if multiple titles are
-present, or if a version is absent. Such records need manual review; absence of
-a version is not proof of a mismatch. This limited format is not suitable for
+present, or if an edition number is absent. A `version` field is not an edition. Such
+records need manual review; absence of an edition is not proof of a mismatch. This limited format is not suitable for
 all Crossref records and does not establish licensing or source-byte identity.
 
 Obtain the response from the official endpoint and independently record its

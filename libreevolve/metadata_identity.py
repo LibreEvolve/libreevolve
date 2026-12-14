@@ -41,7 +41,7 @@ def check(candidate, receipt, raw):
         if not isinstance(author, dict) or not isinstance(author.get("given"), str) or not isinstance(author.get("family"), str) or not author["given"] or not author["family"]:
             raise ValueError("ambiguous author")
         names.append(author["given"] + " " + author["family"])
-    observed = {"title": titles[0], "authors": names, "doi": message["DOI"], "edition": message["version"]}
+    observed = {"title": titles[0], "authors": names, "doi": message["DOI"], "edition": message["edition-number"]}
     errors = [f"{field} mismatch" for field in ("title", "authors", "doi", "edition") if candidate[field] != observed[field]]
     return {"ok": not errors, "record_sha256": receipt["sha256"], "errors": errors}
 

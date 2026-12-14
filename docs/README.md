@@ -17,6 +17,8 @@ for clone, install, offline, seed-only and live commands.
 - [Saved artifact contract](run-artifacts.md): persisted files, provenance,
   incomplete state and fail-closed behavior.
 
+- [Ramsey numbers paper dossier](research/2603.09172/README.md): public-source method, evidence and reproduction gaps.
+
 ## Work on the project
 
 - [Contributing](contributing.md): focused changes, offline checks and review

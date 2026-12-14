@@ -8,9 +8,9 @@ The versioned [PDF](https://arxiv.org/pdf/2601.10657v2) was independently downlo
 
 ## Method and evidence
 
-The paper describes a framework for evolutionary search using language models. Its hierarchical context management organizes and prunes history; momentum-based backtracking uses progress to decide when to revisit prior states; and collaborative evolution adapts the choice between refining a trajectory and drawing on other trajectories (sections 3–4). These are descriptions of the authors' method, not claims that LibreEvolve implements it.
+The paper describes a framework for evolutionary search using language models. Its hierarchical context management organizes and prunes history; momentum-based backtracking uses progress to decide when to revisit prior states; and collaborative evolution adapts the choice between refining a trajectory and drawing on other trajectories (section 3). These are descriptions of the authors' method, not claims that LibreEvolve implements it.
 
-The authors report experiments on LLM-SR, KernelBench and Modded NanoGPT (section 5). Those results are author-reported and have not been independently reproduced here. Comparisons depend on the paper's models, budgets, benchmarks and evaluation settings; they do not establish equivalent behavior in another system.
+The authors report experiments on LLM-SR, KernelBench and Modded NanoGPT (section 4). Those results are author-reported and have not been independently reproduced here. Comparisons depend on the paper's models, budgets, benchmarks and evaluation settings; they do not establish equivalent behavior in another system.
 
 ## Relationship and limits
 

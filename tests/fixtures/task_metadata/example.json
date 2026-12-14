@@ -1,0 +1,8 @@
+{
+  "task": {"task_id": "fictional-task", "version": "1"},
+  "reset": {"receipt_id": "fictional-reset-1", "seed": 7},
+  "models": [
+    {"role": "run_model", "model_id": "fictional-runner", "version": "1"},
+    {"role": "authoring_utility", "model_id": "fictional-author", "version": "1"}
+  ]
+}

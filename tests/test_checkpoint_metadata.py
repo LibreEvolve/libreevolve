@@ -1,4 +1,3 @@
-from dataclasses import FrozenInstanceError
 import json
 import unittest
 from libreevolve.checkpoint_metadata import CheckpointMetadata
@@ -12,11 +11,10 @@ class CheckpointMetadataTests(unittest.TestCase):
     def test_roundtrip_and_immutable(self):
         metadata = sample()
         self.assertEqual(CheckpointMetadata.from_json(metadata.to_json()), metadata)
-        with self.assertRaises(FrozenInstanceError):
+        with self.assertRaises(AttributeError):
             metadata.policy = "changed"
         self.assertFalse(hasattr(metadata, "__dict__"))
-        with self.assertRaises(TypeError):
-            metadata.__setstate__([1, *(["changed"] * 9)])
+        metadata.__init__(1, *(["changed"] * 9))
         self.assertEqual(metadata, sample())
         self.assertTrue(metadata.same_task(CheckpointMetadata.from_json(metadata.to_json())))
 

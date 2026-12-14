@@ -1,34 +1,37 @@
 """Offline, pure-data checkpoint identity metadata; never reads checkpoint bytes."""
 import json
-from dataclasses import dataclass, fields
+from collections import namedtuple
 
 
-@dataclass(frozen=True, slots=True)
-class CheckpointMetadata:
-    version: int
-    tokenizer: str
-    base: str
-    policy: str
-    optimizer: str
-    rollout: str
-    reward_transform: str
-    archive: str
-    task: str
-    evaluator: str
+_FIELDS = ("version", "tokenizer", "base", "policy", "optimizer", "rollout",
+           "reward_transform", "archive", "task", "evaluator")
 
-    def __setstate__(self, state):
-        raise TypeError("metadata cannot be mutated")
 
-    def __post_init__(self):
-        if type(self.version) is not int or self.version != 1:
+class CheckpointMetadata(namedtuple("_CheckpointMetadata", _FIELDS)):
+    __slots__ = ()
+
+    def __new__(cls, version, tokenizer, base, policy, optimizer, rollout,
+                reward_transform, archive, task, evaluator):
+        values = (version, tokenizer, base, policy, optimizer, rollout,
+                  reward_transform, archive, task, evaluator)
+        if type(version) is not int or version != 1:
             raise ValueError("unsupported metadata version")
-        for field in fields(self)[1:]:
-            value = getattr(self, field.name)
+        for name, value in zip(_FIELDS[1:], values[1:]):
             if type(value) is not str or not value or value != value.strip() or len(value) > 256:
-                raise ValueError(f"invalid {field.name} identity")
+                raise ValueError(f"invalid {name} identity")
+        return super().__new__(cls, *values)
+
+    @classmethod
+    def _make(cls, iterable):
+        return cls(*iterable)
+
+    def _replace(self, **changes):
+        if not set(changes) <= set(_FIELDS):
+            raise ValueError("unknown metadata field")
+        return type(self)(**(self._asdict() | changes))
 
     def to_json(self):
-        return json.dumps({field.name: getattr(self, field.name) for field in fields(self)}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        return json.dumps(self._asdict(), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
     @classmethod
     def from_json(cls, text):
@@ -41,7 +44,7 @@ class CheckpointMetadata:
             return result
         try:
             data = json.loads(text, object_pairs_hook=unique)
-            if not isinstance(data, dict) or set(data) != {f.name for f in fields(cls)}:
+            if not isinstance(data, dict) or set(data) != set(_FIELDS):
                 raise ValueError("incorrect metadata fields")
             return cls(**data)
         except (TypeError, json.JSONDecodeError) as exc:

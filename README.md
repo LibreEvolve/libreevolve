@@ -47,8 +47,10 @@ An approved inspectable example viewer is not included in this branch. The
 seed-only flow in the quickstart is an onboarding check, not an optimization
 result or live-model demonstration.
 
-Research features, additional providers, plugins, papers and experimental tools
-are out of scope for this checkout; they are not capabilities of this public engineering preview.
+Research features, additional providers, plugins and experimental tools are out
+of scope for this checkout; they are
+not capabilities of this public engineering preview. Public, source-based
+[research dossiers](docs/README.md#research) are documentation and do not imply an implementation or scientific reproduction.
 
 ## How a run moves
 

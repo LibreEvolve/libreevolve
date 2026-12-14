@@ -27,7 +27,7 @@ def coverage(expected, records, base):
         row = found[ident]
         try:
             if row.get("kind") == "bytes" and set(row) == {"id", "kind", "pin", "observation"}:
-                if row["pin"].get("id") != ident or row["observation"].get("id") != ident:
+                if not isinstance(row["pin"], dict) or not isinstance(row["observation"], dict) or row["pin"].get("id") != ident or row["observation"].get("id") != ident:
                     raise ValueError("record ID mismatch")
                 result = audit([row["pin"]], [row["observation"]], base)
             elif row.get("kind") == "crossref" and set(row) == {"id", "kind", "candidate", "receipt", "path"} and isinstance(row["path"], str) and row["path"]:

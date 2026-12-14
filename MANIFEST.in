@@ -8,3 +8,4 @@ recursive-include .github/workflows *.yml
 include assets/logo-mark.svg assets/logo-mark-light.svg
 recursive-include assets/branding *.md *.html
 include AGENTS.md
+include docs/research/2506.13131/budget-comparability/fictional.json

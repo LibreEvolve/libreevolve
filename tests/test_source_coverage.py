@@ -26,6 +26,13 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(run(["a", "b", "c"], rows)[1]["errors"], ["missing id: c"])
             self.assertNotEqual(run(["a"], rows)[0], 0)
             self.assertNotEqual(run(["a", "b"], rows + [rows[0]])[0], 0)
+            for field in ("pin", "observation"):
+                for invalid in (None, [], {"id": "wrong"}):
+                    malformed = [dict(rows[0], **{field: invalid}), rows[1]]
+                    code, report = run(["a", "b"], malformed)
+                    self.assertNotEqual(code, 0)
+                    self.assertFalse(report["ok"])
+                    self.assertTrue(any("invalid audit: a:" in error for error in report["errors"]))
             (root / "source").write_bytes(b"tampered")
             self.assertNotEqual(run(["a", "b"], rows)[0], 0)
             (root / "source").write_bytes(data)

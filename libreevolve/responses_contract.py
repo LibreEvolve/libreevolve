@@ -43,7 +43,7 @@ def extract_response(response: Mapping[str, Any], *, sdk_output_text: Optional[s
         if item["type"] != "message":
             mixed = True
             continue
-        if item.get("status") not in (None, "completed"):
+        if item.get("role") != "assistant" or item.get("status") != "completed":
             invalid = True
         content = item.get("content")
         if not isinstance(content, list):

@@ -5,7 +5,7 @@ from libreevolve.responses_contract import extract_response
 
 
 def message(*parts):
-    return {"type": "message", "content": list(parts)}
+    return {"type": "message", "role": "assistant", "status": "completed", "content": list(parts)}
 
 
 def text(value):
@@ -51,6 +51,13 @@ class ResponsesContractTests(unittest.TestCase):
                 result = FakeProvider(envelope).complete()
                 self.assertEqual(result.outcome, "incomplete")
                 self.assertIsNone(result.candidate)
+
+    def test_message_role_and_status_fail_closed(self):
+        for item in ({"type": "message", "status": "completed", "content": [text("x")]},
+                     {"type": "message", "role": "user", "status": "completed", "content": [text("x")]},
+                     {"type": "message", "role": "assistant", "content": [text("x")]},
+                     {"type": "message", "role": "assistant", "status": "in_progress", "content": [text("x")]}):
+            self.assertEqual(extract_response(response(item)).outcome, "invalid_output")
 
     def test_empty_and_malformed_fail_closed(self):
         self.assertEqual(extract_response(response()).outcome, "empty")

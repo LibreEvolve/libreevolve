@@ -31,7 +31,8 @@ def validate_stage_receipts(plan: list[str], receipts: list[StageReceipt]) -> No
     if type(receipts) is not list or not receipts or len(receipts) > len(plan):
         raise ValueError("receipts must be a nonempty plan prefix")
     for i, receipt in enumerate(receipts):
-        if type(receipt) is not StageReceipt or type(receipt.outcome) is not Outcome:
+        if (type(receipt) is not StageReceipt or type(receipt.stage) is not str
+                or type(receipt.outcome) is not Outcome):
             raise ValueError("invalid receipt")
         if receipt.stage != plan[i]:
             raise ValueError("receipts must follow the plan")

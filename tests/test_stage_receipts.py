@@ -25,6 +25,7 @@ class StageReceiptsTest(unittest.TestCase):
             (["screen", "full"], [StageReceipt("full", Outcome.VALID)]),
             (["screen", "full"], [fail, StageReceipt("full", Outcome.VALID)]),
             (["screen"], [StageReceipt("screen", "valid")]),
+            (["screen"], [StageReceipt(1, Outcome.VALID)]),
             (["screen"], [good, good]),
         ]:
             with self.subTest(plan=plan, receipts=receipts), self.assertRaises(ValueError):

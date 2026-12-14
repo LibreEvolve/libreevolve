@@ -1,0 +1,7 @@
+{"records": [
+  {"id":"source-example", "kind":"source", "description":"Fictional source", "url":"https://example.org/paper", "version":"v1", "locator":"section 1"},
+  {"id":"interpretation-example", "kind":"interpretation", "description":"Fictional observation", "classification":"documented", "parent":"source-example", "promoted":true},
+  {"id":"requirement-example", "kind":"requirement", "description":"Fictional requirement", "parent":"interpretation-example"},
+  {"id":"work-example", "kind":"work", "description":"Fictional work", "reference":"https://example.org/issues/1", "parent":"requirement-example"},
+  {"id":"validation-example", "kind":"validation", "description":"Fictional test", "reference":"tests/example.py::test_example", "parent":"work-example"}
+]}

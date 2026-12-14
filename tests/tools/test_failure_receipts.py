@@ -10,6 +10,7 @@ class FailureReceiptTests(unittest.TestCase):
         expected = (receipts[2], receipts[1])
         self.assertEqual(filter_failure_receipts(receipts, now=10, limit=2), expected)
         self.assertEqual(filter_failure_receipts(reversed(receipts), now=10, limit=2), expected)
+        self.assertEqual(filter_failure_receipts(receipts, now=10, limit=4), expected)
         self.assertEqual(filter_failure_receipts(receipts, now=10, limit=0), ())
 
     def test_duplicate_rejected_even_if_expired_or_beyond_limit(self):

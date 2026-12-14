@@ -152,7 +152,8 @@ and export fail closed when required state is absent.
 ## Candidate and evaluator boundary
 
 The candidate implements `pack(items, capacity)` in
-`packing-task/initial_programs/seed.py`. Training and held-out cases are
+`packing-task/initial_programs/seed.py`. A problem can pin seed content with
+[seed digests](seed-digests.md). Training and held-out cases are
 separate; holdout results must not drive prompts, selection, tuning or stopping.
 Quality is a bin-packing measure for a named corpus, not accuracy or speed.
 

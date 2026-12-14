@@ -4,7 +4,7 @@ Ao Qu and coauthors, *CORAL: Towards Autonomous Multi-Agent Evolution for Open-E
 
 ## Source integrity
 
-The [versioned PDF](https://arxiv.org/pdf/2604.01658v2) is pinned in [pins.json](pins.json): 3,096,184 bytes, SHA-256 `6baf82f122d884380dea1ce2a20a92fd4e75216f430f652819d56bb2b893085c`. The repository's `python3 -m libreevolve.source_audit` compares this manifest to a local inventory containing the source ID, operator-supplied edition and file path. A matching hash identifies bytes; it does not independently establish their edition, rights, correctness, or scientific validity.
+The [versioned PDF](https://arxiv.org/pdf/2604.01658v2) is 3,096,184 bytes, with its SHA-256 recorded in [SHA256SUMS](SHA256SUMS). Run `python3 docs/research/2604.01658/verify_source.py /path/to/2604.01658v2.pdf` to compare local bytes. A matching hash identifies bytes; it does not independently establish their edition, rights, correctness, or scientific validity.
 
 ## Selective reading
 

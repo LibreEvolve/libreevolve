@@ -31,8 +31,9 @@ From the repository root, check the pinned PDF after independently acquiring it 
 
 ```sh
 printf '%s  %s\n' 8123f1b19d9ba6c891e642be28b1bd4395fff549131d2e45b619dfd28ddfe57a /path/to/2602.10233v1.pdf | sha256sum -c -
+python3 docs/research/improvevolve/validate.py
 python3 -m libreevolve.cli --help
-git diff --check
+git show --check HEAD
 ```
 
-The checksum identifies the audited bytes; it does not validate the paper's claims. CLI help checks only that the existing entry point starts, not the dossier or scientific results.
+The offline validator checks the presence of key source anchors and evidence boundaries, not their truth. The checksum identifies the audited bytes; it does not validate the paper's claims. CLI help checks only that the existing entry point starts, not the dossier or scientific results.

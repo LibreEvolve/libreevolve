@@ -21,7 +21,7 @@ def test_incomplete_and_unknown_reasons_never_return_candidate():
 
 
 def test_invalid_message_and_tool_calls_fail_closed():
-    for message in (None, [], {"role": "user", "content": "hello"}, {"role": "assistant", "content": None}, {"role": "assistant", "content": "hello", "tool_calls": [{"function": {"name": "f"}}]}, {"role": "assistant", "content": "hello", "tool_calls": None}):
+    for message in (None, [], {"role": "user", "content": "hello"}, {"role": "assistant", "content": None}, {"role": "assistant", "content": "hello", "tool_calls": [{"function": {"name": "f"}}]}, {"role": "assistant", "content": "hello", "tool_calls": None}, {"role": "assistant", "content": "hello", "images": ["fake"]}, {"role": "assistant", "content": "hello", "images": None}):
         result = extract_chat(envelope(message=message))
         assert result.outcome in ("invalid_output", "mixed_or_non_text")
         assert result.candidate is None

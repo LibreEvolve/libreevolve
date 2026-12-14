@@ -28,8 +28,9 @@ def extract_chat(response: Mapping[str, Any]) -> Extraction:
     message = response.get("message")
     if not isinstance(message, Mapping) or message.get("role") != "assistant":
         return Extraction(reason, "invalid_output")
-    if "tool_calls" in message and message["tool_calls"] != []:
-        return Extraction(reason, "mixed_or_non_text")
+    for field in ("tool_calls", "images"):
+        if field in message and message[field] != []:
+            return Extraction(reason, "mixed_or_non_text")
     content = message.get("content")
     if not isinstance(content, str):
         return Extraction(reason, "invalid_output")

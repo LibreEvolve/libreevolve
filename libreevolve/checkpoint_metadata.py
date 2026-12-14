@@ -3,7 +3,7 @@ import json
 from dataclasses import dataclass, fields
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CheckpointMetadata:
     version: int
     tokenizer: str
@@ -25,7 +25,7 @@ class CheckpointMetadata:
                 raise ValueError(f"invalid {field.name} identity")
 
     def to_json(self):
-        return json.dumps(self.__dict__, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        return json.dumps({field.name: getattr(self, field.name) for field in fields(self)}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
     @classmethod
     def from_json(cls, text):

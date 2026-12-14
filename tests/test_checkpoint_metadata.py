@@ -14,6 +14,7 @@ class CheckpointMetadataTests(unittest.TestCase):
         self.assertEqual(CheckpointMetadata.from_json(metadata.to_json()), metadata)
         with self.assertRaises(FrozenInstanceError):
             metadata.policy = "changed"
+        self.assertFalse(hasattr(metadata, "__dict__"))
         self.assertTrue(metadata.same_task(CheckpointMetadata.from_json(metadata.to_json())))
 
     def test_invalid_and_mismatched_identities(self):

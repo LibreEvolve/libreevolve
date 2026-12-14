@@ -11,3 +11,5 @@ The case concerns a matrix multiplication kernel used in Gemini training. Its ti
 The authors report an average 23% kernel speedup against an expert-designed heuristic and a 1% reduction in overall Gemini training time. They also report that the resulting heuristic was deployed and that the optimization process took days of automated experimentation, compared with months of dedicated engineering effort. These are case-specific author reports; the described split alone does not establish performance on other workloads or hardware. No heuristic, dataset, benchmark, deployment, or training result was independently verified here. [§3.3.2](https://arxiv.org/html/2506.13131v1#S3.SS3.SSS2)
 
 This covers one subsection only. The [selective methods and results reading](methods-results.md) and [source record](source.md) leave the complete proposition audit, source-element inventory and reproduction inputs open.
+
+For a separate source account of Pallas block shapes and proposed correctness coverage, see [shape and correctness boundaries](pallas-shape-correctness.md).

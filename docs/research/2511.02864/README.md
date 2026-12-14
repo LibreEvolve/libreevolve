@@ -6,7 +6,7 @@ This initial source review describes selected author-reported methods and result
 
 Bogdan Georgiev, Javier Gómez-Serrano, Terence Tao and Adam Zsolt Wagner, *Mathematical exploration and discovery at scale*, [arXiv:2511.02864v3](https://arxiv.org/abs/2511.02864v3), revised 22 December 2025; [arXiv DOI](https://doi.org/10.48550/arXiv.2511.02864). The record lists 81 pages and 35 figures and links [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). This independently written review does not redistribute the paper or its code; linked software, third-party content and other artifacts require their own rights checks.
 
-The locally checked [versioned PDF](https://arxiv.org/pdf/2511.02864v3) has 12,141,713 bytes and SHA-256 `77b43844077c98c26dfc76ad391cadbbd53d48a1d290ddae575ff4d1bcdef9d2`. The complete machine-readable pin is [pins.json](pins.json). It identifies the bytes checked, not the origin or edition of an arbitrary later download. The source-audit tool compares bytes and operator-supplied edition; it does not establish rights or reproduce results. See [its contract](../../source-audit.md).
+The locally checked [versioned PDF](https://arxiv.org/pdf/2511.02864v3) has 12,141,713 bytes with its SHA-256 recorded in [SHA256SUMS](SHA256SUMS). Run `python3 docs/research/2511.02864/verify_source.py /path/to/2511.02864v3.pdf` to compare local bytes. The checksum identifies the checked bytes; it does not establish the origin or edition of another download, rights, or research results.
 
 ## Selected observations
 

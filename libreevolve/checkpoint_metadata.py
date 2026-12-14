@@ -16,6 +16,9 @@ class CheckpointMetadata:
     task: str
     evaluator: str
 
+    def __setstate__(self, state):
+        raise TypeError("metadata cannot be mutated")
+
     def __post_init__(self):
         if type(self.version) is not int or self.version != 1:
             raise ValueError("unsupported metadata version")

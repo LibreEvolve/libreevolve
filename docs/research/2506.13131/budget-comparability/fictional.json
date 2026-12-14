@@ -1,0 +1,15 @@
+{
+  "kind": "fictional_budget_comparison_v1",
+  "arms": [
+    {"name": "A", "metrics": {
+      "cost": {"status": "unpriced", "value": null, "unit": "fictional_credit", "evidence_tier": "fictional"},
+      "time": {"status": "measured", "value": 0, "unit": "fictional_second", "evidence_tier": "fictional"},
+      "quality": {"status": "measured", "value": 0.5, "unit": "fictional_score", "evidence_tier": "fictional"}
+    }},
+    {"name": "B", "metrics": {
+      "cost": {"status": "measured", "value": 0, "unit": "fictional_credit", "evidence_tier": "fictional"},
+      "time": {"status": "measured", "value": 3, "unit": "fictional_second", "evidence_tier": "fictional"},
+      "quality": {"status": "measured", "value": 0.7, "unit": "fictional_score", "evidence_tier": "fictional"}
+    }}
+  ]
+}

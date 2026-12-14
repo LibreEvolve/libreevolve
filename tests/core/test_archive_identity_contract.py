@@ -29,7 +29,9 @@ class ArchiveIdentityContractTests(unittest.TestCase):
                 validate_archive(records)
 
     def test_tampering_duplicates_and_evidence_mismatch(self):
-        for mutate in (lambda r: r[2].update(role="candidate"),
+        for mutate in (lambda r: r[2].update(id="altered-child"),
+                       lambda r: r[2]["promotion"].update(identity_sha256="0" * 64),
+                       lambda r: r[2].update(role="candidate"),
                        lambda r: r.append(copy.deepcopy(r[0])),
                        lambda r: r[2]["promotion"].update(subject_id="candidate-root"),
                        lambda r: r[2]["promotion"].update(evidence_id="")):

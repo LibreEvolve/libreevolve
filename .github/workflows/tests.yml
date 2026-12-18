@@ -41,9 +41,12 @@ on:
   schedule:
     - cron: "17 6 * * 1"
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   secrets:
@@ -95,10 +98,10 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install package and test dependencies
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev]" pytest-xdist
 
       - name: Run unit tests
-        run: python -m pytest tests/ --tb=short
+        run: python -m pytest -n auto tests/ --tb=short
 
       - name: Install pinned site dependencies
         run: python -m pip install --require-hashes -r site/requirements.txt

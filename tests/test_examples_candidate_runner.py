@@ -509,10 +509,11 @@ def test_oci_without_runtime_fails_closed_through_cascade_evaluator(monkeypatch)
 class _FakeOci(OciCandidateRunner):
     """Container runner fake: never launches a process, never pulls."""
 
-    def __init__(self, config, calls, *, image_present: bool) -> None:
+    def __init__(self, config, calls, *, image_present: bool, output: str = "36\n") -> None:
         super().__init__(config, run_process=self._never)
         self.calls = calls
         self.image_present = image_present
+        self.output = output
 
     @staticmethod
     def _never(*args, **kwargs):
@@ -534,10 +535,12 @@ class _FakeOci(OciCandidateRunner):
             cache.mkdir(exist_ok=True)
             (cache / "solution.cpython-312.pyc").write_bytes(b"pyc")
             return OciRunResult(0, "", "", tuple(command), "c")
-        return OciRunResult(0, "36\n", "", tuple(command), "c")
+        return OciRunResult(0, self.output, "", tuple(command), "c")
 
 
-def _oci_executor(calls, *, image_present: bool) -> CandidateRunnerExecutor:
+def _oci_executor(
+    calls, *, image_present: bool, output: str = "36\n"
+) -> CandidateRunnerExecutor:
     problem = load_problem(OCI_EXAMPLE)
 
     def host(*args):
@@ -547,7 +550,9 @@ def _oci_executor(calls, *, image_present: bool) -> CandidateRunnerExecutor:
         problem.candidate_language_runners,
         problem.candidate_build_systems,
         host_process_runner=host,
-        oci_runner_factory=lambda config: _FakeOci(config, calls, image_present=image_present),
+        oci_runner_factory=lambda config: _FakeOci(
+            config, calls, image_present=image_present, output=output
+        ),
     )
 
 
@@ -693,3 +698,102 @@ def test_cli_run_reports_the_non_python_entrypoint_path(problem_dir, tmp_path, m
     assert "best.py" not in result.output
     assert not (tmp_path / run_dir / "best.py").exists()
     assert (tmp_path / expected).is_file()
+
+
+# --- huge but finite outputs score exactly, never overflow ----------------
+
+NINES_310 = "9" * 310
+
+
+def _c_record(tmp_path: Path, output: str) -> dict:
+    record = _c_executor(_FakeCompilerHost(output)).execute(
+        _seed(C_EXAMPLE), _stage(C_EXAMPLE), tmp_path / "candidate", timeout_sec=30, env={}
+    )
+    assert record.ok, record.failure_detail
+    return record.to_dict()
+
+
+def _oci_record(tmp_path: Path, output: str) -> dict:
+    record = _oci_executor([], image_present=True, output=output).execute(
+        _seed(OCI_EXAMPLE), _stage(OCI_EXAMPLE), tmp_path / "candidate", timeout_sec=30, env={}
+    )
+    assert record.ok, record.failure_detail
+    return record.to_dict()
+
+
+_INTEGER_CASES = [
+    ("36\n", pytest.approx(1.0 / 7.0), True),
+    ("42", 1.0, True),
+    ("+42\n", 1.0, True),
+    (NINES_310 + "\n", pytest.approx(1e-310, rel=1e-9), True),
+    ("-" + NINES_310, pytest.approx(1e-310, rel=1e-9), True),
+    # Far below the smallest float: a valid candidate whose score rounds to 0.
+    ("9" * 5000, 0.0, True),
+    ("", 0.0, False),
+    ("forty-two", 0.0, False),
+    ("42.0", 0.0, False),
+    ("4.2e1", 0.0, False),
+    ("nan", 0.0, False),
+    ("inf", 0.0, False),
+    ("-Infinity", 0.0, False),
+    ("0x2a", 0.0, False),
+    ("1_000", 0.0, False),
+    ("42 43", 0.0, False),
+]
+
+
+@pytest.mark.parametrize(("output", "score", "valid"), _INTEGER_CASES)
+@pytest.mark.parametrize("problem_dir", (C_EXAMPLE, OCI_EXAMPLE), ids=lambda p: p.name)
+def test_integer_validators_score_huge_outputs_exactly(
+    problem_dir, output, score, valid, tmp_path, _hashable_fake_gcc
+):
+    build = _c_record if problem_dir == C_EXAMPLE else _oci_record
+    metrics = _validator(problem_dir).evaluate(
+        "", "", {"candidate_runner": build(tmp_path, output)}
+    )
+    assert metrics == {"score": score, "is_valid": valid}
+
+
+@pytest.mark.parametrize("problem_dir", (C_EXAMPLE, OCI_EXAMPLE), ids=lambda p: p.name)
+def test_integer_validators_reject_truncated_output(problem_dir, tmp_path, _hashable_fake_gcc):
+    build = _c_record if problem_dir == C_EXAMPLE else _oci_record
+    data = build(tmp_path, "42\n")
+    data["runner"] = dict(data["runner"], stdout_truncated=True)
+    assert _validator(problem_dir).evaluate("", "", {"candidate_runner": data}) == {
+        "score": 0.0, "is_valid": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("output", "score", "valid"),
+    [
+        (NINES_310, pytest.approx(1e-310, rel=1e-9), True),
+        (NINES_310 + ".5", pytest.approx(1e-310, rel=1e-9), True),
+        ("1e400", 0.0, True),
+        ("1e999999999", 0.0, True),
+        ("42.0", 1.0, True),
+        ("4.2e1", 1.0, True),
+        ("nan", 0.0, False),
+        ("inf", 0.0, False),
+        ("-inf", 0.0, False),
+        ("Infinity", 0.0, False),
+        ("", 0.0, False),
+        (".", 0.0, False),
+        ("1e", 0.0, False),
+        ("(42+0j)", 0.0, False),
+    ],
+)
+def test_expression_validator_scores_huge_outputs_exactly(output, score, valid):
+    runner = {"returncode": 0, "timed_out": False, "stdout": output, "stdout_truncated": False}
+    metrics = _validator(EXPRESSION).evaluate(
+        "", "", {"candidate_runner": _completed_record(runner=runner)}
+    )
+    assert metrics == {"score": score, "is_valid": valid}
+
+
+def test_expression_huge_integer_scores_through_cascade_evaluator():
+    _, evaluator = _evaluator(EXPRESSION)
+    result = evaluator.evaluate(_seed(EXPRESSION, **{"solution.expr": "10**310 - 1"}), None)
+    assert result.is_valid, (result.error, result.stderr)
+    assert result.error is None
+    assert result.fitness == pytest.approx(1e-310, rel=1e-9)

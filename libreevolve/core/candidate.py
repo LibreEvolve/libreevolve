@@ -64,8 +64,10 @@ _WINDOWS_RESERVED_NAMES = {
     "PRN",
     "AUX",
     "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
+    "CONIN$",
+    "CONOUT$",
+    *(f"COM{i}" for i in range(10)),
+    *(f"LPT{i}" for i in range(10)),
 }
 
 _BLOCK_SECTION_PATTERN = re.compile(
@@ -679,7 +681,9 @@ def _unsafe_candidate_path_component(component: str, *, allow_reserved: bool = F
         return True
     if any(char in _HOST_INVALID_CHARS for char in component):
         return True
-    stem = component.split(".", 1)[0].upper()
+    # Win32 path parsing ignores trailing spaces in a device-name stem, so
+    # "CON .py" opens the console just like "CON.py".
+    stem = component.split(".", 1)[0].rstrip(" ").upper()
     return stem in _WINDOWS_RESERVED_NAMES
 
 
@@ -2311,7 +2315,10 @@ def _evolve_marker_comments(code: str, lines: list[str]) -> tuple[list[_EvolveMa
                     line_end=line_start + len(lines[row - 1]),
                 )
             )
-    except (IndentationError, tokenize.TokenError):
+    except (SyntaxError, SystemError, tokenize.TokenError):
+        # CPython 3.12's C tokenizer can surface malformed candidate text (for
+        # example an unexpected indent before a NUL byte) as SystemError or
+        # SyntaxError rather than TokenError; any of them is a tokenize failure.
         tokenizer_failed = True
     return markers, tokenizer_failed
 

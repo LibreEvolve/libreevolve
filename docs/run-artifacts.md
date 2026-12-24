@@ -63,6 +63,39 @@ text is redacted and prompt-injection markers are neutralised on add, export
 and import, and the entry bound is enforced after every merge. The optimization
 loop does not pass a failure memory to the prompt yet.
 
+## Candidate workspace retention
+
+With `retain_candidate_workspaces: true`, every logged candidate also gets a
+digest-verified copy under `candidate_workspaces/<program_id>/`.
+`workspace_retention_policy` decides what
+`ProgramDatabase.collect_workspace_garbage()` may prune from that store:
+
+| Policy | Store copies kept |
+| --- | --- |
+| `all` (default) | Every candidate. Nothing is pruned. |
+| `elites_and_ancestors` | Archive elites, Pareto frontier members, the best program, pins and all their lineage ancestors. |
+| `elites_only` | Archive elites, Pareto frontier members, the best program and pins. |
+
+Pins are always kept: sampling-decision parents and candidate pools (replay
+inputs), every program an admission ledger passed in `ledger_paths`
+references, and any `extra_pinned_ids`. A missing or malformed ledger, history
+or journal stops collection rather than being guessed around. Entries that
+`history.jsonl` does not index, and anything that is or contains a link, are
+kept and reported. Links are never followed.
+
+Collection only deletes inside `candidate_workspaces/`. `history.jsonl`, the
+other JSONL streams (including `failure_history.jsonl`, which failure memory
+rebuilds from), failure-memory snapshot files, `best.py` and `best_workspace/`
+are never touched; a non-candidate file placed inside the store is kept and
+reported as unrecognized. As a result, `libreevolve show` and best-workspace export are unchanged, and
+`rebuild_candidate_workspace_from_history()` restores any pruned copy from its
+history record. `dry_run=True` reports what would be deleted and changes
+nothing. Deletion is mark-then-sweep through
+`candidate_workspaces/.gc_journal.jsonl`; after a crash the next collection
+finishes the sweep, restoring any victim that has become reachable since.
+Disk savings come only from the store copies; this is not a bound on the
+JSONL streams.
+
 ## Inspection and reporting
 
 `libreevolve show RUN` inspects the saved run. Modern runs report manifest

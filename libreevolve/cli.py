@@ -2,6 +2,7 @@ from __future__ import annotations
 import dataclasses, hashlib, json
 from pathlib import Path
 import click
+from libreevolve.core.best_artifacts import writes_best_py
 from libreevolve.core.jsonl import StrictJsonlError, load_strict_json_object
 from libreevolve.core.loop import evolve
 from libreevolve.core.redaction import redact_sensitive_text
@@ -91,9 +92,15 @@ def run(problem_dir, max_generations, max_evaluations, max_runtime_seconds,
     if export.get("status") == "failed":
         message = _bounded_redacted_cli_text(str(export.get("error", "")))
         raise click.ClickException(f"Best artifact export failed: {message}")
-    best_py = run_dir / "best.py"
     best_workspace = run_dir / "best_workspace"
-    click.echo(f"Best program saved to: {best_py}")
+    primary_file = getattr(best, "primary_file", "main.py")
+    if writes_best_py(primary_file):
+        click.echo(f"Best program saved to: {run_dir / 'best.py'}")
+    else:
+        # Non-Python entrypoints are saved under their own filename only.
+        click.echo(
+            f"Best program saved to: {best_workspace.joinpath(*primary_file.split('/'))}"
+        )
     click.echo(f"Best workspace saved to: {best_workspace}")
 
 

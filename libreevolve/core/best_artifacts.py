@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 from libreevolve.core.jsonl import (
@@ -12,6 +12,19 @@ from libreevolve.core.jsonl import (
 from libreevolve.core.redaction import redact_sensitive_text
 
 STATIC_WORKSPACE_MANIFEST_NAME = ".libreevolve_static_files.json"
+
+
+def writes_best_py(primary_file: object) -> bool:
+    """Whether ``best.py`` is written for a best program with this primary file.
+
+    ``best.py`` is the Python compatibility copy of the primary text. A
+    non-Python entrypoint (``main.c``, ``solution.expr``) is saved only at
+    ``best_workspace/<primary_file>``, so no file claims the wrong language.
+    """
+    return (
+        isinstance(primary_file, str)
+        and PurePosixPath(primary_file).suffix.lower() == ".py"
+    )
 
 
 def export_best_artifacts(program, run_dir: Path) -> dict:
@@ -110,8 +123,10 @@ def _write_best_artifacts(program, run_dir: Path) -> tuple[Path, Path]:
         paths=(best_py, workspace_dir, tmp_py, tmp_workspace, backup_py, backup_workspace),
     )
 
+    write_py = writes_best_py(getattr(program, "primary_file", "main.py"))
     try:
-        tmp_py.write_text(program.code, encoding="utf-8")
+        if write_py:
+            tmp_py.write_text(program.code, encoding="utf-8")
         workspace = program.workspace()
         workspace.materialize(tmp_workspace)
         _write_static_workspace_manifest(workspace, tmp_workspace)
@@ -123,8 +138,11 @@ def _write_best_artifacts(program, run_dir: Path) -> tuple[Path, Path]:
 
         tmp_workspace.replace(workspace_dir)
         installed_workspace = True
-        tmp_py.replace(best_py)
-        installed_py = True
+        # For a non-Python primary any previous best.py stays in the backup,
+        # which cleanup removes on success and rollback restores on failure.
+        if write_py:
+            tmp_py.replace(best_py)
+            installed_py = True
     except Exception as exc:
         rollback = _rollback_best_artifact_export(
             best_py=best_py,

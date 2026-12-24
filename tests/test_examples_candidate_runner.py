@@ -12,6 +12,10 @@
   fakes; the live container run is gated behind
   ``LIBREEVOLVE_RUN_OCI_FIXTURE=1``.  No test ever pulls an image.
 
+Best-artifact export is checked too: a non-Python best is saved only as
+``best_workspace/<primary_file>`` (no ``best.py``), and ``libreevolve run``
+reports that path.
+
 No model requests are made.
 """
 from __future__ import annotations
@@ -29,6 +33,11 @@ import pytest
 import yaml
 
 from libreevolve.cli import _build_config
+from libreevolve.core.best_artifacts import (
+    attach_best_artifact_export,
+    export_best_artifacts,
+    writes_best_py,
+)
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.candidate_runner import (
     CandidateRunnerConfigError,
@@ -44,6 +53,7 @@ from libreevolve.core.sandbox_oci import (
     OciSandboxConfig,
     build_oci_run_command,
 )
+from libreevolve.population.program import Program
 from libreevolve.problems.loader import load_problem
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -605,3 +615,81 @@ def test_oci_seed_scores_in_live_container():
     assert record["execution_environment"]["type"] == "oci_container_v1"
     assert result.is_valid, (result.error, record.get("failure_detail"))
     assert result.fitness == pytest.approx(1.0 / 7.0)
+
+
+# --- best-artifact export follows the entrypoint's language ---------------
+
+
+def _best_program(problem_dir: Path, fitness: float = 0.5) -> Program:
+    workspace = load_problem(problem_dir).initial_workspaces[0]
+    return Program(
+        code=workspace.code,
+        files=dict(workspace.files),
+        primary_file=workspace.primary_file,
+        fitness=fitness,
+    )
+
+
+def test_writes_best_py_only_for_python_entrypoints():
+    assert writes_best_py("main.py") and writes_best_py("pkg/Seed.PY")
+    for primary in ("solution.c", "solution.expr", "main.py.c", "README", None):
+        assert not writes_best_py(primary)
+
+
+@pytest.mark.parametrize("problem_dir", (C_EXAMPLE, EXPRESSION), ids=lambda p: p.name)
+def test_non_python_best_is_saved_only_under_its_own_filename(problem_dir, tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    # A stale Python export from an earlier best must not survive either.
+    (run_dir / "best.py").write_text("print('stale')\n", encoding="utf-8")
+    program = _best_program(problem_dir)
+    record = export_best_artifacts(program, run_dir)
+    assert record["status"] == "completed"
+    assert not (run_dir / "best.py").exists()
+    assert record["paths"]["best.py"]["kind"] == "missing"
+    assert record["paths"]["best.py"]["exists"] is False
+    saved = run_dir / "best_workspace" / program.primary_file
+    assert saved.read_text(encoding="utf-8") == program.code
+    assert sorted(p.name for p in run_dir.iterdir()) == ["best_workspace"]
+
+
+def test_python_oci_best_still_writes_best_py(tmp_path):
+    program = _best_program(OCI_EXAMPLE)
+    record = export_best_artifacts(program, tmp_path / "run")
+    assert record["paths"]["best.py"]["kind"] == "file"
+    assert (tmp_path / "run" / "best.py").read_text(encoding="utf-8") == program.code
+
+
+@pytest.mark.parametrize("problem_dir", (C_EXAMPLE, EXPRESSION), ids=lambda p: p.name)
+def test_cli_run_reports_the_non_python_entrypoint_path(problem_dir, tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    import libreevolve.cli as cli_module
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli_module, "_preflight_llm_backends_if_needed", lambda *a: None)
+    monkeypatch.setattr(cli_module, "_prepare_run_dir_for_cli", lambda *a: None)
+
+    def fake_evolve(problem, config):
+        # No model or candidate execution: export a best program the way the
+        # loop does and record it in the manifest.
+        run_dir = Path(config.log_dir) / config.problem_name
+        run_dir.mkdir(parents=True)
+        program = _best_program(problem_dir)
+        runtime: dict = {"artifacts": {}}
+        attach_best_artifact_export(runtime, export_best_artifacts(program, run_dir))
+        (run_dir / "manifest.json").write_text(json.dumps({"runtime": runtime}), encoding="utf-8")
+        return program
+
+    monkeypatch.setattr(cli_module, "evolve", fake_evolve)
+    result = CliRunner().invoke(
+        cli_module.cli, ["run", str(problem_dir), "--run-name", "lang", "-g", "1"]
+    )
+    assert result.exit_code == 0, result.output
+    primary = load_problem(problem_dir).initial_workspaces[0].primary_file
+    run_dir = Path("runs") / "lang"
+    expected = run_dir / "best_workspace" / primary
+    assert f"Best program saved to: {expected}" in result.output
+    assert "best.py" not in result.output
+    assert not (tmp_path / run_dir / "best.py").exists()
+    assert (tmp_path / expected).is_file()

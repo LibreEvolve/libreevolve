@@ -19,12 +19,26 @@ same LLM or backend instance. Blocking ``generate`` calls run in a thread via
 * Optional ``max_calls_by_role`` limits are reserved globally at submission,
   across all workers, before any provider call starts.
 * Interval telemetry records each call's start and finish on an injectable
-  monotonic clock and counts overlapping calls exactly.
+  monotonic clock and counts overlapping calls exactly. The report's
+  ``overlap_verification`` block states whether independent calls overlapped,
+  whether they stayed within the worker cap, and how many completions arrived
+  out of submission order before being merged back into it.
+* Per-request budgets live on :class:`SamplerRequest`, never on the shared LLM
+  object: ``max_attempts`` retries an ``Exception`` from ``generate`` (each
+  retry reserves one more role call), ``deadline_sec`` bounds the time since
+  the first attempt started, and ``max_queue_wait_sec`` fails a request
+  without a provider call if it waited too long for its worker.
+* Every finished execution record (including cancelled and expired requests)
+  can be handed to an ``execution_record_sink`` callable, for example a JSONL
+  writer, in completion order. Sink failures are reported, never hidden.
 
 Boundaries, stated plainly: this is one local process. It is not a
 distributed sampler and it does not resume pending work after a restart.
 Cancelling a running provider call stops waiting for it only after its thread
 returns; provider-side charges for calls already dispatched are not undone.
+Deadlines are checked between attempts and when an attempt returns: a running
+call is never interrupted, and a response that arrives after its deadline is
+discarded as a ``SamplerDeadlineExceeded`` failure (its call record is kept).
 The serial loop in ``core/loop.py`` does not use this controller yet.
 """
 
@@ -35,12 +49,14 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+import math
 import time
 from typing import Any
 
 from libreevolve.core.async_evaluator import (
     INTERVAL_OVERLAP_SCHEMA,
     MAX_TELEMETRY_RECORDS,
+    AsyncOutcomeOrderError,
     interval_overlap_summary,
 )
 
@@ -49,6 +65,16 @@ ASYNC_LLM_SAMPLER_CONTROLLER_SCHEMA = "libreevolve.async_llm_sampler_controller.
 ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA = "libreevolve.async_llm_sampler_execution.v1"
 MAX_ASYNC_LLM_SAMPLER_WORKERS = 64
 MAX_ASYNC_LLM_QUEUE_CAPACITY = 4096
+MAX_ASYNC_LLM_ATTEMPTS = 8
+
+TERMINATION_COMPLETED = "completed"
+TERMINATION_ATTEMPTS_EXHAUSTED = "attempts_exhausted"
+TERMINATION_DEADLINE_EXCEEDED = "deadline_exceeded"
+TERMINATION_QUEUE_WAIT_EXCEEDED = "queue_wait_exceeded"
+TERMINATION_ROLE_BUDGET_EXHAUSTED = "role_call_budget_exhausted"
+TERMINATION_CANCELLED_BETWEEN_ATTEMPTS = "cancelled_between_attempts"
+TERMINATION_CANCELLED_BEFORE_START = "cancelled_before_start"
+TERMINATION_NON_RETRYABLE = "non_retryable_error"
 
 STATUS_SUCCEEDED = "succeeded"
 STATUS_FAILED = "failed"
@@ -58,11 +84,15 @@ SAMPLER_STATUSES = (STATUS_CANCELLED, STATUS_FAILED, STATUS_SUCCEEDED)
 __all__ = [
     "ASYNC_LLM_SAMPLER_CONTROLLER_SCHEMA",
     "ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA",
+    "MAX_ASYNC_LLM_ATTEMPTS",
     "MAX_ASYNC_LLM_QUEUE_CAPACITY",
     "MAX_ASYNC_LLM_SAMPLER_WORKERS",
     "AsyncLLMSamplerController",
+    "AsyncOutcomeOrderError",
     "SamplerClosed",
+    "SamplerDeadlineExceeded",
     "SamplerOutcome",
+    "SamplerQueueWaitExceeded",
     "SamplerRequest",
     "SamplerTicket",
     "validate_async_sampler_report",
@@ -73,14 +103,42 @@ class SamplerClosed(RuntimeError):
     """Raised when work is submitted to a closed sampler controller."""
 
 
+class SamplerDeadlineExceeded(RuntimeError):
+    """Recorded as a request's error when its ``deadline_sec`` ran out."""
+
+
+class SamplerQueueWaitExceeded(RuntimeError):
+    """Recorded when a request waited longer than ``max_queue_wait_sec``."""
+
+
+def _optional_budget_seconds(name: str, value: object) -> None:
+    if value is None:
+        return
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(f"SamplerRequest.{name} must be a positive finite number")
+
+
 @dataclass(frozen=True)
 class SamplerRequest:
-    """One proposal request; ``request_id`` must be unique per controller."""
+    """One proposal request; ``request_id`` must be unique per controller.
+
+    ``max_attempts``, ``deadline_sec`` and ``max_queue_wait_sec`` are this
+    request's own budgets. They are enforced by the controller and never
+    written onto the worker's LLM object.
+    """
 
     request_id: str
     prompt: str
     role: str = "mutation"
     context: Mapping[str, Any] = field(default_factory=dict)
+    max_attempts: int = 1
+    deadline_sec: float | None = None
+    max_queue_wait_sec: float | None = None
 
     def __post_init__(self) -> None:
         for name in ("request_id", "prompt", "role"):
@@ -89,6 +147,17 @@ class SamplerRequest:
                 raise ValueError(f"SamplerRequest.{name} must be non-empty text")
         if not isinstance(self.context, Mapping):
             raise ValueError("SamplerRequest.context must be a mapping")
+        if (
+            isinstance(self.max_attempts, bool)
+            or not isinstance(self.max_attempts, int)
+            or not 1 <= self.max_attempts <= MAX_ASYNC_LLM_ATTEMPTS
+        ):
+            raise ValueError(
+                "SamplerRequest.max_attempts must be an integer between 1 and "
+                f"{MAX_ASYNC_LLM_ATTEMPTS}"
+            )
+        _optional_budget_seconds("deadline_sec", self.deadline_sec)
+        _optional_budget_seconds("max_queue_wait_sec", self.max_queue_wait_sec)
 
 
 @dataclass(frozen=True)
@@ -127,6 +196,7 @@ class _Job:
     ticket: SamplerTicket
     request: SamplerRequest
     worker_index: int
+    enqueued: float = 0.0
     state: str = "queued"
     outcome: SamplerOutcome | None = None
 
@@ -207,6 +277,12 @@ class AsyncLLMSamplerController:
     ``generate(prompt, role=...) -> (text, backend_index)``; ``record_reward``,
     ``call_history``, ``call_history_retention`` and ``set_call_id_namespace``
     are used when present.
+
+    ``execution_record_sink``, when given, receives a copy of every finished
+    execution record on the event loop, in completion order. It should be
+    quick (for example one JSONL append). If it raises, later records are not
+    delivered and the report's ``execution_record_sink`` block and validator
+    say so; the sampling itself carries on.
     """
 
     def __init__(
@@ -218,6 +294,7 @@ class AsyncLLMSamplerController:
         max_calls_by_role: Mapping[str, int] | None = None,
         clock: Callable[[], float] = time.monotonic,
         telemetry_limit: int = 200,
+        execution_record_sink: Callable[[dict[str, Any]], object] | None = None,
     ) -> None:
         if isinstance(llms, (str, bytes)) or not isinstance(llms, Sequence) or not llms:
             raise ValueError("llms must contain at least one sampler")
@@ -243,6 +320,11 @@ class AsyncLLMSamplerController:
                     )
         if not callable(clock):
             raise ValueError("clock must be callable")
+        if execution_record_sink is not None and not callable(execution_record_sink):
+            raise ValueError("execution_record_sink must be callable")
+        self._sink = execution_record_sink
+        self._sink_delivered = 0
+        self._sink_error: str | None = None
         self._llms = list(llms)
         self._worker_count = len(self._llms)
         self._queue_capacity = _positive_int(
@@ -275,6 +357,7 @@ class AsyncLLMSamplerController:
         self._started = False
         self._closing = False
         self._closed = False
+        self._cancel_pending = False
 
         self._jobs: dict[int, _Job] = {}
         self._request_ids: set[str] = set()
@@ -288,6 +371,9 @@ class AsyncLLMSamplerController:
         self._backpressure_waits = 0
         self._role_calls: dict[str, int] = {}
         self._status_counts = {status: 0 for status in SAMPLER_STATUSES}
+        self._termination_counts: dict[str, int] = {}
+        self._attempt_count = 0
+        self._retry_count = 0
         self._completion_order: list[int] = []
         self._merge_records: deque[dict[str, Any]] = deque(maxlen=self._telemetry_limit)
         self._task_records: deque[dict[str, Any]] = deque(maxlen=self._telemetry_limit)
@@ -365,6 +451,7 @@ class AsyncLLMSamplerController:
         assert condition is not None
         async with condition:
             if cancel_pending:
+                self._cancel_pending = True
                 for job in self._jobs.values():
                     if job.state == "queued":
                         self._finish_cancelled(job)
@@ -446,7 +533,12 @@ class AsyncLLMSamplerController:
                 task_id=f"llm_sampler_call:{sequence:08d}",
                 worker_id=self._worker_records[worker_index]["worker_id"],
             )
-            job = _Job(ticket=ticket, request=request, worker_index=worker_index)
+            job = _Job(
+                ticket=ticket,
+                request=request,
+                worker_index=worker_index,
+                enqueued=self._clock(),
+            )
             self._jobs[sequence] = job
             self._queued += 1
             self._max_queue_depth = max(self._max_queue_depth, self._queued)
@@ -481,7 +573,35 @@ class AsyncLLMSamplerController:
             assert isinstance(item, _Job)
             if item.state != "queued":  # cancelled while waiting
                 continue
+            request = item.request
             async with condition:
+                picked = self._clock()
+                queue_wait = picked - item.enqueued
+                if (
+                    request.max_queue_wait_sec is not None
+                    and queue_wait > request.max_queue_wait_sec
+                ):
+                    self._queued -= 1
+                    error = SamplerQueueWaitExceeded(
+                        f"request {request.request_id!r} waited {queue_wait:g}s for a "
+                        f"worker; max_queue_wait_sec is {request.max_queue_wait_sec:g}"
+                    )
+                    self._finish(
+                        item,
+                        started=None,
+                        finished=None,
+                        response=None,
+                        backend_idx=None,
+                        call_records=[],
+                        error=error,
+                        attempts=[],
+                        queue_wait=queue_wait,
+                        termination=TERMINATION_QUEUE_WAIT_EXCEEDED,
+                    )
+                    record["completed_count"] += 1
+                    record["failed_count"] += 1
+                    condition.notify_all()
+                    continue
                 item.state = "running"
                 self._queued -= 1
                 self._overlap_pairs += self._running
@@ -490,13 +610,84 @@ class AsyncLLMSamplerController:
                 started = self._clock()
                 condition.notify_all()
             call_start = _llm_call_count(llm)
+            response, backend_idx, error, attempts, termination = await self._attempt_calls(
+                llm, item, started
+            )
+            finished = self._clock()
+            call_records = _llm_call_span(llm, call_start)
+            async with condition:
+                self._running -= 1
+                self._finish(
+                    item,
+                    started=started,
+                    finished=finished,
+                    response=response,
+                    backend_idx=backend_idx,
+                    call_records=call_records,
+                    error=error,
+                    attempts=attempts,
+                    queue_wait=queue_wait,
+                    termination=termination,
+                )
+                record["completed_count"] += 1
+                if error is not None:
+                    record["failed_count"] += 1
+                condition.notify_all()
+        record["lifecycle_status"] = "stopped"
+
+    async def _attempt_calls(
+        self, llm: object, job: _Job, started: float
+    ) -> tuple[str | None, int | None, BaseException | None, list[dict[str, Any]], str]:
+        """Run up to ``max_attempts`` calls for ``job`` on its worker's LLM.
+
+        Only ``Exception`` failures are retried. Each retry first reserves one
+        more call for the request's role under the controller lock, so retries
+        never overshoot ``max_calls_by_role``. The deadline is measured from
+        ``started`` on the controller clock.
+        """
+
+        request = job.request
+        condition = self._condition
+        assert condition is not None
+        attempts: list[dict[str, Any]] = []
+        error: BaseException | None = None
+        while True:
+            attempt_started = self._clock()
+            if attempts:
+                stop: str | None = None
+                if (
+                    request.deadline_sec is not None
+                    and attempt_started - started >= request.deadline_sec
+                ):
+                    stop = TERMINATION_DEADLINE_EXCEEDED
+                else:
+                    async with condition:
+                        if self._cancel_pending:
+                            stop = TERMINATION_CANCELLED_BETWEEN_ATTEMPTS
+                        else:
+                            remaining = self.remaining_role_call_capacity(request.role)
+                            if remaining is not None and remaining <= 0:
+                                stop = TERMINATION_ROLE_BUDGET_EXHAUSTED
+                            else:
+                                self._role_calls[request.role] = (
+                                    self._role_calls.get(request.role, 0) + 1
+                                )
+                                self._retry_count += 1
+                if stop is not None:
+                    if stop == TERMINATION_DEADLINE_EXCEEDED:
+                        deadline_error = SamplerDeadlineExceeded(
+                            f"request {request.request_id!r} exceeded deadline_sec "
+                            f"{request.deadline_sec:g} before attempt {len(attempts) + 1}"
+                        )
+                        deadline_error.__cause__ = error
+                        error = deadline_error
+                    return None, None, error, attempts, stop
+            self._attempt_count += 1
+            attempt_error: BaseException | None = None
             response: str | None = None
             backend_idx: int | None = None
-            error: BaseException | None = None
             try:
-                value = await asyncio.to_thread(
-                    llm.generate, item.request.prompt, role=item.request.role
-                )
+                value = await asyncio.to_thread(llm.generate, request.prompt, role=request.role)
                 if (
                     not isinstance(value, tuple)
                     or len(value) != 2
@@ -509,49 +700,94 @@ class AsyncLLMSamplerController:
             except asyncio.CancelledError:
                 raise
             except BaseException as exc:  # recorded; non-Exception re-raised by collect
-                error = exc
-            finished = self._clock()
-            call_records = _llm_call_span(llm, call_start)
-            async with condition:
-                self._running -= 1
-                self._finish(item, started, finished, response, backend_idx, call_records, error)
-                record["completed_count"] += 1
-                if error is not None:
-                    record["failed_count"] += 1
-                condition.notify_all()
-        record["lifecycle_status"] = "stopped"
+                attempt_error = exc
+            attempt_finished = self._clock()
+            attempts.append(
+                {
+                    "attempt": len(attempts) + 1,
+                    "started_monotonic_sec": attempt_started,
+                    "finished_monotonic_sec": attempt_finished,
+                    "error_type": (
+                        None if attempt_error is None else type(attempt_error).__name__
+                    ),
+                }
+            )
+            elapsed = attempt_finished - started
+            if request.deadline_sec is not None and elapsed > request.deadline_sec:
+                deadline_error = SamplerDeadlineExceeded(
+                    f"request {request.request_id!r} attempt {len(attempts)} returned "
+                    f"after {elapsed:g}s; deadline_sec is {request.deadline_sec:g}"
+                )
+                deadline_error.__cause__ = attempt_error
+                if attempt_error is not None and not isinstance(attempt_error, Exception):
+                    return None, None, attempt_error, attempts, TERMINATION_NON_RETRYABLE
+                return None, None, deadline_error, attempts, TERMINATION_DEADLINE_EXCEEDED
+            if attempt_error is None:
+                return response, backend_idx, None, attempts, TERMINATION_COMPLETED
+            error = attempt_error
+            if not isinstance(attempt_error, Exception):
+                return None, None, error, attempts, TERMINATION_NON_RETRYABLE
+            if len(attempts) >= request.max_attempts:
+                return None, None, error, attempts, TERMINATION_ATTEMPTS_EXHAUSTED
+
+    def _deliver(self, execution: dict[str, Any]) -> None:
+        if self._sink is None or self._sink_error is not None:
+            return
+        try:
+            self._sink(deepcopy(execution))
+        except Exception as exc:  # noqa: BLE001 - reported in the snapshot
+            self._sink_error = f"{type(exc).__name__}: {exc}"
+            return
+        self._sink_delivered += 1
 
     def _finish(
         self,
         job: _Job,
-        started: float,
-        finished: float,
+        *,
+        started: float | None,
+        finished: float | None,
         response: str | None,
         backend_idx: int | None,
         call_records: list[dict[str, Any]],
         error: BaseException | None,
+        attempts: list[dict[str, Any]],
+        queue_wait: float,
+        termination: str,
     ) -> None:
         status = STATUS_SUCCEEDED if error is None else STATUS_FAILED
         mutation_call = dict(call_records[-1]) if call_records else None
+        request = job.request
         execution = {
             "schema": ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA,
             "task_id": job.ticket.task_id,
-            "request_id": job.request.request_id,
+            "request_id": request.request_id,
+            "role": request.role,
             "submission_order": job.ticket.sequence,
             "completion_order": len(self._completion_order),
             "worker_id": job.ticket.worker_id,
             "status": status,
+            "termination_reason": termination,
+            "enqueued_monotonic_sec": job.enqueued,
+            "queue_wait_sec": queue_wait,
             "started_monotonic_sec": started,
             "finished_monotonic_sec": finished,
+            "budgets": {
+                "max_attempts": request.max_attempts,
+                "deadline_sec": request.deadline_sec,
+                "max_queue_wait_sec": request.max_queue_wait_sec,
+            },
+            "attempt_count": len(attempts),
+            "attempts": [dict(attempt) for attempt in attempts],
             "call_record_count": len(call_records),
             "error_type": None if error is None else type(error).__name__,
         }
         self._completion_order.append(job.ticket.sequence)
         self._task_records.append(dict(execution))
+        self._termination_counts[termination] = self._termination_counts.get(termination, 0) + 1
         job.state = status
         job.outcome = SamplerOutcome(
             sequence=job.ticket.sequence,
-            request=job.request,
+            request=request,
             task_id=job.ticket.task_id,
             worker_id=job.ticket.worker_id,
             status=status,
@@ -575,24 +811,40 @@ class AsyncLLMSamplerController:
                 "merged": False,
                 "rewarded": False,
             }
+        self._deliver(execution)
 
     def _finish_cancelled(self, job: _Job) -> None:
         self._queued -= 1
         job.state = STATUS_CANCELLED
+        request = job.request
         execution = {
             "schema": ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA,
             "task_id": job.ticket.task_id,
-            "request_id": job.request.request_id,
+            "request_id": request.request_id,
+            "role": request.role,
             "submission_order": job.ticket.sequence,
             "completion_order": None,
             "worker_id": job.ticket.worker_id,
             "status": STATUS_CANCELLED,
+            "termination_reason": TERMINATION_CANCELLED_BEFORE_START,
+            "enqueued_monotonic_sec": job.enqueued,
+            "queue_wait_sec": None,
             "started_monotonic_sec": None,
             "finished_monotonic_sec": None,
+            "budgets": {
+                "max_attempts": request.max_attempts,
+                "deadline_sec": request.deadline_sec,
+                "max_queue_wait_sec": request.max_queue_wait_sec,
+            },
+            "attempt_count": 0,
+            "attempts": [],
             "call_record_count": 0,
             "error_type": None,
         }
         self._task_records.append(dict(execution))
+        self._termination_counts[TERMINATION_CANCELLED_BEFORE_START] = (
+            self._termination_counts.get(TERMINATION_CANCELLED_BEFORE_START, 0) + 1
+        )
         job.outcome = SamplerOutcome(
             sequence=job.ticket.sequence,
             request=job.request,
@@ -608,6 +860,7 @@ class AsyncLLMSamplerController:
             execution=execution,
         )
         self._status_counts[STATUS_CANCELLED] += 1
+        self._deliver(execution)
 
     # -------------------------------------------------------------------- merge
 
@@ -647,6 +900,25 @@ class AsyncLLMSamplerController:
 
     def _merge_head(self, job: _Job) -> SamplerOutcome:
         assert job.outcome is not None
+        expected = self._next_merge
+        outcome_identity = (
+            job.ticket.sequence,
+            job.outcome.sequence,
+            job.outcome.task_id,
+            job.outcome.request_id,
+            job.outcome.execution.get("request_id"),
+        )
+        if outcome_identity != (
+            expected,
+            expected,
+            job.ticket.task_id,
+            job.ticket.request_id,
+            job.ticket.request_id,
+        ) or job.outcome.request is not job.request:
+            raise AsyncOutcomeOrderError(
+                f"outcome at merge position {expected} does not match the request "
+                "submitted under that sequence"
+            )
         merge_order = self._merge_count
         self._merge_count += 1
         self._next_merge += 1
@@ -660,6 +932,7 @@ class AsyncLLMSamplerController:
                 "merge_order": merge_order,
                 "submission_order": job.ticket.sequence,
                 "task_id": job.ticket.task_id,
+                "request_id": job.ticket.request_id,
                 "status": outcome.status,
             }
         )
@@ -765,6 +1038,13 @@ class AsyncLLMSamplerController:
             if record["started_monotonic_sec"] is not None
         ]
         finished = sum(self._status_counts.values())
+        overlap = interval_overlap_summary(intervals)
+        in_order = sorted(self._completion_order)
+        out_of_order = sum(
+            1
+            for sequence, expected in zip(self._completion_order, in_order)
+            if sequence != expected
+        )
         report: dict[str, Any] = {
             "schema": ASYNC_LLM_SAMPLER_CONTROLLER_SCHEMA,
             "status": (
@@ -806,7 +1086,34 @@ class AsyncLLMSamplerController:
             "task_records_truncated": finished > len(records),
             "merge_records": list(self._merge_records),
             "merge_records_truncated": self._merge_count > len(self._merge_records),
-            "interval_overlap": interval_overlap_summary(intervals),
+            "interval_overlap": overlap,
+            "overlap_verification": {
+                "worker_cap": self._worker_count,
+                "max_running_observed": self._max_running,
+                "interval_max_concurrency": overlap["max_concurrency"],
+                "overlap_observed": overlap["max_concurrency"] > 1,
+                "within_worker_cap": (
+                    self._max_running <= self._worker_count
+                    and overlap["max_concurrency"] <= self._worker_count
+                ),
+                "out_of_order_completion_count": out_of_order,
+                "merged_in_submission_order": all(
+                    row["merge_order"] == row["submission_order"]
+                    for row in self._merge_records
+                ),
+            },
+            "attempts": {
+                "provider_attempt_count": self._attempt_count,
+                "retry_count": self._retry_count,
+                "budget_owner": "sampler_request",
+                "llm_attributes_mutated": False,
+            },
+            "termination_counts": dict(sorted(self._termination_counts.items())),
+            "execution_record_sink": {
+                "configured": self._sink is not None,
+                "delivered_count": self._sink_delivered,
+                "error": self._sink_error,
+            },
             "close_error": self._close_error,
         }
         report["validation"] = validate_async_sampler_report(report)
@@ -916,4 +1223,76 @@ def validate_async_sampler_report(report: object) -> dict[str, Any]:
             ended = record.get("finished_monotonic_sec")
             if started is not None and (ended is None or ended < started):
                 issue("invalid_task_timing", f"task record {index} timing is invalid")
+            budgets = record.get("budgets")
+            attempts = _count(record.get("attempt_count"))
+            max_attempts = (
+                _count(budgets.get("max_attempts")) if isinstance(budgets, Mapping) else None
+            )
+            if attempts is not None and max_attempts is not None and attempts > max_attempts:
+                issue(
+                    "attempt_budget_exceeded",
+                    f"task record {index} made more attempts than its budget",
+                )
+        request_ids = [
+            record.get("request_id") for record in records if isinstance(record, Mapping)
+        ]
+        if len(set(request_ids)) != len(request_ids):
+            issue("request_identity_drift", "a request_id appears in more than one record")
+        if isinstance(merges, list):
+            by_sequence = {
+                record.get("submission_order"): record.get("request_id")
+                for record in records
+                if isinstance(record, Mapping)
+            }
+            for row in merges:
+                if (
+                    isinstance(row, Mapping)
+                    and "request_id" in row
+                    and row.get("submission_order") in by_sequence
+                    and by_sequence[row.get("submission_order")] != row["request_id"]
+                ):
+                    issue(
+                        "request_identity_drift",
+                        "a merge record names a different request than its task record",
+                    )
+                    break
+
+    verification = report.get("overlap_verification")
+    if verification is not None:
+        if not isinstance(verification, Mapping):
+            issue("invalid_overlap_verification", "overlap verification is invalid")
+        else:
+            if verification.get("within_worker_cap") is not True:
+                issue("worker_bound_exceeded", "overlap verification reports a cap breach")
+            if verification.get("merged_in_submission_order") is not True:
+                issue(
+                    "nondeterministic_merge_order",
+                    "overlap verification reports an out-of-order merge",
+                )
+            if (
+                isinstance(overlap, Mapping)
+                and verification.get("interval_max_concurrency")
+                != overlap.get("max_concurrency")
+            ):
+                issue(
+                    "overlap_verification_drift",
+                    "overlap verification drifted from the interval summary",
+                )
+
+    attempts_block = report.get("attempts")
+    if attempts_block is not None and (
+        not isinstance(attempts_block, Mapping)
+        or attempts_block.get("llm_attributes_mutated") is not False
+    ):
+        issue("llm_mutation_overclaim", "per-request budgets must not mutate LLM objects")
+
+    sink = report.get("execution_record_sink")
+    if isinstance(sink, Mapping) and sink.get("configured") is True:
+        if sink.get("error") is not None or (
+            finished is not None and sink.get("delivered_count") != finished
+        ):
+            issue(
+                "execution_records_not_saved",
+                "the execution record sink did not receive every finished record",
+            )
     return {"schema": ASYNC_LLM_SAMPLER_CONTROLLER_SCHEMA, "ok": not issues, "issues": issues}

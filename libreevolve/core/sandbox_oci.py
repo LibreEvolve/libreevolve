@@ -17,7 +17,7 @@ It also requires a rootless runtime by default (Podman rootless mode or
 Docker's rootless daemon), probed through ``<runtime> info``.
 
 Boundaries, stated plainly: these are the options the runner *passes*; the
-argv is checked against :mod:`libreevolve.core.external_command_policy`
+argv is checked against :mod:`libreevolve.core.oci_command_policy`
 before launch, but enforcement is done by the container runtime and kernel,
 which this module does not verify. Nothing here has been audited as a
 security sandbox. If no runtime is found, or the rootless probe fails, the
@@ -36,8 +36,8 @@ from pathlib import Path
 from typing import Callable, Sequence
 from uuid import uuid4
 
-from libreevolve.core.external_command_policy import (
-    ExternalCommandPolicy,
+from libreevolve.core.oci_command_policy import (
+    OciCommandPolicy,
     enforce_oci_run_policy,
 )
 
@@ -466,7 +466,7 @@ class OciCandidateRunner:
             container_name=container_name,
             interactive=stdin_text is not None,
         )
-        ExternalCommandPolicy(frozenset(SUPPORTED_OCI_RUNTIMES)).validate(argv)
+        OciCommandPolicy(frozenset(SUPPORTED_OCI_RUNTIMES)).validate(argv)
         enforce_oci_run_policy(
             argv,
             image=self._config.image,

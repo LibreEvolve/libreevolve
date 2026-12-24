@@ -1,4 +1,4 @@
-"""Validation policy for external commands launched by LibreEvolve.
+"""Argv validation policy for OCI container-runtime launches.
 
 These checks run on a fully built argument vector immediately before it is
 handed to :mod:`subprocess`. They are defense in depth for command
@@ -19,12 +19,12 @@ from pathlib import PurePath
 from typing import Iterable, Mapping, Sequence
 
 
-class ExternalCommandPolicyError(ValueError):
-    """Raised when an external command violates the launch policy."""
+class OciCommandPolicyError(ValueError):
+    """Raised when an OCI runtime argv violates the launch policy."""
 
 
 @dataclass(frozen=True)
-class ExternalCommandPolicy:
+class OciCommandPolicy:
     """Allowlist policy for the executable at ``argv[0]``.
 
     ``allowed_executables`` holds bare executable names (for example
@@ -51,27 +51,27 @@ class ExternalCommandPolicy:
     def validate(self, argv: Sequence[str]) -> tuple[str, ...]:
         """Return ``argv`` as a tuple after checking it, or raise."""
         if isinstance(argv, (str, bytes)):
-            raise ExternalCommandPolicyError(
+            raise OciCommandPolicyError(
                 "argv must be a sequence of arguments, not a single string"
             )
         args = tuple(argv)
         if not args:
-            raise ExternalCommandPolicyError("argv must not be empty")
+            raise OciCommandPolicyError("argv must not be empty")
         for index, arg in enumerate(args):
             if not isinstance(arg, str):
-                raise ExternalCommandPolicyError(
+                raise OciCommandPolicyError(
                     f"argv[{index}] must be a string, got {type(arg).__name__}"
                 )
             if "\x00" in arg:
-                raise ExternalCommandPolicyError(f"argv[{index}] contains a NUL byte")
+                raise OciCommandPolicyError(f"argv[{index}] contains a NUL byte")
         executable = args[0]
         if not os.path.isabs(executable):
-            raise ExternalCommandPolicyError(
+            raise OciCommandPolicyError(
                 "argv[0] must be an absolute executable path resolved before launch"
             )
         name = _executable_name(executable)
         if name not in self.allowed_executables:
-            raise ExternalCommandPolicyError(
+            raise OciCommandPolicyError(
                 f"executable {name!r} is not in the allowed set "
                 f"{sorted(self.allowed_executables)}"
             )
@@ -131,20 +131,20 @@ def enforce_oci_run_policy(
     """
     args = tuple(argv)
     if len(args) < 3 or args[1] != "run":
-        raise ExternalCommandPolicyError("OCI argv must start with '<runtime> run'")
+        raise OciCommandPolicyError("OCI argv must start with '<runtime> run'")
     try:
         image_index = args.index(image, 2)
     except ValueError:
-        raise ExternalCommandPolicyError("OCI argv does not contain the image reference") from None
+        raise OciCommandPolicyError("OCI argv does not contain the image reference") from None
     options = args[2:image_index]
     for option in options:
         if not option.startswith("-"):
-            raise ExternalCommandPolicyError(
+            raise OciCommandPolicyError(
                 f"unexpected positional argument {option!r} before the image"
             )
     missing = [opt for opt in required_options if opt not in options]
     if missing:
-        raise ExternalCommandPolicyError(
+        raise OciCommandPolicyError(
             f"OCI argv is missing required isolation options: {missing}"
         )
     for option in options:
@@ -158,23 +158,23 @@ def enforce_oci_run_policy(
 def _reject_forbidden_oci_option(option: str) -> None:
     for forbidden in OCI_FORBIDDEN_RUN_OPTIONS:
         if option == forbidden or option.startswith(forbidden + "="):
-            raise ExternalCommandPolicyError(
+            raise OciCommandPolicyError(
                 f"OCI option {option!r} weakens container isolation"
             )
     if option in ("--network", "--net"):
-        raise ExternalCommandPolicyError(
+        raise OciCommandPolicyError(
             "network options must use the '--network=none' form"
         )
     if option.startswith("--network=") or option.startswith("--net="):
         if option.split("=", 1)[1] != "none":
-            raise ExternalCommandPolicyError(
+            raise OciCommandPolicyError(
                 f"OCI option {option!r} enables container networking"
             )
 
 
 def _check_mount_option(option: str, allowed_mounts: Mapping[str, bool]) -> None:
     if option == "--mount":
-        raise ExternalCommandPolicyError("mount options must use the '--mount=' form")
+        raise OciCommandPolicyError("mount options must use the '--mount=' form")
     fields: dict[str, str] = {}
     flags: set[str] = set()
     for part in option[len("--mount="):].split(","):
@@ -184,28 +184,28 @@ def _check_mount_option(option: str, allowed_mounts: Mapping[str, bool]) -> None
         else:
             flags.add(part)
     if fields.get("type") != "bind":
-        raise ExternalCommandPolicyError(f"only bind mounts are allowed, got {option!r}")
+        raise OciCommandPolicyError(f"only bind mounts are allowed, got {option!r}")
     target = fields.get("dst") or fields.get("target") or fields.get("destination")
     if target not in allowed_mounts:
-        raise ExternalCommandPolicyError(
+        raise OciCommandPolicyError(
             f"bind mount target {target!r} is not an allowed sandbox mount"
         )
     if fields.get("bind-propagation") not in (None, "rprivate", "private"):
-        raise ExternalCommandPolicyError("bind mounts must not propagate to the host")
+        raise OciCommandPolicyError("bind mounts must not propagate to the host")
     readonly = (
         bool(flags & {"readonly", "ro"})
         or fields.get("readonly") == "true"
         or fields.get("ro") == "true"
     )
     if allowed_mounts[target] and not readonly:
-        raise ExternalCommandPolicyError(
+        raise OciCommandPolicyError(
             f"bind mount target {target!r} must be read-only"
         )
 
 
 __all__ = [
-    "ExternalCommandPolicy",
-    "ExternalCommandPolicyError",
+    "OciCommandPolicy",
+    "OciCommandPolicyError",
     "OCI_FORBIDDEN_RUN_OPTIONS",
     "enforce_oci_run_policy",
 ]

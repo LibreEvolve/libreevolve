@@ -18,9 +18,9 @@ import pytest
 
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.evaluator import run_candidate_workspace_in_oci
-from libreevolve.core.external_command_policy import (
-    ExternalCommandPolicy,
-    ExternalCommandPolicyError,
+from libreevolve.core.oci_command_policy import (
+    OciCommandPolicy,
+    OciCommandPolicyError,
     enforce_oci_run_policy,
 )
 from libreevolve.core.sandbox_oci import (
@@ -240,7 +240,7 @@ def test_policy_accepts_built_command(tmp_path):
     config = OciSandboxConfig(image=IMAGE)
     argv = build_oci_run_command(config, PODMAN, workspace_dir=tmp_path, command=["true"], container_name="c")
     assert _policy_check(argv, config) == argv
-    assert ExternalCommandPolicy(frozenset({"podman", "docker"})).validate(argv) == argv
+    assert OciCommandPolicy(frozenset({"podman", "docker"})).validate(argv) == argv
 
 
 @pytest.mark.parametrize(
@@ -265,7 +265,7 @@ def test_policy_rejects_isolation_weakening_options(tmp_path, extra):
     config = OciSandboxConfig(image=IMAGE)
     argv = list(build_oci_run_command(config, PODMAN, workspace_dir=tmp_path, command=["true"], container_name="c"))
     argv.insert(argv.index(IMAGE), extra)
-    with pytest.raises(ExternalCommandPolicyError):
+    with pytest.raises(OciCommandPolicyError):
         _policy_check(argv, config)
 
 
@@ -274,7 +274,7 @@ def test_policy_requires_every_isolation_option(tmp_path, dropped):
     config = OciSandboxConfig(image=IMAGE)
     argv = list(build_oci_run_command(config, PODMAN, workspace_dir=tmp_path, command=["true"], container_name="c"))
     argv.remove(dropped)
-    with pytest.raises(ExternalCommandPolicyError, match="missing required"):
+    with pytest.raises(OciCommandPolicyError, match="missing required"):
         _policy_check(argv, config)
 
 
@@ -282,7 +282,7 @@ def test_policy_requires_readonly_workspace_mount(tmp_path):
     config = OciSandboxConfig(image=IMAGE)
     argv = [a.replace(",readonly", "") for a in build_oci_run_command(
         config, PODMAN, workspace_dir=tmp_path, command=["true"], container_name="c")]
-    with pytest.raises(ExternalCommandPolicyError, match="read-only"):
+    with pytest.raises(OciCommandPolicyError, match="read-only"):
         _policy_check(argv, config)
 
 
@@ -305,14 +305,14 @@ def test_policy_only_inspects_options_before_image(tmp_path):
         ["/usr/bin/podman", 3],
     ],
 )
-def test_external_command_policy_rejects(argv):
-    with pytest.raises(ExternalCommandPolicyError):
-        ExternalCommandPolicy(frozenset({"podman", "docker"})).validate(argv)
+def test_oci_command_policy_rejects(argv):
+    with pytest.raises(OciCommandPolicyError):
+        OciCommandPolicy(frozenset({"podman", "docker"})).validate(argv)
 
 
-def test_external_command_policy_accepts_windows_exe_suffix():
+def test_oci_command_policy_accepts_windows_exe_suffix():
     argv = ["C:\\Program Files\\Docker\\docker.exe", "run"] if os.name == "nt" else ["/opt/docker.exe", "run"]
-    assert ExternalCommandPolicy(frozenset({"docker"})).validate(argv)[1] == "run"
+    assert OciCommandPolicy(frozenset({"docker"})).validate(argv)[1] == "run"
 
 
 # --- runtime detection (mocked CLI) ---------------------------------------

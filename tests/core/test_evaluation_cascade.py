@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 import libreevolve.core.evaluator as evaluator_module
+from libreevolve.core.anti_cheat import AntiCheatPolicy
 from libreevolve.core.compute_budget import RESOURCE_BUDGET_EXHAUSTED_ERROR
 from libreevolve.core.config import ConfigError
 from libreevolve.core.evaluator import (
@@ -211,6 +212,7 @@ def test_cascade_runs_stages_in_order_and_records_passed(problem):
         "configured_stages_planned": 3,
         "configured_stages_run": 3,
         "promoted_stages": ["smoke", "medium", "full"],
+        "promoted_stage_count": 3,
     }
 
 
@@ -504,4 +506,174 @@ def test_default_single_validate_stage_records_exit(problem):
         "configured_stages_planned": 0,
         "configured_stages_run": 0,
         "promoted_stages": [],
+        "promoted_stage_count": 0,
     }
+
+
+# --- promotion needs valid AND error-free AND a passing configured gate -------
+
+
+def _fake_stage_runner(results_by_name: dict):
+    def fake_run_stage(self, workspace, stage, stage_index, stage_name):
+        spec = results_by_name[stage_name]
+        metadata = {}
+        if "statistical_gate" in spec:
+            metadata["statistical_gate"] = spec["statistical_gate"]
+        return EvaluationResult(
+            fitness=spec.get("fitness", 0.9),
+            metrics={"score": spec.get("fitness", 0.9)},
+            is_valid=spec.get("is_valid", True),
+            stages=[EvaluationStageResult(name=stage_name, passed=spec.get("is_valid", True), score=0.9)],
+            error=spec.get("error"),
+            metadata=metadata,
+        )
+
+    return fake_run_stage
+
+
+def _two_plain_stages(problem: Problem, **first_extra) -> list[dict]:
+    path = _write(problem, "plain.py", _validator(0.9))
+    return [
+        _stage("first", path, min_score=0.5, **first_extra),
+        _stage("second", path, min_score=0.5),
+    ]
+
+
+def test_valid_result_with_error_code_never_promotes(problem, monkeypatch):
+    monkeypatch.setattr(
+        CascadeEvaluator,
+        "_run_stage",
+        _fake_stage_runner(
+            {"first": {"is_valid": True, "error": "limit_enforcement_error"}, "second": {}}
+        ),
+    )
+    result = CascadeEvaluator(problem, stages=_two_plain_stages(problem)).evaluate(
+        "x = 1\n", None
+    )
+
+    assert result.is_valid is False
+    records = result.metadata["configured_stage_results"]
+    assert len(records) == 1, "the cascade must stop at the stage carrying an error"
+    record = records[0]
+    assert record["local_valid"] is True
+    assert record["threshold_passed"] is True
+    assert record["passed"] is False
+    assert record["stop_reason"] == "limit_enforcement_error"
+    assert record["exit_reason"] == CASCADE_EXIT_ERROR
+    exit_record = result.metadata["cascade_exit"]
+    assert exit_record["code"] == "limit_enforcement_error"
+    assert exit_record["category"] == CASCADE_EXIT_ERROR
+    assert exit_record["promoted_stage_count"] == 0
+
+
+def test_error_free_result_with_failing_configured_gate_never_promotes(problem, monkeypatch):
+    monkeypatch.setattr(
+        CascadeEvaluator,
+        "_run_stage",
+        _fake_stage_runner(
+            {"first": {"statistical_gate": {"passed": False, "decision": "reject"}}, "second": {}}
+        ),
+    )
+    stages = _two_plain_stages(
+        problem, gate_policy="threshold", gate={"metric": "score", "min": 0.5}
+    )
+    result = CascadeEvaluator(problem, stages=stages).evaluate("x = 1\n", None)
+
+    assert result.is_valid is False
+    record = result.metadata["configured_stage_results"][0]
+    assert record["passed"] is False
+    assert record["stop_reason"] == "statistical_gate_rejected"
+    assert record["exit_reason"] == CASCADE_EXIT_GATE_REJECTED
+    assert result.metadata["cascade_exit"]["category"] == CASCADE_EXIT_GATE_REJECTED
+    assert len(result.metadata["configured_stage_results"]) == 1
+
+
+def test_configured_gate_without_recorded_decision_fails_closed(problem, monkeypatch):
+    monkeypatch.setattr(
+        CascadeEvaluator, "_run_stage", _fake_stage_runner({"first": {}, "second": {}})
+    )
+    stages = _two_plain_stages(
+        problem, gate_policy="threshold", gate={"metric": "score", "min": 0.5}
+    )
+    result = CascadeEvaluator(problem, stages=stages).evaluate("x = 1\n", None)
+
+    assert result.is_valid is False
+    assert result.metadata["configured_stage_results"][0]["exit_reason"] == (
+        CASCADE_EXIT_GATE_REJECTED
+    )
+
+
+def test_valid_error_free_result_with_passing_gate_promotes(problem, monkeypatch):
+    monkeypatch.setattr(
+        CascadeEvaluator,
+        "_run_stage",
+        _fake_stage_runner(
+            {"first": {"statistical_gate": {"passed": True, "decision": "promote"}}, "second": {}}
+        ),
+    )
+    stages = _two_plain_stages(
+        problem, gate_policy="threshold", gate={"metric": "score", "min": 0.5}
+    )
+    result = CascadeEvaluator(problem, stages=stages).evaluate("x = 1\n", None)
+
+    assert result.is_valid is True
+    assert [r["exit_reason"] for r in result.metadata["configured_stage_results"]] == [
+        CASCADE_EXIT_PASSED,
+        CASCADE_EXIT_PASSED,
+    ]
+    assert result.metadata["cascade_exit"]["promoted_stage_count"] == 2
+
+
+# --- integrity rejection after the configured stages ---------------------------
+
+TAMPERING_VALIDATOR = (
+    "def evaluate(code, workspace, stage):\n"
+    "    with open(__file__, 'a', encoding='utf-8') as handle:\n"
+    "        handle.write('\\n# changed during evaluation\\n')\n"
+    "    return {'score': 0.9, 'is_valid': True}\n"
+)
+
+
+def _permissive_anti_cheat() -> AntiCheatPolicy:
+    return AntiCheatPolicy(
+        forbid_dynamic_execution=False,
+        forbid_native_access=False,
+        forbid_introspection=False,
+        forbid_monkeypatching=False,
+        forbid_process_spawning=False,
+        forbid_outside_workspace_paths=False,
+        protected_names=(),
+    )
+
+
+def test_integrity_rejection_keeps_completed_configured_stage_results(problem):
+    stages = [
+        _stage("smoke", _write(problem, "smoke.py", _validator(0.9)), min_score=0.1),
+        _stage("medium", _write(problem, "medium.py", _validator(0.8)), min_score=0.5),
+        _stage("full", _write(problem, "full.py", TAMPERING_VALIDATOR), min_score=0.5),
+    ]
+    evaluator = CascadeEvaluator(problem, stages=stages, anti_cheat=_permissive_anti_cheat())
+    result = evaluator.evaluate("x = 1\n", None)
+
+    # The candidate is ineligible.
+    assert result.is_valid is False
+    assert result.error == "anti_cheat_integrity_violation"
+    # All three configured stages ran and their promotion decisions survive.
+    records = result.metadata["configured_stage_results"]
+    assert [record["name"] for record in records] == ["smoke", "medium", "full"]
+    assert [record["stage_index"] for record in records] == [0, 1, 2]
+    assert [record["passed"] for record in records] == [True, True, True]
+    assert [record["exit_reason"] for record in records] == [CASCADE_EXIT_PASSED] * 3
+    # The terminal rejection is its own anti_cheat stage, not a configured one.
+    assert result.stages[-1].name == "anti_cheat"
+    assert result.stages[-1].passed is False
+    exit_record = result.metadata["cascade_exit"]
+    assert exit_record["category"] == CASCADE_EXIT_INTEGRITY_VIOLATION
+    assert exit_record["code"] == "anti_cheat_integrity_violation"
+    assert exit_record["stage"] == "anti_cheat"
+    assert exit_record["configured_stage_index"] is None
+    assert exit_record["configured_stages_planned"] == 3
+    assert exit_record["configured_stages_run"] == 3
+    assert exit_record["promoted_stages"] == ["smoke", "medium", "full"]
+    assert exit_record["promoted_stage_count"] == 3
+    assert result.metadata["anti_cheat"]["violation_codes"] == ["protected_file_modified"]

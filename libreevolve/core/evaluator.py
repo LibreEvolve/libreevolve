@@ -1847,9 +1847,18 @@ class CascadeEvaluator:
         result = self._evaluate_stages(workspace, syntax_stage)
         integrity_violations = snapshot.verify()
         if integrity_violations:
-            return self._anti_cheat_failure(
+            # Keep the completed configured-stage records: the integrity
+            # check rejects after them, as its own terminal ``anti_cheat``
+            # stage, not as one of the configured stages.
+            failure = self._anti_cheat_failure(
                 workspace, "anti_cheat_integrity", integrity_violations, result.stages
             )
+            configured_results = result.metadata.get("configured_stage_results")
+            if isinstance(configured_results, list):
+                failure.metadata["configured_stage_results"] = copy.deepcopy(
+                    configured_results
+                )
+            return failure
         # Runtime failures inside a stage already carry their own report.
         result.metadata.setdefault(
             "anti_cheat", anti_cheat_report(self._anti_cheat, "completed", [])
@@ -2118,17 +2127,20 @@ class CascadeEvaluator:
                 result,
                 stage.get("hypothesis_test"),
             )
+            gate_configured = "gate_policy" in stage
             statistical_gate_result = (
-                result.metadata.get("statistical_gate")
-                if "gate_policy" in stage
-                else None
+                result.metadata.get("statistical_gate") if gate_configured else None
             )
-            gate_passed = (
-                statistical_gate_result is None
-                or statistical_gate_result.get("passed") is True
+            # A configured gate without a recorded decision fails closed.
+            gate_passed = not gate_configured or (
+                isinstance(statistical_gate_result, dict)
+                and statistical_gate_result.get("passed") is True
             )
+            # Promotion needs a valid, error-free result: a valid result that
+            # still carries an error code never promotes.
             passed = (
                 result.is_valid
+                and not result.error
                 and threshold_passed
                 and hypothesis_test_result["passed"]
                 and gate_passed
@@ -6589,11 +6601,21 @@ def _cascade_exit_record(result: "EvaluationResult", stages_planned: int | None)
         if isinstance(record, dict) and record.get("passed") is True
     ]
     stage_index: int | None = None
+    stopped_at = result.metadata.get("stopped_at")
     if passed:
         exit_stage = result.stages[-1].name if result.stages else None
-    elif isinstance(result.metadata.get("stopped_at"), str):
-        exit_stage = result.metadata["stopped_at"]
-        stage_index = configured[-1].get("stage_index") if configured else None
+    elif (
+        isinstance(stopped_at, str)
+        and configured
+        and configured[-1].get("name") == stopped_at
+    ):
+        exit_stage = stopped_at
+        stage_index = configured[-1].get("stage_index")
+    elif result.stages and not result.stages[-1].passed:
+        # Terminal checks after the configured stages (for example the
+        # anti-cheat integrity check) append their own failing stage last
+        # and carry no configured stage index.
+        exit_stage = result.stages[-1].name
     else:
         failed = [stage.name for stage in result.stages if not stage.passed]
         exit_stage = failed[0] if failed else (
@@ -6610,6 +6632,7 @@ def _cascade_exit_record(result: "EvaluationResult", stages_planned: int | None)
         "configured_stages_planned": stages_planned,
         "configured_stages_run": len(configured),
         "promoted_stages": promoted,
+        "promoted_stage_count": len(promoted),
     }
 
 

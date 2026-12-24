@@ -7,6 +7,8 @@ format for backward compatibility.
 from __future__ import annotations
 import hashlib
 import re
+from dataclasses import dataclass, field
+from typing import Literal
 
 from libreevolve.core.redaction import redact_sensitive_text
 
@@ -56,29 +58,329 @@ def _strip_fences(text: str) -> str:
     return candidate[first_line_end + 1 : before_closing + 1]
 
 
-def apply_diff(code: str, diff_text: str) -> tuple[str, str | None]:
+def apply_diff(
+    code: str, diff_text: str, *, fuzzy: FuzzyMatchPolicy | None = None
+) -> tuple[str, str | None]:
     """Apply SEARCH/REPLACE blocks. Returns (new_code, diff_error).
     diff_error is None on success.
     Error values: no_diff_blocks | search_not_found | ambiguous_search_match |
-    no_valid_changes
+    no_valid_changes, plus ``fuzzy_match_bounds_exceeded`` and
+    ``fuzzy_reindent_unsafe`` when the opt-in ``fuzzy`` policy is given.
+
+    Without ``fuzzy`` (the default) matching is exact apart from line-ending
+    normalization. See :func:`apply_diff_detailed` for the opt-in
+    whitespace/indentation-tolerant fallback and its metadata.
+    """
+    application = apply_diff_detailed(code, diff_text, fuzzy=fuzzy)
+    return application.code, application.error
+
+
+FUZZY_MATCH_BOUNDS_EXCEEDED = "fuzzy_match_bounds_exceeded"
+"""Error code when an opt-in fuzzy match would exceed its deterministic bounds."""
+FUZZY_REINDENT_UNSAFE = "fuzzy_reindent_unsafe"
+"""Error code when a fuzzy-matched REPLACE block cannot be re-indented safely."""
+
+FuzzyOutcome = Literal[
+    "not_attempted",
+    "matched",
+    "no_match",
+    "ambiguous",
+    "below_min_significant_chars",
+    "search_too_large",
+    "comparison_budget_exceeded",
+    "reindent_unsafe",
+    "outside_editable_regions",
+    "crosses_editable_region_boundary",
+]
+"""Typed reason recorded for each SEARCH block's fuzzy fallback decision."""
+
+MatchStrategy = Literal["exact", "fuzzy", "none"]
+
+
+@dataclass(frozen=True)
+class FuzzyMatchPolicy:
+    """Bounds for the opt-in whitespace/indentation-tolerant SEARCH fallback.
+
+    The fallback compares whole lines only. Two windows match when, after
+    removing trailing whitespace from every line and removing each side's
+    common leading indentation, the lines are identical and blank lines line
+    up with blank lines. Relative indentation inside the block must therefore
+    be unchanged: only a uniform indentation shift and trailing-whitespace
+    drift are tolerated.
+
+    ``max_search_lines`` and ``max_line_comparisons`` bound the work done per
+    SEARCH block; exceeding either fails closed rather than truncating the
+    scan, so the result never depends on where a scan stopped.
+    ``min_significant_chars`` is the smallest number of non-whitespace SEARCH
+    characters for which the fallback runs at all, so short, generic SEARCH
+    text (``pass``, ``return x``) is never relocated by fuzzy matching.
+    """
+
+    max_search_lines: int = 200
+    max_line_comparisons: int = 2_000_000
+    min_significant_chars: int = 12
+
+    def __post_init__(self) -> None:
+        for name in ("max_search_lines", "max_line_comparisons", "min_significant_chars"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+
+
+@dataclass(frozen=True)
+class DiffBlockMatch:
+    """How one SEARCH block was resolved."""
+
+    index: int
+    strategy: MatchStrategy
+    fuzzy_outcome: FuzzyOutcome = "not_attempted"
+    start: int | None = None
+    end: int | None = None
+
+
+@dataclass(frozen=True)
+class DiffApplication:
+    """Result of :func:`apply_diff_detailed`.
+
+    ``code`` is the original text whenever ``error`` is set; a failed block
+    never leaves a partial edit behind.
+    """
+
+    code: str
+    error: str | None
+    blocks: tuple[DiffBlockMatch, ...] = field(default_factory=tuple)
+
+    @property
+    def fuzzy_match_used(self) -> bool:
+        return self.error is None and any(
+            block.strategy == "fuzzy" for block in self.blocks
+        )
+
+    def metadata(self) -> dict[str, object]:
+        """JSON-serializable summary suitable for candidate metadata."""
+        return {
+            "fuzzy_match_used": self.fuzzy_match_used,
+            "fuzzy_block_indexes": [
+                block.index for block in self.blocks if block.strategy == "fuzzy"
+            ],
+            "block_strategies": [block.strategy for block in self.blocks],
+            "fuzzy_outcomes": [block.fuzzy_outcome for block in self.blocks],
+        }
+
+
+def apply_diff_detailed(
+    code: str,
+    diff_text: str,
+    *,
+    fuzzy: FuzzyMatchPolicy | None = None,
+    editable_regions: list[tuple[int, int]] | None = None,
+) -> DiffApplication:
+    """Apply SEARCH/REPLACE blocks and report how every block matched.
+
+    Exact (line-ending tolerant) matching always runs first. Only when exact
+    matching finds zero occurrences of a SEARCH block, and ``fuzzy`` is given,
+    does the whitespace/indentation-tolerant fallback described on
+    :class:`FuzzyMatchPolicy` run. The fallback must find exactly one matching
+    window in the whole text; more than one fails closed with
+    ``ambiguous_search_match``. The REPLACE block is re-indented from the
+    SEARCH block's common indentation to the matched window's, and a REPLACE
+    line indented less than that common indentation fails closed with
+    ``fuzzy_reindent_unsafe`` instead of guessing.
+
+    ``editable_regions`` (``(start, end)`` offsets into ``code``, for example
+    from ``candidate.editable_evolve_spans``) restricts every edit, exact or
+    fuzzy, to lie inside a single region. A unique match outside the regions
+    fails with a ``skeleton_violation:*`` code and is never applied. Regions
+    are shifted as earlier blocks change the text, so later blocks are checked
+    against the same interiors.
     """
     blocks = parse_diff_blocks(diff_text)
     consumed_error = validate_diff_payload_shape(diff_text)
     if consumed_error is not None:
-        return code, consumed_error
+        return DiffApplication(code, consumed_error)
+    regions = None if editable_regions is None else sorted(editable_regions)
     result = code
-    for search, replace in blocks:
+    records: list[DiffBlockMatch] = []
+
+    def fail(error: str, record: DiffBlockMatch) -> DiffApplication:
+        return DiffApplication(code, error, tuple(records) + (record,))
+
+    for index, (search, replace) in enumerate(blocks):
         if not search.strip():
-            return code, "search_not_found"
-        matches = _line_ending_tolerant_matches(result, search)
-        if matches == 0:
-            return code, "search_not_found"
-        if matches > 1:
-            return code, "ambiguous_search_match"
-        result = _replace_line_ending_tolerant(result, search, replace)
+            return fail("search_not_found", DiffBlockMatch(index, "none"))
+        exact_count = _line_ending_tolerant_matches(result, search)
+        if exact_count > 1:
+            return fail("ambiguous_search_match", DiffBlockMatch(index, "none"))
+        if exact_count == 1:
+            start, end = find_search_spans(result, search)[0]
+            region_error = _region_violation((start, end), regions)
+            if region_error is not None:
+                return fail(skeleton_violation(region_error), DiffBlockMatch(index, "none"))
+            replacement = _adapt_line_endings(
+                replace, _dominant_line_ending(result[start:end])
+            )
+            strategy: MatchStrategy = "exact"
+            outcome: FuzzyOutcome = "not_attempted"
+        else:
+            if fuzzy is None:
+                return fail("search_not_found", DiffBlockMatch(index, "none"))
+            outcome, window = _fuzzy_find(result, search, fuzzy)
+            if window is None:
+                return fail(_fuzzy_error(outcome), DiffBlockMatch(index, "none", outcome))
+            start, end, target_indent = window
+            region_error = _region_violation((start, end), regions)
+            if region_error is not None:
+                return fail(
+                    skeleton_violation(region_error),
+                    DiffBlockMatch(index, "none", region_error),
+                )
+            reindented = _reindent_replacement(search, replace, target_indent)
+            if reindented is None:
+                return fail(
+                    FUZZY_REINDENT_UNSAFE,
+                    DiffBlockMatch(index, "none", "reindent_unsafe"),
+                )
+            replacement = _adapt_line_endings(
+                reindented, _dominant_line_ending(result[start:end])
+            )
+            strategy = "fuzzy"
+            outcome = "matched"
+        result = result[:start] + replacement + result[end:]
+        regions = _shift_regions(regions, start, end, len(replacement))
+        records.append(
+            DiffBlockMatch(index, strategy, outcome, start, start + len(replacement))
+        )
     if result == code:
-        return code, "no_valid_changes"
-    return result, None
+        return DiffApplication(code, "no_valid_changes", tuple(records))
+    return DiffApplication(result, None, tuple(records))
+
+
+def _fuzzy_error(outcome: FuzzyOutcome) -> str:
+    if outcome == "ambiguous":
+        return "ambiguous_search_match"
+    if outcome in ("search_too_large", "comparison_budget_exceeded"):
+        return FUZZY_MATCH_BOUNDS_EXCEEDED
+    return "search_not_found"
+
+
+def _region_violation(
+    span: tuple[int, int], regions: list[tuple[int, int]] | None
+) -> Literal["outside_editable_regions", "crosses_editable_region_boundary"] | None:
+    if regions is None or span_within_regions(span, regions):
+        return None
+    start, end = span
+    if any(start < region_end and region_start < end for region_start, region_end in regions):
+        return "crosses_editable_region_boundary"
+    return "outside_editable_regions"
+
+
+def _shift_regions(
+    regions: list[tuple[int, int]] | None, start: int, end: int, new_length: int
+) -> list[tuple[int, int]] | None:
+    if regions is None:
+        return None
+    delta = new_length - (end - start)
+    shifted: list[tuple[int, int]] = []
+    for region_start, region_end in regions:
+        if region_end < start or (region_end == start and region_start < start):
+            shifted.append((region_start, region_end))
+        elif region_start <= start and end <= region_end:
+            shifted.append((region_start, region_end + delta))
+        else:
+            shifted.append((region_start + delta, region_end + delta))
+    return shifted
+
+
+_LINE_PATTERN = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)?")
+
+
+def _split_lines_with_offsets(text: str) -> list[tuple[int, int]]:
+    """Return ``(start, content_end)`` for each line, excluding its terminator."""
+    lines: list[tuple[int, int]] = []
+    for match in _LINE_PATTERN.finditer(text):
+        if match.start() == len(text) and match.end() == match.start():
+            break
+        content = match.group(0).rstrip("\r\n")
+        lines.append((match.start(), match.start() + len(content)))
+    if not lines or text.endswith(("\n", "\r")):
+        lines.append((len(text), len(text)))
+    return lines
+
+
+def _leading_whitespace(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _common_indent(lines: list[str]) -> str:
+    indents = [_leading_whitespace(line) for line in lines if line.strip()]
+    if not indents:
+        return ""
+    prefix = indents[0]
+    for indent in indents[1:]:
+        while not indent.startswith(prefix):
+            prefix = prefix[:-1]
+    return prefix
+
+
+def _fuzzy_find(
+    code: str, search: str, policy: FuzzyMatchPolicy
+) -> tuple[FuzzyOutcome, tuple[int, int, str] | None]:
+    """Find the unique whole-line window equal to ``search`` modulo whitespace drift."""
+    search_lines = [line.rstrip() for line in _normalize_line_endings(search).split("\n")]
+    if sum(len("".join(line.split())) for line in search_lines) < policy.min_significant_chars:
+        return "below_min_significant_chars", None
+    if len(search_lines) > policy.max_search_lines:
+        return "search_too_large", None
+    search_indent = _common_indent(search_lines)
+    dedented = [line[len(search_indent):] if line else "" for line in search_lines]
+    anchor = next(i for i, line in enumerate(dedented) if line)
+    line_spans = _split_lines_with_offsets(code)
+    code_lines = [code[start:end].rstrip() for start, end in line_spans]
+    width = len(dedented)
+    windows = len(code_lines) - width + 1
+    if windows < 1:
+        return "no_match", None
+    if windows * width > policy.max_line_comparisons:
+        return "comparison_budget_exceeded", None
+    found: list[tuple[int, str]] = []
+    for first in range(windows):
+        anchor_line = code_lines[first + anchor]
+        expected = dedented[anchor]
+        if not anchor_line.endswith(expected):
+            continue
+        target_indent = anchor_line[: len(anchor_line) - len(expected)]
+        if target_indent.strip(" \t"):
+            continue
+        if all(
+            (code_lines[first + offset] == target_indent + line)
+            if line
+            else not code_lines[first + offset]
+            for offset, line in enumerate(dedented)
+        ):
+            found.append((first, target_indent))
+            if len(found) > 1:
+                return "ambiguous", None
+    if not found:
+        return "no_match", None
+    first, target_indent = found[0]
+    start = line_spans[first][0]
+    end = line_spans[first + width - 1][1]
+    return "matched", (start, end, target_indent)
+
+
+def _reindent_replacement(search: str, replace: str, target_indent: str) -> str | None:
+    """Move ``replace`` from the SEARCH block's indentation to ``target_indent``."""
+    search_lines = [line.rstrip() for line in _normalize_line_endings(search).split("\n")]
+    search_indent = _common_indent(search_lines)
+    output: list[str] = []
+    for line in _normalize_line_endings(replace).split("\n"):
+        if not line.strip():
+            output.append("")
+            continue
+        if not line.startswith(search_indent):
+            return None
+        output.append(target_indent + line[len(search_indent):])
+    return "\n".join(output)
 
 
 def validate_diff_payload_shape(diff_text: str) -> str | None:

@@ -1,0 +1,13 @@
+metrics:
+  - name: network_score
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: comparator_count
+    direction: minimize
+    primary: false
+    bounds: [0.0, 64.0]
+  - name: depth
+    direction: minimize
+    primary: false
+    bounds: [0.0, 28.0]

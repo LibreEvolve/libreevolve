@@ -345,6 +345,25 @@ def test_matrix_multiplication_example_loads():
     assert p.validate_path.name == "validate.py"
 
 
+@pytest.mark.parametrize(
+    ("name", "metric", "entry", "phrase"),
+    [
+        ("sorting", "accuracy", "def sort_list(lst)", "ascending order"),
+        ("sorting_network_8", "network_score", "def network(n: int = 8)", "8-input sorting network"),
+        ("sorting_network_9", "network_score", "def network(n: int = 9)", "9-input sorting network"),
+    ],
+)
+def test_sorting_examples_load(name, metric, entry, phrase):
+    examples = Path(__file__).parent.parent.parent / "libreevolve/problems/examples" / name
+    p = load_problem(examples)
+    assert p.name == name and len(p.initial_programs) == 1
+    assert p.primary_metric == metric
+    assert p.primary_bounds == (0.0, 1.0)
+    assert entry in p.initial_programs[0]
+    assert phrase in p.task_description
+    assert p.validate_path.name == "validate.py"
+
+
 def test_primary_bounds_default_when_missing():
     with tempfile.TemporaryDirectory() as t:
         d = _make(t)

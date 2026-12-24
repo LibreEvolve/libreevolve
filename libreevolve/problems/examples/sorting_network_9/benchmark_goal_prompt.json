@@ -1,0 +1,14 @@
+{
+  "schema": "libreevolve.examples.benchmark_goal_prompt.v1",
+  "prompt_id": "sorting_network_9_example_goal_v1",
+  "problem_id": "sorting_network_9",
+  "backend": "engine_default_lane",
+  "run_contract_path": "libreevolve/problems/examples/sorting_network_9/run_contract.json",
+  "run_name": "sorting_network_9_example",
+  "character_limit": 4000,
+  "prompt_character_count": 1212,
+  "redaction_policy": "no_secrets_in_prompt_or_committed_outputs",
+  "review_status": "protocol_input_not_run_evidence",
+  "claim_boundary": "This prompt is a handoff note for an operator-authorized run. It is not evidence that any run happened, and loading or testing it makes no model request.",
+  "prompt": "Run the LibreEvolve sorting_network_9 example from a clean checkout.\n\nUse the engine's default backend lane, only if the operator has explicitly authorized model requests for this run. Do not add secrets to the repository, do not change the limits, and do not edit validate.py to make the task easier.\n\nCommand:\npython -m libreevolve run libreevolve/problems/examples/sorting_network_9 --run-name sorting_network_9_example --max-generations 20\n\nObjective: improve the seed 9-input sorting network (bubble sort, 36 comparators, depth 15). validate.py checks all 512 binary inputs with the 0-1 principle, rejects malformed, out-of-range, repeated-wire, oversized (more than 81 comparators) or too-deep (depth over 36) networks with a typed reason, and recomputes network_score, comparator_count and depth.\n\nAfter the run, inspect manifest.json, history.jsonl, llm_calls.jsonl, best.py and best_workspace under runs/sorting_network_9_example, and run a fresh export check. Report the best comparator_count, depth and network_score and any provider, timeout or validation failures. A single run is not repeated-seed evidence and makes no claim of reaching the known minimum size (25) or depth (7) cited in README.md."
+}

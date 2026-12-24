@@ -32,6 +32,9 @@ _OBJECTIVE_NAME_RE = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,7}"
 )
 _STAGE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+# Same manifest-safe identifier rule ``core.candidate_runner`` applies to
+# language runner and build system declaration ids.
+_RUNNER_ID_RE = _STAGE_NAME_RE
 
 
 class StageMode(str, Enum):
@@ -39,6 +42,9 @@ class StageMode(str, Enum):
 
     EXTERNAL_VALIDATOR = "external_validator"
     EMBEDDED_EVALUATE = "embedded_evaluate"
+    # Build/run the candidate with a declared language runner (and optional
+    # build system), then score it with the problem's validate.py.
+    CANDIDATE_RUNNER = "candidate_runner"
 
 
 class EvaluatorKind(str, Enum):
@@ -115,11 +121,20 @@ class ObjectiveSpec:
 
 @dataclass(frozen=True)
 class StageSpec:
-    """The schema-relevant part of one configured ``eval_stages`` entry."""
+    """The schema-relevant part of one configured ``eval_stages`` entry.
+
+    ``candidate_runner`` stages name the declared language runner (and
+    optionally build system) they bind to; the ids are lower-cased like the
+    normalized declarations.  Whether those declarations exist and are
+    executable is checked against the problem's ``candidate_language_runners``
+    and ``candidate_build_systems`` by ``core.candidate_runner``.
+    """
 
     index: int
     mode: StageMode = StageMode.EXTERNAL_VALIDATOR
     name: str | None = None
+    language_runner: str | None = None
+    build_system: str | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.index, bool) or not isinstance(self.index, int) or self.index < 0:
@@ -137,6 +152,28 @@ class StageSpec:
                 raise ValueError(
                     f"{self.label}.name is reserved for a built-in eval stage: {self.name!r}"
                 )
+        if self.mode is StageMode.CANDIDATE_RUNNER:
+            if self.language_runner is None:
+                raise ValueError(
+                    f"{self.label}.language_runner is required for candidate_runner stages"
+                )
+            for field_name in ("language_runner", "build_system"):
+                value = getattr(self, field_name)
+                if value is None:
+                    continue
+                if (
+                    not isinstance(value, str)
+                    or _RUNNER_ID_RE.fullmatch(value) is None
+                    or redact_sensitive_text(value) != value
+                ):
+                    raise ValueError(
+                        f"{self.label}.{field_name} must be a manifest-safe identifier"
+                    )
+                object.__setattr__(self, field_name, value.lower())
+        elif self.language_runner is not None or self.build_system is not None:
+            raise ValueError(
+                f"{self.label}.language_runner/build_system require mode='candidate_runner'"
+            )
 
     @property
     def label(self) -> str:
@@ -144,7 +181,8 @@ class StageSpec:
 
     @property
     def needs_validate_script(self) -> bool:
-        return self.mode is StageMode.EXTERNAL_VALIDATOR
+        # A candidate_runner stage scores the built candidate with validate.py.
+        return self.mode in (StageMode.EXTERNAL_VALIDATOR, StageMode.CANDIDATE_RUNNER)
 
     @classmethod
     def from_mapping(cls, index: int, record: object) -> "StageSpec":
@@ -163,12 +201,33 @@ class StageSpec:
             raise ValueError(
                 f"{label}.validate_path is not supported for embedded_evaluate stages"
             )
-        if mode is StageMode.EXTERNAL_VALIDATOR and "eval_inputs" in record:
+        if mode is not StageMode.EMBEDDED_EVALUATE and "eval_inputs" in record:
             raise ValueError(f"{label}.eval_inputs requires mode='embedded_evaluate'")
         name = record.get("name")
         if name is not None and not isinstance(name, str):
             raise ValueError(f"{label}.name must be a manifest-safe stage label")
-        return cls(index=index, mode=mode, name=name)
+        language_runner = record.get("language_runner")
+        build_system = record.get("build_system")
+        if mode is StageMode.CANDIDATE_RUNNER:
+            if not isinstance(language_runner, str) or not language_runner:
+                raise ValueError(
+                    f"{label}.language_runner is required for candidate_runner stages"
+                )
+            if build_system is not None and (
+                not isinstance(build_system, str) or not build_system
+            ):
+                raise ValueError(f"{label}.build_system must be a non-empty identifier")
+        elif "language_runner" in record or "build_system" in record:
+            raise ValueError(
+                f"{label}.language_runner/build_system require mode='candidate_runner'"
+            )
+        return cls(
+            index=index,
+            mode=mode,
+            name=name,
+            language_runner=language_runner,  # type: ignore[arg-type]
+            build_system=build_system,  # type: ignore[arg-type]
+        )
 
 
 @dataclass(frozen=True)
@@ -228,12 +287,19 @@ class ProblemSpec:
                 raise ValueError(
                     "an embedded_only evaluator requires at least one embedded_evaluate stage"
                 )
-            external = [stage.label for stage in self.stages if stage.needs_validate_script]
+            external = [stage for stage in self.stages if stage.needs_validate_script]
             if external:
                 raise ValueError(
-                    f"{external[0]} uses external_validator but the problem has no "
-                    "validate.py evaluator"
+                    f"{external[0].label} uses {external[0].mode.value} but the problem "
+                    "has no validate.py evaluator"
                 )
+
+    @property
+    def candidate_runner_stages(self) -> tuple[StageSpec, ...]:
+        """Stages that build/run the candidate with a declared language runner."""
+        return tuple(
+            stage for stage in self.stages if stage.mode is StageMode.CANDIDATE_RUNNER
+        )
 
     @property
     def primary(self) -> ObjectiveSpec:

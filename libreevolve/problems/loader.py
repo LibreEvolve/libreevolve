@@ -966,6 +966,24 @@ def _validate_spec_matches_problem(spec: object, problem: Problem) -> None:
         raise ValueError("spec objectives must match the problem metric schema")
     if spec.task != problem.task_description:
         raise ValueError("spec task must match the problem task description")
+    # load_problem binds runner stages with core.candidate_runner first; this
+    # keeps a directly constructed Problem from carrying a runner stage whose
+    # declaration it does not hold.
+    languages = {
+        str(item.get("language")) for item in problem.candidate_language_runners
+    }
+    builds = {str(item.get("name")) for item in problem.candidate_build_systems}
+    for stage in spec.candidate_runner_stages:
+        if stage.language_runner not in languages:
+            raise ValueError(
+                f"spec {stage.label}.language_runner {stage.language_runner!r} "
+                "is not a declared candidate language runner"
+            )
+        if stage.build_system is not None and stage.build_system not in builds:
+            raise ValueError(
+                f"spec {stage.label}.build_system {stage.build_system!r} "
+                "is not a declared candidate build system"
+            )
 
 
 def _normalize_metric_schema(

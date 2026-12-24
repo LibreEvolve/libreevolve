@@ -245,6 +245,7 @@ class Config:
                 "lineage",
                 "novelty",
                 "recency",
+                "metric_diverse",
             },
         )
         _require_enum(

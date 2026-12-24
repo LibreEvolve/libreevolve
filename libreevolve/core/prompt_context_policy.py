@@ -60,6 +60,7 @@ PROMPT_CONTEXT_POLICY_INSPIRATION_STRATEGIES = frozenset(
         "lineage",
         "novelty",
         "recency",
+        "metric_diverse",
     }
 )
 PROMPT_CONTEXT_POLICY_CONTEXT_SOURCE_TRUNCATION = frozenset(

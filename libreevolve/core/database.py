@@ -34,6 +34,12 @@ from libreevolve.population.islands import (
     _descriptor_value,
     validate_island_topology_policy,
 )
+from libreevolve.population.metric_diverse import (
+    METRIC_DIVERSE_PROBABILITY_MODEL,
+    METRIC_DIVERSE_STRATEGY,
+    plan_metric_diverse_inspirations,
+    replay_metric_diverse_plan,
+)
 from libreevolve.population.program import (
     ObjectiveScoreVector,
     Program,
@@ -797,6 +803,8 @@ class ProgramDatabase:
         """
         k = validate_sample_count(k, "database sample count")
         exclude_ids = validate_exclude_ids(exclude_ids, "database exclude_ids")
+        if strategy == METRIC_DIVERSE_STRATEGY:
+            return self._sample_metric_diverse(k, exclude_ids)
         rng = self._islands._rng
         occupied_pool = self._islands._occupied_programs(exclude_ids)
         retained_pool = self._islands._retained_programs(exclude_ids)
@@ -867,6 +875,61 @@ class ProgramDatabase:
             },
         )
         return [_program_snapshot(program) for program in selected]
+
+    def _sample_metric_diverse(
+        self, k: int, exclude_ids: frozenset[str]
+    ) -> list[Program]:
+        """Metric-leader, then Pareto-frontier, then selection-fill inspirations.
+
+        See :mod:`libreevolve.population.metric_diverse`. The decision records
+        the plan's deterministic tiers, the sampled pool (if a tier overflowed)
+        and exact inclusion probabilities, so it replays like every other
+        sampling decision.
+        """
+        rng = self._islands._rng
+        pool = self._islands._retained_programs(exclude_ids)
+        cursor_state = self._sampling_cursor_state()
+        state_before = _rng_state_sha256(rng)
+        plan = plan_metric_diverse_inspirations(
+            pool, k, self._comparable_objective_scores, rng
+        )
+        state_after = _rng_state_sha256(rng)
+        policy_metadata = plan.policy_metadata(k, len(exclude_ids))
+        # Keep last_sample_metadata() in step with the decision just made.
+        self._islands._last_sample_metadata = copy.deepcopy(policy_metadata)
+        selected = list(plan.selected)
+        self._record_sampling_decision(
+            decision_kind="inspiration",
+            strategy=METRIC_DIVERSE_STRATEGY,
+            effective_strategy=policy_metadata.get("fallback_strategy")
+            or METRIC_DIVERSE_STRATEGY,
+            probability_model=METRIC_DIVERSE_PROBABILITY_MODEL,
+            pool=pool,
+            probabilities=plan.probabilities,
+            selected=selected,
+            selected_probability=plan.selected_probability,
+            draws=list(plan.draws),
+            state_before=state_before,
+            state_after=state_after,
+            cursor_state=cursor_state,
+            policy_metadata=policy_metadata,
+            extra={
+                "requested_count": k,
+                "excluded_program_ids": sorted(exclude_ids),
+                "metric_diverse_plan": plan.plan_record(),
+            },
+        )
+        return [_program_snapshot(program) for program in selected]
+
+    def _comparable_objective_scores(
+        self, program: Program
+    ) -> ObjectiveScoreVector | None:
+        if not self._objective_declarations or not isinstance(program.metrics, Mapping):
+            return None
+        try:
+            return self.objective_scores(program)
+        except ValueError:
+            return None
 
     def last_sampling_decision(self) -> dict | None:
         """Return a copy of the most recent sampling decision record."""
@@ -1166,6 +1229,10 @@ def replay_sampling_decision(
     elif model == _PROBABILITY_MODEL_IGNORED_DRAW:
         rng.sample(pool_ids, len(pool_ids))
         replayed = recorded
+    elif model == METRIC_DIVERSE_PROBABILITY_MODEL:
+        replayed = replay_metric_diverse_plan(
+            decision.get("metric_diverse_plan"), rng  # type: ignore[arg-type]
+        )
     elif model == _PROBABILITY_MODEL_MIXTURE:
         strategy_draw = decision.get("strategy_draw")
         if not isinstance(strategy_draw, Mapping):

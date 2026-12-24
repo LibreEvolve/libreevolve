@@ -757,6 +757,7 @@ def evolve(
                 mutation_mode=mutation_mode,
                 capture_proposal_metadata=proposal_metadata_enabled,
                 context_policy=prompt_program.context_policy,
+                inspiration_selection=inspiration_selection_metadata,
             )
             prompt_sampler.last_metadata["prompt_token_counter_capability"] = dict(
                 prompt_token_counter_capability

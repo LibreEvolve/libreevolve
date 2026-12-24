@@ -54,6 +54,7 @@ from libreevolve.llm.budget_report import (
     validate_llm_budget_report,
 )
 from libreevolve.llm.tokenization import discover_prompt_token_counter
+from libreevolve.population.dedup_cache import DuplicateWorkCache, DuplicateWorkHit, workspace_fingerprint
 from libreevolve.population.program import Program
 from libreevolve.problems.loader import (
     Problem,
@@ -369,8 +370,18 @@ def _apply_explicit_context_retention_to_prompt(
 def evolve(
     problem: Problem,
     config: Config,
+    *,
+    duplicate_cache: DuplicateWorkCache | None = None,
 ) -> "Program | None":
+    """Run one optimization.
+
+    ``duplicate_cache`` opts in to the durable cross-run duplicate-work cache:
+    stored deterministic results replay instead of re-evaluating, and repeated
+    programs carry its ``lazy_duplicate_penalty`` in backend and prompt rewards.
+    """
     config.validate()
+    if duplicate_cache is not None and not isinstance(duplicate_cache, DuplicateWorkCache):
+        raise TypeError("duplicate_cache must be a DuplicateWorkCache or None")
     run_dir = (Path(config.log_dir) / config.problem_name).resolve(strict=False)
     _validate_problem_for_evolve(problem, config)
     run_rng, rng_resume_status = _initial_run_rng(config)
@@ -445,6 +456,9 @@ def evolve(
             evaluator_sources,
         )
         evaluation_cache: dict[str, dict] = {}
+        # Set from the first seed evaluation; durable duplicate-work replay
+        # requires a stored result's boundary to equal it.
+        duplicate_validator_boundary: dict | None = None
         prompt_token_counter, prompt_token_counter_capability = (
             discover_prompt_token_counter(
                 config.backends,
@@ -511,6 +525,21 @@ def evolve(
                 result,
                 seed_cache_metadata,
             )
+            if duplicate_cache is not None:
+                if duplicate_validator_boundary is None and isinstance(
+                    result.metadata.get("validator_boundary"), dict
+                ):
+                    duplicate_validator_boundary = copy.deepcopy(
+                        result.metadata["validator_boundary"]
+                    )
+                _record_seed_duplicate_work(
+                    duplicate_cache,
+                    seed_workspace,
+                    evaluation_cache_contract_sha256,
+                    result,
+                    run_id=config.run_id,
+                    program_id=seed_candidate_id,
+                )
             result_accounting = evaluation_accounting(result)
             budget.record_evaluation(
                 result.elapsed_sec,
@@ -938,8 +967,13 @@ def evolve(
                 ),
                 budget=budget,
                 db=db,
+                duplicate_cache=duplicate_cache,
+                run_id=config.run_id,
+                duplicate_validator_boundary=duplicate_validator_boundary,
             )
             evaluation_cache_metadata = result.metadata["evaluation_cache"]
+            duplicate_work = result.metadata.get("duplicate_work")
+            duplicate_penalty = _duplicate_work_penalty(duplicate_work)
             phase = f"generation:{gen}:llm_feedback"
             budget.check_before_evaluation()
             score = result.fitness
@@ -1004,6 +1038,8 @@ def evolve(
                               metrics=result.metrics,
                               evaluation=result.to_dict())
 
+            if duplicate_work is not None:
+                program.metadata["duplicate_work"] = copy.deepcopy(duplicate_work)
             _annotate_metric_policy(program, problem)
             phase = f"generation:{gen}:evaluated"
             _annotate_metric_policy(program, problem)
@@ -1016,6 +1052,10 @@ def evolve(
                 recent_failures = recent_failures[-_MAX_FAILURES:]
 
             backend_reward = _backend_reward(program, parent, backend_idx)
+            if duplicate_penalty:
+                backend_reward = _apply_backend_duplicate_penalty(
+                    backend_reward, duplicate_penalty
+                )
             program.metadata["backend_reward"] = backend_reward
             phase = f"generation:{gen}:backend_reward"
             _record_mutation_backend_reward(
@@ -1030,15 +1070,20 @@ def evolve(
             )
             db.log(program)
             prompt_reward = _prompt_reward(score, parent.fitness, config.prompt_reward_mode)
+            prompt_reward_metadata = {
+                "last_generation": candidate_generation,
+                "last_program_id": program.id,
+                "last_candidate_score": score,
+                "last_parent_score": parent.fitness,
+            }
+            if duplicate_penalty:
+                # Lazy: the penalty lands on this repeat's reward only.
+                prompt_reward -= duplicate_penalty
+                prompt_reward_metadata["last_duplicate_penalty"] = duplicate_penalty
             prompt_db.record_result(
                 prompt_program.id,
                 prompt_reward,
-                metadata={
-                    "last_generation": candidate_generation,
-                    "last_program_id": program.id,
-                    "last_candidate_score": score,
-                    "last_parent_score": parent.fitness,
-                },
+                metadata=prompt_reward_metadata,
             )
             if proposal_index == proposal_count - 1:
                 phase = f"generation:{gen}:migration"
@@ -1131,7 +1176,17 @@ def _evaluate_prepared_candidate_synchronously(
     evaluation_cache_contract_sha256: str,
     budget: RunBudget,
     db: ProgramDatabase,
+    duplicate_cache: DuplicateWorkCache | None = None,
+    run_id: str = "",
+    duplicate_validator_boundary: Mapping[str, object] | None = None,
 ) -> EvaluationResult:
+    fingerprint = None
+    observation = None
+    if duplicate_cache is not None and prepared.diff_error is None:
+        fingerprint = workspace_fingerprint(prepared.child_workspace)
+        observation = duplicate_cache.observe(
+            fingerprint, evaluation_cache_contract_sha256
+        ).to_record()
     cache_hit = _lookup_evaluation_cache_result(
         evaluation_cache,
         prepared.child_workspace,
@@ -1141,7 +1196,23 @@ def _evaluate_prepared_candidate_synchronously(
     if cache_hit is not None:
         result = _evaluation_cache_hit_result(cache_hit)
         _log_candidate_evaluation_cache_hit(db, result)
-        return result
+        return _with_duplicate_work_metadata(result, observation)
+    if duplicate_cache is not None and fingerprint is not None:
+        persistent_hit = duplicate_cache.lookup(
+            fingerprint, evaluation_cache_contract_sha256
+        )
+        if (
+            persistent_hit is not None
+            and duplicate_validator_boundary is not None
+            and persistent_hit.validator_boundary == dict(duplicate_validator_boundary)
+        ):
+            result = _duplicate_work_hit_result(
+                persistent_hit,
+                prepared.child_workspace,
+                evaluation_cache_contract_sha256,
+            )
+            _log_candidate_evaluation_cache_hit(db, result)
+            return _with_duplicate_work_metadata(result, observation)
     result = evaluator.evaluate(
         prepared.child_workspace,
         diff_error=prepared.diff_error,
@@ -1154,7 +1225,105 @@ def _evaluate_prepared_candidate_synchronously(
         budget=budget,
         db=db,
     )
+    if duplicate_cache is not None and fingerprint is not None:
+        duplicate_cache.store(
+            fingerprint,
+            evaluation_cache_contract_sha256,
+            result,
+            run_id=run_id,
+            program_id=prepared.candidate_id,
+            generation=prepared.candidate_generation,
+            candidate_type="generated",
+        )
+    return _with_duplicate_work_metadata(result, observation)
+
+
+def _record_seed_duplicate_work(
+    duplicate_cache: DuplicateWorkCache,
+    workspace: CandidateWorkspace,
+    evaluator_contract_sha256: str,
+    result: EvaluationResult,
+    *,
+    run_id: str,
+    program_id: str,
+) -> None:
+    """Count a seed as generated work and persist its replayable result.
+
+    Seeds are always evaluated fresh (they must pass strict seed validation),
+    but storing them lets later candidates equal to a seed replay its result.
+    """
+    fingerprint = workspace_fingerprint(workspace)
+    duplicate_cache.observe(fingerprint, evaluator_contract_sha256)
+    duplicate_cache.store(
+        fingerprint,
+        evaluator_contract_sha256,
+        result,
+        run_id=run_id,
+        program_id=program_id,
+        generation=0,
+        candidate_type="seed",
+    )
+
+
+def _duplicate_work_hit_result(
+    hit: DuplicateWorkHit,
+    workspace: CandidateWorkspace,
+    evaluator_contract_sha256: str,
+) -> EvaluationResult:
+    result = hit.replay_result()
+    source = hit.entry["source"]
+    result.metadata = {
+        **result.metadata,
+        "evaluation_cache": {
+            "schema": "libreevolve.evaluation_cache_record.v1",
+            "status": "hit",
+            "cache_hit": True,
+            "cache_scope": "durable_duplicate_work",
+            "match": hit.match,
+            "cache_key_sha256": hit.cache_key_sha256,
+            "workspace_sha256": _workspace_sha256(workspace),
+            "stored_workspace_sha256": hit.entry["exact_sha256"],
+            "evaluator_contract_sha256": evaluator_contract_sha256,
+            "source_run_id": source["run_id"],
+            "source_program_id": source["program_id"],
+            "source_generation": source["generation"],
+            "source_candidate_type": source["candidate_type"],
+            "cache_stage": "pre_llm_feedback_evaluator_result",
+            "budget_policy": "cache_hit_does_not_consume_evaluator_call_budget",
+        }
+    }
     return result
+
+
+def _with_duplicate_work_metadata(
+    result: EvaluationResult,
+    observation: Mapping[str, object] | None,
+) -> EvaluationResult:
+    if observation is None:
+        return result
+    updated = copy.deepcopy(result)
+    updated.metadata = dict(updated.metadata)
+    updated.metadata["duplicate_work"] = dict(observation)
+    return updated
+
+
+def _duplicate_work_penalty(duplicate_work: object) -> float:
+    if not isinstance(duplicate_work, Mapping):
+        return 0.0
+    penalty = duplicate_work.get("applied_penalty")
+    if isinstance(penalty, bool) or not isinstance(penalty, (int, float)):
+        return 0.0
+    penalty = float(penalty)
+    return penalty if math.isfinite(penalty) and penalty > 0.0 else 0.0
+
+
+def _apply_backend_duplicate_penalty(backend_reward: dict, penalty: float) -> dict:
+    """Lower one backend reward for a repeated program; never below zero."""
+    updated = dict(backend_reward)
+    updated["reward_before_duplicate_penalty"] = backend_reward["reward"]
+    updated["duplicate_penalty"] = penalty
+    updated["reward"] = max(0.0, float(backend_reward["reward"]) - penalty)
+    return updated
 
 
 def _record_uncached_candidate_evaluation(

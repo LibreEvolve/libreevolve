@@ -23,6 +23,7 @@ from libreevolve.plugins.base import PluginBase
 from libreevolve.plugins.causal import CausalPlugin
 from libreevolve.plugins.deep_research import SOURCE_RANKING_POLICIES, DeepResearchPlugin
 from libreevolve.plugins.modular import ModularPlugin
+from libreevolve.plugins.ttt_rl import TTTRLPlugin
 
 
 class PluginRegistryError(ValueError):
@@ -42,7 +43,17 @@ class PluginDefinition:
 
 _POSITIVE_INT = {"type": "positive_int"}
 _PATH = {"type": "path"}
-_OPTION_SCHEMA_TYPES = {"positive_int", "enum", "path", "plugin_label", "constructor_options"}
+_BOOL = {"type": "bool"}
+_NUMBER = {"type": "number"}
+_OPTION_SCHEMA_TYPES = {
+    "positive_int",
+    "bool",
+    "number",
+    "enum",
+    "path",
+    "plugin_label",
+    "constructor_options",
+}
 _ENTRY_POINT_LABEL = "entry_point"
 _PLUGIN_LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _ENTRY_POINT_WHEEL_MAX_TAGS = 8
@@ -98,6 +109,24 @@ _BUILTIN_PLUGIN_DEFINITIONS: tuple[PluginDefinition, ...] = (
         },
         paper_inspiration="DeepEvolve",
         run_scoped_path_options=("artifact_dir",),
+    ),
+    # Collects nothing unless ``opt_in`` is true and writes nothing unless
+    # ``export`` is also true; a trainer callback is only accepted in code.
+    PluginDefinition(
+        label="ttt_rl",
+        plugin_class=TTTRLPlugin,
+        option_schema={
+            "opt_in": _BOOL,
+            "export": _BOOL,
+            "log_dir": _PATH,
+            "train_every": _POSITIVE_INT,
+            "max_trajectories": _POSITIVE_INT,
+            "max_field_chars": _POSITIVE_INT,
+            "max_total_chars": _POSITIVE_INT,
+            "clip_min": _NUMBER,
+            "clip_max": _NUMBER,
+        },
+        paper_inspiration="ThetaEvolve",
     ),
 )
 
@@ -243,6 +272,20 @@ def _validate_option(
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise PluginRegistryError(
                 f"Plugin {label!r} option {name!r} must be a positive integer"
+            )
+        return value
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise PluginRegistryError(f"Plugin {label!r} option {name!r} must be a boolean")
+        return value
+    if kind == "number":
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+        ):
+            raise PluginRegistryError(
+                f"Plugin {label!r} option {name!r} must be a finite number"
             )
         return value
     if kind == "enum":

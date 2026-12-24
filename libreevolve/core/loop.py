@@ -53,6 +53,18 @@ from libreevolve.core.lookahead import (
     detailed_evaluator_budget_fields,
     effective_generation_window,
 )
+from libreevolve.core.evolve_resume import (
+    STEP_STATUS_LLM_MUTATION_FAILED,
+    STEP_STATUS_PROMPT_GUARD_BLOCKED,
+    EvolveCheckpointRecorder,
+    EvolveResumeBundle,
+    EvolveResumeError,
+    evolve_run_fingerprint,
+    restored_program,
+    validate_resume_options,
+)
+from libreevolve.core.async_coordinator import STATUS_EVALUATED
+from libreevolve.core.controller_checkpoint import restore_rng_state
 from libreevolve.core.evaluation_window import (
     ASYNC_EVALUATION_WINDOW_SCHEMA,
     ITEM_DEFERRED,
@@ -255,6 +267,43 @@ def restore_run_state_from_controller_checkpoint(
         restore(checkpoint.scheduler_state)
         scheduler_status = _LLM_SCHEDULER_RESUME_STATUS_RESTORED
     return run_rng, _RNG_RESUME_STATUS_RESTORED, budget, scheduler_status
+
+
+def _llm_scheduler_state(llm: object | None) -> dict | None:
+    """The LLM scheduler state as strict JSON, or ``None`` when there is none.
+
+    ``LLMEnsemble.scheduler_state`` is a property; other LLMs may offer a
+    method of the same name.
+    """
+    if llm is None:
+        return None
+    state = getattr(llm, "scheduler_state", None)
+    if callable(state):
+        state = state()
+    if state is None:
+        return None
+    if not isinstance(state, Mapping):
+        raise TypeError("llm scheduler_state must be a mapping")
+    return json.loads(json.dumps(dict(state), sort_keys=True, allow_nan=False))
+
+
+def _reserved_llm_request_calls(llm: object | None, budget: RunBudget) -> int:
+    """Worst-case LLM call attempts one mutation request can charge."""
+    attempts = llm.max_call_attempts if isinstance(llm, LLMEnsemble) else 1
+    if budget.max_llm_calls is None:
+        return max(1, int(attempts))
+    return max(0, min(int(attempts), budget.max_llm_calls - budget.llm_calls))
+
+
+def _charge_uncertain_resume_work(budget: RunBudget, charges: Mapping[str, int]) -> None:
+    """Charge work a crash left after the checkpoint, as recorded by dispatch intents."""
+    for _ in range(int(charges.get("llm_calls", 0))):
+        budget.record_llm_call()
+    attempts = int(charges.get("llm_provider_attempts", 0))
+    if attempts:
+        budget.record_llm_provider_attempts(attempts, role="mutation")
+    for _ in range(int(charges.get("evaluations", 0))):
+        budget.record_evaluation(0.0, seed=False, accounting=None)
 
 
 def _attach_llm_call_logger(llm: object, db: ProgramDatabase) -> None:
@@ -463,6 +512,8 @@ def evolve(
     duplicate_cache: DuplicateWorkCache | None = None,
     consistency_check: ConsistencyCheckPolicy | None = None,
     plugins: Sequence[PluginBase] | None = None,
+    controller_checkpoint: bool = False,
+    resume_from: EvolveResumeBundle | None = None,
 ) -> "Program | None":
     """Run one optimization.
 
@@ -491,6 +542,14 @@ def evolve(
     earlier candidates are admitted. Detailed evaluator budgets, which cannot
     be reserved before an evaluation runs, keep the serial path. The default
     serial path is unchanged.
+
+    ``controller_checkpoint=True`` writes a ``libreevolve.controller_checkpoint.v2``
+    checkpoint to ``checkpoints/controller_checkpoint.json`` at the start of
+    every generation. ``resume_from`` takes a bundle from
+    ``load_evolve_resume_bundle`` and continues that run from its checkpoint
+    in this config's (new) run directory: restored programs are re-admitted
+    in journal order, and the RNG, budget and LLM scheduler are restored. Both
+    refuse cross-generation lookahead and the meta-prompt controller.
     """
     config.validate()
     active_plugins = _validate_plugins_for_evolve(plugins)
@@ -504,6 +563,13 @@ def evolve(
     ):
         raise TypeError("consistency_check must be a ConsistencyCheckPolicy or None")
     run_dir = (Path(config.log_dir) / config.problem_name).resolve(strict=False)
+    validate_resume_options(
+        config,
+        controller_checkpoint=controller_checkpoint,
+        resume_from=resume_from,
+        run_dir=run_dir,
+        lookahead_window=effective_generation_window(config),
+    )
     _validate_problem_for_evolve(problem, config)
     seed_plan = _seed_initialization_plan(problem, config, orchestration)
     run_rng, rng_resume_status = _initial_run_rng(config)
@@ -517,6 +583,34 @@ def evolve(
         evaluator_data_exclude=config.evaluator_data_exclude,
     )
     preflighted_llm = _preflight_llm_backends_for_evolve(problem, config)
+    llm_scheduler_resume_status = _LLM_SCHEDULER_RESUME_STATUS_LEGACY_NOT_WIRED
+    resume_fingerprint: str | None = None
+    if controller_checkpoint or resume_from is not None:
+        resume_fingerprint = evolve_run_fingerprint(
+            config,
+            seed_workspace_sha256=[
+                _workspace_sha256(workspace)
+                for workspace, _source in _seed_workspace_entries(problem)
+            ],
+            evaluation_cache_contract_sha256=_evaluation_cache_contract_sha256(
+                problem, config, evaluator_sources
+            ),
+        )
+    if resume_from is not None:
+        if resume_from.run_fingerprint != resume_fingerprint:
+            raise EvolveResumeError(
+                "resume bundle was written by a run with a different config, "
+                "seed or evaluator",
+                code="fingerprint_mismatch",
+            )
+        if preflighted_llm is None and resume_from.checkpoint.scheduler_state is not None:
+            preflighted_llm = build_llm(config)
+        run_rng, rng_resume_status, budget, llm_scheduler_resume_status = (
+            restore_run_state_from_controller_checkpoint(
+                config, resume_from.checkpoint, llm=preflighted_llm
+            )
+        )
+        _charge_uncertain_resume_work(budget, resume_from.uncertain_charges)
     source_record = source_provenance()
     source_root = Path(__file__).resolve().parents[1]
     run_provenance = {
@@ -532,7 +626,6 @@ def evolve(
     dotenv_source = _problem_dotenv_source(problem)
     if dotenv_source is not None:
         run_provenance["dotenv"] = dotenv_source
-    llm_scheduler_resume_status = _LLM_SCHEDULER_RESUME_STATUS_LEGACY_NOT_WIRED
     db        = ProgramDatabase(
         config,
         perf_bounds=(0.0, 1.0),
@@ -651,7 +744,24 @@ def evolve(
         seed_pins = _pinned_seed_digests(problem, seed_entries)
         declared_metric_names = _declared_metric_names(problem)
         seed_validations: list[SeedValidation] = []
-        for seed_index, (seed_workspace, seed_source) in enumerate(seed_entries):
+        checkpoint_recorder: EvolveCheckpointRecorder | None = None
+        if controller_checkpoint:
+            assert resume_fingerprint is not None
+            checkpoint_recorder = EvolveCheckpointRecorder(
+                run_dir,
+                run_fingerprint=resume_fingerprint,
+                seed_count=len(seed_entries),
+                total_steps=config.max_generations * config.proposals_per_generation,
+                proposals_per_generation=config.proposals_per_generation,
+                resumed_from=None if resume_from is None else resume_from.checkpoint,
+            )
+            orchestration["evolve_controller_checkpoint"] = checkpoint_recorder.record
+            # Every evaluator dispatch is durably noted first (see
+            # EvolveDispatchIntentLog), including worker-thread dispatches.
+            evaluator.evaluate = checkpoint_recorder.intents.wrap_evaluate(evaluator.evaluate)
+        for seed_index, (seed_workspace, seed_source) in enumerate(
+            seed_entries if resume_from is None else ()
+        ):
             phase = "seed_evaluation"
             if budget.check_before_evaluation():
                 break
@@ -743,6 +853,73 @@ def evolve(
                 recent_failures.append(failure)
                 recent_failures = recent_failures[-_MAX_FAILURES:]
             db.log(program)
+            if checkpoint_recorder is not None:
+                checkpoint_recorder.record_seed(
+                    seed_index, seed_candidate_id, seed_workspace, result
+                )
+
+        if resume_from is not None:
+            # Re-admit the checkpoint's programs in journal order: the archive
+            # and history of this run then replay on their own. Evaluations
+            # already done come back through the evaluation cache.
+            phase = "resume_restore"
+            cache_entries_restored = 0
+            migration_rounds_replayed = 0
+            for entry in resume_from.entries:
+                program = restored_program(entry)
+                if entry.evaluation_cache_stored:
+                    cache_entries_restored += 1
+                    _store_evaluation_cache_result(
+                        evaluation_cache,
+                        entry.workspace,
+                        evaluation_cache_contract_sha256,
+                        entry.cacheable_result(),
+                        source_program_id=program.id,
+                        source_generation=program.generation,
+                        source_candidate_type=entry.kind,
+                    )
+                if entry.kind == "seed":
+                    if (
+                        duplicate_cache is not None
+                        and duplicate_validator_boundary is None
+                        and isinstance(entry.result.metadata.get("validator_boundary"), dict)
+                    ):
+                        duplicate_validator_boundary = copy.deepcopy(
+                            entry.result.metadata["validator_boundary"]
+                        )
+                    seed_validation = classify_seed(
+                        seed_pins[entry.index],
+                        workspaces_after=(seed_entries[entry.index][0], program.workspace()),
+                        evaluation=program.evaluation,
+                        metrics=program.metrics,
+                        fitness=program.fitness,
+                        declared_metrics=declared_metric_names,
+                        valid_threshold=VALID_THRESHOLD,
+                    )
+                    seed_validations.append(seed_validation)
+                db.admit(program, threshold=VALID_THRESHOLD)
+                db.log(program)
+                if (
+                    entry.kind == "generated"
+                    and entry.index % resume_from.proposals_per_generation
+                    == resume_from.proposals_per_generation - 1
+                ):
+                    # As the original admission did after a generation's last
+                    # step: migration is deterministic given the archive.
+                    if db.maybe_migrate(program.generation):
+                        migration_rounds_replayed += 1
+            recent_failures = [
+                copy.deepcopy(record) for record in resume_from.failure_records
+            ][-_MAX_FAILURES:]
+            restore_rng_state(run_rng, resume_from.checkpoint.rng_state)
+            best = db.best()
+            orchestration["evolve_resume"] = resume_from.runtime_record(
+                llm_scheduler_restored=(
+                    llm_scheduler_resume_status == _LLM_SCHEDULER_RESUME_STATUS_RESTORED
+                ),
+                evaluation_cache_entries_restored=cache_entries_restored,
+                migration_rounds_replayed=migration_rounds_replayed,
+            )
 
         proposal_count = config.proposals_per_generation
         seed_validation_report = _seed_validation_report(
@@ -920,6 +1097,15 @@ def evolve(
                 mutation_llm_call,
             )
             db.log(program)
+            if checkpoint_recorder is not None:
+                checkpoint_recorder.record_step(
+                    proposal_loop_index,
+                    candidate_id=candidate_id,
+                    parent_id=parent.id,
+                    workspace=child_workspace,
+                    status=STATUS_EVALUATED,
+                    result=result,
+                )
             prompt_reward = _prompt_reward(
                 reward_score, parent.fitness, config.prompt_reward_mode
             )
@@ -1114,7 +1300,10 @@ def evolve(
                     queue_capacity=config.async_evaluation_queue_capacity,
                 )
                 proposal_batch_policy = _PROPOSAL_BATCH_ASYNC_EVALUATION
-        for proposal_loop_index in range(config.max_generations * proposal_count):
+        for proposal_loop_index in range(
+            0 if resume_from is None else resume_from.start_step,
+            config.max_generations * proposal_count,
+        ):
             if budget.stop_reason is not None:
                 break
             gen = proposal_loop_index // proposal_count
@@ -1140,6 +1329,16 @@ def evolve(
                 # generation samples parents, and work in flight never
                 # overshoots max_evaluations.
                 _drain_evaluation_window()
+            if checkpoint_recorder is not None and proposal_index == 0:
+                # Every earlier step is admitted here, before this generation
+                # draws from the run RNG.
+                phase = f"generation:{gen}:controller_checkpoint"
+                checkpoint_recorder.write(
+                    generations_completed=gen,
+                    rng=run_rng,
+                    budget=budget,
+                    scheduler_state=_llm_scheduler_state(llm),
+                )
             phase = f"generation:{gen}:budget_check"
             if proposal_index == 0 and budget.check_before_generation():
                 break
@@ -1152,6 +1351,8 @@ def evolve(
                 strategy = "explore" if run_rng.random() < config.explore_ratio else "exploit"
             else:
                 strategy = config.parent_selection_strategy
+            if checkpoint_recorder is not None:
+                checkpoint_recorder.note_strategy(proposal_loop_index, strategy)
             parent = db.sample(strategy=strategy)
             if parent is None:
                 budget.stop_reason = "no_valid_programs" if db.best() is None else "no_parent"
@@ -1339,6 +1540,15 @@ def evolve(
                 )
                 recent_failures.append(failure)
                 recent_failures = recent_failures[-_MAX_FAILURES:]
+                if checkpoint_recorder is not None:
+                    checkpoint_recorder.record_step(
+                        proposal_loop_index,
+                        candidate_id=failure["program_id"],
+                        parent_id=parent.id,
+                        workspace=parent.workspace(),
+                        status=STEP_STATUS_PROMPT_GUARD_BLOCKED,
+                        result=None,
+                    )
                 continue
             prompt_sampler.last_metadata["prompt_token_counter_capability"] = dict(
                 prompt_token_counter_capability
@@ -1365,6 +1575,12 @@ def evolve(
                 _attach_llm_call_logger(llm, db)
             candidate_llm_call_start = _llm_call_count(llm)
             phase = f"generation:{gen}:llm_mutation"
+            if checkpoint_recorder is not None:
+                checkpoint_recorder.intents.record_llm_request(
+                    step=proposal_loop_index,
+                    role="mutation",
+                    reserved_calls=_reserved_llm_request_calls(llm, budget),
+                )
             try:
                 diff, backend_idx = _generate_with_budget(
                     llm,
@@ -1463,6 +1679,15 @@ def evolve(
                 )
                 recent_failures.append(failure)
                 recent_failures = recent_failures[-_MAX_FAILURES:]
+                if checkpoint_recorder is not None:
+                    checkpoint_recorder.record_step(
+                        proposal_loop_index,
+                        candidate_id=candidate_id,
+                        parent_id=parent.id,
+                        workspace=failure_workspace,
+                        status=STEP_STATUS_LLM_MUTATION_FAILED,
+                        result=None,
+                    )
                 continue
             mutation_llm_call = _last_llm_call(llm)
             original_proposal_metadata = (

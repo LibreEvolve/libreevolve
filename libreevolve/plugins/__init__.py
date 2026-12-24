@@ -2,7 +2,7 @@
 
 Plugins are off by default: a run loads none unless ``config.plugins`` names
 them. This package ships the lifecycle base class, the validating registry and the
-optional ``causal``, ``modular`` and ``deep_research`` builtins; it adds no runtime dependencies.
+optional ``causal``, ``modular``, ``deep_research`` and ``ttt_rl`` builtins; it adds no runtime dependencies.
 """
 
 from libreevolve.plugins.base import PluginBase

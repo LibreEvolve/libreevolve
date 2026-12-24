@@ -91,6 +91,75 @@ run. `runtime.plugins` records plugin provenance and the plugins'
 `run_artifacts_metadata()`. Runs without these options write none of these
 fields.
 
+## Controller checkpoints and resume
+
+Python callers can pass `evolve(problem, config, controller_checkpoint=True)`.
+At the start of every generation, after the previous generation's candidates
+are all admitted, the run writes `checkpoints/controller_checkpoint.json`
+atomically. It is a `libreevolve.controller_checkpoint.v2` record (see
+`core/controller_checkpoint.py`) whose journal lists each seed and each
+proposal step with its evaluation result, or its status when the step never
+reached the evaluator (`llm_mutation_failed`, `prompt_guard_blocked`). It also
+holds the run RNG state, the budget snapshot and counters, and the LLM scheduler
+state. Its fingerprint (`libreevolve.evolve_resume_fingerprint.v1`) covers every
+config field except `log_dir`, `problem_name`, `run_id` and
+`run_collision_policy`, plus the seed workspaces and the evaluator contract.
+The manifest adds `runtime.evolve_controller_checkpoint`
+(`libreevolve.evolve_controller_checkpoint.v1`). `checkpoints/` is not a
+registered run artifact, so the run manifest format is unchanged.
+
+`load_evolve_resume_bundle(run_dir)` loads that checkpoint and checks it
+against the run's `history.jsonl` and `failure_history.jsonl`. Every journaled
+program must be in the history with the same workspace, parent, fitness and
+validity. A missing, corrupt or mismatched checkpoint raises the
+`ControllerCheckpoint*Error` types, and a disagreeing history raises
+`EvolveResumeError`. Nothing is written. Then
+`evolve(problem, config, resume_from=bundle)` continues the run in the config's
+run directory, which must be new:
+
+- Restored programs are re-admitted in journal order, so the new run's
+  `archive_events.jsonl` and `history.jsonl` replay on their own.
+- Results already computed come back through the evaluation cache and are not
+  re-evaluated.
+- Adaptive mutation's recent failures are reloaded.
+- The RNG, budget counters (with the prior wall clock) and LLM scheduler come
+  back through `restore_run_state_from_controller_checkpoint`.
+- A config, seed or evaluator change is refused before any file is written.
+
+`runtime.evolve_resume` (`libreevolve.evolve_resume.v1`) records what was
+restored and lists what starts fresh: prompt-bandit statistics, prompt-sampler
+child observations, LLM reward history, the failure stream (earlier failures
+stay in the source run), and plugin state. With those defaults (one prompt
+variant, one backend, no plugins), the offline tests show that a resumed run
+reproduces the uninterrupted run's programs and scores. This is state
+continuation, not a replay of provider outputs, and a fresh model call can
+answer differently. Checkpoints and resume refuse cross-generation lookahead
+(`async_generation_window` above one), the meta-prompt controller, and parent
+strategies other than `mixed`, `explore` and `exploit`. A run whose manifest
+says `completed` (including a budget stop) is refused with
+`source_run_completed`, because resuming it could only repeat finished work.
+
+Results from mid-generation are not checkpointed: a resumed run restarts the
+interrupted generation. To keep the limits across a crash, a checkpointing run
+appends and `fsync`s a row to `checkpoints/evolve_dispatch_intents.jsonl`
+(`libreevolve.evolve_dispatch_intent.v1`) *before* each mutation request
+(its worst-case call attempts) and each evaluator dispatch. The file is
+emptied after every checkpoint write. A resume charges every row as
+uncertain work (`runtime.evolve_resume.uncertain_charges`) on top of the
+checkpoint's counters. Work that the crash cut off, finished without flushing,
+or never sent is therefore counted at least once. Offline tests show the
+physical LLM requests and evaluations across both segments stay within
+`max_llm_calls`, `max_llm_provider_attempts` and `max_evaluations`. Tokens,
+cost, LLM seconds and the detailed evaluator budgets of uncertain work are not
+known, so they are not charged.
+
+Migration rounds are replayed during the restore at the same points as in the
+original run (`migrate()` is deterministic given the archive), so the
+resumed run's archive matches the original's. With an `LLMEnsemble`, the
+scheduler state (its `scheduler_state` property) is checkpointed and restored.
+`runtime.evolve_resume` lists a surface as restored only when something was
+actually restored.
+
 ## Optional duplicate-work cache
 
 Python callers can pass `evolve(problem, config, duplicate_cache=...)` with a

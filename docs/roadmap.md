@@ -72,7 +72,11 @@ offline tests and the "Available today" lists are updated.
   bounded asyncio workers that each own one LLM, merging results in submission
   order. Neither is wired into `core/loop.py` yet, so LLM calls stay serial even
   when `async_llm_sampling` is set. Both are single-process and are tested only
-  with fake samplers and evaluators.
+  with fake samplers and evaluators. `core/evolve_resume.py` lets `evolve()`
+  write `core/controller_checkpoint.py` checkpoints at generation boundaries
+  and continue a run from one in a new run directory, restoring the archive,
+  evaluation cache, RNG, budget and LLM scheduler. Prompt-bandit, plugin and
+  reward state start fresh, and lookahead and meta-prompt runs are refused.
 - Planned: an asynchronous pipeline in which proposal and evaluation overlap,
   and a controller with distributed evaluation workers, with archive and
   accounting mutations kept ordered.

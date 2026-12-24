@@ -200,8 +200,14 @@ def test_lifecycle_new_hook_names_can_be_overridden_directly():
 
 
 def test_framework_loads_nothing_by_default():
-    assert sorted(builtin_plugin_registry()) == ["causal", "deep_research", "modular"]
-    assert available_plugin_names() == ["causal", "modular", "deep_research", "entry_point"]
+    assert sorted(builtin_plugin_registry()) == ["causal", "deep_research", "modular", "ttt_rl"]
+    assert available_plugin_names() == [
+        "causal",
+        "modular",
+        "deep_research",
+        "ttt_rl",
+        "entry_point",
+    ]
     assert load_plugins([]) == []
     assert validate_plugin_specs([]) == []
 

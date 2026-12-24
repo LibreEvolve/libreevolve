@@ -37,9 +37,32 @@ Boundaries, stated plainly:
   each boundary; this is sized for the bounded engineering-preview runs.
 * Provider outputs are not replayed by the framework RNG; resume replays the
   recorded proposals instead of calling the LLM again.
-* An evaluation still running when the process dies has no recorded result,
-  so it runs again after resume. Results that finish while the coordinator is
-  being closed on an interruption are written to the final checkpoint.
+* Persisted-result reuse versus rerunning unflushed work. A pending job whose
+  result reached a written checkpoint is reused on resume and never evaluated
+  again. A job whose result exists only in memory when the process dies
+  abruptly (finished after the last checkpoint write, before the next) has no
+  persisted result, so it runs again after resume: execution is
+  at-least-once, not exactly-once. Results that finish while the coordinator
+  is being closed on an in-process interruption are written to the final
+  checkpoint and are reused.
+* Hard limits (#284). ``CONTROLLER_HARD_LIMITS`` lists the fourteen
+  consumable ``RunBudget`` limits the controller enforces. Before each
+  submission it reserves one evaluation, plus the declared per-evaluation
+  worst case of every limited evaluator counter, for each outstanding
+  (opened, not yet charged) proposal; before each proposal it reserves the
+  declared per-call LLM usage. Work that would not fit is never proposed, so
+  no LLM call is spent on it, and proposals already submitted are drained and
+  admitted. ``max_runtime_seconds`` is a deadline checked before new work.
+* Attempt budget. Each submission makes exactly one evaluator attempt
+  (``CONTROLLER_EVALUATION_ATTEMPTS_PER_SUBMISSION``); failed and timed-out
+  attempts are charged like evaluated ones. A resumed segment reserves one
+  extra evaluation for every pending job without a persisted result (it may
+  have run already; ``unflushed_reruns_reserved``), so physical work across
+  one interruption fits the caps although the lost attempt is not in the
+  persisted counters. That reservation is not itself persisted: a second
+  abrupt exit inside the resumed segment can still repeat work.
+* This module provides controller-level checkpoint and resume only. It does
+  not claim CLI-level crash recovery: ``evolve()`` is not wired to it here.
 * Island migration stagnation clocks (``MigrationStagnationTracker``) are not
   persisted; replaying the generation boundaries rebuilds them because
   ``maybe_migrate`` is re-applied at each recorded generation.
@@ -60,6 +83,8 @@ from typing import Any
 
 from libreevolve.core.async_coordinator import (
     STATUS_EVALUATED,
+    STATUS_FAILED,
+    STATUS_TIMED_OUT,
     BoundedEvaluationCoordinator,
     CompletedEvaluation,
     EvaluationJob,
@@ -100,6 +125,59 @@ JOURNAL_KINDS = frozenset(
 )
 
 PARENT_STRATEGIES = frozenset({"mixed", "explore", "exploit"})
+
+# Hard limits (#284): the controller never physically starts work, and never
+# charges work, beyond any of these ``RunBudget`` limits. Evaluation work is
+# reserved for every outstanding submission *before* the next one is made;
+# LLM work is reserved before each proposal. ``max_runtime_seconds`` is a
+# wall-clock deadline checked before new work, not a consumable cap: in-flight
+# evaluations are drained after it passes.
+CONTROLLER_EVALUATOR_COUNTERS = (
+    "evaluator_seconds",
+    "evaluator_subprocess_attempts",
+    "evaluator_stage_samples",
+    "evaluator_retry_attempts",
+    "evaluator_timeouts",
+    "evaluator_sample_budget_exhaustions",
+    "evaluator_stage_budget_exhaustions",
+)
+CONTROLLER_LLM_COUNTERS = (
+    "llm_provider_attempts",
+    "llm_tokens",
+    "llm_cost_microusd",
+    "llm_seconds",
+)
+CONTROLLER_HARD_LIMITS = (
+    "max_generations",
+    "max_evaluations",
+    *(f"max_{counter}" for counter in CONTROLLER_EVALUATOR_COUNTERS),
+    "max_llm_calls",
+    *(f"max_{counter}" for counter in CONTROLLER_LLM_COUNTERS),
+)
+# One physical evaluator attempt per submission: the controller never retries
+# a failed or timed-out evaluation in-process, and charges every attempt
+# (evaluated, failed or timed out) against the caps. A job is run again only
+# after resume, when its result was never flushed (see the module notes).
+CONTROLLER_EVALUATION_ATTEMPTS_PER_SUBMISSION = 1
+CONTROLLER_LLM_ROLE = "mutation"
+# Each proposal is charged this many provider attempts unless
+# ``llm_call_reservation`` declares a different worst case.
+DEFAULT_LLM_PROVIDER_ATTEMPTS_PER_CALL = 1
+
+_ACCOUNTING_COUNTERS = {
+    "subprocess_attempts": "evaluator_subprocess_attempts",
+    "configured_stage_samples": "evaluator_stage_samples",
+    "retry_attempts": "evaluator_retry_attempts",
+    "timeout_count": "evaluator_timeouts",
+    "sample_budget_exhaustions": "evaluator_sample_budget_exhaustions",
+    "stage_budget_exhaustions": "evaluator_stage_budget_exhaustions",
+}
+_LLM_ROLE_LIMITS = {
+    "llm_provider_attempts": ("llm_role_provider_attempt_limits", "llm_provider_attempts_by_role"),
+    "llm_tokens": ("llm_role_token_limits", "llm_tokens_by_role"),
+    "llm_cost_microusd": ("llm_role_cost_microusd_limits", "llm_cost_microusd_by_role"),
+    "llm_seconds": ("llm_role_seconds_limits", "llm_seconds_by_role"),
+}
 
 _RECORD_FIELDS = frozenset({"schema", "payload_sha256", "payload"})
 _PAYLOAD_FIELDS = frozenset(
@@ -671,6 +749,15 @@ class ControllerRunReport:
     checkpoint_path: str
     checkpoints_written: int
     archive_state_sha256: str
+    # Physical evaluator invocations in this process (reused results excluded,
+    # failed attempts included).
+    evaluation_attempts: int = 0
+    # Pending jobs a resumed segment found without a flushed result: each may
+    # already have run once before the interruption, so each is reserved
+    # against the evaluation caps for this segment.
+    unflushed_reruns_reserved: int = 0
+    # Evaluations whose measured work exceeded the declared reservation.
+    reservation_overruns: int = 0
 
 
 @dataclass
@@ -706,6 +793,18 @@ class CheckpointedGenerationController:
     timing. A checkpoint is written after each seed, proposal, admission and
     generation boundary.
 
+    ``evaluation_reservation`` maps evaluator counters
+    (``CONTROLLER_EVALUATOR_COUNTERS``) to the worst case one evaluation may
+    consume, and ``llm_call_reservation`` maps LLM counters
+    (``CONTROLLER_LLM_COUNTERS``) to the worst case one ``propose`` call may
+    consume. A limit without a declared worst case is refused with
+    ``ValueError``, except provider attempts, which default to
+    ``DEFAULT_LLM_PROVIDER_ATTEMPTS_PER_CALL``. ``propose`` reports no usage, so
+    each call is charged its declared reservation (``propose`` must not record
+    into ``budget`` itself: replay could not repeat it). Evaluator work is
+    charged as measured; an evaluation that exceeds its reservation is still
+    charged and admitted, and no new work starts afterwards.
+
     ``rng`` must be the same object the database samples with. Pass
     ``resume_from`` (from :func:`load_controller_checkpoint`) together with a
     fresh database, a fresh RNG seeded as before and a fresh ``budget`` to
@@ -732,6 +831,8 @@ class CheckpointedGenerationController:
         run_identity: Mapping[str, object] | None = None,
         scheduler: Any = None,
         resume_from: ControllerCheckpoint | None = None,
+        evaluation_reservation: Mapping[str, int | float] | None = None,
+        llm_call_reservation: Mapping[str, int | float] | None = None,
     ) -> None:
         for name, fn in (("propose", propose), ("evaluate", evaluate)):
             if not callable(fn):
@@ -761,6 +862,25 @@ class CheckpointedGenerationController:
             and callable(getattr(scheduler, "restore_scheduler_state", None))
         ):
             raise ValueError("scheduler must provide scheduler_state() and restore_scheduler_state()")
+        self._evaluation_reservation = _normalize_reservation(
+            evaluation_reservation, CONTROLLER_EVALUATOR_COUNTERS, "evaluation_reservation"
+        )
+        self._llm_reservation = _normalize_reservation(
+            llm_call_reservation, CONTROLLER_LLM_COUNTERS, "llm_call_reservation"
+        )
+        self._llm_reservation.setdefault(
+            "llm_provider_attempts", DEFAULT_LLM_PROVIDER_ATTEMPTS_PER_CALL
+        )
+        _require_declared_reservations(
+            budget, self._evaluation_reservation, self._llm_reservation
+        )
+        if timeout_sec is not None and (
+            isinstance(timeout_sec, bool)
+            or not isinstance(timeout_sec, (int, float))
+            or not math.isfinite(timeout_sec)
+            or timeout_sec <= 0
+        ):
+            raise ValueError("timeout_sec must be a positive finite number or None")
         self._db = database
         self._rng = rng
         self._budget = budget
@@ -795,6 +915,9 @@ class CheckpointedGenerationController:
                 "explore_ratio": self._explore_ratio,
                 "threshold": self._threshold,
                 "budget_limits": budget.snapshot()["limits"],
+                "evaluation_reservation": self._evaluation_reservation,
+                "llm_call_reservation": self._llm_reservation,
+                "timeout_sec": timeout_sec,
                 "run_identity": json.loads(_canonical_json(dict(run_identity or {}))),
             }
         )
@@ -806,6 +929,12 @@ class CheckpointedGenerationController:
         self._consistent: _ConsistentState | None = None
         self.evaluations_run = 0
         self.evaluations_reused = 0
+        self.evaluation_attempts = 0
+        self.unflushed_reruns_reserved = 0
+        self.reservation_overruns = 0
+        # Stop reason (``max_<counter>``) of the first evaluation whose
+        # measured work exceeded its declared reservation, if any.
+        self._reservation_overrun: str | None = None
         self.checkpoints_written = 0
         self._replayed_event_count = 0
 
@@ -855,6 +984,9 @@ class CheckpointedGenerationController:
             checkpoint_path=str(self._checkpoint_path),
             checkpoints_written=self.checkpoints_written,
             archive_state_sha256=_sha256_json(archive_state),
+            evaluation_attempts=self.evaluation_attempts,
+            unflushed_reruns_reserved=self.unflushed_reruns_reserved,
+            reservation_overruns=self.reservation_overruns,
         )
 
     def checkpoint(self) -> ControllerCheckpoint:
@@ -917,7 +1049,7 @@ class CheckpointedGenerationController:
                         code="replay_diverged",
                     )
                 workspace = _workspace_from_record(event["workspace"], "proposal")
-                self._budget.record_llm_call()
+                self._charge_llm_call()
                 item = self._open_proposal(event["step"], parent, strategy, workspace)
                 if item.candidate_id != event["candidate_id"]:
                     raise ControllerCheckpointMismatchError(
@@ -964,14 +1096,21 @@ class CheckpointedGenerationController:
         for item in checkpoint.pending:
             if item.result is not None:
                 self._reusable_results[workspace_digest(item.workspace)] = item.result
+        # A pending job without a flushed result may already have run before
+        # the interruption; it runs again now. Reserve that possibly lost
+        # attempt so this segment's new work cannot compound the overrun.
+        self.unflushed_reruns_reserved = sum(
+            1 for item in checkpoint.pending if item.result is None
+        )
         self._capture_consistent()
 
     # ------------------------------------------------------------------- seeds
 
     def _run_seeds(self) -> str | None:
         while self._cursor.seeds_completed < self._cursor.seed_count:
-            if self._budget.check_before_evaluation():
-                return self._budget.stop_reason
+            reason = self._evaluation_stop_reason()
+            if reason is not None:
+                return reason
             index = self._cursor.seeds_completed
             workspace = self._seeds[index]
             result = self._evaluate(workspace, None)
@@ -996,7 +1135,7 @@ class CheckpointedGenerationController:
                 "seed workspace differs from the checkpoint", code="replay_diverged"
             )
         candidate_id = format_seed_candidate_id(index, workspace_digest(workspace))
-        self._budget.record_evaluation(
+        self._charge_evaluation(
             result.elapsed_sec, seed=True, accounting=evaluation_accounting(result)
         )
         program = _program_from_result(candidate_id, workspace, result, generation=0, parent_id=None)
@@ -1022,19 +1161,26 @@ class CheckpointedGenerationController:
         self._complete_generation_if_due(coordinator)
         while self._cursor.next_step < self._cursor.total_steps:
             step = self._cursor.next_step
-            if self._cursor.proposal_index == 0 and self._budget.check_before_generation():
-                return self._budget.stop_reason
-            if self._budget.check_before_evaluation():
-                return self._budget.stop_reason
-            if self._budget.check_before_llm_call(role="mutation"):
-                return self._budget.stop_reason
+            # Every limit is checked, with outstanding work reserved, before
+            # the LLM is asked: a proposal that could not be evaluated within
+            # the caps is never paid for.
+            if self._cursor.proposal_index == 0:
+                reason = self._generation_stop_reason()
+                if reason is not None:
+                    return reason
+            reason = self._evaluation_stop_reason()
+            if reason is not None:
+                return reason
+            reason = self._llm_stop_reason()
+            if reason is not None:
+                return reason
             strategy, parent = self._select_parent()
             if parent is None:
                 return "no_parent"
             workspace = self._propose(parent, step)
             if not isinstance(workspace, CandidateWorkspace):
                 raise TypeError("propose must return a CandidateWorkspace")
-            self._budget.record_llm_call()
+            self._charge_llm_call()
             item = self._open_proposal(step, parent, strategy, workspace)
             coordinator.submit(_job(item))
             self._write_checkpoint()
@@ -1104,7 +1250,7 @@ class CheckpointedGenerationController:
             )
         if status == STATUS_EVALUATED:
             assert result is not None
-            self._budget.record_evaluation(
+            self._charge_evaluation(
                 result.elapsed_sec, seed=False, accounting=evaluation_accounting(result)
             )
             program = _program_from_result(
@@ -1117,6 +1263,18 @@ class CheckpointedGenerationController:
             program.metadata["controller_checkpoint"] = {"step": item.step}
             self._db.admit(program, threshold=self._threshold)
             self._db.log(program)
+        elif status == STATUS_FAILED:
+            # The evaluator was invoked and raised: one physical attempt with
+            # no measured work. Charged so a failure cannot free its slot.
+            self._charge_evaluation(0.0, seed=False, accounting=None)
+        elif status == STATUS_TIMED_OUT:
+            # The worker thread cannot be stopped; charge the attempt, one
+            # timeout and the full timeout as evaluator time.
+            self._charge_evaluation(
+                float(self._timeout_sec or 0.0),
+                seed=False,
+                accounting={"schema": "evaluator_accounting_v1", "timeout_count": 1},
+            )
         self._journal.append(
             {
                 "kind": JOURNAL_ADMISSION,
@@ -1155,6 +1313,110 @@ class CheckpointedGenerationController:
         self._journal.append({"kind": JOURNAL_GENERATION_COMPLETE, "generation": generation})
         self._cursor = _advance(self._cursor, generations_completed=generation)
 
+    # ------------------------------------------------------------ hard limits
+
+    def _stop(self, reason: str) -> str:
+        if self._budget.stop_reason is None:
+            self._budget.stop_reason = reason
+        return reason
+
+    def _generation_stop_reason(self) -> str | None:
+        reason = self._budget.check_before_generation()
+        if reason is not None:
+            return reason
+        if self._budget.generations_started >= self._budget.max_generations:
+            return self._stop("max_generations")
+        return None
+
+    def _evaluation_stop_reason(self) -> str | None:
+        """Return why one more evaluation may not start, reserving in-flight work.
+
+        Every opened proposal not yet charged, plus every unflushed job a
+        resumed segment may have run already, holds one evaluation and the
+        declared per-evaluation worst case of each evaluator counter.
+        """
+
+        if self._reservation_overrun is not None:
+            return self._stop(self._reservation_overrun)
+        reason = self._budget.check_before_evaluation()
+        if reason is not None:
+            return reason
+        budget = self._budget
+        slots = len(self._pending) + self.unflushed_reruns_reserved + 1
+        if budget.max_evaluations is not None and budget.evaluations + slots > budget.max_evaluations:
+            return self._stop("max_evaluations")
+        for counter in CONTROLLER_EVALUATOR_COUNTERS:
+            limit = getattr(budget, f"max_{counter}")
+            if limit is None:
+                continue
+            reserved = slots * self._evaluation_reservation.get(counter, 0)
+            if getattr(budget, counter) + reserved > limit:
+                return self._stop(f"max_{counter}")
+        return None
+
+    def _llm_stop_reason(self) -> str | None:
+        """Return why one more proposal may not be requested."""
+
+        reason = self._budget.check_before_llm_call(role=CONTROLLER_LLM_ROLE)
+        if reason is not None:
+            return reason
+        budget = self._budget
+        if budget.max_llm_calls is not None and budget.llm_calls + 1 > budget.max_llm_calls:
+            return self._stop("max_llm_calls")
+        for counter in CONTROLLER_LLM_COUNTERS:
+            reserved = self._llm_reservation.get(counter, 0)
+            limit = getattr(budget, f"max_{counter}")
+            if limit is not None and getattr(budget, counter) + reserved > limit:
+                return self._stop(f"max_{counter}")
+            limits_field, consumed_field = _LLM_ROLE_LIMITS[counter]
+            role_limit = getattr(budget, limits_field).get(CONTROLLER_LLM_ROLE)
+            role_consumed = getattr(budget, consumed_field).get(CONTROLLER_LLM_ROLE, 0)
+            if role_limit is not None and role_consumed + reserved > role_limit:
+                return self._stop(limits_field)
+        return None
+
+    def _charge_llm_call(self) -> None:
+        """Charge one proposal: the call and its declared worst-case usage.
+
+        ``propose`` reports no usage, so the controller charges the declared
+        reservation; replay charges the same amounts, keeping counters exact.
+        """
+
+        budget = self._budget
+        budget.record_llm_call()
+        reservation = self._llm_reservation
+        role = CONTROLLER_LLM_ROLE
+        if reservation.get("llm_provider_attempts"):
+            budget.record_llm_provider_attempts(int(reservation["llm_provider_attempts"]), role=role)
+        if reservation.get("llm_tokens"):
+            budget.record_llm_tokens(int(reservation["llm_tokens"]), role=role)
+        if reservation.get("llm_cost_microusd"):
+            budget.record_llm_cost_microusd(int(reservation["llm_cost_microusd"]), role=role)
+        if reservation.get("llm_seconds"):
+            budget.record_llm_seconds(float(reservation["llm_seconds"]), role=role)
+
+    def _charge_evaluation(
+        self, elapsed_sec: float, *, seed: bool, accounting: dict | None
+    ) -> None:
+        """Charge measured evaluator work; flag work beyond its reservation."""
+
+        measured = {"evaluator_seconds": float(elapsed_sec)}
+        for key, counter in _ACCOUNTING_COUNTERS.items():
+            measured[counter] = 0 if accounting is None else int(accounting.get(key, 0))
+        self._budget.record_evaluation(elapsed_sec, seed=seed, accounting=accounting)
+        overran = [
+            counter
+            for counter in CONTROLLER_EVALUATOR_COUNTERS
+            if getattr(self._budget, f"max_{counter}") is not None
+            and measured[counter] > self._evaluation_reservation.get(counter, 0)
+        ]
+        if overran:
+            # The evaluator broke its declared bound: the measured work is
+            # charged as is, and no new work starts in this run.
+            self.reservation_overruns += 1
+            if self._reservation_overrun is None:
+                self._reservation_overrun = f"max_{overran[0]}"
+
     # -------------------------------------------------------------- evaluation
 
     def _evaluate(self, workspace: CandidateWorkspace, diff_error: object | None) -> EvaluationResult:
@@ -1164,6 +1426,8 @@ class CheckpointedGenerationController:
             if reused is not None:
                 self.evaluations_reused += 1
                 return reused
+        with self._results_lock:
+            self.evaluation_attempts += 1
         result = self._evaluate_fn(workspace, diff_error)
         if not isinstance(result, EvaluationResult):
             raise TypeError("evaluate must return EvaluationResult")
@@ -1227,6 +1491,9 @@ class CheckpointedGenerationController:
                     "replayed_event_count": self._replayed_event_count,
                     "evaluations_run": self.evaluations_run,
                     "evaluations_reused": self.evaluations_reused,
+                    "evaluation_attempts": self.evaluation_attempts,
+                    "unflushed_reruns_reserved": self.unflushed_reruns_reserved,
+                    "reservation_overruns": self.reservation_overruns,
                 },
             }
         )
@@ -1239,6 +1506,68 @@ def _advance(cursor: ControllerCursor, **changes: int) -> ControllerCursor:
     values = cursor.to_record()
     values.update(changes)
     return ControllerCursor(**values)
+
+
+def _normalize_reservation(
+    reservation: Mapping[str, int | float] | None,
+    counters: Sequence[str],
+    label: str,
+) -> dict[str, int | float]:
+    if reservation is None:
+        return {}
+    if not isinstance(reservation, Mapping):
+        raise ValueError(f"{label} must be a mapping or None")
+    unknown = sorted(set(reservation) - set(counters))
+    if unknown:
+        raise ValueError(f"{label} has unsupported counters: {unknown}")
+    normalized: dict[str, int | float] = {}
+    for counter in counters:
+        if counter not in reservation:
+            continue
+        value = reservation[counter]
+        if counter.endswith("_seconds"):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{label}.{counter} must be a finite non-negative number")
+            normalized[counter] = float(value)
+        else:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{label}.{counter} must be a non-negative integer")
+            normalized[counter] = value
+    return normalized
+
+
+def _require_declared_reservations(
+    budget: RunBudget,
+    evaluation_reservation: Mapping[str, int | float],
+    llm_reservation: Mapping[str, int | float],
+) -> None:
+    """Fail closed when a limit is set but its per-unit worst case is unknown.
+
+    Without a declared worst case the controller cannot reserve concurrent
+    work against the limit, so it would only notice the cap after crossing it.
+    """
+
+    for counter in CONTROLLER_EVALUATOR_COUNTERS:
+        if getattr(budget, f"max_{counter}") is not None and counter not in evaluation_reservation:
+            raise ValueError(
+                f"max_{counter} is set but evaluation_reservation declares no "
+                f"per-evaluation worst case for {counter}"
+            )
+    for counter in CONTROLLER_LLM_COUNTERS:
+        limits_field, _ = _LLM_ROLE_LIMITS[counter]
+        limited = getattr(budget, f"max_{counter}") is not None or bool(
+            getattr(budget, limits_field)
+        )
+        if limited and counter not in llm_reservation:
+            raise ValueError(
+                f"a {counter} limit is set but llm_call_reservation declares no "
+                f"per-call worst case for {counter}"
+            )
 
 
 def _job(item: _Pending) -> EvaluationJob:

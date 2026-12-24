@@ -128,6 +128,9 @@ def _config(tmp_path: Path, name: str, **overrides) -> Config:
         "max_generations": GENERATIONS,
         "max_evaluations": 100,
         "max_llm_calls": 100,
+        # Each proposal is charged one provider attempt (#284); the Config
+        # default of 3 would end these runs after three proposals.
+        "max_llm_provider_attempts": 100,
     }
     values.update(overrides)
     return Config(**values)

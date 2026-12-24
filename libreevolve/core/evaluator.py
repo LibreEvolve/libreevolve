@@ -81,6 +81,16 @@ from libreevolve.core.evaluation_operation import (
     validate_durable_acknowledgement,
 )
 from libreevolve.core.jsonl import strict_json_dumps
+from libreevolve.core.candidate_runner import (
+    CandidateRunnerConfigError,
+    CandidateRunnerExecution,
+    CandidateRunnerExecutor,
+    ProcessOutcome,
+    normalize_build_systems,
+    normalize_language_runners,
+    validate_stage_bindings,
+)
+from libreevolve.core.external_command_policy import normalize_external_command_policy
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.oci_command_policy import (
     OCI_FORBIDDEN_RUN_OPTIONS,
@@ -1594,6 +1604,9 @@ class CascadeEvaluator:
         descriptor_space: DescriptorSpace | dict | list | None = None,
         resource_budget: EvaluatorResourceBudget | None = None,
         execution_boundary: UntrustedEvaluatorBoundary | str | None = None,
+        candidate_language_runners: list[dict] | None = None,
+        candidate_build_systems: list[dict] | None = None,
+        external_command_policy: dict | None = None,
     ):
         stage_specs = copy.deepcopy(stages or [])
         boundary = _coerce_execution_boundary(execution_boundary)
@@ -1665,6 +1678,14 @@ class CascadeEvaluator:
         self._anti_cheat = coerce_anti_cheat_policy(anti_cheat, Path(problem.problem_dir))
         self._resource_budget = resource_budget
         self._execution_boundary = boundary
+        self._candidate_runner = _candidate_runner_executor(
+            stage_specs,
+            candidate_language_runners,
+            candidate_build_systems,
+            external_command_policy,
+            validator_network_policy=self._validator_network_policy,
+            output_max_chars=output_max_chars,
+        )
 
     @property
     def execution_boundary(self) -> UntrustedEvaluatorBoundary:
@@ -2541,6 +2562,18 @@ class CascadeEvaluator:
                         stage_context=context,
                         artifact_policy=artifact_policy,
                     )
+            elif evaluator_mode == "candidate_runner":
+                def run_attempt(timeout: float, context: dict = context) -> "EvaluationResult":
+                    return self._run_candidate_runner_attempt(
+                        workspace=workspace,
+                        stage_name=stage_name,
+                        timeout_sec=timeout,
+                        validate_path=validate_path,
+                        stage_context=context,
+                        stdin_text=stdin_text,
+                        stdin_file=stdin_file,
+                        artifact_policy=artifact_policy,
+                    )
             result = self._run_resource_budgeted_attempt(
                 workspace=workspace,
                 validate_path=validate_path,
@@ -2589,6 +2622,100 @@ class CascadeEvaluator:
         last.metadata["attempts"] = attempts
         last.metadata["attempt_count"] = len(attempts)
         return last
+
+    def _run_candidate_runner_attempt(
+        self,
+        *,
+        workspace: CandidateWorkspace,
+        stage_name: str,
+        timeout_sec: float,
+        validate_path: Path | None,
+        stage_context: dict,
+        stdin_text: str | None,
+        stdin_file: str | Path | None,
+        artifact_policy: dict,
+    ) -> "EvaluationResult":
+        """Build and run the candidate (core/candidate_runner.py), then score it.
+
+        The problem validator scores from the built workspace and reads the
+        execution record as ``stage["candidate_runner"]``. Strict untrusted
+        mode refuses this stage outright: the scorer is a host process, so
+        there is no host fallback even for ``oci_container_v1`` builds.
+        """
+        self._execution_boundary.refuse_host_execution(
+            f"candidate_runner stage {stage_name!r}"
+        )
+        if self._candidate_runner is None:
+            raise ValueError("candidate_runner stage has no runner declarations")
+        started = time.perf_counter()
+        with _evaluator_temporary_directory() as tmp:
+            root = _canonical_evaluator_temp_path(tmp) / "candidate"
+            execution = self._candidate_runner.execute(
+                workspace,
+                stage_context.get("config") or {},
+                root,
+                timeout_sec=timeout_sec,
+                env=_validator_env(self._validator_env_allowlist),
+            )
+            if not execution.ok:
+                return self._candidate_runner_failure(
+                    workspace, validate_path, stage_name, stage_context, execution
+                )
+            execution.scorer_process_started = True
+            context = dict(stage_context)
+            context["candidate_runner"] = execution.to_dict()
+            result = self._run_subprocess(
+                workspace=workspace,
+                stage_name=stage_name,
+                timeout_sec=max(0.001, timeout_sec - (time.perf_counter() - started)),
+                validate_path=validate_path,
+                stage_context=context,
+                stdin_text=stdin_text,
+                stdin_file=stdin_file,
+                artifact_policy=artifact_policy,
+                materialized_workspace_root=root,
+                materialized_primary_path=execution.primary_path,
+            )
+        result.metadata["candidate_runner"] = context["candidate_runner"]
+        return result
+
+    def _candidate_runner_failure(
+        self,
+        workspace: CandidateWorkspace,
+        validate_path: Path | None,
+        stage_name: str,
+        stage_context: dict,
+        execution: CandidateRunnerExecution,
+    ) -> "EvaluationResult":
+        metadata = _eval_metadata(
+            workspace,
+            validate_path,
+            self._problem.problem_dir,
+            stage_context,
+            network_policy=self._validator_network_policy,
+        )
+        metadata["candidate_runner"] = execution.to_dict()
+        metadata["synthetic_metrics"] = _synthetic_failure_metric_metadata(self._problem, -0.2)
+        metrics = _synthetic_failure_metrics(self._problem, -0.2)
+        error = str(execution.failure_reason)
+        return EvaluationResult(
+            fitness=-0.2,
+            metrics=metrics,
+            is_valid=False,
+            stages=[
+                EvaluationStageResult(
+                    name=stage_name,
+                    passed=False,
+                    score=-0.2,
+                    metrics=metrics,
+                    error=error,
+                    elapsed_sec=execution.elapsed_sec,
+                )
+            ],
+            error=error,
+            elapsed_sec=execution.elapsed_sec,
+            metadata=metadata,
+        )
 
     def _run_subprocess(
         self,
@@ -4124,6 +4251,63 @@ def _syntax_errors(workspace: CandidateWorkspace) -> list[dict]:
                 }
             )
     return errors
+
+
+def _candidate_runner_executor(
+    stages: list[dict],
+    language_runners: list[dict] | None,
+    build_systems: list[dict] | None,
+    external_command_policy: dict | None,
+    *,
+    validator_network_policy: str,
+    output_max_chars: int,
+) -> CandidateRunnerExecutor | None:
+    """Validate runner declarations and build the executor (None if unused)."""
+    try:
+        languages = normalize_language_runners(language_runners)
+        builds = normalize_build_systems(build_systems)
+        validate_stage_bindings(
+            stages,
+            languages,
+            builds,
+            validator_network_policy=validator_network_policy,
+        )
+        policy = normalize_external_command_policy(external_command_policy)
+    except CandidateRunnerConfigError:
+        raise
+    except ValueError as exc:
+        raise CandidateRunnerConfigError(str(exc)) from exc
+    if not any(stage.get("mode") == "candidate_runner" for stage in stages):
+        return None
+
+    def run_host_process(
+        argv: list[str], cwd: Path, timeout_sec: float, env: dict[str, str]
+    ) -> ProcessOutcome:
+        # Same launcher as validators: new session/process group, Windows
+        # kill-on-close job, attempt rlimits, owned-tree kill on timeout.
+        res = _run_validator_process(
+            list(argv),
+            cwd=cwd,
+            timeout_sec=timeout_sec,
+            env=env,
+            validator_network_policy=validator_network_policy,
+            python_script_bootstrap=False,
+        )
+        return ProcessOutcome(
+            res.returncode,
+            res.stdout,
+            res.stderr,
+            timed_out=res.timed_out,
+            cleanup=dict(res.cleanup),
+        )
+
+    return CandidateRunnerExecutor(
+        languages,
+        builds,
+        host_process_runner=run_host_process,
+        output_max_chars=output_max_chars,
+        external_command_policy=policy,
+    )
 
 
 def _run_validator_process(

@@ -188,6 +188,11 @@ def evaluator_contract_sha256(evaluator: object) -> str:
         "data_exclude": getattr(evaluator, "_data_exclude", []),
         "anti_cheat_policy": _anti_cheat_policy_identity(getattr(evaluator, "_anti_cheat", None)),
     }
+    boundary = getattr(evaluator, "_execution_boundary", None)
+    if getattr(boundary, "strict", False):
+        # Only strict boundaries join the identity so existing host-mode
+        # evaluator hashes stay stable.
+        payload["execution_boundary"] = boundary.identity()
     return hashlib.sha256(_canonical_json(_canonical_value(payload)).encode("utf-8")).hexdigest()
 
 

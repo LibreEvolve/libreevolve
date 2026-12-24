@@ -75,8 +75,12 @@ unchanged; see [offline-profile-lint.md](offline-profile-lint.md).
 - Lint is static. It does not inspect the host, prove that an OS or container
   sandbox exists, or verify network isolation. Local subprocess execution is
   not a security sandbox.
-- The provider lane is already restricted by `Config` to one Codex
-  `gpt-5.6-luna`/`high` backend. Lint does not add dollar caps or claims about
+- `Config` accepts one or more backends of any registered provider type
+  (`codex`, `openai`, `anthropic`, `gemini`, `ollama`). A Codex entry must
+  still be the `gpt-5.6-luna`/`high` lane, an Ollama entry needs an explicit
+  loopback `host`, and a `custom` entry builds only with a caller-supplied
+  allowlist that config cannot set. The non-Codex adapters are tested
+  offline with fake SDKs only. Lint does not add dollar caps or claims about
   remote billing.
 - Async controllers, fuzzy diff matching and plugins have no `config.yaml`
   fields on this branch, so they are out of lint scope until they do.

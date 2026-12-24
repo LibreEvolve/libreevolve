@@ -24,6 +24,8 @@ for clone, install, offline, seed-only and live commands.
   constraints and weighted, Chebyshev or lexicographic fitness aggregation.
 - [Candidate build inputs](language-build-metadata.md): language, toolchain
   and `toolchain.lock` validation and verification; not a build runner.
+- [Local Ollama route](operations/local-ollama-route.md): configuring an
+  explicit loopback Ollama backend; offline-tested only, no live evidence.
 
 ## Research
 

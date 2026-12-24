@@ -30,11 +30,7 @@ from libreevolve.core.prompt_guards import (
     validate_prompt_holdout_labels,
 )
 from libreevolve.core.redaction import redact_sensitive_text
-from libreevolve.llm.client_context import validate_backend_client_context
-from libreevolve.llm.request_params import (
-    REQUEST_PARAMETER_FIELDS,
-    validate_backend_request_parameters,
-)
+from libreevolve.llm.request_params import REQUEST_PARAMETER_FIELDS
 from libreevolve.llm.prompt_roles import validate_prompt_role_policy
 from libreevolve.population.pareto import (
     ARCHIVE_REPLACEMENT_POLICIES,
@@ -1702,10 +1698,37 @@ def _require_output_check_scalar(name: str, value: object) -> None:
     raise ConfigError(f"{name} must be a JSON-safe scalar")
 
 
+_CODEX_PREVIEW_MODEL = "gpt-5.6-luna"
+_CODEX_PREVIEW_REASONING_EFFORT = "high"
+_OLLAMA_LOOPBACK_HOSTNAMES = frozenset({"localhost"})
+
+
 def _validate_backends(backends: object) -> None:
-    if not isinstance(backends, list) or len(backends) != 1:
-        raise ConfigError("The engineering preview requires one Codex gpt-5.6-luna/high backend")
-    allowed_types = {"codex"}
+    """Validate ``backends`` against the backend registry, failing closed.
+
+    Any registered provider may appear, alone or in an ensemble.  Codex
+    entries keep the validated gpt-5.6-luna/high lane and refuse a per-token
+    price.  ``type: custom`` entries are checked syntactically only; nothing
+    is imported here, and building one needs the caller's explicit
+    allowlist (``build_registry_backends(custom_backend_allowlist=...)``),
+    which config cannot supply.  Provider-specific fields, request
+    parameters and client context are normalized by the registry's own
+    validators, so raw keys, header values and injected objects are refused
+    exactly as the registry refuses them.  The list is never rewritten, so
+    the recorded config stays byte-identical.
+    """
+    from libreevolve.llm.backend_registry import (
+        BackendRegistryError,
+        CUSTOM_BACKEND_SPEC_FIELDS,
+        CUSTOM_BACKEND_TYPE,
+        backend_spec_fields,
+        builtin_backend_registry,
+        validate_backend_registry_specs,
+    )
+
+    if not isinstance(backends, list) or not backends:
+        raise ConfigError("backends must be a non-empty list of backend mappings")
+    allowed_types = {*builtin_backend_registry(), CUSTOM_BACKEND_TYPE}
     common_keys = {
         "type",
         "model",
@@ -1725,100 +1748,124 @@ def _validate_backends(backends: object) -> None:
         if not isinstance(backend, dict):
             raise ConfigError(f"{label} must be a mapping")
         _require_string_mapping_keys(label, backend)
-        if backend.get("type") not in allowed_types:
+        backend_type = backend.get("type")
+        if not isinstance(backend_type, str) or backend_type not in allowed_types:
             raise ConfigError(f"{label}.type must be one of {sorted(allowed_types)}")
-        _require_model_identifier(f"{label}.model", backend.get("model"))
-        if backend["model"] != "gpt-5.6-luna" or backend.get("reasoning_effort") != "high":
-            raise ConfigError("The engineering preview supports the validated Codex gpt-5.6-luna/high lane")
-        if backend.get("cost_usd_per_million_tokens") is not None:
-            raise ConfigError("Codex subscription charges are unknown; a per-token price is not supported")
+        if backend_type != CUSTOM_BACKEND_TYPE or "model" in backend:
+            _require_model_identifier(f"{label}.model", backend.get("model"))
+        if backend_type == "codex":
+            _validate_codex_preview_lane(label, backend)
         allowed = set(common_keys)
-        if backend["type"] == "codex":
-            allowed.update(
-                {
-                    "cwd",
-                    "sandbox",
-                    "timeout_sec",
-                    "reasoning_effort",
-                    "transcript_dir",
-                    "codex_home",
-                    "auth_name",
-                    "auth_homes",
-                    "auth_registry_path",
-                    "profile",
-                    "approval_policy",
-                    "ignore_user_config",
-                    "ignore_rules",
-                    "ephemeral",
-                    "output_json_field",
-                    "enable_features",
-                    "disable_features",
-                }
-            )
+        if backend_type == CUSTOM_BACKEND_TYPE:
+            allowed.update(CUSTOM_BACKEND_SPEC_FIELDS)
+        else:
+            allowed.update(backend_spec_fields(backend_type))
         unsupported = _unsupported_mapping_keys(label, backend, allowed)
         if unsupported:
             raise ConfigError(f"{label} has unsupported fields {unsupported}")
-        if "max_tokens" in backend:
-            _require_int(f"{label}.max_tokens", backend["max_tokens"], minimum=1)
-        if "timeout_sec" in backend:
-            _require_positive_number(f"{label}.timeout_sec", backend["timeout_sec"])
-        for field_name in ("cost", "latency", "depth"):
-            if field_name in backend:
-                _require_positive_number(f"{label}.{field_name}", backend[field_name])
-        if "cost_usd_per_million_tokens" in backend:
-            _require_positive_number(
-                f"{label}.cost_usd_per_million_tokens",
-                backend["cost_usd_per_million_tokens"],
+        _validate_backend_budget_fields(label, backend)
+        if backend_type == "ollama":
+            _validate_ollama_config_host(label, backend)
+    try:
+        validate_backend_registry_specs(backends)
+    except (BackendRegistryError, ValueError) as exc:
+        raise ConfigError(str(exc)) from exc
+
+
+def _validate_codex_preview_lane(label: str, backend: dict) -> None:
+    if (
+        backend["model"] != _CODEX_PREVIEW_MODEL
+        or backend.get("reasoning_effort") != _CODEX_PREVIEW_REASONING_EFFORT
+    ):
+        raise ConfigError("The engineering preview supports the validated Codex gpt-5.6-luna/high lane")
+    if backend.get("cost_usd_per_million_tokens") is not None:
+        raise ConfigError("Codex subscription charges are unknown; a per-token price is not supported")
+    _require_string(f"{label}.reasoning_effort", backend["reasoning_effort"])
+
+
+def _validate_ollama_config_host(label: str, backend: dict) -> None:
+    """Require an explicit loopback ``host`` so ``OLLAMA_HOST`` cannot redirect a run.
+
+    Purely syntactic: no connection or name lookup is attempted.
+    """
+    import ipaddress
+    from urllib.parse import urlparse
+
+    message = (
+        f"{label}.host must be an explicit loopback Ollama URL such as "
+        "'http://localhost:11434'; config accepts only a local Ollama server"
+    )
+    host = backend.get("host")
+    if not isinstance(host, str):
+        raise ConfigError(message)
+    try:
+        hostname = urlparse(host).hostname
+    except ValueError:
+        raise ConfigError(message) from None
+    if not hostname:
+        raise ConfigError(message)
+    if hostname.lower() in _OLLAMA_LOOPBACK_HOSTNAMES:
+        return
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        raise ConfigError(message) from None
+    if not address.is_loopback:
+        raise ConfigError(message)
+
+
+def _validate_backend_budget_fields(label: str, backend: dict) -> None:
+    if "max_tokens" in backend:
+        _require_int(f"{label}.max_tokens", backend["max_tokens"], minimum=1)
+    if "timeout_sec" in backend:
+        _require_positive_number(f"{label}.timeout_sec", backend["timeout_sec"])
+    for field_name in ("cost", "latency", "depth"):
+        if field_name in backend:
+            _require_positive_number(f"{label}.{field_name}", backend[field_name])
+    if "cost_usd_per_million_tokens" in backend:
+        _require_positive_number(
+            f"{label}.cost_usd_per_million_tokens",
+            backend["cost_usd_per_million_tokens"],
+        )
+    if "prompt_max_estimated_tokens" in backend:
+        _require_int(
+            f"{label}.prompt_max_estimated_tokens",
+            backend["prompt_max_estimated_tokens"],
+            minimum=1,
+        )
+    if "context_window_tokens" in backend:
+        _require_int(
+            f"{label}.context_window_tokens",
+            backend["context_window_tokens"],
+            minimum=1,
+        )
+    if "reserved_output_tokens" in backend:
+        _require_int(
+            f"{label}.reserved_output_tokens",
+            backend["reserved_output_tokens"],
+            minimum=0,
+        )
+        if "context_window_tokens" not in backend:
+            raise ConfigError(
+                f"{label}.reserved_output_tokens requires "
+                f"{label}.context_window_tokens"
             )
-        if "prompt_max_estimated_tokens" in backend:
-            _require_int(
-                f"{label}.prompt_max_estimated_tokens",
-                backend["prompt_max_estimated_tokens"],
-                minimum=1,
+    if "context_window_tokens" in backend:
+        reserved_output_tokens = backend.get(
+            "reserved_output_tokens",
+            backend.get("max_tokens", 0),
+        )
+        if (
+            isinstance(reserved_output_tokens, bool)
+            or not isinstance(reserved_output_tokens, int)
+            or reserved_output_tokens >= backend["context_window_tokens"]
+        ):
+            raise ConfigError(
+                f"{label}.reserved_output_tokens must be less than "
+                f"{label}.context_window_tokens"
             )
-        if "context_window_tokens" in backend:
-            _require_int(
-                f"{label}.context_window_tokens",
-                backend["context_window_tokens"],
-                minimum=1,
-            )
-        if "reserved_output_tokens" in backend:
-            _require_int(
-                f"{label}.reserved_output_tokens",
-                backend["reserved_output_tokens"],
-                minimum=0,
-            )
-            if "context_window_tokens" not in backend:
-                raise ConfigError(
-                    f"{label}.reserved_output_tokens requires "
-                    f"{label}.context_window_tokens"
-                )
-        if "context_window_tokens" in backend:
-            reserved_output_tokens = backend.get(
-                "reserved_output_tokens",
-                backend.get("max_tokens", 0),
-            )
-            if (
-                isinstance(reserved_output_tokens, bool)
-                or not isinstance(reserved_output_tokens, int)
-                or reserved_output_tokens >= backend["context_window_tokens"]
-            ):
-                raise ConfigError(
-                    f"{label}.reserved_output_tokens must be less than "
-                    f"{label}.context_window_tokens"
-                )
-        if "role" in backend:
-            _require_role_label(f"{label}.role", backend["role"])
-        if backend["type"] == "codex" and "reasoning_effort" in backend:
-            _require_string(f"{label}.reasoning_effort", backend["reasoning_effort"])
-        try:
-            validate_backend_request_parameters(backend, field_prefix=label)
-        except ValueError as exc:
-            raise ConfigError(str(exc)) from exc
-        try:
-            validate_backend_client_context(backend, field_prefix=label)
-        except ValueError as exc:
-            raise ConfigError(str(exc)) from exc
+    if "role" in backend:
+        _require_role_label(f"{label}.role", backend["role"])
 
 
 def _validate_prompt_variants(

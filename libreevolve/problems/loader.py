@@ -1,5 +1,6 @@
 from __future__ import annotations
 import base64
+import copy
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
@@ -24,6 +25,12 @@ from libreevolve.core.evidence_partition import (
     verify_prompt_material,
     verify_seed_workspaces,
 )
+from libreevolve.core.candidate_runner import (
+    CandidateRunnerConfigError,
+    normalize_build_systems,
+    normalize_language_runners,
+    validate_stage_bindings,
+)
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
 from libreevolve.core.yaml_utils import redacted_yaml_error, safe_load_unique
@@ -32,6 +39,7 @@ from libreevolve.problems.abstractions import (
     ConstructorRole,
     workspace_sha256,
 )
+from libreevolve.problems.context_loader import load_context_files
 from libreevolve.problems.problem_spec import ProblemSpec
 
 _SEED_POLICY_MANIFEST_NAMES = ("seed_policy.yaml", "seed_policy.yml")
@@ -59,7 +67,6 @@ class SeedDigestError(ValueError):
         super().__init__(message)
         self.code = code
         self.seed = seed
-_CONTEXT_MANIFEST_NAMES = ("context.yaml", "context.yml")
 _METRICS_YAML_ROOT_FIELDS = frozenset({"metrics", "constraints", "fitness_aggregation"})
 
 PRIMARY_FITNESS_METHOD = "primary"
@@ -682,6 +689,10 @@ class Problem:
     constraints:      tuple[ConstraintSpec, ...] = ()
     # Explicit scalarization of the objectives; ``None`` keeps primary-only fitness.
     fitness_aggregation: FitnessAggregation | None = None
+    # ``candidate_runner`` declarations from the problem's config.yaml, in the
+    # normalized form ``core.candidate_runner`` validates and executes.
+    candidate_language_runners: list[dict] = field(default_factory=list)
+    candidate_build_systems: list[dict] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         configured_primary_bounds = self.primary_bounds
@@ -839,7 +850,8 @@ def load_problem(problem_dir: str | Path) -> Problem:
         raw.get("fitness_aggregation"), metrics, primary_metric, d
     )
     validate_path = d / "validate.py"
-    eval_stages = _problem_config_eval_stages(d)
+    problem_config = _problem_config_mapping(d)
+    eval_stages = None if problem_config is None else problem_config.get("eval_stages")
     validate_script_present = _problem_file_exists_or_is_invalid(validate_path)
     if validate_script_present:
         _require_problem_file(validate_path, "validate.py")
@@ -855,6 +867,9 @@ def load_problem(problem_dir: str | Path) -> Problem:
         validate_script_present=validate_script_present,
         eval_stages=eval_stages,
     )
+    language_runners, build_systems = _load_candidate_runner_declarations(
+        d, problem_config
+    )
     # Hash held-out evidence before any seed is read so a leak fails closed.
     held_out = discover_held_out_partition(d)
     seed_dir = d / "initial_programs"
@@ -869,7 +884,11 @@ def load_problem(problem_dir: str | Path) -> Problem:
             f"No seed programs (*.py) or configured seed workspaces found in "
             f"{seed_dir}{detail}"
         )
-    context_files, context_sources, context_policy = {}, [], {}
+    # Context is read after held-out discovery so copies of held-out evidence
+    # are rejected before any of it can reach a prompt.
+    context_files, context_sources, context_policy = load_context_files(
+        d, held_out=held_out
+    )
     return Problem(name=d.name, task_description=task, metrics=metrics,
                    primary_metric=primary_metric,
                    primary_bounds=primary_bounds,
@@ -886,6 +905,8 @@ def load_problem(problem_dir: str | Path) -> Problem:
                    seed_pins=seed_pins,
                    constraints=constraints,
                    fitness_aggregation=fitness_aggregation,
+                   candidate_language_runners=language_runners,
+                   candidate_build_systems=build_systems,
                    )
 
 
@@ -1160,12 +1181,40 @@ def _problem_file_exists_or_is_invalid(path: Path) -> bool:
         return True
 
 
-def _problem_config_eval_stages(problem_dir: Path) -> object:
-    """Return raw ``eval_stages`` from a readable problem config.yaml, else None.
+def _load_candidate_runner_declarations(
+    problem_dir: Path, raw: Mapping[str, object] | None
+) -> tuple[list[dict], list[dict]]:
+    """Normalize config.yaml ``candidate_runner`` declarations and stage bindings.
 
-    An unreadable or unparsable config.yaml is reported by the configuration
-    loader; here it simply declares no stages, so validate.py stays required.
+    The checks are ``core.candidate_runner``'s own, so a problem that loads here
+    is accepted by :class:`~libreevolve.core.config.Config` as well.  Stage
+    bindings are checked on a copy: the problem's raw ``eval_stages`` stay as
+    written for the configuration loader.
     """
+    if raw is None:
+        return [], []
+    stages = raw.get("eval_stages")
+    network_policy = raw.get("validator_network_policy", "host")
+    try:
+        language_runners = normalize_language_runners(raw.get("candidate_language_runners"))
+        build_systems = normalize_build_systems(raw.get("candidate_build_systems"))
+        validate_stage_bindings(
+            copy.deepcopy(stages),
+            language_runners,
+            build_systems,
+            validator_network_policy=(
+                network_policy if isinstance(network_policy, str) else repr(network_policy)
+            ),
+        )
+    except CandidateRunnerConfigError as exc:
+        raise CandidateRunnerConfigError(
+            f"{problem_dir / 'config.yaml'}: {redact_sensitive_text(str(exc))}"
+        ) from exc
+    return language_runners, build_systems
+
+
+def _problem_config_mapping(problem_dir: Path) -> dict | None:
+    """The parsed problem config.yaml mapping, or None when absent or unreadable."""
     path = problem_dir / "config.yaml"
     if _is_link(path):
         return None
@@ -1181,7 +1230,7 @@ def _problem_config_eval_stages(problem_dir: Path) -> object:
         return None
     if not isinstance(raw, dict) or not all(isinstance(key, str) for key in raw):
         return None
-    return raw.get("eval_stages")
+    return raw
 
 
 def _eval_stages_are_embedded_only(stages: object) -> bool:

@@ -69,6 +69,16 @@ class Config:
     evaluator_stdin_file: str | None = None
     explore_ratio:          float = 0.3
     parent_selection_strategy: str = "mixed"
+    # ShinkaEvolve-style "visit_balanced" parent sampling (opt-in through
+    # parent_selection_strategy): weight = (rank + 1) ** -rank_exponent
+    # * (1 + offspring_count) ** -offspring_alpha.
+    visit_balanced_offspring_alpha: float = 1.0
+    visit_balanced_rank_exponent: float = 1.0
+    # Pre-evaluation code-novelty filter against the retained island archive:
+    # "off" (default), "warn" (record only) or "reject" (skip evaluation).
+    novelty_rejection_mode: str = "off"
+    novelty_similarity_threshold: float = 0.95
+    novelty_max_comparisons: int = 64
     inspiration_strategy:   str = "mixed"
     mutation_mode:          str   = "full"
     initial_program_validity_policy: str = "permissive_baseline"
@@ -242,8 +252,10 @@ class Config:
                 "lineage",
                 "novelty",
                 "recency",
+                "visit_balanced",
             },
         )
+        _validate_shinka_sampling_config(self)
         _require_enum(
             "inspiration_strategy",
             self.inspiration_strategy,
@@ -1809,3 +1821,20 @@ def _validate_prompt_reward_bounds(bounds: object) -> None:
     hi = _require_number("prompt_reward_bounds[1]", bounds[1])
     if lo >= hi:
         raise ConfigError("prompt_reward_bounds must be strictly increasing [lo, hi]")
+
+
+def _validate_shinka_sampling_config(config: "Config") -> None:
+    from libreevolve.population.sampling import NoveltyPolicy, VisitBalancedPolicy
+
+    try:
+        VisitBalancedPolicy(
+            offspring_alpha=config.visit_balanced_offspring_alpha,
+            rank_exponent=config.visit_balanced_rank_exponent,
+        )
+        NoveltyPolicy(
+            mode=config.novelty_rejection_mode,
+            similarity_threshold=config.novelty_similarity_threshold,
+            max_comparisons=config.novelty_max_comparisons,
+        )
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc

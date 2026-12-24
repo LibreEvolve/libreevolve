@@ -12,7 +12,14 @@ from libreevolve.population.program import (
     validate_program_identity,
     validate_program_metrics,
 )
-from libreevolve.population.sampling import validate_exclude_ids, validate_sample_count
+from libreevolve.population.sampling import (
+    VISIT_BALANCED_STRATEGY,
+    VisitBalancedPlan,
+    VisitBalancedPolicy,
+    plan_visit_balanced_parent,
+    validate_exclude_ids,
+    validate_sample_count,
+)
 
 ISLAND_STATE_RESUME_STATUS_LEGACY_CURSOR_ONLY = (
     "snapshot_persisted_cursor_restore_available_full_archive_restore_not_implemented"
@@ -130,6 +137,19 @@ class IslandModel:
         self._last_sample_metadata: dict = {}
         self._migration_rngs: dict[int, random.Random] = {}
         self._migration_decisions: list[dict] = []
+        # ShinkaEvolve-style visit balancing: offspring produced per parent
+        # id. Counting is always on (it is cheap and draws no randomness);
+        # the counts reach the state snapshot only once visit-balanced
+        # sampling is configured or used, so default snapshots are unchanged.
+        self._offspring_counts: dict[str, int] = {}
+        self._visit_policy = VisitBalancedPolicy(
+            offspring_alpha=config.visit_balanced_offspring_alpha,
+            rank_exponent=config.visit_balanced_rank_exponent,
+        )
+        self._visit_balanced_active = (
+            config.parent_selection_strategy == VISIT_BALANCED_STRATEGY
+        )
+        self._last_visit_balanced_plan: VisitBalancedPlan | None = None
         self.islands: list[MAPElites] = [
             MAPElites(
                 bins=config.map_elites_bins,
@@ -255,7 +275,39 @@ class IslandModel:
             selected = max(pool, key=self._recency_key) if pool else None
             self._record_sample_metadata(strategy, selected)
             return selected
+        if strategy == VISIT_BALANCED_STRATEGY:
+            self._visit_balanced_active = True
+            plan = plan_visit_balanced_parent(
+                self._retained_programs(),
+                self._offspring_counts,
+                self._visit_policy,
+                self._rng,
+            )
+            self._last_visit_balanced_plan = plan
+            self._last_sample_metadata = plan.policy_metadata()
+            return plan.selected
         raise ValueError(f"Unknown strategy: {strategy!r}")
+
+    @property
+    def visit_balanced_policy(self) -> VisitBalancedPolicy:
+        return self._visit_policy
+
+    def last_visit_balanced_plan(self) -> VisitBalancedPlan | None:
+        return self._last_visit_balanced_plan
+
+    def record_offspring(self, parent_id: str | None) -> None:
+        """Count one evaluated (or failed) child of ``parent_id``."""
+        if parent_id is None:
+            return
+        validate_program_identity(parent_id)
+        self._offspring_counts[parent_id] = self._offspring_counts.get(parent_id, 0) + 1
+
+    def offspring_counts(self) -> dict[str, int]:
+        return dict(sorted(self._offspring_counts.items()))
+
+    def novelty_reference_programs(self) -> list[Program]:
+        """The retained island archive the pre-evaluation novelty filter checks."""
+        return self._retained_programs()
 
     def last_sample_metadata(self) -> dict:
         return dict(self._last_sample_metadata)
@@ -272,6 +324,11 @@ class IslandModel:
             "metric_sample_index": self._metric_sample_index,
             "frontier_sample_index": self._frontier_sample_index,
             "lineage_sample_index": self._lineage_sample_index,
+            **(
+                {"offspring_count_by_program_id": self.offspring_counts()}
+                if self._visit_balanced_active
+                else {}
+            ),
             "topology_policy": island_topology_policy(self.n_islands),
             "migration_replay": _migration_replay_policy(self._migration_sequence),
             "archive_sequence_by_program_id": dict(
@@ -314,6 +371,9 @@ class IslandModel:
         self._frontier_sample_index = restored["frontier_sample_index"]
         self._lineage_sample_index = restored["lineage_sample_index"]
         self._archive_sequences = dict(restored["archive_sequence_by_program_id"])
+        if "offspring_count_by_program_id" in restored:
+            self._offspring_counts = dict(restored["offspring_count_by_program_id"])
+            self._visit_balanced_active = True
         topology_policy = dict(restored["topology_policy"])
         migration_replay = dict(restored["migration_replay"])
         self._last_sample_metadata = {}
@@ -1258,7 +1318,17 @@ def _validate_cursor_state_snapshot(snapshot: object, n_islands: int) -> dict:
         migration_sequence,
     )
     _validate_cursor_island_summaries(snapshot.get("islands"), n_islands)
+    offspring_counts = (
+        _validate_offspring_counts(snapshot["offspring_count_by_program_id"])
+        if "offspring_count_by_program_id" in snapshot
+        else None
+    )
     return {
+        **(
+            {"offspring_count_by_program_id": offspring_counts}
+            if offspring_counts is not None
+            else {}
+        ),
         "next_island_id": next_island_id,
         "archive_sequence": archive_sequence,
         "migration_sequence": migration_sequence,
@@ -1341,6 +1411,18 @@ def _validate_cursor_archive_sequences(value: object, archive_sequence: int) -> 
                 "must be <= archive_sequence"
             )
         restored[program_id] = sequence
+    return dict(sorted(restored.items()))
+
+
+def _validate_offspring_counts(value: object) -> dict[str, int]:
+    if not isinstance(value, dict):
+        raise ValueError("island cursor state offspring_count_by_program_id must be an object")
+    restored: dict[str, int] = {}
+    for program_id, count in value.items():
+        validate_program_identity(program_id)
+        restored[program_id] = _validate_snapshot_positive_int(
+            count, f"offspring_count_by_program_id.{program_id}"
+        )
     return dict(sorted(restored.items()))
 
 

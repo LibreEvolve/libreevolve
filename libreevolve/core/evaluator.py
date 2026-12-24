@@ -577,6 +577,8 @@ _PENALTIES = {
     "blank_mutation_payload": -0.4,
     "oversized_mutation_payload": -0.4,
     "no_valid_changes": -0.3,
+    # Pre-evaluation novelty filter (population.sampling.NOVELTY_DIFF_ERROR).
+    "novelty_near_duplicate": -0.3,
     "search_not_found": -0.3,
     "ambiguous_search_match": -0.3,
     "malformed_proposal_metadata:multiline_continuation": -0.4,

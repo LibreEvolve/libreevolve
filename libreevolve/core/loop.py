@@ -67,6 +67,7 @@ from libreevolve.core.consistency_check import (
     check_workspace_consistency,
     consistency_rejection_result,
 )
+from libreevolve.population.sampling import NOVELTY_DIFF_ERROR, NoveltyVerdict
 from libreevolve.population.program import (
     Program,
     format_generated_candidate_id,
@@ -971,6 +972,14 @@ def evolve(
                     and prompt_guard_record["action"] == "rejected"
                 ):
                     diff_error = PROMPT_EXAMPLE_COPY_DIFF_ERROR
+            novelty_verdict: NoveltyVerdict | None = None
+            if diff_error is None and config.novelty_rejection_mode != "off":
+                # Pre-evaluation novelty filter: a rejected near-duplicate is
+                # recorded as a known diff error, so it is never executed.
+                phase = f"generation:{gen}:novelty_check"
+                novelty_verdict = db.check_candidate_novelty(child_workspace.files)
+                if novelty_verdict.rejected:
+                    diff_error = NOVELTY_DIFF_ERROR
             candidate_id = _deterministic_generated_candidate_id(
                 generation=candidate_generation,
                 loop_generation_index=gen,
@@ -1126,6 +1135,8 @@ def evolve(
                 program.metadata["mutation_consistency"] = copy.deepcopy(
                     result.metadata["mutation_consistency"]
                 )
+            if novelty_verdict is not None:
+                program.metadata["novelty_check"] = novelty_verdict.to_record()
             _annotate_metric_policy(program, problem)
             phase = f"generation:{gen}:evaluated"
             _annotate_metric_policy(program, problem)
@@ -1790,6 +1801,8 @@ def _attach_runtime_summaries(
         config,
         llm_scheduler,
     )
+    if getattr(db, "shinka_sampling_enabled", False) is True:
+        runtime["shinka_sampling"] = db.shinka_sampling_statistics()
 
 
 def _runtime_llm_scheduler_state(

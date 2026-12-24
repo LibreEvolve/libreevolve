@@ -601,3 +601,18 @@ def test_ranked_excerpt_respects_budget_with_citations():
         doc, query_text="x", max_chars=len(doc.text)
     )
     assert whole == doc.text and whole_ranked is False and len(whole_spans) == 1
+
+
+def test_context_loader_bm25_chunks_skips_pdf_when_pypdf_missing(tmp_path, monkeypatch):
+    import sys
+
+    from libreevolve.problems.context_loader import load_context_files
+
+    monkeypatch.setitem(sys.modules, "pypdf", None)
+    context = _context_dir(tmp_path, "excerpt_policy: bm25_chunks\n")
+    (context / "paper.pdf").write_bytes(b"%PDF-1.4\n")
+    (context / "notes.md").write_text("bin packing\n", encoding="utf-8")
+    files, _, policy = load_context_files(tmp_path, task_description="bin packing")
+    assert list(files) == ["notes.md"]
+    assert ".pdf" not in policy["extensions"]
+    assert {"path": "paper.pdf", "reason": "unsupported_type"} in policy["skipped"]

@@ -35,6 +35,7 @@ from collections.abc import Mapping
 from enum import Enum
 import fnmatch
 import hashlib
+import importlib.util
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -164,9 +165,10 @@ def load_context_files(
         )
     manifest = _load_manifest(context_dir)
     ranked = manifest["excerpt_policy"] == "bm25_chunks"
+    # Without the optional pypdf extra, PDFs keep #253's unsupported_type skip.
     extensions = (
         (*CONTEXT_TEXT_EXTENSIONS, CONTEXT_PDF_EXTENSION)
-        if ranked
+        if ranked and _pdf_extra_available()
         else CONTEXT_TEXT_EXTENSIONS
     )
     held_out_digests = held_out.digests() if held_out is not None else {}
@@ -637,6 +639,13 @@ def _decode_text(raw: bytes, rel: str) -> str:
     if text.startswith("﻿"):
         text = text[1:]
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _pdf_extra_available() -> bool:
+    try:
+        return importlib.util.find_spec("pypdf") is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def _extract_pdf_text(raw: bytes, rel: str) -> str:

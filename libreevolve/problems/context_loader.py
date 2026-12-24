@@ -20,6 +20,13 @@ returns it as prompt-ready excerpts plus JSON-safe provenance.  It fails closed:
 
 A problem without a ``context/`` directory yields ``({}, [], {})``, which keeps
 problems that predate context ingestion byte-identical.
+
+The default excerpt is the head of each source. A manifest may opt in to
+``excerpt_policy: bm25_chunks``: each over-long source is then split into
+overlapping, cited chunks ranked against the task description (see
+:mod:`libreevolve.problems.context_retrieval`), and ``.pdf`` sources are
+accepted through the optional ``pypdf`` extra. Size bounds, redaction and the
+held-out copy check apply unchanged.
 """
 
 from __future__ import annotations
@@ -42,11 +49,20 @@ from libreevolve.core.redaction import (
     redact_sensitive_text,
 )
 from libreevolve.core.yaml_utils import redacted_yaml_error, safe_load_unique
+from libreevolve.problems.context_retrieval import (
+    PDF_PAGE_SEPARATOR,
+    ContextRetrievalError,
+    document_from_text,
+    extract_pdf_pages,
+    ranked_excerpt,
+)
 
 CONTEXT_POLICY_SCHEMA = "libreevolve.problem_context_policy.v1"
 CONTEXT_DIRNAME = "context"
 CONTEXT_MANIFEST_NAMES = ("context.yaml", "context.yml")
 CONTEXT_TEXT_EXTENSIONS = (".md", ".py", ".txt")
+CONTEXT_PDF_EXTENSION = ".pdf"
+CONTEXT_EXCERPT_POLICIES = ("head", "bm25_chunks")
 
 # The prompt layer accepts at most this many characters per context source
 # (``core.prompt._MAX_DIRECT_CONTEXT_CHARS``); rendered excerpts never exceed it.
@@ -68,6 +84,7 @@ _MANIFEST_FIELDS = frozenset(
         "max_context_entries",
         "max_context_depth",
         "on_source_failure",
+        "excerpt_policy",
     }
 )
 _SOURCE_FAILURE_POLICIES = ("error", "skip")
@@ -92,6 +109,7 @@ class ContextLoadFailure(str, Enum):
     NOT_UTF8 = "context_source_not_utf8"
     READ_ERROR = "context_source_read_error"
     HELD_OUT_COPY = "context_held_out_copy"
+    PDF_EXTRACTION = "context_pdf_extraction"
 
 
 # Per-source failures that ``on_source_failure: skip`` may turn into diagnostics.
@@ -101,6 +119,7 @@ _SKIPPABLE_FAILURES = frozenset(
         ContextLoadFailure.BINARY,
         ContextLoadFailure.NOT_UTF8,
         ContextLoadFailure.READ_ERROR,
+        ContextLoadFailure.PDF_EXTRACTION,
     }
 )
 
@@ -119,12 +138,15 @@ def load_context_files(
     problem_dir: str | os.PathLike[str],
     *,
     held_out: HeldOutPartition | None = None,
+    task_description: str = "",
 ) -> tuple[dict[str, str], list[dict], dict]:
     """Load ``<problem_dir>/context`` as ``(files, sources, policy)``.
 
     ``files`` maps NFC, POSIX, context-relative labels to redacted, bounded
     text.  ``sources`` holds one provenance record per loaded file and
     ``policy`` records the limits, patterns and skipped entries.
+    ``task_description`` is the ranking query for ``excerpt_policy:
+    bm25_chunks`` and is otherwise unused.
     """
 
     context_dir = Path(problem_dir) / CONTEXT_DIRNAME
@@ -141,6 +163,12 @@ def load_context_files(
             "context must be a directory",
         )
     manifest = _load_manifest(context_dir)
+    ranked = manifest["excerpt_policy"] == "bm25_chunks"
+    extensions = (
+        (*CONTEXT_TEXT_EXTENSIONS, CONTEXT_PDF_EXTENSION)
+        if ranked
+        else CONTEXT_TEXT_EXTENSIONS
+    )
     held_out_digests = held_out.digests() if held_out is not None else {}
 
     files: dict[str, str] = {}
@@ -163,7 +191,8 @@ def load_context_files(
         if not _included(rel, manifest):
             skip(rel, "not_included")
             continue
-        if PurePosixPath(rel).suffix.lower() not in CONTEXT_TEXT_EXTENSIONS:
+        suffix = PurePosixPath(rel).suffix.lower()
+        if suffix not in extensions:
             skip(rel, "unsupported_type")
             continue
         label = _context_label(rel)
@@ -177,7 +206,10 @@ def load_context_files(
         labels[label] = rel
         try:
             raw = _read_bounded(path, rel, manifest["max_bytes_per_source"])
-            text = _decode_text(raw, rel)
+            if suffix == CONTEXT_PDF_EXTENSION:
+                text = _extract_pdf_text(raw, rel)
+            else:
+                text = _decode_text(raw, rel)
         except ContextLoadError as exc:
             if (
                 manifest["on_source_failure"] == "skip"
@@ -201,7 +233,18 @@ def load_context_files(
                 f"context source is a copy of held-out evidence {match!r}",
             )
         redacted = redact_sensitive_text(text)
-        rendered, truncated, omitted = _excerpt(redacted, manifest["max_chars_per_source"])
+        chunk_spans: list[dict[str, object]] | None = None
+        if ranked:
+            rendered, chunk_spans, truncated = ranked_excerpt(
+                document_from_text(label, text, sha256=hashlib.sha256(raw).hexdigest()),
+                query_text=task_description,
+                max_chars=manifest["max_chars_per_source"],
+            )
+            omitted = max(0, len(redacted) - len(rendered)) if truncated else 0
+        else:
+            rendered, truncated, omitted = _excerpt(
+                redacted, manifest["max_chars_per_source"]
+            )
         files[label] = rendered
         source: dict[str, object] = {
             "path": label,
@@ -213,10 +256,17 @@ def load_context_files(
             "redacted": redacted != text,
             "truncated": truncated,
             "omitted_chars": omitted,
-            "excerpt_policy": "head",
+            "excerpt_policy": manifest["excerpt_policy"],
             "max_chars": manifest["max_chars_per_source"],
             "extraction_status": "ok",
         }
+        if chunk_spans is not None:
+            # Spans index the decoded, newline-normalized source text; the
+            # sha256 above still covers the exact source bytes.
+            source["chunks"] = chunk_spans
+            source["ranked"] = truncated
+            if suffix == CONTEXT_PDF_EXTENSION:
+                source["page_count"] = text.count(PDF_PAGE_SEPARATOR) + 1
         if label != rel:
             source["filesystem_path"] = rel
         sources.append(source)
@@ -227,7 +277,7 @@ def load_context_files(
         "manifest": manifest["manifest"],
         "include": list(manifest["include"]),
         "exclude": list(manifest["exclude"]),
-        "extensions": list(CONTEXT_TEXT_EXTENSIONS),
+        "extensions": list(extensions),
         "max_chars_per_source": manifest["max_chars_per_source"],
         "max_bytes_per_source": manifest["max_bytes_per_source"],
         "max_total_bytes": manifest["max_total_bytes"],
@@ -242,6 +292,8 @@ def load_context_files(
         "skipped_count": skipped_total,
         "skipped_truncated": skipped_total > len(skipped),
     }
+    if ranked:
+        policy["excerpt_policy"] = manifest["excerpt_policy"]
     return files, sources, policy
 
 
@@ -307,8 +359,16 @@ def _load_manifest(context_dir: Path) -> dict:
             label,
             f"on_source_failure must be one of {list(_SOURCE_FAILURE_POLICIES)}",
         )
+    excerpt_policy = raw.get("excerpt_policy", "head")
+    if excerpt_policy not in CONTEXT_EXCERPT_POLICIES:
+        raise ContextLoadError(
+            ContextLoadFailure.MANIFEST_INVALID,
+            label,
+            f"excerpt_policy must be one of {list(CONTEXT_EXCERPT_POLICIES)}",
+        )
     return {
         "manifest": name,
+        "excerpt_policy": excerpt_policy,
         "include": _patterns(label, raw, "include", ["**"]),
         "exclude": _patterns(label, raw, "exclude", []),
         "max_chars_per_source": _bounded_int(
@@ -577,6 +637,16 @@ def _decode_text(raw: bytes, rel: str) -> str:
     if text.startswith("﻿"):
         text = text[1:]
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _extract_pdf_text(raw: bytes, rel: str) -> str:
+    try:
+        pages = extract_pdf_pages(raw, display_path=rel)
+    except ContextRetrievalError as exc:
+        raise ContextLoadError(
+            ContextLoadFailure.PDF_EXTRACTION, rel, str(exc)
+        ) from exc
+    return PDF_PAGE_SEPARATOR.join(pages)
 
 
 def _held_out_match(raw: bytes, digests: Mapping[str, str]) -> str | None:

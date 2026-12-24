@@ -21,6 +21,14 @@ from libreevolve.core.candidate import (
     CandidateWorkspace,
 )
 from libreevolve.core.config import MAX_EVALUATOR_STDIN_CHARS, _require_bool, _require_int, _require_positive_number, _validate_evaluator_stdin_text, _validate_artifact_glob_list, _validate_eval_stages, _validate_validator_network_policy, canonicalize_env_var_allowlist
+from libreevolve.core.evidence_partition import (
+    HeldOutIsolationError,
+    HeldOutPartition,
+    discover_held_out_partition,
+    held_out_root,
+    require_public_paths,
+    verify_workspace_isolation,
+)
 from libreevolve.core.jsonl import strict_json_dumps
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.sandbox_oci import OciCandidateRunner, OciRunResult
@@ -182,6 +190,7 @@ _RUNNER = (
     "result_path=sys.argv[5]\n"
     "problem_root=_canonical_path(sys.argv[6])\n"
     "allowed_problem_files={_canonical_path(item) for item in json.loads(sys.argv[7])}\n"
+    "held_out_roots=[_canonical_path(item) for item in json.loads(sys.argv[8])] if len(sys.argv)>8 else []\n"
     "with open(sys.argv[4],encoding='utf-8') as _stage_handle:\n"
     "    stage=json.load(_stage_handle)\n"
     "_rng_seed=stage.get('rng_seed') if isinstance(stage,dict) else None\n"
@@ -215,6 +224,8 @@ _RUNNER = (
     "def _problem_scope_violation(path):\n"
     "    if path is None: return None\n"
     "    resolved=_canonical_path(path)\n"
+    "    if any(_within(resolved,root) for root in held_out_roots):\n"
+    "        raise PermissionError('held-out evidence is not readable during search-time evaluation')\n"
     "    if not _within(resolved,problem_root): return None\n"
     "    if resolved in allowed_problem_files: return None\n"
     "    return os.path.relpath(resolved,problem_root)\n"
@@ -338,6 +349,7 @@ _EMBEDDED_EVALUATE_RUNNER = (
     "result_path=sys.argv[4]\n"
     "allowed_workspace_files={_canonical_path(item) for item in json.loads(sys.argv[5])}\n"
     "allowed_workspace_files.add(primary_path)\n"
+    "held_out_roots=[_canonical_path(item) for item in json.loads(sys.argv[6])] if len(sys.argv)>6 else []\n"
     "_rng_seed=stage.get('rng_seed') if isinstance(stage,dict) else None\n"
     "if _rng_seed is not None:\n"
     "    import random\n"
@@ -372,6 +384,8 @@ _EMBEDDED_EVALUATE_RUNNER = (
     "def _workspace_scope_violation(path):\n"
     "    if path is None: return None\n"
     "    resolved=_canonical_path(path)\n"
+    "    if any(_within(resolved,root) for root in held_out_roots):\n"
+    "        raise PermissionError('held-out evidence is not readable by candidate code')\n"
     "    if not _within(resolved,workspace): return None\n"
     "    if resolved in allowed_workspace_files: return None\n"
     "    return os.path.relpath(resolved,workspace)\n"
@@ -382,12 +396,18 @@ _EMBEDDED_EVALUATE_RUNNER = (
     "import builtins,io\n"
     "_real_open=builtins.open\n"
     "_real_io_open=io.open\n"
+    "def _held_out_guard(file):\n"
+    "    path=_path_arg(file)\n"
+    "    if path is not None and any(_within(path,root) for root in held_out_roots):\n"
+    "        raise PermissionError('held-out evidence is not readable by candidate code')\n"
     "def _checked_open(file,*args,**kwargs):\n"
+    "    _held_out_guard(file)\n"
     "    violation=_workspace_scope_violation(_path_arg(file)) if _read_mode(args,kwargs) else None\n"
     "    if violation is not None:\n"
     "        raise PermissionError('candidate workspace file is not in materialized candidate manifest: '+violation)\n"
     "    return _real_open(file,*args,**kwargs)\n"
     "def _checked_io_open(file,*args,**kwargs):\n"
+    "    _held_out_guard(file)\n"
     "    violation=_workspace_scope_violation(_path_arg(file)) if _read_mode(args,kwargs) else None\n"
     "    if violation is not None:\n"
     "        raise PermissionError('candidate workspace file is not in materialized candidate manifest: '+violation)\n"
@@ -672,6 +692,7 @@ class CascadeEvaluator:
         _validate_evaluator_stdin_text("stdin_text", stdin_text)
         self._stdin_text = stdin_text
         self._stdin_file = None if stdin_file is None else str(stdin_file)
+        self._held_out = _problem_held_out_partition(problem)
         self._preflight_validated = False
 
     def evaluate(
@@ -1248,6 +1269,17 @@ class CascadeEvaluator:
                         elapsed_sec=elapsed,
                         metadata=metadata,
                     )
+            isolation_failure = self._held_out_isolation_failure(
+                workspace,
+                cand_root,
+                stage_name,
+                started,
+                validate_path,
+                stage_context,
+                stdin_metadata,
+            )
+            if isolation_failure is not None:
+                return isolation_failure
             validator_env = _validator_env(self._validator_env_allowlist)
             if stage_context.get("rng_seed") is not None:
                 validator_env["PYTHONHASHSEED"] = str(stage_context["rng_seed"])
@@ -1265,7 +1297,8 @@ class CascadeEvaluator:
                  str(validate_path), str(primary), str(cand_root),
                  str(stage_context_path), str(result_path),
                  str(self._problem.problem_dir),
-                 json.dumps([str(path) for path in allowed_dependency_paths])],
+                 json.dumps([str(path) for path in allowed_dependency_paths]),
+                 json.dumps([str(held_out_root(self._problem.problem_dir))])],
                 cwd=cand_root,
                 timeout_sec=timeout_sec,
                 env=validator_env,
@@ -1521,6 +1554,11 @@ class CascadeEvaluator:
                     elapsed_sec=elapsed,
                     metadata=metadata,
                 )
+            isolation_failure = self._held_out_isolation_failure(
+                workspace, cand_root, stage_name, started, None, stage_context, None
+            )
+            if isolation_failure is not None:
+                return isolation_failure
             validator_env = _validator_env(self._validator_env_allowlist)
             if stage_context.get("rng_seed") is not None:
                 validator_env["PYTHONHASHSEED"] = str(stage_context["rng_seed"])
@@ -1536,6 +1574,7 @@ class CascadeEvaluator:
                     json.dumps(stage_context),
                     str(result_path),
                     json.dumps([str(cand_root / path) for path in workspace.files]),
+                    json.dumps([str(held_out_root(self._problem.problem_dir))]),
                 ],
                 cwd=cand_root,
                 timeout_sec=timeout_sec,
@@ -1736,6 +1775,57 @@ class CascadeEvaluator:
                     metadata=metadata,
                 )
 
+
+    def _held_out_isolation_failure(
+        self,
+        workspace: CandidateWorkspace,
+        cand_root: Path,
+        stage_name: str,
+        started: float,
+        validate_path: Path | None,
+        stage_context: dict,
+        stdin_metadata: dict | None,
+    ) -> "EvaluationResult | None":
+        """Reject a materialized workspace that can reach held-out bytes."""
+        try:
+            verify_workspace_isolation(self._held_out, cand_root)
+        except HeldOutIsolationError as exc:
+            elapsed = time.perf_counter() - started
+            metadata = _eval_metadata(
+                workspace,
+                validate_path,
+                self._problem.problem_dir,
+                stage_context,
+                network_policy=self._validator_network_policy,
+                stdin_metadata=stdin_metadata,
+            )
+            metadata["held_out_isolation"] = {
+                "reason": exc.reason,
+                "message": str(exc),
+            }
+            metadata["synthetic_metrics"] = _synthetic_failure_metric_metadata(
+                self._problem, -0.2
+            )
+            metrics = _synthetic_failure_metrics(self._problem, -0.2)
+            return EvaluationResult(
+                fitness=-0.2,
+                metrics=metrics,
+                is_valid=False,
+                stages=[
+                    EvaluationStageResult(
+                        name=stage_name,
+                        passed=False,
+                        score=-0.2,
+                        metrics=metrics,
+                        error="held_out_isolation_violation",
+                        elapsed_sec=elapsed,
+                    )
+                ],
+                error="held_out_isolation_violation",
+                elapsed_sec=elapsed,
+                metadata=metadata,
+            )
+        return None
 
     def _resolve_validate_path(self, raw: object) -> Path:
         if raw is None:
@@ -4023,7 +4113,28 @@ def _evaluator_allowed_dependency_paths(
             exclude=exclude,
         ),
     }
+    # Search-time evaluator entrypoints, companions and declared data must stay
+    # public: allowing a held-out path here would let the runner's open hook
+    # admit held-out reads during search.
+    require_public_paths(
+        problem_dir, allowed, label="search-time evaluator dependency"
+    )
     return sorted(allowed, key=lambda item: str(item))
+
+
+def _path_within(path: Path, root: Path) -> bool:
+    canonical = os.path.normcase(os.path.realpath(os.path.abspath(path)))
+    try:
+        return os.path.commonpath([canonical, str(root)]) == str(root)
+    except ValueError:
+        return False
+
+
+def _problem_held_out_partition(problem: Problem) -> HeldOutPartition | None:
+    partition = getattr(problem, "held_out", None)
+    if partition is not None:
+        return partition
+    return discover_held_out_partition(problem.problem_dir)
 
 
 def _evaluator_dependency_metadata(
@@ -4056,6 +4167,7 @@ def _evaluator_dependency_metadata(
 def _evaluator_companion_allowed_paths(path: Path, problem_dir: Path) -> list[Path]:
     root = path.parent
     resolved_problem = problem_dir.resolve()
+    held_out = held_out_root(problem_dir)
     paths: list[Path] = []
     for candidate in sorted(root.rglob("*"), key=lambda item: item.as_posix()):
         rel_to_root = candidate.relative_to(root)
@@ -4072,6 +4184,9 @@ def _evaluator_companion_allowed_paths(path: Path, problem_dir: Path) -> list[Pa
         except OSError:
             continue
         if resolved != resolved_problem and resolved_problem not in resolved.parents:
+            continue
+        # Held-out evidence is never an implicit search-time companion.
+        if _path_within(resolved, held_out):
             continue
         if len(paths) >= _EVALUATOR_COMPANION_MAX_FILES:
             continue

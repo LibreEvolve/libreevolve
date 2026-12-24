@@ -212,6 +212,48 @@ class RunBudget:
         _validate_budget_state(budget)
         return budget
 
+    def consumed_counters(self) -> dict:
+        """Return the deterministic consumption counters, without runtime.
+
+        ``runtime_seconds`` depends on the wall clock, so it is left out; every
+        other ``consumed`` field of :meth:`snapshot` is included. Controller
+        checkpoints compare this record to verify that a resumed run rebuilt
+        exactly the counters of the interrupted one.
+        """
+        consumed = dict(self.snapshot()["consumed"])
+        consumed.pop("runtime_seconds", None)
+        return consumed
+
+    def resume_from_checkpoint_snapshot(self, snapshot: object) -> None:
+        """Carry an interrupted segment's wall clock into this budget.
+
+        The budget's counters must already equal the snapshot's (a controller
+        checkpoint resume rebuilds them by replay); only the prior runtime,
+        resume segments and run start time are taken from ``snapshot``.
+        Raises :class:`BudgetSnapshotError` when the snapshot is malformed, its
+        limits differ, or its counters do not match.
+        """
+        restored = validate_restored_budget_snapshot(snapshot)
+        current = self.snapshot()
+        if restored["limits"] != current["limits"]:
+            raise BudgetSnapshotError(
+                "checkpoint budget limits must match the effective run configuration"
+            )
+        restored_consumed = dict(restored["consumed"])
+        prior_runtime = restored_consumed.pop("runtime_seconds")
+        if restored_consumed != self.consumed_counters():
+            raise BudgetSnapshotError(
+                "checkpoint budget counters do not match the resumed run's counters"
+            )
+        self.prior_runtime_seconds = prior_runtime
+        self.prior_resume_segments = deepcopy(
+            restored["wall_clock"]["resume_segments"]
+        )
+        self.run_started_at_utc = restored["wall_clock"]["started_at"]
+        self.started_at = time.monotonic()
+        self.stop_reason = None
+        _validate_budget_state(self)
+
     def check_before_generation(self) -> str | None:
         return self._check_limits()
 

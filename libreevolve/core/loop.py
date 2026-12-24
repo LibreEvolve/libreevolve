@@ -193,6 +193,38 @@ def _initial_run_budget(config: Config):
     return RunBudget.from_config(config)
 
 
+def restore_run_state_from_controller_checkpoint(
+    config: Config,
+    checkpoint: object,
+    *,
+    llm: object | None = None,
+) -> tuple[random.Random, str, RunBudget, str]:
+    """Seam for resume bundles: rebuild the run RNG, budget and LLM scheduler.
+
+    Returns ``(run_rng, rng_resume_status, budget, llm_scheduler_resume_status)``
+    from a validated ``ControllerCheckpoint`` (see
+    ``libreevolve.core.controller_checkpoint``). The RNG gets the checkpoint's
+    exact Mersenne Twister state and the budget its consumed counters and
+    prior wall clock; limits must match ``config``. ``evolve`` does not call
+    this by default, so runs without a checkpoint are unchanged.
+    """
+    from libreevolve.core.controller_checkpoint import ControllerCheckpoint
+
+    if not isinstance(checkpoint, ControllerCheckpoint):
+        raise TypeError("checkpoint must be a ControllerCheckpoint")
+    run_rng = random.Random(config.seed)
+    run_rng.setstate(checkpoint.rng_state_tuple())
+    budget = RunBudget.from_restored_snapshot(config, checkpoint.budget_snapshot)
+    scheduler_status = _LLM_SCHEDULER_RESUME_STATUS_LEGACY_NOT_WIRED
+    if checkpoint.scheduler_state is not None:
+        restore = getattr(llm, "restore_scheduler_state", None)
+        if not callable(restore):
+            raise ValueError("checkpoint has LLM scheduler state but llm cannot restore it")
+        restore(checkpoint.scheduler_state)
+        scheduler_status = _LLM_SCHEDULER_RESUME_STATUS_RESTORED
+    return run_rng, _RNG_RESUME_STATUS_RESTORED, budget, scheduler_status
+
+
 def _attach_llm_call_logger(llm: object, db: ProgramDatabase) -> None:
     setter = getattr(llm, "set_call_record_sink", None)
     if callable(setter):

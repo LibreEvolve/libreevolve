@@ -18,6 +18,14 @@ from libreevolve.core.prompt_guards import (
     HoldoutLeakGuard,
 )
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.core.semantic_delta import (
+    CONTEXT_MODE_FULL_CODE,
+    CONTEXT_MODE_SEMANTIC_DELTA,
+    SemanticDelta,
+    SemanticDeltaHistory,
+    pack_semantic_deltas,
+    validate_prompt_context_mode,
+)
 from libreevolve.population.metric_diverse import (
     INSPIRATION_ROLES,
     ROLE_METRIC_LEADER,
@@ -498,6 +506,15 @@ class PromptSampler:
     # IMMUTABLE_EVALUATOR_NOTICE). Their characters are reserved before any
     # prompt budget is applied, so packing and the final cap never cut them.
     protected_notices: tuple[str, ...] = ()
+    # ``full_code`` (default) renders whole inspiration programs. With
+    # ``semantic_delta`` the inspiration section instead packs recent
+    # high-momentum parent-to-child deltas (see ``core/semantic_delta.py``)
+    # within ``semantic_delta_max_estimated_tokens`` and lists the selected
+    # inspirations by id, fitness and metrics only.
+    context_mode: str = CONTEXT_MODE_FULL_CODE
+    semantic_delta_history: SemanticDeltaHistory | None = None
+    semantic_delta_limit: int = 4
+    semantic_delta_max_estimated_tokens: int = 1200
     last_metadata: dict = field(default_factory=dict, init=False)
     last_context_text: str = field(default="", init=False)
 
@@ -530,6 +547,7 @@ class PromptSampler:
         self.max_prompt_estimated_tokens = validate_prompt_max_estimated_tokens(
             self.max_prompt_estimated_tokens
         )
+        self._validate_semantic_delta_settings()
         self.artifact_base_dir = validate_prompt_artifact_base_dir(self.artifact_base_dir)
         self.artifact_content_mode = validate_prompt_artifact_content_mode(
             self.artifact_content_mode
@@ -542,6 +560,91 @@ class PromptSampler:
             "artifact_content_max_chars",
             self.artifact_content_max_chars,
         )
+
+    def _validate_semantic_delta_settings(self) -> None:
+        try:
+            self.context_mode = validate_prompt_context_mode(self.context_mode)
+        except ValueError as exc:
+            raise PromptTemplateError(str(exc)) from exc
+        for label in ("semantic_delta_limit", "semantic_delta_max_estimated_tokens"):
+            value = getattr(self, label)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise PromptTemplateError(f"{label} must be an integer >= 1")
+        if self.semantic_delta_history is not None and not isinstance(
+            self.semantic_delta_history, SemanticDeltaHistory
+        ):
+            raise PromptTemplateError(
+                "semantic_delta_history must be a SemanticDeltaHistory or None"
+            )
+        if (
+            self.context_mode == CONTEXT_MODE_SEMANTIC_DELTA
+            and self.semantic_delta_history is None
+        ):
+            self.semantic_delta_history = SemanticDeltaHistory()
+
+    def observe_child(
+        self,
+        parent: Program,
+        child: Program,
+        admission: Mapping[str, object] | None = None,
+    ) -> SemanticDelta | None:
+        """Record an evaluated ``parent -> child`` step for semantic-delta context.
+
+        A no-op returning ``None`` unless ``context_mode='semantic_delta'``.
+        Rejected, invalid or below-threshold children are never recorded.
+        """
+        if self.context_mode != CONTEXT_MODE_SEMANTIC_DELTA:
+            return None
+        assert self.semantic_delta_history is not None
+        return self.semantic_delta_history.record(parent, child, admission)
+
+    def _render_semantic_delta_section(
+        self,
+        inspirations: list[Program],
+        problem: Problem,
+        limit: int | None,
+    ) -> tuple[str, dict[str, object]]:
+        history = self.semantic_delta_history
+        assert history is not None
+        selected = history.select(self.semantic_delta_limit)
+        token_counter = self.prompt_token_counter or (
+            lambda text: _estimate_prompt_tokens(len(text))
+        )
+        guard = self.holdout_guard
+        text_filter = (
+            (lambda text: not guard.scan(text)) if guard is not None else None
+        )
+        blocks, metadata = pack_semantic_deltas(
+            selected,
+            max_tokens=self.semantic_delta_max_estimated_tokens,
+            token_counter=token_counter,
+            text_filter=text_filter,
+        )
+        listed = _selected_inspirations(inspirations, limit)
+        lines = [
+            "Recent high-momentum semantic deltas "
+            "(parent -> child diffs; full inspiration code omitted):"
+        ]
+        lines.append("".join(blocks).rstrip("\n") if blocks else "(no admitted deltas yet)")
+        if listed:
+            lines.append("Selected inspirations (summary only):")
+            for index, inspiration in enumerate(listed):
+                lines.append(
+                    f"- Inspiration {index + 1}: {inspiration.id} "
+                    f"(fitness {_fitness_text(inspiration.fitness)}; metrics: "
+                    f"{_render_metrics(inspiration, problem)})"
+                )
+        metadata["history_size"] = len(history)
+        metadata["m_steps"] = history.m_steps
+        metadata["limit"] = self.semantic_delta_limit
+        metadata["token_count_policy"] = (
+            "provider_token_counter"
+            if self.prompt_token_counter is not None
+            else "heuristic_chars_per_token"
+        )
+        metadata["rejected_source_counts"] = dict(sorted(history.rejected_counts.items()))
+        metadata["listed_inspiration_count"] = len(listed)
+        return "\n".join(lines) + "\n", metadata
 
     def build(
         self,
@@ -1063,6 +1166,14 @@ class PromptSampler:
                 ],
             ),
         }
+        semantic_delta_metadata = None
+        if self.context_mode == CONTEXT_MODE_SEMANTIC_DELTA:
+            (
+                render_values["inspirations"],
+                semantic_delta_metadata,
+            ) = self._render_semantic_delta_section(
+                inspirations, problem, prompt_context_policy["inspiration_limit"]
+            )
         if failure_memory_section:
             render_values["recent_failures"] = (
                 f"{render_values['recent_failures']}{failure_memory_section}"
@@ -1163,6 +1274,8 @@ class PromptSampler:
         metadata["parent_code_policy"] = parent_code_policy_metadata
         metadata["extra_context_policy"] = extra_context_policy_metadata
         metadata["section_budget"] = section_budget
+        if semantic_delta_metadata is not None:
+            metadata["semantic_delta_context"] = semantic_delta_metadata
         if format_metadata["enabled"]:
             metadata["stochastic_formatting"] = format_metadata
         if self.holdout_guard is not None:

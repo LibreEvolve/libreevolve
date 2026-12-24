@@ -1147,6 +1147,8 @@ def evolve(
 
             phase = f"generation:{gen}:history_logging"
             admission = db.admit(program, threshold=VALID_THRESHOLD)
+            # No-op unless context_mode='semantic_delta'; skips rejected children.
+            prompt_sampler.observe_child(parent, program, admission)
             if program.fitness < VALID_THRESHOLD or not _evaluation_is_valid(program):
                 failure = db.log_failure(program, parent, diff, diff_error, admission)
                 recent_failures.append(failure)

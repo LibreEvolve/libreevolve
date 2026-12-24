@@ -110,6 +110,11 @@ class Config:
     archive_replacement_policy: str = "scalar"
     pareto_cell_front_size: int = 8
     pareto_epsilon:         float = 0.0
+    # Per-candidate workspace copies under RUN/candidate_workspaces/ (opt-in)
+    # and the policy ProgramDatabase.collect_workspace_garbage() prunes them
+    # with. history.jsonl always keeps every candidate's full record.
+    retain_candidate_workspaces: bool = False
+    workspace_retention_policy: str = "all"
     # LLM
     backends:               list[dict] = field(default_factory=lambda: [
                                 {"type": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "high"}
@@ -432,6 +437,17 @@ class Config:
         _require_integer("seed", self.seed)
         self.run_id = _require_safe_identifier("run_id", self.run_id)
         _require_enum("run_collision_policy", self.run_collision_policy, {"fail", "overwrite"})
+        _require_bool("retain_candidate_workspaces", self.retain_candidate_workspaces)
+        _require_enum(
+            "workspace_retention_policy",
+            self.workspace_retention_policy,
+            {"all", "elites_and_ancestors", "elites_only"},
+        )
+        if self.workspace_retention_policy != "all" and not self.retain_candidate_workspaces:
+            raise ConfigError(
+                "workspace_retention_policy other than 'all' requires "
+                "retain_candidate_workspaces: true"
+            )
         if self.run_profile is not None:
             # Imported lazily: the lint module depends on ConfigError here.
             from libreevolve.offline_profile_lint import (

@@ -6,7 +6,7 @@ import json
 import math
 import random
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 import shutil
 from libreevolve.core.artifact_schema import ARCHIVE_EVENT_RECORD_SCHEMA, ARTIFACT_SCHEMA_VERSION, FAILURE_RECORD_SCHEMA, HISTORY_RECORD_SCHEMA, LLM_CALL_RECORD_SCHEMA, LLM_REWARD_RECORD_SCHEMA, RUN_ARTIFACT_NAMES, run_artifact_schema, versioned_record
@@ -23,6 +23,15 @@ from libreevolve.core.jsonl import StrictJsonlError, append_quarantine_record, a
 from libreevolve.core.redaction import redact_sensitive_text, redaction_policy_record
 from libreevolve.offline_profile_lint import run_profile_manifest_record
 from libreevolve.population.failure_memory import FailureMemory
+from libreevolve.core.workspace_retention import (
+    RetentionRoots,
+    WorkspaceGcReport,
+    WorkspaceRetentionError,
+    candidate_workspace_store,
+    collect_workspace_garbage,
+    remove_tree_refusing_links,
+    store_candidate_workspace,
+)
 from libreevolve.population.map_elites import _selection_key, _selection_score
 from libreevolve.population.islands import (
     ISLAND_ARCHIVE_CONTENTS_RESTORE_STATUS,
@@ -197,7 +206,12 @@ class ProgramDatabase:
         )
         strict_json_text_for_path(startup_manifest, manifest_path, indent=2)
         prepare_run_directory(run_dir, config.run_collision_policy)
+        if config.retain_candidate_workspaces:
+            _prepare_candidate_workspace_store(run_dir, config.run_collision_policy)
         run_dir.mkdir(parents=True, exist_ok=True)
+        self._run_dir = run_dir
+        self._retain_candidate_workspaces = config.retain_candidate_workspaces
+        self._workspace_retention_policy = config.workspace_retention_policy
         self._jsonl = run_dir / "history.jsonl"
         self._failures = run_dir / "failure_history.jsonl"
         self._archive_events = run_dir / "archive_events.jsonl"
@@ -468,6 +482,8 @@ class ProgramDatabase:
         self._ids.add(program.id)
         self._logged_programs_by_id[program.id] = program
         self._all.append(_program_snapshot(program))
+        if self._retain_candidate_workspaces:
+            store_candidate_workspace(self._run_dir, program)
 
     def log_failure(
         self,
@@ -1072,6 +1088,50 @@ class ProgramDatabase:
 
     def all_programs(self) -> list[Program]:
         return [_program_snapshot(program) for program in self._all]
+
+    def workspace_retention_roots(
+        self, extra_pinned_ids: Iterable[str] = ()
+    ) -> RetentionRoots:
+        """Return the ids workspace garbage collection must never prune.
+
+        Elites are every program any island retains (occupied cells, per-cell
+        Pareto fronts, the elite and Pareto frontier archives and metric-cell
+        elites) plus the best program. Pins are the parent and candidate-pool
+        ids of the retained sampling decisions, which replay needs, and
+        ``extra_pinned_ids``.
+        """
+        elites = {program.id for program in self._islands._retained_programs()}
+        best = self._islands.best()
+        if best is not None:
+            elites.add(best.id)
+        pinned = set(extra_pinned_ids)
+        for decision in self._sampling_decisions:
+            pinned.update(decision.get("selected_program_ids", ()))
+            pinned.update(decision.get("candidate_pool_ids", ()))
+        return RetentionRoots(elite_ids=frozenset(elites), pinned_ids=frozenset(pinned))
+
+    def collect_workspace_garbage(
+        self,
+        *,
+        dry_run: bool = False,
+        extra_pinned_ids: Iterable[str] = (),
+        ledger_paths: Iterable[Path] = (),
+        policy: str | None = None,
+    ) -> WorkspaceGcReport:
+        """Prune ``candidate_workspaces/`` under the configured retention policy.
+
+        ``ledger_paths`` are admission ledgers (see
+        ``libreevolve.distributed.admission_reducer``) whose programs stay
+        pinned. ``policy`` overrides the configured policy for one call.
+        JSONL streams and ``best_workspace/`` are never touched.
+        """
+        return collect_workspace_garbage(
+            self._run_dir,
+            policy=self._workspace_retention_policy if policy is None else policy,
+            roots=self.workspace_retention_roots(extra_pinned_ids),
+            ledger_paths=tuple(ledger_paths),
+            dry_run=dry_run,
+        )
 
 
     @property
@@ -3163,6 +3223,8 @@ def _startup_manifest_payload(
             "problem_name": config.problem_name,
             "run_id": config.run_id,
             "run_collision_policy": config.run_collision_policy,
+            "retain_candidate_workspaces": config.retain_candidate_workspaces,
+            "workspace_retention_policy": config.workspace_retention_policy,
             "seed": config.seed,
             "run_profile": config.run_profile,
         },
@@ -3897,6 +3959,34 @@ def prepare_run_directory(run_dir: Path, policy: str) -> None:
         f"{existing}; {_run_path_display('run_dir', run_dir)}; "
         "use --overwrite or set run_collision_policy: overwrite"
     )
+
+
+def _prepare_candidate_workspace_store(run_dir: Path, policy: str) -> None:
+    """Apply the run collision policy to a stale ``candidate_workspaces/``.
+
+    The store is not a cleanup-managed run artifact (it is only written when
+    ``retain_candidate_workspaces`` is set), so it gets the same treatment
+    here: refuse under ``fail``, remove under ``overwrite``, never follow a
+    link.
+    """
+    store = candidate_workspace_store(run_dir)
+    if not _cleanup_target_exists(store):
+        return
+    if _is_link(store):
+        raise WorkspaceRetentionError(
+            "Run directory contains a linked candidate_workspaces store; "
+            f"{_run_path_display('run_dir', run_dir)}"
+        )
+    if policy != "overwrite":
+        raise FileExistsError(
+            "Run directory already contains candidate_workspaces; "
+            f"{_run_path_display('run_dir', run_dir)}; "
+            "use --overwrite or set run_collision_policy: overwrite"
+        )
+    if store.is_dir():
+        remove_tree_refusing_links(store, missing_ok=False)
+    else:
+        store.unlink()
 
 
 def _cleanup_target_exists(path: Path) -> bool:

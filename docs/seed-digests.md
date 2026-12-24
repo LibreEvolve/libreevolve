@@ -39,7 +39,13 @@ Failures raise `SeedDigestError` (a `ValueError`) whose `code` is a
 Malformed declarations (bad digest spelling, nested paths, non-boolean
 `require_seed_digests`) are rejected as ordinary policy errors. When digests
 are declared, each seed source record gains `seed_sha256` and
-`seed_digest_status` (`verified` or `undeclared`).
+`seed_digest_status` (`verified` or `undeclared`). The run manifest
+(`problem.seed_sources`) and each seed history row carry both fields. Both are
+optional and additive: records without them validate as before. When present,
+the run database checks them strictly. `seed_sha256` must be a 64-character
+lowercase hex digest, the status must be one of the two values, and
+`verified` requires `seed_sha256`. A malformed value fails with
+`StrictJsonlError` at run start and when a saved manifest is restored.
 
 A matching digest says the seed is unchanged since it was declared. It does
 not say the seed is valid for the evaluator, correct or safe to run.

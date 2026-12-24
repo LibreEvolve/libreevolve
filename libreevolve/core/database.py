@@ -1,5 +1,6 @@
 from __future__ import annotations
 import copy
+from fractions import Fraction
 import hashlib
 import json
 import math
@@ -20,7 +21,7 @@ from libreevolve.core.candidate import (
 )
 from libreevolve.core.jsonl import StrictJsonlError, append_quarantine_record, append_strict_jsonl, iter_strict_jsonl_objects, strict_json_dump, strict_json_text_for_path
 from libreevolve.core.redaction import redact_sensitive_text, redaction_policy_record
-from libreevolve.population.map_elites import _selection_score
+from libreevolve.population.map_elites import _selection_key, _selection_score
 from libreevolve.population.islands import (
     ISLAND_ARCHIVE_CONTENTS_RESTORE_STATUS,
     ISLAND_MIGRATION_REPLAY_POLICY,
@@ -28,6 +29,7 @@ from libreevolve.population.islands import (
     ISLAND_MIGRATION_REPLAY_STATUS,
     ISLAND_STATE_ACCEPTED_RESUME_STATUSES,
     IslandModel,
+    _descriptor_value,
     validate_island_topology_policy,
 )
 from libreevolve.population.program import (
@@ -49,6 +51,19 @@ _MAX_SEED_SOURCE_STRING_CHARS = 1024
 _MAX_FAILURE_INDEX_FINGERPRINTS = 50
 _MAX_FAILURE_INDEX_RECORDS_PER_FINGERPRINT = 5
 CANDIDATE_LANGUAGE_POLICY_SCHEMA = "libreevolve.candidate_language_policy.v1"
+SAMPLING_DECISION_SCHEMA = "libreevolve.sampling_decision.v1"
+SAMPLING_DECISION_JOURNAL_LIMIT = 256
+_DETERMINISTIC_PARENT_STRATEGIES = frozenset(
+    {"exploit", "metric", "frontier", "lineage", "novelty", "recency"}
+)
+_DETERMINISTIC_INSPIRATION_STRATEGIES = frozenset(
+    {"selection", "metric", "frontier", "lineage", "novelty", "recency"}
+)
+_PROBABILITY_MODEL_DETERMINISTIC = "deterministic"
+_PROBABILITY_MODEL_UNIFORM_CHOICE = "uniform_choice_with_multiplicity"
+_PROBABILITY_MODEL_UNIFORM_SAMPLE = "uniform_sample_without_replacement"
+_PROBABILITY_MODEL_IGNORED_DRAW = "deterministic_with_ignored_draw"
+_PROBABILITY_MODEL_MIXTURE = "explore_exploit_mixture"
 _SEED_SOURCE_ALLOWED_KEYS = {
     "seed_index",
     "seed_source_path",
@@ -204,6 +219,10 @@ class ProgramDatabase:
         self._llm_call_sequence: int = 0
         self._archive_admission_event_sequence: int = 0
         self._workspace_limits = _candidate_workspace_limits_from_config(config)
+        self._sampling_seed = config.seed
+        self._sampling_decision_sequence: int = 0
+        self._sampling_decisions: list[dict] = []
+        self._last_sampling_decision: dict | None = None
         self._write_manifest(startup_manifest)
 
     def add(self, program: Program, threshold: float = 0.0) -> dict:
@@ -627,7 +646,135 @@ class ProgramDatabase:
 
 
     def sample(self, strategy: str = "exploit") -> Program | None:
+        """Select one parent and record its observable sampling decision.
+
+        The decision record (see :meth:`last_sampling_decision`) lists the
+        candidate pool the strategy draws from, the exact probability of each
+        candidate being selected, and the RNG-state digests needed to replay
+        the draw with :func:`replay_sampling_decision`.
+        """
+        rng = self._islands._rng
+        exploit_pool = self._parent_exploit_pool()
+        explore_pool = self._parent_explore_pool()
+        retained_pool = self._islands._retained_programs()
+        cursor_state = self._sampling_cursor_state()
+        state_before = _rng_state_sha256(rng)
         program = self._islands.sample(strategy=strategy)
+        state_after = _rng_state_sha256(rng)
+        policy_metadata = self._islands.last_sample_metadata()
+        effective = policy_metadata.get("fallback_strategy") or strategy
+        if strategy == "explore":
+            model = _PROBABILITY_MODEL_UNIFORM_CHOICE
+            pool = explore_pool
+            probabilities = _uniform_choice_probabilities(pool)
+            draws = (
+                [{"method": "random.choice", "population_size": len(pool)}]
+                if pool
+                else []
+            )
+        else:
+            model = _PROBABILITY_MODEL_DETERMINISTIC
+            pool = exploit_pool if effective == "exploit" else retained_pool
+            probabilities = (
+                {program.id: Fraction(1)} if program is not None else {}
+            )
+            draws = []
+        self._record_sampling_decision(
+            decision_kind="parent",
+            strategy=strategy,
+            effective_strategy=effective,
+            probability_model=model,
+            pool=pool,
+            probabilities=probabilities,
+            selected=[program] if program is not None else [],
+            selected_probability=(
+                probabilities.get(program.id, Fraction(0))
+                if program is not None
+                else Fraction(1)
+            ),
+            draws=draws,
+            state_before=state_before,
+            state_after=state_after,
+            cursor_state=cursor_state,
+            policy_metadata=policy_metadata,
+        )
+        return _program_snapshot(program) if program is not None else None
+
+    def sample_mixed(self, explore_ratio: float) -> Program | None:
+        """Choose explore or exploit with ``explore_ratio``, then sample a parent.
+
+        The recorded per-candidate probability is the exact mixture
+        ``explore_ratio * P_explore + (1 - explore_ratio) * P_exploit`` over
+        the archive state at the moment of the draw.
+        """
+        ratio = _validate_explore_ratio(explore_ratio)
+        rng = self._islands._rng
+        explore_pool = self._parent_explore_pool()
+        exploit_pool = self._parent_exploit_pool()
+        exploit_choice = self._islands.best()
+        retained_pool = self._islands._retained_programs()
+        cursor_state = self._sampling_cursor_state()
+        state_before = _rng_state_sha256(rng)
+        draw = rng.random()
+        chosen = "explore" if draw < ratio else "exploit"
+        program = self._islands.sample(strategy=chosen)
+        state_after = _rng_state_sha256(rng)
+        policy_metadata = self._islands.last_sample_metadata()
+        explore_probability = Fraction(ratio)
+        probabilities: dict[str, Fraction] = {}
+        for program_id, value in _uniform_choice_probabilities(explore_pool).items():
+            probabilities[program_id] = (
+                probabilities.get(program_id, Fraction(0)) + explore_probability * value
+            )
+        if exploit_choice is not None:
+            probabilities[exploit_choice.id] = probabilities.get(
+                exploit_choice.id, Fraction(0)
+            ) + (1 - explore_probability)
+        pool = list(explore_pool) + [
+            candidate
+            for candidate in exploit_pool
+            if candidate.id not in {item.id for item in explore_pool}
+        ]
+        draws: list[dict] = [{"method": "random.random", "value": draw}]
+        if chosen == "explore" and explore_pool:
+            draws.append(
+                {"method": "random.choice", "population_size": len(explore_pool)}
+            )
+        self._record_sampling_decision(
+            decision_kind="parent",
+            strategy="mixed",
+            effective_strategy=chosen,
+            probability_model=_PROBABILITY_MODEL_MIXTURE,
+            pool=pool,
+            probabilities=probabilities,
+            selected=[program] if program is not None else [],
+            selected_probability=(
+                probabilities.get(program.id, Fraction(0))
+                if program is not None
+                else Fraction(1)
+            ),
+            draws=draws,
+            state_before=state_before,
+            state_after=state_after,
+            cursor_state=cursor_state,
+            policy_metadata=policy_metadata,
+            extra={
+                "strategy_draw": {
+                    "explore_ratio": ratio,
+                    "explore_probability_exact": _fraction_text(explore_probability),
+                    "exploit_probability_exact": _fraction_text(
+                        1 - explore_probability
+                    ),
+                    "draw": draw,
+                    "chosen_strategy": chosen,
+                    "explore_pool_ids": [item.id for item in explore_pool],
+                    "exploit_program_id": (
+                        exploit_choice.id if exploit_choice is not None else None
+                    ),
+                },
+                "retained_pool_size": len(retained_pool),
+            },
+        )
         return _program_snapshot(program) if program is not None else None
 
     def last_sample_metadata(self) -> dict:
@@ -636,14 +783,209 @@ class ProgramDatabase:
     def sample_diverse(
         self, k: int, exclude_ids: set[str] | None = None, strategy: str = "mixed"
     ) -> list[Program]:
+        """Select inspirations and record the observable sampling decision.
+
+        Candidate probabilities are inclusion probabilities: the exact chance
+        that each candidate appears among the returned inspirations.
+        ``selected_probability`` is the probability of the exact ordered
+        outcome that was returned.
+        """
         k = validate_sample_count(k, "database sample count")
         exclude_ids = validate_exclude_ids(exclude_ids, "database exclude_ids")
+        rng = self._islands._rng
+        occupied_pool = self._islands._occupied_programs(exclude_ids)
+        retained_pool = self._islands._retained_programs(exclude_ids)
+        cursor_state = self._sampling_cursor_state()
+        state_before = _rng_state_sha256(rng)
+        selected = self._islands.sample_diverse(
+            k=k, exclude_ids=exclude_ids, strategy=strategy
+        )
+        state_after = _rng_state_sha256(rng)
+        policy_metadata = self._islands.last_sample_metadata()
+        draws: list[dict] = []
+        if strategy == "random":
+            pool = occupied_pool
+            sample_size = min(k, len(pool))
+            if k > 0 and pool:
+                model = _PROBABILITY_MODEL_UNIFORM_SAMPLE
+                inclusion = Fraction(sample_size, len(pool))
+                probabilities = {candidate.id: inclusion for candidate in pool}
+                selected_probability = Fraction(1)
+                for offset in range(sample_size):
+                    selected_probability /= len(pool) - offset
+                draws.append(
+                    {
+                        "method": "random.sample",
+                        "population_size": len(pool),
+                        "sample_size": sample_size,
+                    }
+                )
+            else:
+                model = _PROBABILITY_MODEL_DETERMINISTIC
+                probabilities = {}
+                selected_probability = Fraction(1)
+        else:
+            pool = retained_pool
+            probabilities = {candidate.id: Fraction(1) for candidate in selected}
+            selected_probability = Fraction(1)
+            if strategy == "mixed" and k > 0 and pool:
+                # The shuffled tail is drawn but never reached: the novelty
+                # ordering already lists every candidate before it.
+                model = _PROBABILITY_MODEL_IGNORED_DRAW
+                draws.append(
+                    {
+                        "method": "random.sample",
+                        "population_size": len(pool),
+                        "sample_size": len(pool),
+                        "affects_selection": False,
+                    }
+                )
+            else:
+                model = _PROBABILITY_MODEL_DETERMINISTIC
+        self._record_sampling_decision(
+            decision_kind="inspiration",
+            strategy=strategy,
+            effective_strategy=policy_metadata.get("fallback_strategy") or strategy,
+            probability_model=model,
+            pool=pool,
+            probabilities=probabilities,
+            selected=selected,
+            selected_probability=selected_probability,
+            draws=draws,
+            state_before=state_before,
+            state_after=state_after,
+            cursor_state=cursor_state,
+            policy_metadata=policy_metadata,
+            extra={
+                "requested_count": k,
+                "excluded_program_ids": sorted(exclude_ids),
+            },
+        )
+        return [_program_snapshot(program) for program in selected]
+
+    def last_sampling_decision(self) -> dict | None:
+        """Return a copy of the most recent sampling decision record."""
+        if self._last_sampling_decision is None:
+            return None
+        return copy.deepcopy(self._last_sampling_decision)
+
+    def sampling_decisions(self) -> list[dict]:
+        """Return copies of the retained sampling decisions, oldest first.
+
+        At most ``SAMPLING_DECISION_JOURNAL_LIMIT`` records are kept; gaps in
+        ``decision_sequence`` show where older records were dropped.
+        """
+        return copy.deepcopy(self._sampling_decisions)
+
+    def _parent_exploit_pool(self) -> list[Program]:
         return [
-            _program_snapshot(program)
-            for program in self._islands.sample_diverse(
-                k=k, exclude_ids=exclude_ids, strategy=strategy
-            )
+            island.best() for island in self._islands.islands if island.best()
         ]
+
+    def _parent_explore_pool(self) -> list[Program]:
+        return [
+            program
+            for island in self._islands.islands
+            for program in island.occupied_cells()
+        ]
+
+    def _sampling_cursor_state(self) -> dict:
+        return {
+            "metric_sample_index": self._islands._metric_sample_index,
+            "frontier_sample_index": self._islands._frontier_sample_index,
+            "lineage_sample_index": self._islands._lineage_sample_index,
+        }
+
+    def _record_sampling_decision(
+        self,
+        *,
+        decision_kind: str,
+        strategy: str,
+        effective_strategy: str,
+        probability_model: str,
+        pool: list[Program],
+        probabilities: Mapping[str, Fraction],
+        selected: list[Program],
+        selected_probability: Fraction,
+        draws: list[dict],
+        state_before: str,
+        state_after: str,
+        cursor_state: dict,
+        policy_metadata: dict,
+        extra: Mapping[str, object] | None = None,
+    ) -> dict:
+        consumed = state_before != state_after
+        if consumed != bool(draws):
+            raise RuntimeError(
+                f"sampling strategy {strategy!r} RNG use does not match its "
+                f"recorded probability model {probability_model!r}"
+            )
+        selected_ids = [program.id for program in selected]
+        for program_id in selected_ids:
+            if probabilities.get(program_id, Fraction(0)) <= 0:
+                raise RuntimeError(
+                    f"sampling strategy {strategy!r} selected {program_id!r} "
+                    "outside its recorded candidate distribution"
+                )
+        self._sampling_decision_sequence += 1
+        candidates: list[dict] = []
+        multiplicity: dict[str, int] = {}
+        order: list[Program] = []
+        for candidate in pool:
+            if candidate.id not in multiplicity:
+                order.append(candidate)
+            multiplicity[candidate.id] = multiplicity.get(candidate.id, 0) + 1
+        selected_set = set(selected_ids)
+        for candidate in order:
+            probability = probabilities.get(candidate.id, Fraction(0))
+            entry: dict[str, object] = {
+                "program_id": candidate.id,
+                "multiplicity": multiplicity[candidate.id],
+                "selection_probability": float(probability),
+                "selection_probability_exact": _fraction_text(probability),
+                "selected": candidate.id in selected_set,
+                "selection_score": _history_safe_selection_score(candidate),
+            }
+            if effective_strategy == "novelty":
+                entry["novelty_descriptor"] = _descriptor_value(
+                    candidate, "diversity"
+                )
+            candidates.append(entry)
+        decision: dict[str, object] = {
+            "schema": SAMPLING_DECISION_SCHEMA,
+            "decision_sequence": self._sampling_decision_sequence,
+            "decision_kind": decision_kind,
+            "strategy": strategy,
+            "effective_strategy": effective_strategy,
+            "probability_model": probability_model,
+            "probability_kind": (
+                "selection" if decision_kind == "parent" else "inclusion"
+            ),
+            "candidate_pool_ids": [candidate.id for candidate in pool],
+            "candidate_pool_size": len(pool),
+            "candidates": candidates,
+            "selected_program_ids": selected_ids,
+            "selected_probability": float(selected_probability),
+            "selected_probability_exact": _fraction_text(selected_probability),
+            "rng": {
+                "seed": self._sampling_seed,
+                "state_sha256_before": state_before,
+                "state_sha256_after": state_after,
+                "consumed": consumed,
+                "draws": copy.deepcopy(draws),
+            },
+            "cursor_state": dict(cursor_state),
+            "policy_metadata": copy.deepcopy(policy_metadata),
+        }
+        if extra:
+            decision.update(copy.deepcopy(dict(extra)))
+        self._last_sampling_decision = decision
+        self._sampling_decisions.append(copy.deepcopy(decision))
+        if len(self._sampling_decisions) > SAMPLING_DECISION_JOURNAL_LIMIT:
+            del self._sampling_decisions[
+                : len(self._sampling_decisions) - SAMPLING_DECISION_JOURNAL_LIMIT
+            ]
+        return decision
 
     def best(self) -> Program | None:
         program = self._islands.best()
@@ -747,6 +1089,92 @@ class ProgramDatabase:
             static_files=workspace.static_files,
             **self._workspace_limits,
         )
+
+
+def _rng_state_sha256(rng: random.Random) -> str:
+    version, internal_state, gauss_next = rng.getstate()
+    payload = json.dumps(
+        [version, list(internal_state), gauss_next], separators=(",", ":")
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _fraction_text(value: Fraction) -> str:
+    return f"{value.numerator}/{value.denominator}"
+
+
+def _uniform_choice_probabilities(pool: list[Program]) -> dict[str, Fraction]:
+    if not pool:
+        return {}
+    probabilities: dict[str, Fraction] = {}
+    for candidate in pool:
+        probabilities[candidate.id] = probabilities.get(
+            candidate.id, Fraction(0)
+        ) + Fraction(1, len(pool))
+    return probabilities
+
+
+def _validate_explore_ratio(value: object) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or not 0.0 <= float(value) <= 1.0
+    ):
+        raise ValueError("explore_ratio must be a finite number in [0, 1]")
+    return float(value)
+
+
+def replay_sampling_decision(
+    decision: Mapping[str, object], rng: random.Random
+) -> list[str]:
+    """Replay a recorded sampling decision from ``rng`` and return its ids.
+
+    ``rng`` must be in the state recorded as ``state_sha256_before``. The
+    recorded draws are re-executed against the recorded candidate pool, the
+    resulting selection is compared with ``selected_program_ids`` and the
+    final RNG state with ``state_sha256_after``; any mismatch raises
+    ``ValueError``. On success ``rng`` is left in the post-decision state.
+    """
+    if not isinstance(decision, Mapping) or decision.get("schema") != SAMPLING_DECISION_SCHEMA:
+        raise ValueError("decision must be a recorded sampling decision")
+    rng_record = decision.get("rng")
+    if not isinstance(rng_record, Mapping):
+        raise ValueError("sampling decision is missing its rng record")
+    if _rng_state_sha256(rng) != rng_record.get("state_sha256_before"):
+        raise ValueError("rng state does not match the decision's recorded state")
+    pool_ids = list(decision.get("candidate_pool_ids") or [])
+    recorded = list(decision.get("selected_program_ids") or [])
+    model = decision.get("probability_model")
+    if model == _PROBABILITY_MODEL_DETERMINISTIC:
+        replayed = recorded
+    elif model == _PROBABILITY_MODEL_UNIFORM_CHOICE:
+        replayed = [rng.choice(pool_ids)] if pool_ids else []
+    elif model == _PROBABILITY_MODEL_UNIFORM_SAMPLE:
+        sample_size = min(int(decision.get("requested_count", 0)), len(pool_ids))
+        replayed = rng.sample(pool_ids, sample_size)
+    elif model == _PROBABILITY_MODEL_IGNORED_DRAW:
+        rng.sample(pool_ids, len(pool_ids))
+        replayed = recorded
+    elif model == _PROBABILITY_MODEL_MIXTURE:
+        strategy_draw = decision.get("strategy_draw")
+        if not isinstance(strategy_draw, Mapping):
+            raise ValueError("mixture decision is missing its strategy_draw")
+        explore_ids = list(strategy_draw.get("explore_pool_ids") or [])
+        if rng.random() < float(strategy_draw["explore_ratio"]):
+            replayed = [rng.choice(explore_ids)] if explore_ids else []
+        else:
+            exploit_id = strategy_draw.get("exploit_program_id")
+            replayed = [exploit_id] if exploit_id is not None else []
+    else:
+        raise ValueError(f"unknown sampling probability model: {model!r}")
+    if replayed != recorded:
+        raise ValueError(
+            f"replayed selection {replayed!r} does not match recorded {recorded!r}"
+        )
+    if _rng_state_sha256(rng) != rng_record.get("state_sha256_after"):
+        raise ValueError("replayed rng state does not match the recorded final state")
+    return list(replayed)
 
 
 class _DuplicateManifestJsonNameError(ValueError):

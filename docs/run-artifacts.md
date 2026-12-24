@@ -27,6 +27,26 @@ unfinished exports are not proof of success. Inspection rejects required-state
 errors. A forced termination or persistence failure can leave only partial
 state.
 
+## Optional duplicate-work cache
+
+Python callers can pass `evolve(problem, config, duplicate_cache=...)` with a
+`libreevolve.population.dedup_cache.DuplicateWorkCache`. The cache is one strict
+JSONL file that you choose, outside `runs/`, shared by runs on the same host
+under the strict JSONL lock. It keeps at most `max_entries` entries and quarantines
+torn lines in a sibling `*_invalid.jsonl`. Python files are fingerprinted by a
+normalized `ast` dump (comments, whitespace and quote style ignored). Candidate
+code is parsed, never imported or run.
+
+A stored valid result replays only when the evaluator contract hash and the
+run's validator boundary match. By default replay also needs byte-identical
+workspaces; `replay_match="ast"` lets AST-equal workspaces replay too. Replayed
+candidates record `evaluation_cache.cache_scope = "durable_duplicate_work"` and
+use no evaluator budget. Every generated candidate records
+`metadata.duplicate_work`. A nonzero `lazy_duplicate_penalty` is subtracted from
+the backend reward (floored at zero) and the prompt reward of a repeat only.
+Replay assumes a deterministic evaluator. It is not fresh evidence, and export
+still evaluates candidates again.
+
 ## Inspection and reporting
 
 `libreevolve show RUN` inspects the saved run. Modern runs report manifest

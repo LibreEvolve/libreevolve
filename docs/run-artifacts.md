@@ -27,6 +27,25 @@ unfinished exports are not proof of success. Inspection rejects required-state
 errors. A forced termination or persistence failure can leave only partial
 state.
 
+## Archive event replay
+
+`libreevolve.core.archive_event_replay` rebuilds archive state from
+`archive_events.jsonl` and the Program snapshots in `history.jsonl`. It
+re-admits each archived candidate into a fresh island model, re-runs each
+migration round, and checks that the island, cell, descriptors and retention
+flags match the saved rows. `ArchiveEventReplayEngine(config).replay_run_dir(run_dir)`
+compares the result with `runtime.history.archive_state`. It also checks
+`runtime.history.archive_admission_stream_commitment`: the count, the first and
+last `admission_sequence` and a SHA-256 over the admission rows, which
+`ProgramDatabase` records as it writes them. The status is `verified` only when
+both match. Descriptor drift, a changed outcome, a missing migration round or a
+truncated or edited admission stream raises `ArchiveEventReplayMismatchError`.
+
+Replay never writes or repairs run files. Candidates rejected before the
+archive are not always in `history.jsonl`, so their rejection reason is
+re-derived only when a snapshot exists. Replay cannot start from a database
+that was restored from an archive state snapshot.
+
 ## Optional duplicate-work cache
 
 Python callers can pass `evolve(problem, config, duplicate_cache=...)` with a

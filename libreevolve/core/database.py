@@ -122,6 +122,17 @@ _SEED_CONTRIBUTION_ROLES = {
 _SEED_IDEA_TEXT_MAX_CHARS = 512
 _SEED_IDEA_LABEL_MAX_CHARS = 160
 _SEED_BACKGROUND_REF_MAX_CHARS = 160
+ARCHIVE_ADMISSION_COMMITMENT_SCHEMA = (
+    "libreevolve.archive_admission_stream_commitment.v1"
+)
+ARCHIVE_ADMISSION_COMMITMENT_FIELDS = (
+    "schema",
+    "complete",
+    "count",
+    "first_sequence",
+    "last_sequence",
+    "sha256",
+)
 
 
 class ProgramDatabase:
@@ -184,6 +195,9 @@ class ProgramDatabase:
                 )
             archive_cursor_restore = _archive_cursor_restore_policy(restore_result)
         self._interval = config.migration_interval
+        self._config = config
+        self._perf_bounds = (float(perf_bounds[0]), float(perf_bounds[1]))
+        self._archive_state_restored = archive_state_snapshot is not None
         log_root = Path(config.log_dir)
         run_dir = log_root / config.problem_name
         validate_run_directory_path(log_root, run_dir)
@@ -244,6 +258,9 @@ class ProgramDatabase:
         self._controller_budget_event_sequence: int = 0
         self._llm_call_sequence: int = 0
         self._archive_admission_event_sequence: int = 0
+        self._admission_stream_hash = hashlib.sha256()
+        self._admission_stream_count: int = 0
+        self._admission_stream_last_sequence: int | None = None
         self._workspace_limits = _candidate_workspace_limits_from_config(config)
         self._sampling_seed = config.seed
         self._sampling_decision_sequence: int = 0
@@ -1089,6 +1106,52 @@ class ProgramDatabase:
     def archive_state_snapshot(self) -> dict:
         return self._islands.state_snapshot()
 
+    def admission_stream_commitment(self) -> dict:
+        """Producer commitment over every admission row this database wrote.
+
+        The value covers the rows in write order: their count, terminal
+        ``admission_sequence`` values and a SHA-256 over their canonical JSON
+        lines. Persist it apart from ``archive_events.jsonl`` (the loop writes
+        it to ``runtime.history``) so a replay can detect a stream that was
+        truncated, reordered or edited after it was written.
+        """
+        return admission_stream_commitment_record(
+            count=self._admission_stream_count,
+            last_sequence=self._admission_stream_last_sequence,
+            sha256=self._admission_stream_hash.hexdigest(),
+        )
+
+    def replay_archive_events(self) -> dict:
+        """Rebuild this run's archive from its own saved streams and verify it.
+
+        Reads ``archive_events.jsonl`` and ``history.jsonl`` without writing,
+        replays them into a fresh island model and requires the result to equal
+        the live archive state and the live admission stream commitment.
+        Raises ``ArchiveEventReplayMismatchError`` on any divergence.
+        """
+        from libreevolve.core.archive_event_replay import (
+            ArchiveEventReplayEngine,
+            ArchiveEventReplayError,
+        )
+
+        if self._archive_state_restored:
+            raise ArchiveEventReplayError(
+                "a database restored from an archive state snapshot cannot be "
+                "replayed from an empty archive",
+                code="restored_archive_not_replayable",
+            )
+        engine = ArchiveEventReplayEngine(
+            self._config,
+            perf_bounds=self._perf_bounds,
+            metric_order=self._objective_metric_order,
+        )
+        return engine.replay_paths(
+            self._archive_events,
+            self._jsonl,
+            expected_state=self.archive_state_snapshot(),
+            admission_stream_commitment=self.admission_stream_commitment(),
+        )
+
     def all_programs(self) -> list[Program]:
         return [_program_snapshot(program) for program in self._all]
 
@@ -1267,23 +1330,29 @@ class ProgramDatabase:
         )
 
 
-    def _log_archive_event(self, event: dict) -> None:
+    def _log_archive_event(self, event: dict) -> dict:
+        record = versioned_record(ARCHIVE_EVENT_RECORD_SCHEMA, event)
         append_strict_jsonl(
             self._archive_events,
-            versioned_record(ARCHIVE_EVENT_RECORD_SCHEMA, event),
+            record,
             quarantine_path=self._archive_event_quarantine,
             quarantine_snapshot_retention_mode=self._quarantine_snapshot_retention_mode,
         )
+        return record
 
     def _log_archive_admission_event(self, program: Program, event: Mapping[str, object]) -> None:
         self._archive_admission_event_sequence += 1
-        self._log_archive_event(
+        record = self._log_archive_event(
             _archive_admission_event_record(
                 program,
                 event,
                 admission_sequence=self._archive_admission_event_sequence,
             )
         )
+        # Only rows that reached the stream are committed.
+        self._admission_stream_hash.update(admission_stream_line(record))
+        self._admission_stream_count += 1
+        self._admission_stream_last_sequence = self._archive_admission_event_sequence
 
     def _write_manifest(self, manifest: dict) -> None:
         strict_json_dump(manifest, self._manifest, indent=2)
@@ -1873,6 +1942,34 @@ def _validate_archive_contents_snapshot(value: object, n_islands: int) -> dict:
         "schema": value["schema"],
         "restore_status": value["restore_status"],
         "islands": restored,
+    }
+
+
+def admission_stream_line(record: Mapping[str, object]) -> bytes:
+    """The canonical bytes one admission row contributes to the commitment."""
+    return (
+        json.dumps(
+            record,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        ).encode("ascii")
+        + b"\n"
+    )
+
+
+def admission_stream_commitment_record(
+    *, count: int, last_sequence: int | None, sha256: str
+) -> dict:
+    """Build an ``archive_admission_stream_commitment.v1`` record."""
+    return {
+        "schema": ARCHIVE_ADMISSION_COMMITMENT_SCHEMA,
+        "complete": True,
+        "count": count,
+        "first_sequence": 1 if count else None,
+        "last_sequence": last_sequence if count else None,
+        "sha256": sha256,
     }
 
 

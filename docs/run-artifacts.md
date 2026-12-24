@@ -18,7 +18,7 @@ to interpret the records.
 | `prompt_history.jsonl` | Prompt selection and score records. |
 | `evaluator_results.jsonl` | Saved evaluator results linked to candidates. |
 | `best.py`, `best_workspace/` | Best retained candidate text and workspace. |
-| `evaluator_artifacts/` | Optional bounded evaluator output evidence. |
+| `evaluator_artifacts/` | Optional bounded evaluator output evidence; see [artifact source identity](artifact-source-identity.md). |
 | `*_invalid.jsonl` | Quarantined malformed records; diagnostics, never accepted state. |
 
 The manifest carries schema information and path/hash records. Missing

@@ -5,8 +5,12 @@ validate prompt or reward provenance and these strings are not actual artifacts.
 """
 
 import unittest
+import warnings
 
-from libreevolve.fictional_batch import Record, group_records
+# Legacy fictional contract: deprecated on import, kept for backward compatibility (#307).
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    from libreevolve.fictional_batch import Record, group_records
 
 
 # Independent fictional expectations: item -> (parent, prompt, reward reference).

@@ -1,8 +1,12 @@
 import random
+import warnings
 
 import pytest
 
-from libreevolve.fictional_batch import Record, group_records
+# Legacy fictional contract: deprecated on import, kept for backward compatibility (#307).
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    from libreevolve.fictional_batch import Record, group_records
 
 
 def test_deterministic_grouping_and_snapshot():

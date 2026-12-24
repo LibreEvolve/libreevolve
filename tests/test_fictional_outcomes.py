@@ -1,7 +1,11 @@
 import math
 import unittest
+import warnings
 
-from libreevolve.fictional_outcomes import Outcome, classify_outcome
+# Legacy fictional contract: deprecated on import, kept for backward compatibility (#307).
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    from libreevolve.fictional_outcomes import Outcome, classify_outcome
 
 
 def classify(flags, score=None):

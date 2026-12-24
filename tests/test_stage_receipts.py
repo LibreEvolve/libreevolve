@@ -1,7 +1,11 @@
 import unittest
+import warnings
 
-from libreevolve.fictional_outcomes import Outcome
-from libreevolve.stage_receipts import StageReceipt, validate_stage_receipts
+# Legacy fictional contract: deprecated on import, kept for backward compatibility (#307).
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    from libreevolve.fictional_outcomes import Outcome
+    from libreevolve.stage_receipts import StageReceipt, validate_stage_receipts
 
 
 class StageReceiptsTest(unittest.TestCase):

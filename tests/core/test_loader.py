@@ -1,4 +1,5 @@
 import base64
+import copy
 import tempfile
 import hashlib
 import os
@@ -1787,3 +1788,457 @@ def test_rejects_windows_junction_in_seed_workspace(tmp_path):
 
     with pytest.raises(ValueError, match="Seed workspace links are not supported"):
         load_problem(d)
+
+
+# ---------------------------------------------------------------------------
+# Problem-local context (libreevolve.problems.context_loader)
+# ---------------------------------------------------------------------------
+
+from libreevolve.core.candidate_runner import CandidateRunnerConfigError
+from libreevolve.core.config import Config
+from libreevolve.core.database import validate_context_policy, validate_context_sources
+from libreevolve.core.evidence_partition import HeldOutIsolationError
+from libreevolve.core.prompt import validate_direct_context_files
+from libreevolve.problems.context_loader import (
+    CONTEXT_POLICY_SCHEMA,
+    MAX_CONTEXT_CHARS_PER_SOURCE,
+    ContextLoadError,
+    ContextLoadFailure,
+    load_context_files,
+)
+
+_EXAMPLES_ROOT = Path(__file__).resolve().parents[2] / "libreevolve" / "problems" / "examples"
+
+
+def _example_problem_dirs() -> list[Path]:
+    return sorted(
+        path for path in _EXAMPLES_ROOT.iterdir()
+        if path.is_dir() and (path / "task_description.txt").is_file()
+    )
+
+
+def _context(problem: Path) -> Path:
+    context = problem / "context"
+    context.mkdir(exist_ok=True)
+    return context
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _context_error(problem: Path) -> ContextLoadError:
+    with pytest.raises(ContextLoadError) as info:
+        load_context_files(problem)
+    return info.value
+
+
+def test_every_bundled_example_loads_byte_identically():
+    examples = _example_problem_dirs()
+    assert examples, "expected bundled problem examples"
+    for problem_dir in examples:
+        first = load_problem(problem_dir)
+        second = load_problem(problem_dir)
+        assert first.prompt_material() == second.prompt_material()
+        assert first.task_description == (problem_dir / "task_description.txt").read_text(
+            encoding="utf-8"
+        )
+        seed_root = problem_dir / "initial_programs"
+        for workspace, source in zip(first.initial_workspaces, first.initial_workspace_sources):
+            # Seed text is the file's text (line endings aside: checkouts may use CRLF).
+            seed_file = problem_dir / source["seed_source_path"]
+            if seed_file.is_file():
+                on_disk = seed_file.read_bytes().decode("utf-8").replace("\r\n", "\n")
+                assert workspace.code.replace("\r\n", "\n") == on_disk
+        assert seed_root.is_dir()
+        assert [pin.to_record() for pin in first.seed_pins] == [
+            pin.to_record() for pin in second.seed_pins
+        ]
+        # No context/ directory: the pre-context representation is unchanged.
+        assert (first.context_files, first.context_sources, first.context_policy) == (
+            {}, [], {},
+        )
+        assert first.candidate_language_runners == []
+        assert first.candidate_build_systems == []
+
+
+def test_missing_context_directory_is_empty(tmp_path):
+    problem = _make(tmp_path)
+    assert load_context_files(problem) == ({}, [], {})
+
+
+def test_context_text_sources_load_sorted_with_provenance(tmp_path):
+    problem = _make(tmp_path)
+    context = _context(problem)
+    _write_bytes(context / "notes.md", b"# Notes\r\nline two\r\n")
+    _write_bytes(context / "ref" / "helper.py", b"def helper():\n    return 1\n")
+    _write_bytes(context / "a.txt", "caf\u00e9 \u2264 1\n".encode("utf-8"))
+    _write_bytes(context / "paper.pdf", b"%PDF-1.4 not parsed")
+    _write_bytes(context / ".hidden.md", b"hidden")
+    _write_bytes(context / "__pycache__" / "x.py", b"cache")
+    _write_bytes(context / "context.yaml", b"include: ['**']\n")
+
+    files, sources, policy = load_context_files(problem)
+
+    assert list(files) == ["a.txt", "notes.md", "ref/helper.py"]
+    assert files["notes.md"] == "# Notes\nline two\n"
+    assert files["a.txt"] == "caf\u00e9 \u2264 1\n"
+    by_path = {source["path"]: source for source in sources}
+    assert by_path["notes.md"]["sha256"] == hashlib.sha256(
+        b"# Notes\r\nline two\r\n"
+    ).hexdigest()
+    assert by_path["notes.md"]["bytes"] == len(b"# Notes\r\nline two\r\n")
+    assert by_path["ref/helper.py"]["source_type"] == "py"
+    assert not any(source["redacted"] or source["truncated"] for source in sources)
+    reasons = {item["path"]: item["reason"] for item in policy["skipped"]}
+    assert reasons == {
+        ".hidden.md": "hidden",
+        "__pycache__": "ignored",
+        "paper.pdf": "unsupported_type",
+    }
+    assert policy["schema"] == CONTEXT_POLICY_SCHEMA
+    assert policy["manifest"] == "context.yaml"
+    assert policy["selected_count"] == 3
+    # Provenance passes the run manifest's strict validators and prompt layer.
+    assert validate_context_sources(sources) == sources
+    assert validate_context_policy(policy) == policy
+    assert validate_direct_context_files(files) == files
+
+
+def test_load_problem_exposes_context_to_prompts(tmp_path):
+    problem = _make(tmp_path)
+    _write_bytes(_context(problem) / "hint.md", b"Pack the largest items first.\n")
+    loaded = load_problem(problem)
+    assert loaded.context_files == {"hint.md": "Pack the largest items first.\n"}
+    assert loaded.context_sources[0]["path"] == "hint.md"
+    assert loaded.context_policy["enabled"] is True
+    assert loaded.prompt_material()["context file 'hint.md'"] == loaded.context_files["hint.md"]
+
+
+def test_context_secret_content_is_redacted_before_excerpting(tmp_path):
+    problem = _make(tmp_path)
+    token = "sk-" + "Z" * 24
+    _write_bytes(
+        _context(problem) / "setup.md",
+        f"Use api_key = 'hunter2hunter2' and {token} here.\n".encode("utf-8"),  # pragma: allowlist secret
+    )
+    files, sources, _ = load_context_files(problem)
+    assert "hunter2hunter2" not in files["setup.md"]
+    assert token not in files["setup.md"]
+    assert "[REDACTED]" in files["setup.md"]
+    assert sources[0]["redacted"] is True
+
+
+def test_context_secret_like_path_is_rejected(tmp_path):
+    problem = _make(tmp_path)
+    _write_bytes(_context(problem) / "token=abcdef.txt", b"x")
+    error = _context_error(problem)
+    assert error.code is ContextLoadFailure.SECRET_PATH
+    assert "abcdef" not in str(error)
+
+
+def test_context_truncates_long_sources_within_prompt_bound(tmp_path):
+    problem = _make(tmp_path)
+    _write_bytes(_context(problem) / "long.txt", b"x" * 20_000)
+    files, sources, _ = load_context_files(problem)
+    rendered = files["long.txt"]
+    assert len(rendered) <= MAX_CONTEXT_CHARS_PER_SOURCE
+    assert "context truncated" in rendered
+    assert sources[0]["truncated"] is True
+    assert sources[0]["chars_original"] == 20_000
+    assert sources[0]["omitted_chars"] == 20_000 - rendered.index("\n...")
+    validate_direct_context_files(files)
+
+
+def test_context_manifest_limits_truncation(tmp_path):
+    problem = _make(tmp_path)
+    context = _context(problem)
+    _write_bytes(context / "context.yml", b"max_chars_per_source: 100\n")
+    _write_bytes(context / "long.md", b"y" * 500)
+    files, _, policy = load_context_files(problem)
+    assert len(files["long.md"]) <= 100
+    assert policy["max_chars_per_source"] == 100
+
+
+def test_context_include_and_exclude_patterns(tmp_path):
+    problem = _make(tmp_path)
+    context = _context(problem)
+    _write_bytes(
+        context / "context.yaml",
+        b"include: ['docs/**', 'top.md']\nexclude: ['docs/drafts']\n",
+    )
+    _write_bytes(context / "top.md", b"top")
+    _write_bytes(context / "other.md", b"other")
+    _write_bytes(context / "docs" / "a.md", b"a")
+    _write_bytes(context / "docs" / "deep" / "b.txt", b"b")
+    _write_bytes(context / "docs" / "drafts" / "c.md", b"c")
+    files, _, policy = load_context_files(problem)
+    assert list(files) == ["docs/a.md", "docs/deep/b.txt", "top.md"]
+    reasons = {item["path"]: item["reason"] for item in policy["skipped"]}
+    assert reasons == {"docs/drafts": "excluded", "other.md": "not_included"}
+
+
+@pytest.mark.parametrize("pattern", ["../task_description.txt", "/etc/passwd", "a/../../b",
+                                     "C:/x", "a\\b"])
+def test_context_manifest_patterns_cannot_escape(tmp_path, pattern):
+    problem = _make(tmp_path)
+    (_context(problem) / "context.yaml").write_text(
+        yaml.safe_dump({"include": [pattern]}), encoding="utf-8"
+    )
+    assert _context_error(problem).code is ContextLoadFailure.PATH_TRAVERSAL
+
+
+@pytest.mark.parametrize(("manifest", "fragment"), [
+    ("surprise: 1\n", "unsupported context manifest fields"),
+    ("on_source_failure: ignore\n", "on_source_failure"),
+    ("max_bytes_per_source: 0\n", "max_bytes_per_source"),
+    ("max_chars_per_source: 999999\n", "max_chars_per_source"),
+    ("max_context_depth: true\n", "max_context_depth"),
+    ("include: 3\n", "include must be"),
+    ("- not a mapping\n", "must be a mapping"),
+    ("include: [a\n", "context.yaml"),
+])
+def test_context_manifest_is_strict(tmp_path, manifest, fragment):
+    problem = _make(tmp_path)
+    (_context(problem) / "context.yaml").write_text(manifest, encoding="utf-8")
+    error = _context_error(problem)
+    assert error.code is ContextLoadFailure.MANIFEST_INVALID
+    assert fragment in str(error)
+
+
+def test_context_rejects_two_manifests(tmp_path):
+    problem = _make(tmp_path)
+    context = _context(problem)
+    _write_bytes(context / "context.yaml", b"{}\n")
+    _write_bytes(context / "context.yml", b"{}\n")
+    assert _context_error(problem).code is ContextLoadFailure.MANIFEST_INVALID
+
+
+def test_context_rejects_oversized_binary_and_non_utf8_sources(tmp_path):
+    problem = _make(tmp_path)
+    context = _context(problem)
+    _write_bytes(context / "context.yaml", b"max_bytes_per_source: 16\n")
+    _write_bytes(context / "big.txt", b"z" * 17)
+    assert _context_error(problem).code is ContextLoadFailure.OVERSIZED
+    (context / "big.txt").unlink()
+    _write_bytes(context / "blob.txt", b"ab\x00cd")
+    assert _context_error(problem).code is ContextLoadFailure.BINARY
+    (context / "blob.txt").unlink()
+    _write_bytes(context / "latin.txt", b"caf\xe9")
+    assert _context_error(problem).code is ContextLoadFailure.NOT_UTF8
+
+
+def test_context_skip_policy_records_bounded_diagnostics(tmp_path):
+    problem = _make(tmp_path)
+    context = _context(problem)
+    _write_bytes(
+        context / "context.yaml",
+        b"max_bytes_per_source: 16\non_source_failure: skip\n",
+    )
+    _write_bytes(context / "big.txt", b"z" * 17)
+    _write_bytes(context / "blob.md", b"\x00")
+    _write_bytes(context / "latin.py", b"\xff")
+    _write_bytes(context / "ok.md", b"fine")
+    files, _, policy = load_context_files(problem)
+    assert files == {"ok.md": "fine"}
+    reasons = {item["path"]: item["reason"] for item in policy["skipped"]}
+    assert reasons == {
+        "big.txt": ContextLoadFailure.OVERSIZED.value,
+        "blob.md": ContextLoadFailure.BINARY.value,
+        "latin.py": ContextLoadFailure.NOT_UTF8.value,
+    }
+
+
+def test_context_total_bytes_are_bounded(tmp_path):
+    problem = _make(tmp_path)
+    context = _context(problem)
+    _write_bytes(context / "context.yaml", b"max_total_bytes: 10\n")
+    _write_bytes(context / "a.txt", b"123456")
+    _write_bytes(context / "b.txt", b"123456")
+    assert _context_error(problem).code is ContextLoadFailure.TOTAL_OVERSIZED
+
+
+def test_context_entry_and_depth_bombs_fail_closed(tmp_path):
+    problem = _make(tmp_path)
+    context = _context(problem)
+    _write_bytes(context / "context.yaml", b"max_context_entries: 3\n")
+    for index in range(4):
+        _write_bytes(context / f"f{index}.txt", b"x")
+    assert _context_error(problem).code is ContextLoadFailure.TOO_MANY_ENTRIES
+
+    (tmp_path / "deep").mkdir()
+    deep_problem = _make(tmp_path / "deep")
+    deep = _context(deep_problem)
+    _write_bytes(deep / "context.yaml", b"max_context_depth: 2\n")
+    _write_bytes(deep / "a" / "b" / "c.txt", b"x")
+    assert _context_error(deep_problem).code is ContextLoadFailure.TOO_DEEP
+
+
+def test_context_file_symlink_escaping_problem_is_rejected(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private", encoding="utf-8")
+    (tmp_path / "problem").mkdir()
+    problem = _make(tmp_path / "problem")
+    _symlink_or_skip(_context(problem) / "leak.txt", outside)
+    error = _context_error(problem)
+    assert error.code is ContextLoadFailure.LINK
+    with pytest.raises(ContextLoadError):
+        load_problem(problem)
+
+
+def test_context_directory_symlinks_are_rejected(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.md").write_text("private", encoding="utf-8")
+    (tmp_path / "problem").mkdir()
+    problem = _make(tmp_path / "problem")
+    _symlink_or_skip(problem / "context", outside, target_is_directory=True)
+    assert _context_error(problem).code is ContextLoadFailure.LINK
+
+    (tmp_path / "nested").mkdir()
+    nested = _make(tmp_path / "nested")
+    _symlink_or_skip(_context(nested) / "sub", outside, target_is_directory=True)
+    assert _context_error(nested).code is ContextLoadFailure.LINK
+
+
+def test_context_must_be_a_directory(tmp_path):
+    problem = _make(tmp_path)
+    (problem / "context").write_text("not a directory", encoding="utf-8")
+    assert _context_error(problem).code is ContextLoadFailure.NOT_A_DIRECTORY
+
+
+def test_context_rejects_unicode_duplicate_labels(tmp_path):
+    problem = _make(tmp_path)
+    context = _context(problem)
+    _write_bytes(context / "caf\u00e9.md", b"composed")
+    try:
+        _write_bytes(context / "cafe\u0301.md", b"decomposed")
+    except OSError as exc:
+        pytest.skip(f"filesystem cannot hold both spellings: {exc}")
+    if len(os.listdir(context)) < 2:
+        pytest.skip("filesystem normalizes Unicode file names")
+    assert _context_error(problem).code is ContextLoadFailure.DUPLICATE_PATH
+
+
+def test_context_never_admits_held_out_copies(tmp_path):
+    problem = _make(tmp_path)
+    secret_case = b"held-out case 17: 3 5 8 13 21 34\n"
+    _write_bytes(problem / "held_out" / "case.txt", secret_case)
+    _write_bytes(_context(problem) / "copy.txt", secret_case.replace(b"\n", b"\r\n"))
+    with pytest.raises(ContextLoadError) as info:
+        load_problem(problem)
+    assert info.value.code is ContextLoadFailure.HELD_OUT_COPY
+
+
+def test_context_never_embeds_held_out_text(tmp_path):
+    problem = _make(tmp_path)
+    _write_bytes(problem / "held_out" / "case.txt", b"held-out case 17: 3 5 8 13 21 34\n")
+    _write_bytes(
+        _context(problem) / "notes.md",
+        b"Background.\nheld-out case 17: 3 5 8 13 21 34\nMore.\n",
+    )
+    with pytest.raises(HeldOutIsolationError, match="held_out_prompt_leak|held-out"):
+        load_problem(problem)
+
+
+# ---------------------------------------------------------------------------
+# candidate_runner declarations and multi-file seed workspaces
+# ---------------------------------------------------------------------------
+
+_LOADER_RUNNER = {
+    "language": "Expression",
+    "file_patterns": ["solution.expr"],
+    "runner_command": ["{python}", "-I", "{workspace}/run.py", "{primary}"],
+    "execution_status": "executable_local_subprocess",
+}
+_LOADER_BUILD = {
+    "name": "C_Compiler",
+    "build_files": ["solution.c", "toolchain.lock"],
+    "build_command": ["{toolchain}", "-O2", "solution.c", "-o", "program.exe"],
+    "artifact_patterns": ["program.exe"],
+    "toolchain_candidates": ["clang", "gcc", "cc"],
+    "dependency_lock_sha256": {"toolchain.lock": "a" * 64},
+    "execution_status": "executable_local_subprocess",
+}
+
+
+def _write_runner_config(problem: Path, **overrides) -> dict:
+    raw = {
+        "candidate_language_runners": [dict(_LOADER_RUNNER)],
+        "candidate_build_systems": [dict(_LOADER_BUILD)],
+    }
+    raw.update(overrides)
+    (problem / "config.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return raw
+
+
+def test_loader_produces_candidate_runner_definitions_config_accepts(tmp_path):
+    problem = _make(tmp_path)
+    raw = _write_runner_config(problem)
+    loaded = load_problem(problem)
+    assert [item["language"] for item in loaded.candidate_language_runners] == ["expression"]
+    assert [item["name"] for item in loaded.candidate_build_systems] == ["c_compiler"]
+    # The definitions are exactly what the strict Config validation produces.
+    config = Config(
+        candidate_language_runners=raw["candidate_language_runners"],
+        candidate_build_systems=raw["candidate_build_systems"],
+    )
+    assert loaded.candidate_language_runners == config.candidate_language_runners
+    assert loaded.candidate_build_systems == config.candidate_build_systems
+    # Normalized declarations validate again unchanged, and a run-level
+    # candidate_runner stage can bind to them under Config's strict checks.
+    again = Config(
+        candidate_language_runners=loaded.candidate_language_runners,
+        candidate_build_systems=loaded.candidate_build_systems,
+        eval_stages=[{"name": "run_c", "mode": "candidate_runner",
+                      "language_runner": "EXPRESSION", "build_system": "C_Compiler"}],
+    )
+    assert again.candidate_language_runners == loaded.candidate_language_runners
+    assert again.candidate_build_systems == loaded.candidate_build_systems
+
+
+@pytest.mark.parametrize(("overrides", "fragment"), [
+    ({"candidate_language_runners": [copy.deepcopy(_LOADER_RUNNER) for _ in range(2)]},
+     "duplicate candidate language runner"),
+    ({"candidate_build_systems": [{**_LOADER_BUILD, "toolchain_candidates": []}]},
+     "no toolchain_candidates"),
+    ({"candidate_language_runners": [{**_LOADER_RUNNER, "runner_command": ["{cwd}/x"]}]},
+     "unknown placeholder"),
+    ({"candidate_build_systems": "make"}, "must be a list"),
+])
+def test_loader_rejects_invalid_candidate_runner_definitions(tmp_path, overrides, fragment):
+    problem = _make(tmp_path)
+    _write_runner_config(problem, **overrides)
+    with pytest.raises(CandidateRunnerConfigError, match=fragment) as info:
+        load_problem(problem)
+    assert "config.yaml" in str(info.value)
+
+
+def test_loader_without_runner_declarations_keeps_empty_definitions(tmp_path):
+    problem = _make(tmp_path)
+    (problem / "config.yaml").write_text("population_size: 4\n", encoding="utf-8")
+    loaded = load_problem(problem)
+    assert loaded.candidate_language_runners == []
+    assert loaded.candidate_build_systems == []
+
+
+def test_loader_multi_file_workspace_with_seed_policy(tmp_path):
+    problem = _make(tmp_path)
+    seeds = problem / "initial_programs"
+    (seeds / "seed.py").unlink()
+    workspace = seeds / "solver"
+    (workspace / "pkg").mkdir(parents=True)
+    (workspace / "main.py").write_text("from pkg import util\n", encoding="utf-8")
+    (workspace / "pkg" / "util.py").write_text("VALUE = 2\n", encoding="utf-8")
+    (workspace / "helper.py").write_text("SCRATCH = 1\n", encoding="utf-8")
+    (seeds / "seed_policy.yaml").write_text(
+        "primary_file: main.py\nexclude: ['solver/helper.py']\n", encoding="utf-8"
+    )
+    loaded = load_problem(problem)
+    assert len(loaded.initial_workspaces) == 1
+    seed = loaded.initial_workspaces[0]
+    assert seed.primary_file == "main.py"
+    assert set(seed.files) == {"main.py", "pkg/util.py"}
+    assert loaded.initial_programs == ["from pkg import util\n"]
+    assert loaded.initial_workspace_policy

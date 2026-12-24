@@ -516,7 +516,7 @@ def test_diff_error_non_string_values_become_malformed_diagnostics(diff_error):
         assert metadata["reason"] == "malformed_diff_error"
         assert metadata["known"] is False
         assert metadata["value_type"] == type(diff_error).__name__
-        assert "sk-proj_diffsecret1234567890" not in json.dumps(result.to_dict())
+        assert "sk-proj_diffsecret1234567890" not in json.dumps(result.to_dict())  # pragma: allowlist secret
     finally:
         shutil.rmtree(d)
 
@@ -1932,7 +1932,7 @@ def test_validator_binary_artifact_records_no_prompt_excerpt(tmp_path):
 
 
 def test_validator_text_artifacts_redact_bearer_credentials_by_default(tmp_path):
-    secret = "hf_abcdefghijklmnopqrstuvwxyz1234567890"
+    secret = "hf_abcdefghijklmnopqrstuvwxyz1234567890"  # pragma: allowlist secret
     p, d = _problem(
         "from pathlib import Path\n"
         "def evaluate(c, workspace):\n"

@@ -533,7 +533,7 @@ def test_append_quarantine_record_survives_unsafe_record_repr(tmp_path):
 def test_append_quarantine_record_bounds_and_redacts_record_repr(tmp_path):
     path = tmp_path / "history.jsonl"
     quarantine = tmp_path / "history_invalid.jsonl"
-    secret = "api_key=sk-proj_abcdefghijklmnopqrstuvwxyz123456"
+    secret = "api_key=sk-proj_abcdefghijklmnopqrstuvwxyz123456"  # pragma: allowlist secret
     record_payload = secret + " " + ("x" * 5000)
 
     with pytest.raises(StrictJsonlError, match="not JSON serializable"):
@@ -556,7 +556,7 @@ def test_append_quarantine_record_bounds_and_redacts_record_repr(tmp_path):
 def test_append_quarantine_record_supports_hash_only_record_repr_retention(tmp_path):
     path = tmp_path / "history.jsonl"
     quarantine = tmp_path / "history_invalid.jsonl"
-    secret = "api_key=sk-proj_quarantine_hash_only_secret_123456"
+    secret = "api_key=sk-proj_quarantine_hash_only_secret_123456"  # pragma: allowlist secret
     payload = {"metadata": {"payload": secret, "bad": object()}}
     expected_repr_hash = hashlib.sha256(
         repr(payload).encode("utf-8", errors="replace")
@@ -586,7 +586,7 @@ def test_append_quarantine_record_supports_hash_only_record_repr_retention(tmp_p
 def test_append_quarantine_record_supports_off_record_repr_retention(tmp_path):
     path = tmp_path / "history.jsonl"
     quarantine = tmp_path / "history_invalid.jsonl"
-    secret = "api_key=sk-proj_quarantine_off_secret_123456"
+    secret = "api_key=sk-proj_quarantine_off_secret_123456"  # pragma: allowlist secret
 
     with pytest.raises(StrictJsonlError, match="not JSON serializable"):
         append_strict_jsonl(
@@ -612,7 +612,7 @@ def test_append_quarantine_record_supports_off_record_repr_retention(tmp_path):
 def test_repair_trailing_partial_jsonl_honors_off_snapshot_retention(tmp_path):
     path = tmp_path / "history.jsonl"
     quarantine = tmp_path / "history_invalid.jsonl"
-    path.write_bytes(b'{"ok": true}\n{"api_key":"sk-proj_torn_secret_123456"')
+    path.write_bytes(b'{"ok": true}\n{"api_key":"sk-proj_torn_secret_123456"')  # pragma: allowlist secret
 
     repair_trailing_partial_jsonl(
         path,
@@ -633,7 +633,7 @@ def test_repair_trailing_partial_jsonl_honors_off_snapshot_retention(tmp_path):
 def test_strict_json_diagnostic_messages_redact_secret_key_repr(tmp_path):
     class SecretKey:
         def __repr__(self):
-            return "api_key=sk-proj_jsonl_key_secret_1234567890"
+            return "api_key=sk-proj_jsonl_key_secret_1234567890"  # pragma: allowlist secret
 
     path = tmp_path / "manifest.json"
     path.write_text('{"old": true}', encoding="utf-8")
@@ -653,7 +653,7 @@ def test_strict_json_diagnostic_messages_redact_secret_key_repr(tmp_path):
 def test_quarantine_message_redacts_secret_key_repr(tmp_path):
     class SecretKey:
         def __repr__(self):
-            return "api_key=sk-proj_quarantine_key_secret_1234567890"
+            return "api_key=sk-proj_quarantine_key_secret_1234567890"  # pragma: allowlist secret
 
     path = tmp_path / "history.jsonl"
     quarantine = tmp_path / "history_invalid.jsonl"

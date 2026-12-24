@@ -176,7 +176,7 @@ def test_metadata_defaults_empty():
 
 
 def test_metadata_accepts_nested_json_mapping_and_copies_values():
-    secret = "sk-" + "proj-" + "abcdefghijklmnopqrstuvwxyz123456"
+    secret = "sk-" + "proj-" + "abcdefghijklmnopqrstuvwxyz123456"  # pragma: allowlist secret
     metadata = {
         "source": "seed",
         "café label": "ok",

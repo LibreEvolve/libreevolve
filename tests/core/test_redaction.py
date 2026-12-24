@@ -7,10 +7,10 @@ from libreevolve.core.redaction import (
 
 def test_redacts_common_provider_key_shapes():
     values = [
-        "sk-" + "proj-" + "abcdefghijklmnopqrstuvwxyz123456",
-        "sk-" + "proj_" + "abcdefghijklmnopqrstuvwxyz123456",
-        "ghp_" + "abcdefghijklmnopqrstuvwxyz123456",
-        "github_pat_" + "abcdefghijklmnopqrstuvwxyz123456",
+        "sk-" + "proj-" + "abcdefghijklmnopqrstuvwxyz123456",  # pragma: allowlist secret
+        "sk-" + "proj_" + "abcdefghijklmnopqrstuvwxyz123456",  # pragma: allowlist secret
+        "ghp_" + "abcdefghijklmnopqrstuvwxyz123456",  # pragma: allowlist secret
+        "github_pat_" + "abcdefghijklmnopqrstuvwxyz123456",  # pragma: allowlist secret
     ]
 
     redacted = redact_sensitive_text(" ".join(values))
@@ -39,11 +39,11 @@ def test_exports_named_redaction_grammar_policy():
 
 def test_redacts_extended_provider_token_prefixes():
     values = [
-        "ghs_" + "abcdefghijklmnopqrstuvwxyz123456",
-        "ghr_" + "abcdefghijklmnopqrstuvwxyz123456",
-        "glpat-" + "abcdefghijklmnopqrstuvwxyz123456",
-        "xoxp-" + "123456789012-abcdefghijklmnopqrstuv",
-        "xapp-" + "123456789012-abcdefghijklmnopqrstuv",
+        "ghs_" + "abcdefghijklmnopqrstuvwxyz123456",  # pragma: allowlist secret
+        "ghr_" + "abcdefghijklmnopqrstuvwxyz123456",  # pragma: allowlist secret
+        "glpat-" + "abcdefghijklmnopqrstuvwxyz123456",  # pragma: allowlist secret
+        "xoxp-" + "123456789012-abcdefghijklmnopqrstuv",  # pragma: allowlist secret
+        "xapp-" + "123456789012-abcdefghijklmnopqrstuv",  # pragma: allowlist secret
     ]
 
     redacted = redact_sensitive_text(" ".join(values))
@@ -82,7 +82,7 @@ def test_redacts_private_key_blocks():
 
 
 def test_redacts_url_basic_auth_passwords():
-    text = "postgres://user:supersecret@example.test/db"
+    text = "postgres://user:supersecret@example.test/db"  # pragma: allowlist secret
 
     redacted = redact_sensitive_text(text)
 
@@ -94,7 +94,7 @@ def test_redacts_provider_key_shapes_case_insensitively():
     values = [
         "SK-PROJ-UPPERSECRET1234567890",
         "GHP_UPPERSECRET1234567890",
-        "GitHub_PAT_MixedSecret1234567890",
+        "GitHub_PAT_MixedSecret1234567890",  # pragma: allowlist secret
     ]
 
     redacted = redact_sensitive_text(" ".join(values))
@@ -116,19 +116,19 @@ def test_redacts_provider_key_shapes_after_filename_separators():
 def test_redacts_authorization_bearer_headers():
     values = [
         "Authorization: Bearer hf_abcdefghijklmnopqrstuvwxyz1234567890",
-        "authorization: Bearer xoxb-" "123456789012-abcdefghijklmnopqrstuv",
+        "authorization: Bearer xoxb-" "123456789012-abcdefghijklmnopqrstuv",  # pragma: allowlist secret
     ]
 
     redacted = redact_sensitive_text("\n".join(values))
 
-    assert "hf_abcdefghijklmnopqrstuvwxyz1234567890" not in redacted
-    assert "xoxb-" "123456789012-abcdefghijklmnopqrstuv" not in redacted
+    assert "hf_abcdefghijklmnopqrstuvwxyz1234567890" not in redacted  # pragma: allowlist secret
+    assert "xoxb-" "123456789012-abcdefghijklmnopqrstuv" not in redacted  # pragma: allowlist secret
     assert "Authorization: Bearer [REDACTED]" in redacted
     assert "authorization: Bearer [REDACTED]" in redacted
 
 
 def test_redacts_secret_assignments():
-    text = "api_key='secret-value' token: abcdefghijklmnop"
+    text = "api_key='secret-value' token: abcdefghijklmnop"  # pragma: allowlist secret
 
     redacted = redact_sensitive_text(text)
 
@@ -140,8 +140,8 @@ def test_redacts_secret_assignments():
 
 def test_redacts_full_quoted_secret_assignments_with_spaces():
     text = (
-        'api_key="abc def ghi" '
-        "password='hunter2 extra' "
+        'api_key="abc def ghi" '  # pragma: allowlist secret
+        "password='hunter2 extra' "  # pragma: allowlist secret
         'token: "Bearer abc def"'
     )
 

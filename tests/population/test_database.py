@@ -952,7 +952,7 @@ def test_log_quarantines_mutated_invalid_generation():
     tmpdir = tempfile.mkdtemp()
     db = ProgramDatabase(Config(log_dir=tmpdir, problem_name="t"))
     program = _p(fitness=0.5)
-    program.generation = "api_key=sk-proj_secret_1234567890"
+    program.generation = "api_key=sk-proj_secret_1234567890"  # pragma: allowlist secret
 
     with pytest.raises(StrictJsonlError, match="generation must be"):
         db.log(program)
@@ -1450,7 +1450,7 @@ def test_log_failure_redacts_persisted_snippets_and_evaluator_summaries():
     child.evaluation = {
         "is_valid": False,
         "error": "api_key=sk-proj_failure_error_secret_1234567890",  # pragma: allowlist secret
-        "stdout": "token=ghp_abcdefghijklmnopqrstuvwxyz123456",
+        "stdout": "token=ghp_abcdefghijklmnopqrstuvwxyz123456",  # pragma: allowlist secret
         "stderr": "Authorization: Bearer hf_abcdefghijklmnopqrstuvwxyz",
         "stages": [
             {
@@ -1497,11 +1497,11 @@ def test_log_failure_redacts_persisted_snippets_and_evaluator_summaries():
     )
     serialized = json.dumps(persisted, sort_keys=True)
     assert "sk-proj_failure_error_secret_1234567890" not in serialized
-    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in serialized
-    assert "hf_abcdefghijklmnopqrstuvwxyz" not in serialized
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in serialized  # pragma: allowlist secret
+    assert "hf_abcdefghijklmnopqrstuvwxyz" not in serialized  # pragma: allowlist secret
     assert "sk-proj_stage_error_secret_1234567890" not in serialized
-    assert "sk-proj_feedback_failure_secret_1234567890" not in serialized
-    assert "sk-proj-mutationsecret1234567890" not in serialized
+    assert "sk-proj_feedback_failure_secret_1234567890" not in serialized  # pragma: allowlist secret
+    assert "sk-proj-mutationsecret1234567890" not in serialized  # pragma: allowlist secret
     assert "ghp_diffsecret1234567890" not in serialized
     assert serialized.count("[REDACTED]") >= 5
     feedback = persisted["evaluation"]["llm_feedback"][0]
@@ -1524,9 +1524,9 @@ def test_log_failure_redacts_persisted_snippets_and_evaluator_summaries():
         extra_context="",
         recent_failures=[persisted],
     )
-    assert "sk-proj-mutationsecret1234567890" not in prompt
-    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in prompt
-    assert "sk-proj_feedback_failure_secret_1234567890" not in prompt
+    assert "sk-proj-mutationsecret1234567890" not in prompt  # pragma: allowlist secret
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in prompt  # pragma: allowlist secret
+    assert "sk-proj_feedback_failure_secret_1234567890" not in prompt  # pragma: allowlist secret
     assert "llm_feedback=" in prompt
     assert 'name="reviewer"' in prompt
     assert "[REDACTED]" in prompt
@@ -2306,7 +2306,7 @@ def test_manifest_normalizes_objective_schema_at_database_boundary():
 
 
 def test_manifest_does_not_persist_secret_like_log_dir(tmp_path):
-    secret = "sk-proj_LOGDIRSECRET_1234567890"
+    secret = "sk-proj_LOGDIRSECRET_1234567890"  # pragma: allowlist secret
     log_dir = tmp_path / f"api_key={secret}" / "runs"
 
     ProgramDatabase(Config(log_dir=str(log_dir), problem_name="t"))

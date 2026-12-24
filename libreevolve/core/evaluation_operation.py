@@ -186,8 +186,25 @@ def evaluator_contract_sha256(evaluator: object) -> str:
         "validator_env_allowlist": getattr(evaluator, "_validator_env_allowlist", []),
         "data_include": getattr(evaluator, "_data_include", []),
         "data_exclude": getattr(evaluator, "_data_exclude", []),
+        "anti_cheat_policy": _anti_cheat_policy_identity(getattr(evaluator, "_anti_cheat", None)),
     }
     return hashlib.sha256(_canonical_json(_canonical_value(payload)).encode("utf-8")).hexdigest()
+
+
+def _anti_cheat_policy_identity(policy: object) -> dict | None:
+    """Return the path-free anti-cheat policy record, or ``None`` when disabled.
+
+    ``AntiCheatPolicy.to_dict`` reports holdout and protected paths as counts,
+    so the evaluator identity never embeds host-specific held-out locations.
+    """
+
+    if policy is None:
+        return None
+    to_dict = getattr(policy, "to_dict", None)
+    if not callable(to_dict):
+        return None
+    record = to_dict()
+    return dict(record) if isinstance(record, Mapping) else None
 
 
 def _normalise_resource_request(value: object) -> dict[str, float | None]:

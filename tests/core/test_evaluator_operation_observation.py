@@ -438,6 +438,22 @@ def test_evaluator_contract_sha256_tracks_validator_and_timeout():
         shutil.rmtree(root)
 
 
+def test_evaluator_contract_sha256_tracks_anti_cheat_policy_without_paths():
+    from libreevolve.core.evaluation_operation import evaluator_contract_sha256
+
+    problem, root = _problem("def evaluate(code): return {'score': 1.0, 'is_valid': True}\n")
+    try:
+        base = evaluator_contract_sha256(CascadeEvaluator(problem))
+        guarded = evaluator_contract_sha256(CascadeEvaluator(problem, anti_cheat={}))
+        assert base != guarded
+        assert guarded == evaluator_contract_sha256(CascadeEvaluator(problem, anti_cheat={}))
+        stricter = evaluator_contract_sha256(
+            CascadeEvaluator(problem, anti_cheat={"forbidden_modules": ["socket"]})
+        )
+        assert stricter != guarded
+    finally:
+        shutil.rmtree(root)
+
 def test_raising_callback_is_wrapped_with_redacted_message_and_result():
     problem, root = _problem("def evaluate(code): return {'score': 1.0, 'is_valid': True}\n")
     try:

@@ -18,6 +18,8 @@ for clone, install, offline, seed-only and live commands.
   incomplete state and fail-closed behavior.
 - [Evaluation cascade](evaluation-cascade.md): stage order, promotion rules
   and stable exit-reason categories.
+- [Prompt budgets and mutations](prompt-budgets.md): section drop order,
+  protected notices, failure-memory redaction and prompt-mutation parsing.
 - [Multi-objective scoring](multi-objective-scoring.md): metrics.yaml
   constraints and weighted, Chebyshev or lexicographic fitness aggregation.
 - [Candidate build inputs](language-build-metadata.md): language, toolchain

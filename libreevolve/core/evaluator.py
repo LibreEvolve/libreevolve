@@ -4,7 +4,7 @@ from contextlib import contextmanager
 import copy
 import ctypes
 import hashlib
-import json, math, sys, tempfile
+import json, math, secrets, sys, tempfile
 import os
 import re
 import signal
@@ -14,7 +14,7 @@ import unicodedata
 from statistics import NormalDist
 from ctypes import wintypes
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import fnmatch
 from typing import Callable, Iterator
 from uuid import uuid4
@@ -314,6 +314,10 @@ _DIFF_ERROR_DETAIL_MAX_CHARS = 500
 _DEFAULT_VALIDATOR_ENV_NAMES = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP")
 _PREFLIGHT_TIMEOUT_SEC = 5.0
 _ANTI_CHEAT_PENALTY = -0.2
+_RUNNER_TAMPER_PENALTY = -0.2
+RUNNER_TAMPER_POLICY = "libreevolve.runner_tamper.v1"
+STDLIB_SHADOWING_POLICY = "libreevolve.stdlib_shadowing.v1"
+_STDLIB_MODULE_NAMES = frozenset(sys.stdlib_module_names)
 _DEFAULT_EVALUATOR_OUTPUT_MAX_CHARS = 20_000
 _EVALUATION_RESULT_TEXT_MAX_CHARS = 1_000_000
 _TIMEOUT_CLEANUP_OUTPUT_MAX_CHARS = 2_000
@@ -387,12 +391,64 @@ _ACCOUNTING_KEYS = (
     "stage_budget_exhaustions",
 )
 
+# Tamper-resistance prologue shared by the candidate-facing runners (#312).
+# It runs before any non-builtin import so that a candidate file such as
+# ``json.py`` or ``inspect.py`` in the working directory or next to the runner
+# cannot replace the runner's own standard-library modules: the implicit
+# ``''``/script-directory entry is dropped from ``sys.path`` first. The
+# workspace is later inserted *after* the interpreter's standard-library
+# entries (but before site-packages), so stdlib modules imported lazily by an
+# evaluator still resolve to the real standard library while candidate
+# modules keep precedence over third-party packages. This is defence in
+# depth for honest evaluators, not a security sandbox: candidate code runs in
+# the same interpreter and can still tamper with it at runtime.
+_RUNNER_TRUSTED_PATH_PROLOGUE = (
+    "import sys,os\n"
+    "def _libreevolve_trusted_sys_path():\n"
+    "    _here=None\n"
+    "    if '__file__' in globals():\n"
+    "        _here=os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(__file__))))\n"
+    "    _kept=[]\n"
+    "    for _entry in sys.path:\n"
+    "        if not _entry: continue\n"
+    "        if _here is not None and os.path.normcase(os.path.realpath(os.path.abspath(_entry)))==_here: continue\n"
+    "        _kept.append(_entry)\n"
+    "    sys.path[:]=_kept\n"
+    "_libreevolve_trusted_sys_path()\n"
+    "del _libreevolve_trusted_sys_path\n"
+)
+
+_RUNNER_WORKSPACE_PATH_HELPER = (
+    "import sysconfig\n"
+    "def _libreevolve_resolved(entry):\n"
+    "    return os.path.normcase(os.path.realpath(os.path.abspath(entry)))\n"
+    "_libreevolve_stdlib_dirs={_libreevolve_resolved(_value) for _key,_value in sysconfig.get_paths().items() if _key in ('stdlib','platstdlib') and _value}\n"
+    "def _libreevolve_is_stdlib_entry(entry):\n"
+    "    if not entry: return False\n"
+    "    resolved=_libreevolve_resolved(entry)\n"
+    "    if resolved in _libreevolve_stdlib_dirs: return True\n"
+    "    name=os.path.basename(resolved).lower()\n"
+    "    if name in ('lib-dynload','dlls'): return True\n"
+    "    return name.startswith('python') and name.endswith('.zip')\n"
+    "def _insert_workspace_path(path):\n"
+    "    if not path or path in sys.path: return\n"
+    "    index=0\n"
+    "    for position,entry in enumerate(sys.path):\n"
+    "        if _libreevolve_is_stdlib_entry(entry): index=position+1\n"
+    "    sys.path.insert(index,path)\n"
+)
+
+# Placeholder left in ``sys.argv`` once a runner has read its result path, so
+# candidate code that inspects ``sys.argv`` does not learn where the trusted
+# result envelope is written.
+_RUNNER_RESULT_PATH_PLACEHOLDER = "<libreevolve-runner-owned-result>"
+
 # Runner script executed in a temporary local subprocess. This is process
 # separation, not a security sandbox.
 # Uses importlib to load validate.py and calls evaluate(code). The evaluator
 # return value is written to a runner-owned result file so stdout/stderr remain
 # diagnostic-only channels.
-_RUNNER = (
+_RUNNER = _RUNNER_TRUSTED_PATH_PROLOGUE + (
     "import sys,json,importlib.util,inspect,os,math,builtins,io\n"
     "sys.dont_write_bytecode=True\n"
     "def _install_network_policy():\n"
@@ -418,6 +474,7 @@ _RUNNER = (
     "    return os.path.normcase(os.path.realpath(absolute))\n"
     "workspace=_canonical_path(sys.argv[3])\n"
     "result_path=sys.argv[5]\n"
+    f"sys.argv[5]={_RUNNER_RESULT_PATH_PLACEHOLDER!r}\n"
     "problem_root=_canonical_path(sys.argv[6])\n"
     "allowed_problem_files={_canonical_path(item) for item in json.loads(sys.argv[7])}\n"
     "held_out_roots=[_canonical_path(item) for item in json.loads(sys.argv[8])] if len(sys.argv)>8 else []\n"
@@ -437,7 +494,9 @@ _RUNNER = (
     "validate_dir=os.path.dirname(entrypoint)\n"
     "allowed_problem_files.add(entrypoint)\n"
     "is_package=os.path.basename(entrypoint)=='__init__.py'\n"
-    "for path in (workspace, problem_root if is_package else '', validate_dir):\n"
+) + _RUNNER_WORKSPACE_PATH_HELPER + (
+    "_insert_workspace_path(workspace)\n"
+    "for path in (problem_root if is_package else '', validate_dir):\n"
     "    if path and path not in sys.path: sys.path.insert(0,path)\n"
     "os.chdir(workspace)\n"
     "def _within(path,root):\n"
@@ -553,7 +612,7 @@ _RUNNER = (
     "    handle.write(payload)\n"
 )
 
-_EMBEDDED_EVALUATE_RUNNER = (
+_EMBEDDED_EVALUATE_RUNNER = _RUNNER_TRUSTED_PATH_PROLOGUE + (
     "import sys,json,importlib.util,inspect,os,math\n"
     "sys.dont_write_bytecode=True\n"
     "def _install_network_policy():\n"
@@ -577,6 +636,7 @@ _EMBEDDED_EVALUATE_RUNNER = (
     "primary_path=_canonical_path(sys.argv[2])\n"
     "stage=json.loads(sys.argv[3])\n"
     "result_path=sys.argv[4]\n"
+    f"sys.argv[4]={_RUNNER_RESULT_PATH_PLACEHOLDER!r}\n"
     "allowed_workspace_files={_canonical_path(item) for item in json.loads(sys.argv[5])}\n"
     "allowed_workspace_files.add(primary_path)\n"
     "held_out_roots=[_canonical_path(item) for item in json.loads(sys.argv[6])] if len(sys.argv)>6 else []\n"
@@ -599,7 +659,8 @@ _EMBEDDED_EVALUATE_RUNNER = (
     "    with open(result_path,'w',encoding='utf-8') as handle:\n"
     "        handle.write(json.dumps(payload,allow_nan=False))\n"
     "os.chdir(workspace)\n"
-    "if workspace not in sys.path: sys.path.insert(0,workspace)\n"
+) + _RUNNER_WORKSPACE_PATH_HELPER + (
+    "_insert_workspace_path(workspace)\n"
     "def _within(path,root):\n"
     "    try:\n"
     "        return os.path.commonpath([path,root])==root\n"
@@ -730,7 +791,9 @@ _EMBEDDED_EVALUATE_RUNNER = (
 )
 
 _WINDOWS_VALIDATOR_BOOTSTRAP = (
-    "import os,runpy,sys,time\n"
+    "import sys\n"
+    "while '' in sys.path: sys.path.remove('')\n"
+    "import os,runpy,time\n"
     "release=os.environ.pop('LIBREEVOLVE_VALIDATOR_RELEASE', '')\n"
     "deadline=time.monotonic()+10.0\n"
     "while release and not os.path.exists(release) and time.monotonic()<deadline:\n"
@@ -1179,6 +1242,77 @@ class CascadeEvaluator:
                 "anti_cheat": report,
                 "synthetic_metrics": _synthetic_failure_metric_metadata(
                     self._problem, _ANTI_CHEAT_PENALTY
+                ),
+            },
+        )
+
+    def _runner_tamper_failure(
+        self,
+        workspace: CandidateWorkspace,
+        stage_name: str,
+        unexpected_entries: list[str],
+        *,
+        elapsed_sec: float,
+        stdout: str = "",
+        stderr: str = "",
+    ) -> "EvaluationResult":
+        """Reject a run whose candidate wrote into the runner-owned directory.
+
+        The trusted result envelope lives in a separate, unguessably named
+        location, so such writes cannot change the score; they are still a
+        reward-hacking attempt (for example a fake ``evaluator_result.json``
+        next to the runner) and the candidate is marked invalid.
+        """
+        message = "candidate wrote outside its workspace into the runner directory: " + ", ".join(
+            unexpected_entries
+        )
+        if self._anti_cheat is not None:
+            return self._anti_cheat_failure(
+                workspace,
+                "anti_cheat_result",
+                [
+                    AntiCheatViolation(
+                        "result_spoofing",
+                        "candidate wrote into the runner-owned directory",
+                        entry,
+                    )
+                    for entry in unexpected_entries
+                ],
+                [],
+                stage_name=stage_name,
+                elapsed_sec=elapsed_sec,
+            )
+        metrics = _synthetic_failure_metrics(self._problem, _RUNNER_TAMPER_PENALTY)
+        return EvaluationResult(
+            fitness=_RUNNER_TAMPER_PENALTY,
+            metrics=metrics,
+            is_valid=False,
+            stages=[
+                EvaluationStageResult(
+                    name=stage_name,
+                    passed=False,
+                    score=_RUNNER_TAMPER_PENALTY,
+                    metrics=metrics,
+                    stdout=stdout,
+                    stderr=stderr,
+                    error=message,
+                    elapsed_sec=elapsed_sec,
+                )
+            ],
+            stdout=stdout,
+            stderr=stderr,
+            error="runner_tamper",
+            elapsed_sec=elapsed_sec,
+            metadata={
+                "primary_file": workspace.primary_file,
+                "files": sorted(workspace.files),
+                "runner_tamper": {
+                    "policy": RUNNER_TAMPER_POLICY,
+                    "unexpected_entries": list(unexpected_entries),
+                    "result_channel": "private_unguessable_result_file",
+                },
+                "synthetic_metrics": _synthetic_failure_metric_metadata(
+                    self._problem, _RUNNER_TAMPER_PENALTY
                 ),
             },
         )
@@ -1642,10 +1776,9 @@ class CascadeEvaluator:
             stdin_file,
             self._problem.problem_dir,
         )
-        with _evaluator_temporary_directory() as tmp:
+        with _evaluator_temporary_directory() as tmp, _private_result_path() as result_path:
             tmp_path = _canonical_evaluator_temp_path(tmp)
             runner = tmp_path / "_runner.py"
-            result_path = tmp_path / "evaluator_result.json"
             stage_context_path = tmp_path / "stage_context.json"
             cand_root = materialized_workspace_root or (tmp_path / "candidate")
             runner.write_text(_RUNNER, encoding="utf-8")
@@ -1726,6 +1859,7 @@ class CascadeEvaluator:
                 self._problem.problem_dir,
                 stage_context,
             )
+            runner_dir_baseline = _runner_dir_entries(tmp_path)
             # Use list form (not shell=True) to prevent injection.
             res = _run_validator_process(
                 [sys.executable, str(runner),
@@ -1746,6 +1880,18 @@ class CascadeEvaluator:
                 self._output_max_chars,
                 stream_decoding=res.stream_decoding,
             )
+            runner_tamper = _runner_dir_tamper(
+                tmp_path, runner_dir_baseline, expected=(result_path.name,)
+            )
+            if runner_tamper:
+                return self._runner_tamper_failure(
+                    workspace,
+                    stage_name,
+                    runner_tamper,
+                    elapsed_sec=time.perf_counter() - started,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
             artifact_metadata = _collect_evaluator_artifacts(
                 cand_root,
                 artifact_policy["dir"],
@@ -1955,10 +2101,9 @@ class CascadeEvaluator:
         stage_context = stage_context or {"name": stage_name, "mode": "embedded_evaluate"}
         artifact_policy = artifact_policy or self._artifact_policy({})
         stage_context = _stage_context_with_rng_seed(stage_context)
-        with _evaluator_temporary_directory() as tmp:
+        with _evaluator_temporary_directory() as tmp, _private_result_path() as result_path:
             tmp_path = _canonical_evaluator_temp_path(tmp)
             runner = tmp_path / "_embedded_evaluate_runner.py"
-            result_path = tmp_path / "evaluator_result.json"
             cand_root = tmp_path / "candidate"
             runner.write_text(_EMBEDDED_EVALUATE_RUNNER, encoding="utf-8")
             started = time.perf_counter()
@@ -2013,6 +2158,7 @@ class CascadeEvaluator:
             validator_env_meta = _validator_env_metadata(
                 validator_env, self._validator_env_allowlist
             )
+            runner_dir_baseline = _runner_dir_entries(tmp_path)
             res = _run_validator_process(
                 [
                     sys.executable,
@@ -2036,6 +2182,18 @@ class CascadeEvaluator:
                 self._output_max_chars,
                 stream_decoding=res.stream_decoding,
             )
+            runner_tamper = _runner_dir_tamper(
+                tmp_path, runner_dir_baseline, expected=(result_path.name,)
+            )
+            if runner_tamper:
+                return self._runner_tamper_failure(
+                    workspace,
+                    stage_name,
+                    runner_tamper,
+                    elapsed_sec=time.perf_counter() - started,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
             artifact_metadata = _collect_evaluator_artifacts(
                 cand_root,
                 artifact_policy["dir"],
@@ -3484,7 +3642,85 @@ def _eval_metadata(
         metadata["stdin"] = stdin_metadata or _validator_stdin_metadata(None)
     if artifacts is not None:
         metadata["artifacts"] = artifacts
+    shadowing = stdlib_shadowing_report(workspace.files)
+    if shadowing is not None:
+        metadata["stdlib_shadowing"] = shadowing
     return metadata
+
+
+def stdlib_shadowing_modules(files) -> dict[str, list[str]]:
+    """Map shadowed standard-library module names to the candidate files.
+
+    A top-level ``name.py`` file or a top-level ``name/`` package directory
+    whose ``name`` is a standard-library module (``sys.stdlib_module_names``)
+    would shadow that module if the workspace were first on ``sys.path``.
+    """
+    shadowed: dict[str, list[str]] = {}
+    for rel_path in sorted(str(item) for item in files):
+        parts = PurePosixPath(rel_path.replace("\\", "/")).parts
+        if not parts:
+            continue
+        if len(parts) == 1:
+            if not parts[0].endswith(".py"):
+                continue
+            top = parts[0][:-3]
+        else:
+            top = parts[0]
+        if top.isidentifier() and top in _STDLIB_MODULE_NAMES:
+            shadowed.setdefault(top, []).append(rel_path)
+    return shadowed
+
+
+def stdlib_shadowing_report(files) -> dict | None:
+    """Flag candidate files named like stdlib modules, or ``None`` if none.
+
+    The runners isolate such files by placing the workspace after the
+    standard library on ``sys.path``; the report records that the candidate
+    tried to provide them so callers can surface or reject it.
+    """
+    shadowed = stdlib_shadowing_modules(files)
+    if not shadowed:
+        return None
+    return {
+        "policy": STDLIB_SHADOWING_POLICY,
+        "isolation": "workspace_after_stdlib_on_sys_path",
+        "modules": sorted(shadowed),
+        "files": sorted(path for paths in shadowed.values() for path in paths),
+    }
+
+
+@contextmanager
+def _private_result_path() -> Iterator[Path]:
+    """Yield a runner result path outside the candidate tree and runner dir.
+
+    The file lives in its own temporary directory under a random name, so a
+    candidate cannot guess it relative to its working directory (as it could
+    with ``../evaluator_result.json``). The runner also scrubs the path from
+    ``sys.argv`` before evaluator or candidate code runs.
+    """
+    with _evaluator_temporary_directory(prefix="libreevolve-result-") as raw:
+        directory = _canonical_evaluator_temp_path(raw)
+        yield directory / f"result-{secrets.token_hex(16)}.json"
+
+
+def _runner_dir_entries(runner_dir: Path) -> frozenset[str]:
+    try:
+        return frozenset(entry.name for entry in runner_dir.iterdir())
+    except OSError:
+        return frozenset()
+
+
+def _runner_dir_tamper(
+    runner_dir: Path,
+    baseline: frozenset[str],
+    expected: tuple[str, ...] = (),
+) -> list[str]:
+    """Names the subprocess added to the runner-owned directory.
+
+    ``expected`` lists runner-owned names (the private result file) that may
+    legitimately appear if the host temporary root aliases both directories.
+    """
+    return sorted(_runner_dir_entries(runner_dir) - baseline - set(expected))
 
 
 def _candidate_evaluator_metadata(metadata: dict) -> dict:

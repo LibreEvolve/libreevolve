@@ -87,6 +87,11 @@ _COST_USD_PER_MILLION_TOKENS_FIELD = "cost_usd_per_million_tokens"
 _PROMPT_MAX_ESTIMATED_TOKENS_FIELD = "prompt_max_estimated_tokens"
 _CONTEXT_WINDOW_TOKENS_FIELD = "context_window_tokens"
 _RESERVED_OUTPUT_TOKENS_FIELD = "reserved_output_tokens"
+SELECTION_SEED_STATE_SCHEMA = "libreevolve.ensemble_selection_seed_state.v1"
+SELECTION_SEED_TIE_BREAK_POLICY = "sha256_counter_tie_break_v1"
+REWARD_STATE_FINGERPRINT_SCHEMA = "libreevolve.ensemble_reward_state_fingerprint.v1"
+MAX_SELECTION_SEED = 2**63 - 1
+_SELECTION_TIE_BREAK_DOMAIN = "libreevolve.ensemble_tie_break.v1"
 
 
 class LLMEnsemble:
@@ -122,6 +127,7 @@ class LLMEnsemble:
         role_failure_quarantine_after: Mapping[str, int] | None = None,
         rate_limiter: ProviderRateLimiter | None = None,
         rate_limit_keys: list[str | None] | tuple[str | None, ...] | None = None,
+        selection_seed: int | None = None,
     ):
         if not backends:
             raise ValueError("LLMEnsemble requires at least one backend.")
@@ -174,6 +180,8 @@ class LLMEnsemble:
         self._logical_role_calls: dict[str, int] = {}
         self._provider_failure_state: dict[str, dict[int, dict]] = {}
         self._call_id_namespace: str | None = None
+        self._selection_seed: int | None = _validate_selection_seed(selection_seed)
+        self._selection_draws: int = 0
         self.rate_limiter, self._rate_limit_keys = _validate_rate_limit_seam(
             rate_limiter,
             rate_limit_keys,
@@ -550,6 +558,54 @@ class LLMEnsemble:
                 "fallback_policy": "use_backend_metadata_then_global_bandit_when_role_not_configured",
             },
             "provider_failure_policy_state": self._provider_failure_policy_state_snapshot(),
+            **(
+                {}
+                if self._selection_seed is None
+                else {"selection_seed_state": self._selection_seed_state_snapshot()}
+            ),
+        }
+
+    @property
+    def selection_seed(self) -> int | None:
+        return self._selection_seed
+
+    @property
+    def reward_state_fingerprint(self) -> dict:
+        """Return a canonical SHA-256 over the state that drives selection.
+
+        The fingerprint covers bandit counts, applied rewards, selection totals,
+        per-role scheduler state, quarantine state and the seeded tie-break
+        cursor. Two ensembles with equal fingerprints and the same backend
+        configuration make the same next selection. Call ids, call history and
+        provider telemetry are excluded because they do not affect selection.
+        """
+        role_state = {
+            role: {
+                "counts": list(record["counts"]),
+                "wins": list(record["wins"]),
+                "total": record["total"],
+            }
+            for role, record in sorted(self._role_scheduler_state.items())
+        }
+        payload = {
+            "counts": list(self._counts),
+            "wins": list(self._wins),
+            "total": self._total,
+            "role_scheduler_scope": self.role_scheduler_scope,
+            "reward_accounted_roles": sorted(self._reward_accounted_roles),
+            "role_scheduler_state": role_state,
+            "provider_failure_policy_state": self._provider_failure_policy_state_snapshot(),
+            "selection_seed_state": self._selection_seed_state_snapshot(),
+        }
+        canonical = json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        return {
+            "schema": REWARD_STATE_FINGERPRINT_SCHEMA,
+            "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         }
 
     def restore_scheduler_state(self, state: object) -> None:
@@ -571,6 +627,7 @@ class LLMEnsemble:
             logical_role_calls,
             role_failure_quarantine_after,
             provider_failure_state,
+            selection_seed_state,
         ) = _validate_scheduler_state(
             state,
             len(self.backends),
@@ -590,6 +647,8 @@ class LLMEnsemble:
         if has_provider_failure_policy_state:
             self.role_failure_quarantine_after = role_failure_quarantine_after
         self._provider_failure_state = provider_failure_state
+        if selection_seed_state is not None:
+            self._selection_seed, self._selection_draws = selection_seed_state
 
     def set_call_record_sink(self, sink: Callable[[dict], None] | None) -> None:
         if sink is not None and not callable(sink):
@@ -768,7 +827,7 @@ class LLMEnsemble:
             if i in eligible and counts[i] == 0
         ]
         if untried:
-            return untried[0]
+            return self._break_selection_tie(untried)
 
         scores = []
         for i in range(len(self.backends)):
@@ -779,21 +838,41 @@ class LLMEnsemble:
                 (wins[i] / max(counts[i], 1))
                 + self.c * math.sqrt(math.log(effective_total) / max(counts[i], 1))
             )
-        # Tiebreaker: prefer arms with fewer pulls (argmax breaks ties by first index,
-        # so we use a tuple (score, -count) to prefer lower counts on ties)
-        best_idx = 0
-        best_score = (scores[0], -counts[0])
-        for i in range(1, len(self.backends)):
-            current_score = (scores[i], -counts[i])
-            if current_score > best_score:
-                best_score = current_score
-                best_idx = i
         if self.strategy == "throughput_depth":
             return self._throughput_depth_select(
                 scores,
                 exclude=set(range(len(self.backends))) - eligible,
             )
-        return best_idx
+        # Tiebreaker: prefer arms with fewer pulls via the tuple (score, -count).
+        # Remaining exact ties go to the first index, or to the seeded
+        # tie-break draw when a selection seed is configured.
+        ranked = {i: (scores[i], -counts[i]) for i in sorted(eligible)}
+        best_score = max(ranked.values())
+        return self._break_selection_tie(
+            [i for i, score in ranked.items() if score == best_score]
+        )
+
+    def _break_selection_tie(self, candidates: list[int]) -> int:
+        """Pick among exactly tied arms; draws only when a real tie exists."""
+        if len(candidates) == 1 or self._selection_seed is None:
+            return candidates[0]
+        draw = self._selection_draws
+        self._selection_draws += 1
+        return candidates[
+            _seeded_tie_break_index(self._selection_seed, draw, len(candidates))
+        ]
+
+    def _selection_seed_state_snapshot(self) -> dict:
+        return {
+            "schema": SELECTION_SEED_STATE_SCHEMA,
+            "policy": (
+                "first_index_tie_break_v1"
+                if self._selection_seed is None
+                else SELECTION_SEED_TIE_BREAK_POLICY
+            ),
+            "seed": self._selection_seed,
+            "draws": self._selection_draws,
+        }
 
     def _is_reward_accounted_role(self, role: str) -> bool:
         return role in self._reward_accounted_roles
@@ -1113,8 +1192,9 @@ class LLMEnsemble:
             field: self._normalized_scheduler_metadata(field, available)
             for field in _THROUGHPUT_DEPTH_WEIGHTS
         }
-        best_idx = available[0] if available else 0
-        best_score = float("-inf")
+        if not available:
+            return 0
+        combined: dict[int, float] = {}
         for i, base_score in enumerate(ucb_scores):
             if i in exclude:
                 continue
@@ -1122,11 +1202,11 @@ class LLMEnsemble:
                 _THROUGHPUT_DEPTH_WEIGHTS[field] * normalized[field][i]
                 for field in _THROUGHPUT_DEPTH_WEIGHTS
             )
-            score = base_score + metadata_score
-            if score > best_score:
-                best_score = score
-                best_idx = i
-        return best_idx
+            combined[i] = base_score + metadata_score
+        best_score = max(combined.values())
+        return self._break_selection_tie(
+            [i for i, score in combined.items() if score == best_score]
+        )
 
     def _normalized_scheduler_metadata(self, field: str, indexes: list[int]) -> dict[int, float]:
         values = {
@@ -2175,6 +2255,7 @@ def _validate_scheduler_state(
     dict[str, int],
     dict[str, int],
     dict[str, dict[int, dict]],
+    tuple[int, int] | None,
 ]:
     if not isinstance(state, dict):
         raise ValueError("scheduler state must be a mapping")
@@ -2192,6 +2273,7 @@ def _validate_scheduler_state(
         "role_call_limits",
         "role_backend_policy",
         "provider_failure_policy_state",
+        "selection_seed_state",
     }
     unsupported = sorted(set(state) - supported_fields)
     if unsupported:
@@ -2246,6 +2328,11 @@ def _validate_scheduler_state(
         state.get("provider_failure_policy_state"),
         backend_count=backend_count,
     )
+    selection_seed_state = (
+        _validate_selection_seed_state(state["selection_seed_state"])
+        if "selection_seed_state" in state
+        else None
+    )
     return (
         counts,
         wins,
@@ -2260,7 +2347,56 @@ def _validate_scheduler_state(
         logical_role_calls,
         role_failure_quarantine_after,
         provider_failure_state,
+        selection_seed_state,
     )
+
+
+def _validate_selection_seed(seed: object) -> int | None:
+    if seed is None:
+        return None
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError("llm selection_seed must be an integer or None")
+    if seed < 0 or seed > MAX_SELECTION_SEED:
+        raise ValueError(
+            f"llm selection_seed must be between 0 and {MAX_SELECTION_SEED}"
+        )
+    return seed
+
+
+def _validate_selection_seed_state(raw: object) -> tuple[int, int]:
+    expected = {"schema", "policy", "seed", "draws"}
+    if not isinstance(raw, dict) or set(raw) != expected:
+        raise ValueError(
+            "scheduler selection_seed_state must contain schema, policy, seed, and draws"
+        )
+    if raw["schema"] != SELECTION_SEED_STATE_SCHEMA:
+        raise ValueError("scheduler selection_seed_state schema is unsupported")
+    if raw["policy"] != SELECTION_SEED_TIE_BREAK_POLICY:
+        raise ValueError("scheduler selection_seed_state policy is unsupported")
+    try:
+        seed = _validate_selection_seed(raw["seed"])
+    except ValueError as exc:
+        raise ValueError("scheduler selection_seed_state seed is invalid") from exc
+    if seed is None:
+        raise ValueError("scheduler selection_seed_state seed is invalid")
+    draws = raw["draws"]
+    if isinstance(draws, bool) or not isinstance(draws, int) or draws < 0:
+        raise ValueError(
+            "scheduler selection_seed_state draws must be a non-negative integer"
+        )
+    return seed, draws
+
+
+def _seeded_tie_break_index(seed: int, draw: int, candidate_count: int) -> int:
+    """Map (seed, draw counter) to a candidate slot without process-global RNG.
+
+    A counter-based SHA-256 draw keeps the tie-break state to two integers, so
+    snapshots stay small and replay is identical on every platform.
+    """
+    digest = hashlib.sha256(
+        f"{_SELECTION_TIE_BREAK_DOMAIN}:{seed}:{draw}".encode("ascii")
+    ).digest()
+    return int.from_bytes(digest[:8], "big") % candidate_count
 
 
 def _validate_scheduler_count_vector(

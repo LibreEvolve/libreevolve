@@ -43,6 +43,19 @@ from libreevolve.core.evidence_partition import (
     require_public_paths,
     verify_workspace_isolation,
 )
+from libreevolve.core.evaluation_operation import (
+    EvaluationCheckpoint,
+    EvaluationObservationError,
+    EvaluationOperationContext,
+    OperationCheckpointCallback,
+    OperationObservationCallback,
+    build_evaluation_observation,
+    canonical_workspace_sha256,
+    evaluator_contract_sha256,
+    normalise_operation_context,
+    state_artifact_sha256,
+    validate_durable_acknowledgement,
+)
 from libreevolve.core.jsonl import strict_json_dumps
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.sandbox_oci import OciCandidateRunner, OciRunResult
@@ -693,6 +706,9 @@ class CascadeEvaluator:
         stdin_file: str | Path | None = None,
         validator_network_policy: str = "host",
         anti_cheat: AntiCheatPolicy | dict | None = None,
+        operation_context: EvaluationOperationContext | dict | None = None,
+        observation_callback: OperationObservationCallback | None = None,
+        checkpoint_callback: OperationCheckpointCallback | None = None,
     ):
         stage_specs = copy.deepcopy(stages or [])
         _validate_eval_stages(stage_specs)
@@ -733,13 +749,107 @@ class CascadeEvaluator:
         self._stdin_text = stdin_text
         self._stdin_file = None if stdin_file is None else str(stdin_file)
         self._held_out = _problem_held_out_partition(problem)
+        self._operation_context = normalise_operation_context(operation_context)
+        self._observation_callback = observation_callback
+        self._checkpoint_callback = checkpoint_callback
+        if (
+            (observation_callback is not None or checkpoint_callback is not None)
+            and self._operation_context is None
+        ):
+            raise ValueError(
+                "operation_context is required when an observation or checkpoint "
+                "callback is configured"
+            )
         self._preflight_validated = False
         self._anti_cheat = coerce_anti_cheat_policy(anti_cheat, Path(problem.problem_dir))
 
     def evaluate(
-        self, code: str | CandidateWorkspace, diff_error: object | None
+        self,
+        code: str | CandidateWorkspace,
+        diff_error: object | None,
+        *,
+        operation_context: EvaluationOperationContext | dict | None = None,
+        observation_callback: OperationObservationCallback | None = None,
+        checkpoint_callback: OperationCheckpointCallback | None = None,
     ) -> "EvaluationResult":
+        """Evaluate one candidate and optionally publish an acknowledged observation.
+
+        Operation context and callbacks are evaluator-side metadata. They are
+        never included in a validator stage context, so candidate code cannot
+        consume or mutate the controller identity. The context is bound to the
+        canonical workspace digest and evaluator contract hash before any
+        validator runs; a mismatching pre-bound hash is rejected up front.
+        Callbacks run once, after the final result has been assembled and all
+        evaluator subprocesses have joined, and each must return a durable
+        acknowledgement or :class:`EvaluationObservationError` is raised.
+        """
+
+        context = normalise_operation_context(
+            self._operation_context if operation_context is None else operation_context
+        )
+        selected_observation_callback = (
+            self._observation_callback if observation_callback is None else observation_callback
+        )
+        selected_checkpoint_callback = (
+            self._checkpoint_callback if checkpoint_callback is None else checkpoint_callback
+        )
+        if (
+            (selected_observation_callback is not None or selected_checkpoint_callback is not None)
+            and context is None
+        ):
+            raise ValueError(
+                "operation_context is required when an observation or checkpoint "
+                "callback is configured"
+            )
         workspace = code if isinstance(code, CandidateWorkspace) else CandidateWorkspace.from_code(code)
+        if context is None:
+            return self._evaluate_core(workspace, diff_error)
+        bound_context = context.with_hashes(
+            workspace_sha256=canonical_workspace_sha256(workspace),
+            evaluator_sha256=evaluator_contract_sha256(self),
+        )
+        started = time.perf_counter()
+        result = self._evaluate_core(workspace, diff_error)
+        observation = build_evaluation_observation(
+            bound_context,
+            result,
+            wall_clock_elapsed_sec=time.perf_counter() - started,
+            evaluation_accounting=evaluation_accounting,
+        )
+        result.metadata = dict(result.metadata)
+        result.metadata["evaluation_observation"] = observation.to_dict()
+        if selected_checkpoint_callback is not None:
+            checkpoint = EvaluationCheckpoint(observation)
+            ack_record = _acknowledged_callback(
+                "checkpoint",
+                lambda: selected_checkpoint_callback(checkpoint),
+                operation_id=bound_context.operation_id,
+                checkpoint_id=checkpoint.checkpoint_id,
+                state_sha256=checkpoint.state_artifact_sha256,
+                result=result,
+                observation=observation,
+            )
+            observation.acknowledgements.append(ack_record)
+            result.metadata["evaluation_observation"] = observation.to_dict()
+        if selected_observation_callback is not None:
+            ack_record = _acknowledged_callback(
+                "observation",
+                lambda: selected_observation_callback(observation),
+                operation_id=bound_context.operation_id,
+                checkpoint_id=observation.observation_id,
+                state_sha256=state_artifact_sha256(observation),
+                result=result,
+                observation=observation,
+            )
+            observation.acknowledgements.append(ack_record)
+            result.metadata["evaluation_observation"] = observation.to_dict()
+        return result
+
+    def _evaluate_core(
+        self,
+        workspace: CandidateWorkspace,
+        diff_error: object | None,
+    ) -> "EvaluationResult":
         if diff_error is not None:
             diff_reason, score, diff_metadata = _normalize_diff_error(diff_error)
             metrics = _synthetic_failure_metrics(self._problem, score)
@@ -2102,6 +2212,40 @@ class CascadeEvaluator:
             elapsed_sec=sum(r.elapsed_sec for r in results),
             metadata=metadata,
         )
+
+
+def _acknowledged_callback(
+    callback_kind: str,
+    invoke,
+    *,
+    operation_id: str,
+    checkpoint_id: str,
+    state_sha256: str,
+    result: "EvaluationResult",
+    observation,
+) -> dict:
+    """Run one durable callback and validate its acknowledgement."""
+
+    try:
+        return validate_durable_acknowledgement(
+            invoke(),
+            operation_id=operation_id,
+            checkpoint_id=checkpoint_id,
+            state_artifact_sha256=state_sha256,
+        )
+    except EvaluationObservationError as exc:
+        exc.callback_kind = callback_kind
+        exc.result = result
+        exc.observation = observation
+        raise
+    except Exception as exc:
+        raise EvaluationObservationError(
+            f"{callback_kind} callback failed: {exc.__class__.__name__}: "
+            f"{redact_sensitive_text(str(exc))}",
+            callback_kind=callback_kind,
+            result=result,
+            observation=observation,
+        ) from exc
 
 
 def _sample_execution_metadata(

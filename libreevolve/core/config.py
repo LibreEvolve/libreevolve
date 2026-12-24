@@ -1033,6 +1033,7 @@ def _validate_eval_stages(stages: object) -> None:
             raise ConfigError(f"{label} must be a mapping")
         unsupported = _unsupported_mapping_keys(label, stage, {
             "name",
+            "depends_on",
             "role",
             "difficulty_or_scale",
             "test_set",
@@ -1228,6 +1229,11 @@ def _validate_eval_stages(stages: object) -> None:
                 "eval_stages difficulty_or_scale.level values must be strictly "
                 "increasing"
             )
+    # Dependency graph checks (cycles, unknown or self dependencies) fail
+    # closed at load with typed StageGraphError subclasses of ConfigError.
+    from libreevolve.core.stage_scheduler import StageGraph
+
+    StageGraph.from_stage_specs(stages)
 
 
 def _validate_stage_difficulty_or_scale(label: str, value: object) -> int:

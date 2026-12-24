@@ -60,6 +60,7 @@ from libreevolve.core.compute_budget import (
     posix_rlimit_launch_args,
 )
 from libreevolve.core.config import MAX_EVALUATOR_STDIN_CHARS, _require_bool, _require_int, _require_positive_number, _validate_evaluator_stdin_text, _validate_artifact_glob_list, _validate_eval_stages, _validate_validator_network_policy, canonicalize_env_var_allowlist
+from libreevolve.core.stage_scheduler import StageGraph, StageNode, StageScheduler, StageVerdict
 from libreevolve.core.evidence_partition import (
     HeldOutIsolationError,
     HeldOutPartition,
@@ -1629,6 +1630,7 @@ class CascadeEvaluator:
         ):
             raise TypeError("resource_budget must be an EvaluatorResourceBudget")
         _validate_eval_stages(stage_specs)
+        self._stage_graph = StageGraph.from_stage_specs(stage_specs)
         _require_positive_number("timeout_sec", timeout_sec)
         top_level_artifact_include = [] if artifact_include is None else artifact_include
         top_level_artifact_exclude = [] if artifact_exclude is None else artifact_exclude
@@ -2155,97 +2157,136 @@ class CascadeEvaluator:
     def _run_configured_stages(
         self, workspace: CandidateWorkspace, syntax_stage: "EvaluationStageResult"
     ) -> "EvaluationResult":
+        if not self._stage_graph.is_linear:
+            return self._run_scheduled_stages(workspace, syntax_stage)
         stages = [syntax_stage]
         configured_stage_results: list[dict] = []
         last: EvaluationResult | None = None
         for index, stage in enumerate(self._stages):
-            name = str(stage.get("name", f"stage_{index}"))
-            result = self._run_stage(workspace, stage, stage_index=index, stage_name=name)
-            stages.extend(result.stages)
-            last = result
-            min_score = stage.get("min_score")
-            threshold_result = _stage_threshold_result(
-                result,
-                min_score,
-                stage.get("metric_thresholds"),
-                stage,
-            )
-            threshold_passed = threshold_result["passed"]
-            hypothesis_test_result = _stage_hypothesis_test_result(
-                result,
-                stage.get("hypothesis_test"),
-            )
-            gate_configured = "gate_policy" in stage
-            statistical_gate_result = (
-                result.metadata.get("statistical_gate") if gate_configured else None
-            )
-            # A configured gate without a recorded decision fails closed.
-            gate_passed = not gate_configured or (
-                isinstance(statistical_gate_result, dict)
-                and statistical_gate_result.get("passed") is True
-            )
-            # Promotion needs a valid, error-free result: a valid result that
-            # still carries an error code never promotes.
-            passed = (
-                result.is_valid
-                and not result.error
-                and threshold_passed
-                and hypothesis_test_result["passed"]
-                and gate_passed
-            )
-            configured_stage_results.append(
-                _configured_stage_result_record(
-                    name=name,
-                    stage_index=index,
-                    result=result,
-                    min_score=min_score,
-                    threshold_passed=threshold_passed,
-                    threshold_result=threshold_result,
-                    hypothesis_test_result=hypothesis_test_result,
-                    passed=passed,
-                    statistical_gate_result=statistical_gate_result,
-                )
-            )
-            if passed:
-                configured_stage_results[-1]["exit_reason"] = CASCADE_EXIT_PASSED
-            if not passed:
-                if result.error:
-                    stop_reason = result.error
-                elif not result.is_valid:
-                    stop_reason = STAGE_INVALID_ERROR
-                elif not gate_passed:
-                    stop_reason = "statistical_gate_rejected"
-                elif (
-                    hypothesis_test_result["configured"]
-                    and not hypothesis_test_result["passed"]
-                ):
-                    stop_reason = "hypothesis_test_not_met"
-                else:
-                    stop_reason = "stage_threshold_not_met"
-                configured_stage_results[-1]["stop_reason"] = stop_reason
-                configured_stage_results[-1]["exit_reason"] = cascade_exit_category(
-                    stop_reason, is_valid=False
-                )
-                return EvaluationResult(
-                    fitness=result.fitness,
-                    metrics=result.metrics,
-                    is_valid=False,
-                    stages=stages,
-                    stdout=result.stdout,
-                    stderr=result.stderr,
-                    error=stop_reason,
-                    elapsed_sec=sum(s.elapsed_sec for s in stages),
-                    metadata={
-                        **result.metadata,
-                        "stopped_at": name,
-                        "configured_stage_results": configured_stage_results,
-                    },
+            outcome = self._run_configured_stage(workspace, index, stage)
+            stages.extend(outcome.result.stages)
+            last = outcome.result
+            configured_stage_results.append(outcome.record)
+            if not outcome.passed:
+                return _configured_stage_failure(
+                    outcome, stages, configured_stage_results
                 )
         assert last is not None
         last.stages = stages
         last.elapsed_sec = sum(s.elapsed_sec for s in stages)
         last.metadata["configured_stage_results"] = configured_stage_results
         return last
+
+    def _run_scheduled_stages(
+        self, workspace: CandidateWorkspace, syntax_stage: "EvaluationStageResult"
+    ) -> "EvaluationResult":
+        """Run a ``depends_on`` stage DAG; scheduling lives in stage_scheduler.
+
+        Stages run one at a time in dependency order. The first failing stage
+        settles the verdict exactly as in the linear cascade, and every stage
+        not yet started is pruned without running, so it never requests
+        resource budget. A ``stage_schedule_v1`` record is attached.
+        """
+
+        def execute(node: StageNode) -> StageVerdict:
+            outcome = self._run_configured_stage(
+                workspace, node.index, self._stages[node.index]
+            )
+            return StageVerdict(passed=outcome.passed, payload=outcome)
+
+        schedule = StageScheduler(self._stage_graph).run(execute)
+        stages = [syntax_stage]
+        configured_stage_results: list[dict] = []
+        last: _ConfiguredStageOutcome | None = None
+        for _, verdict in schedule.executed:
+            last = verdict.payload
+            stages.extend(last.result.stages)
+            configured_stage_results.append(last.record)
+        assert last is not None
+        telemetry = schedule.telemetry()
+        if not schedule.passed:
+            failure = _configured_stage_failure(last, stages, configured_stage_results)
+            failure.metadata["stage_schedule"] = telemetry
+            return failure
+        result = last.result
+        result.stages = stages
+        result.elapsed_sec = sum(s.elapsed_sec for s in stages)
+        result.metadata["configured_stage_results"] = configured_stage_results
+        result.metadata["stage_schedule"] = telemetry
+        return result
+
+    def _run_configured_stage(
+        self, workspace: CandidateWorkspace, index: int, stage: dict
+    ) -> "_ConfiguredStageOutcome":
+        name = str(stage.get("name", f"stage_{index}"))
+        result = self._run_stage(workspace, stage, stage_index=index, stage_name=name)
+        min_score = stage.get("min_score")
+        threshold_result = _stage_threshold_result(
+            result,
+            min_score,
+            stage.get("metric_thresholds"),
+            stage,
+        )
+        threshold_passed = threshold_result["passed"]
+        hypothesis_test_result = _stage_hypothesis_test_result(
+            result,
+            stage.get("hypothesis_test"),
+        )
+        gate_configured = "gate_policy" in stage
+        statistical_gate_result = (
+            result.metadata.get("statistical_gate") if gate_configured else None
+        )
+        # A configured gate without a recorded decision fails closed.
+        gate_passed = not gate_configured or (
+            isinstance(statistical_gate_result, dict)
+            and statistical_gate_result.get("passed") is True
+        )
+        # Promotion needs a valid, error-free result: a valid result that
+        # still carries an error code never promotes.
+        passed = (
+            result.is_valid
+            and not result.error
+            and threshold_passed
+            and hypothesis_test_result["passed"]
+            and gate_passed
+        )
+        record = _configured_stage_result_record(
+            name=name,
+            stage_index=index,
+            result=result,
+            min_score=min_score,
+            threshold_passed=threshold_passed,
+            threshold_result=threshold_result,
+            hypothesis_test_result=hypothesis_test_result,
+            passed=passed,
+            statistical_gate_result=statistical_gate_result,
+        )
+        stop_reason: str | None = None
+        if passed:
+            record["exit_reason"] = CASCADE_EXIT_PASSED
+        else:
+            if result.error:
+                stop_reason = result.error
+            elif not result.is_valid:
+                stop_reason = STAGE_INVALID_ERROR
+            elif not gate_passed:
+                stop_reason = "statistical_gate_rejected"
+            elif (
+                hypothesis_test_result["configured"]
+                and not hypothesis_test_result["passed"]
+            ):
+                stop_reason = "hypothesis_test_not_met"
+            else:
+                stop_reason = "stage_threshold_not_met"
+            record["stop_reason"] = stop_reason
+            record["exit_reason"] = cascade_exit_category(stop_reason, is_valid=False)
+        return _ConfiguredStageOutcome(
+            name=name,
+            result=result,
+            record=record,
+            passed=passed,
+            stop_reason=stop_reason,
+        )
 
     def _run_stage(
         self,
@@ -6777,6 +6818,40 @@ def _retry_attempt_record(
         record["metric_thresholds"] = threshold_result["metric_thresholds"]
         record["artifact_output_checks"] = threshold_result["artifact_output_checks"]
     return record
+
+
+@dataclass
+class _ConfiguredStageOutcome:
+    """One configured stage's result, record and promotion decision."""
+
+    name: str
+    result: "EvaluationResult"
+    record: dict
+    passed: bool
+    stop_reason: str | None
+
+
+def _configured_stage_failure(
+    outcome: _ConfiguredStageOutcome,
+    stages: list["EvaluationStageResult"],
+    configured_stage_results: list[dict],
+) -> "EvaluationResult":
+    result = outcome.result
+    return EvaluationResult(
+        fitness=result.fitness,
+        metrics=result.metrics,
+        is_valid=False,
+        stages=stages,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        error=outcome.stop_reason,
+        elapsed_sec=sum(s.elapsed_sec for s in stages),
+        metadata={
+            **result.metadata,
+            "stopped_at": outcome.name,
+            "configured_stage_results": configured_stage_results,
+        },
+    )
 
 
 def _configured_stage_result_record(

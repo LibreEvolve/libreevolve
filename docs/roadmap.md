@@ -75,6 +75,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: `PromptSampler` builds prompts from the task, parents and
   inspirations; `core/meta_prompt.py` keeps a local prompt database that
   selects prompt variants and records their rewards.
+  `tools/ablation_comparison.py` runs an offline, matched-budget comparison of
+  context-only, meta-prompt-evolution and loss-only arms with positive and
+  negative controls, using deterministic mock or replay fixtures only (see the
+  [harness notes](research/2506.13131/ablation-comparison/README.md)). No live
+  ablation has been run and no paper result is reproduced.
 - Planned: model-written meta-prompt and instruction evolution, logged with the
   same provenance as program candidates.
 

@@ -30,6 +30,13 @@ from libreevolve.core.anti_cheat import (
     verify_holdout_isolation,
     verify_result_nonce,
 )
+from libreevolve.core.artifact_source_identity import (
+    ARTIFACT_SOURCE_IDENTITY_SCHEMA,
+    MAX_READ_BYTES as ARTIFACT_SOURCE_MAX_READ_BYTES,
+    ArtifactSourceSelectionError,
+    read_selected_artifact,
+    select_artifact_sources,
+)
 from libreevolve.core.candidate import (
     CandidateMaterializationError,
     CandidateWorkspace,
@@ -42,6 +49,19 @@ from libreevolve.core.evidence_partition import (
     held_out_root,
     require_public_paths,
     verify_workspace_isolation,
+)
+from libreevolve.core.evaluation_operation import (
+    EvaluationCheckpoint,
+    EvaluationObservationError,
+    EvaluationOperationContext,
+    OperationCheckpointCallback,
+    OperationObservationCallback,
+    build_evaluation_observation,
+    canonical_workspace_sha256,
+    evaluator_contract_sha256,
+    normalise_operation_context,
+    state_artifact_sha256,
+    validate_durable_acknowledgement,
 )
 from libreevolve.core.jsonl import strict_json_dumps
 from libreevolve.core.redaction import redact_sensitive_text
@@ -864,6 +884,9 @@ class CascadeEvaluator:
         stdin_file: str | Path | None = None,
         validator_network_policy: str = "host",
         anti_cheat: AntiCheatPolicy | dict | None = None,
+        operation_context: EvaluationOperationContext | dict | None = None,
+        observation_callback: OperationObservationCallback | None = None,
+        checkpoint_callback: OperationCheckpointCallback | None = None,
     ):
         stage_specs = copy.deepcopy(stages or [])
         _validate_eval_stages(stage_specs)
@@ -904,13 +927,107 @@ class CascadeEvaluator:
         self._stdin_text = stdin_text
         self._stdin_file = None if stdin_file is None else str(stdin_file)
         self._held_out = _problem_held_out_partition(problem)
+        self._operation_context = normalise_operation_context(operation_context)
+        self._observation_callback = observation_callback
+        self._checkpoint_callback = checkpoint_callback
+        if (
+            (observation_callback is not None or checkpoint_callback is not None)
+            and self._operation_context is None
+        ):
+            raise ValueError(
+                "operation_context is required when an observation or checkpoint "
+                "callback is configured"
+            )
         self._preflight_validated = False
         self._anti_cheat = coerce_anti_cheat_policy(anti_cheat, Path(problem.problem_dir))
 
     def evaluate(
-        self, code: str | CandidateWorkspace, diff_error: object | None
+        self,
+        code: str | CandidateWorkspace,
+        diff_error: object | None,
+        *,
+        operation_context: EvaluationOperationContext | dict | None = None,
+        observation_callback: OperationObservationCallback | None = None,
+        checkpoint_callback: OperationCheckpointCallback | None = None,
     ) -> "EvaluationResult":
+        """Evaluate one candidate and optionally publish an acknowledged observation.
+
+        Operation context and callbacks are evaluator-side metadata. They are
+        never included in a validator stage context, so candidate code cannot
+        consume or mutate the controller identity. The context is bound to the
+        canonical workspace digest and evaluator contract hash before any
+        validator runs; a mismatching pre-bound hash is rejected up front.
+        Callbacks run once, after the final result has been assembled and all
+        evaluator subprocesses have joined, and each must return a durable
+        acknowledgement or :class:`EvaluationObservationError` is raised.
+        """
+
+        context = normalise_operation_context(
+            self._operation_context if operation_context is None else operation_context
+        )
+        selected_observation_callback = (
+            self._observation_callback if observation_callback is None else observation_callback
+        )
+        selected_checkpoint_callback = (
+            self._checkpoint_callback if checkpoint_callback is None else checkpoint_callback
+        )
+        if (
+            (selected_observation_callback is not None or selected_checkpoint_callback is not None)
+            and context is None
+        ):
+            raise ValueError(
+                "operation_context is required when an observation or checkpoint "
+                "callback is configured"
+            )
         workspace = code if isinstance(code, CandidateWorkspace) else CandidateWorkspace.from_code(code)
+        if context is None:
+            return self._evaluate_core(workspace, diff_error)
+        bound_context = context.with_hashes(
+            workspace_sha256=canonical_workspace_sha256(workspace),
+            evaluator_sha256=evaluator_contract_sha256(self),
+        )
+        started = time.perf_counter()
+        result = self._evaluate_core(workspace, diff_error)
+        observation = build_evaluation_observation(
+            bound_context,
+            result,
+            wall_clock_elapsed_sec=time.perf_counter() - started,
+            evaluation_accounting=evaluation_accounting,
+        )
+        result.metadata = dict(result.metadata)
+        result.metadata["evaluation_observation"] = observation.to_dict()
+        if selected_checkpoint_callback is not None:
+            checkpoint = EvaluationCheckpoint(observation)
+            ack_record = _acknowledged_callback(
+                "checkpoint",
+                lambda: selected_checkpoint_callback(checkpoint),
+                operation_id=bound_context.operation_id,
+                checkpoint_id=checkpoint.checkpoint_id,
+                state_sha256=checkpoint.state_artifact_sha256,
+                result=result,
+                observation=observation,
+            )
+            observation.acknowledgements.append(ack_record)
+            result.metadata["evaluation_observation"] = observation.to_dict()
+        if selected_observation_callback is not None:
+            ack_record = _acknowledged_callback(
+                "observation",
+                lambda: selected_observation_callback(observation),
+                operation_id=bound_context.operation_id,
+                checkpoint_id=observation.observation_id,
+                state_sha256=state_artifact_sha256(observation),
+                result=result,
+                observation=observation,
+            )
+            observation.acknowledgements.append(ack_record)
+            result.metadata["evaluation_observation"] = observation.to_dict()
+        return result
+
+    def _evaluate_core(
+        self,
+        workspace: CandidateWorkspace,
+        diff_error: object | None,
+    ) -> "EvaluationResult":
         if diff_error is not None:
             diff_reason, score, diff_metadata = _normalize_diff_error(diff_error)
             metrics = _synthetic_failure_metrics(self._problem, score)
@@ -2273,6 +2390,40 @@ class CascadeEvaluator:
             elapsed_sec=sum(r.elapsed_sec for r in results),
             metadata=metadata,
         )
+
+
+def _acknowledged_callback(
+    callback_kind: str,
+    invoke,
+    *,
+    operation_id: str,
+    checkpoint_id: str,
+    state_sha256: str,
+    result: "EvaluationResult",
+    observation,
+) -> dict:
+    """Run one durable callback and validate its acknowledgement."""
+
+    try:
+        return validate_durable_acknowledgement(
+            invoke(),
+            operation_id=operation_id,
+            checkpoint_id=checkpoint_id,
+            state_artifact_sha256=state_sha256,
+        )
+    except EvaluationObservationError as exc:
+        exc.callback_kind = callback_kind
+        exc.result = result
+        exc.observation = observation
+        raise
+    except Exception as exc:
+        raise EvaluationObservationError(
+            f"{callback_kind} callback failed: {exc.__class__.__name__}: "
+            f"{redact_sensitive_text(str(exc))}",
+            callback_kind=callback_kind,
+            result=result,
+            observation=observation,
+        ) from exc
 
 
 def _sample_execution_metadata(
@@ -3884,6 +4035,13 @@ def _collect_evaluator_artifacts(
         "total_bytes": 0,
         "path_root": "artifact_dir_parent",
         "byte_limit_policy": "precheck_source_size_then_store",
+        # The source helper has a hard read bound. Record both the configured
+        # and effective policy so a larger evaluator budget is never mistaken
+        # for an unbounded source read.
+        "source_read_max_bytes": min(max_bytes, ARTIFACT_SOURCE_MAX_READ_BYTES),
+        "source_read_cap_bytes": ARTIFACT_SOURCE_MAX_READ_BYTES,
+        "source_read_cap_applied": max_bytes > ARTIFACT_SOURCE_MAX_READ_BYTES,
+        "source_read_cap_policy": "artifact_source_identity_max_read_bytes_v1",
     }
     if not artifact_dir or not include:
         return metadata
@@ -3899,21 +4057,49 @@ def _collect_evaluator_artifacts(
     }
     target_root = artifact_dir / collection_id
     metadata["artifact_dir_name"] = artifact_dir.name
-    matched, safety_skips = _matching_artifact_paths(cand_root, include, exclude)
+    try:
+        selected, safety_skips = select_artifact_sources(
+            cand_root,
+            include,
+            exclude,
+            max_files=max_files,
+        )
+    except ArtifactSourceSelectionError as exc:
+        metadata["skipped"].append(
+            {
+                "path": "<selection>",
+                "reason": str(exc.reason),
+                "source_identity": {
+                    "schema": ARTIFACT_SOURCE_IDENTITY_SCHEMA,
+                    "status": "selection_failed",
+                },
+                "source_identity_status": "selection_failed",
+            }
+        )
+        return metadata
     metadata["skipped"].extend(safety_skips)
-    for path in matched:
-        rel = path.relative_to(cand_root).as_posix()
+    source_read_max_bytes = min(max_bytes, ARTIFACT_SOURCE_MAX_READ_BYTES)
+    for selection in selected:
+        rel = selection.relative_path
         if len(metadata["files"]) >= max_files:
             metadata["skipped"].append({"path": rel, "reason": "max_files"})
             continue
-        try:
-            source_bytes = path.stat().st_size
-        except OSError as exc:
+        selection_size = selection.selection_identity.get("size")
+        source_bytes = (
+            selection_size
+            if isinstance(selection_size, int)
+            and not isinstance(selection_size, bool)
+            and selection_size >= 0
+            else None
+        )
+        if source_bytes is None:
             metadata["skipped"].append(
                 {
                     "path": rel,
-                    "reason": "stat_error",
-                    "message": redact_sensitive_text(str(exc)),
+                    "reason": "source_identity_unavailable",
+                    "source_identity": selection.to_metadata(),
+                    "source_identity_status": "platform_limited",
+                    "shared_file": bool(selection.shared_file),
                 }
             )
             continue
@@ -3922,17 +4108,22 @@ def _collect_evaluator_artifacts(
                 {"path": rel, "reason": "max_bytes", "source_bytes": source_bytes}
             )
             continue
-        try:
-            raw = path.read_bytes()
-        except OSError as exc:
+        source_result = read_selected_artifact(
+            selection,
+            max_bytes=source_read_max_bytes,
+        )
+        if not source_result.ok or source_result.data is None:
             metadata["skipped"].append(
                 {
                     "path": rel,
-                    "reason": "read_error",
-                    "message": redact_sensitive_text(str(exc)),
+                    "reason": source_result.reason or source_result.status,
+                    "source_identity": source_result.source_identity,
+                    "source_identity_status": source_result.status,
+                    "shared_file": bool(selection.shared_file),
                 }
             )
             continue
+        raw = source_result.data
         stored_raw, redacted, redaction_status = _artifact_stored_bytes(
             raw, redact_secrets
         )
@@ -3962,6 +4153,9 @@ def _collect_evaluator_artifacts(
             "sha256": hashlib.sha256(stored_raw).hexdigest(),
             "redacted": redacted,
             "redaction_status": redaction_status,
+            "source_identity": source_result.source_identity,
+            "source_identity_status": source_result.status,
+            "shared_file": bool(selection.shared_file),
             "stage_name": stage_name,
             "sample_index": sample_index,
             "attempt": attempt,
@@ -4004,40 +4198,6 @@ def _artifact_stored_bytes(raw: bytes, redact_secrets: bool) -> tuple[bytes, boo
     redacted_text = _redact_secrets(text)
     redacted = redacted_text != text
     return redacted_text.encode("utf-8"), redacted, "redacted" if redacted else "unchanged"
-
-
-def _matching_artifact_paths(cand_root: Path, include: list[str], exclude: list[str]) -> tuple[list[Path], list[dict]]:
-    paths = []
-    skipped = []
-    for path in sorted(cand_root.rglob("*"), key=lambda p: p.as_posix()):
-        rel = path.relative_to(cand_root).as_posix()
-        if not any(_artifact_glob_matches(rel, pattern) for pattern in include):
-            continue
-        if any(_artifact_glob_matches(rel, pattern) for pattern in exclude):
-            continue
-        if path.is_symlink():
-            skipped.append({"path": rel, "reason": "link_not_followed"})
-            continue
-        if not path.is_file():
-            skipped.append({"path": rel, "reason": "not_file"})
-            continue
-        try:
-            resolved = path.resolve(strict=True)
-            resolved_root = cand_root.resolve(strict=True)
-        except OSError as exc:
-            skipped.append(
-                {
-                    "path": rel,
-                    "reason": "resolve_error",
-                    "message": redact_sensitive_text(str(exc)),
-                }
-            )
-            continue
-        if resolved != resolved_root and resolved_root not in resolved.parents:
-            skipped.append({"path": rel, "reason": "path_escape"})
-            continue
-        paths.append(path)
-    return paths, skipped
 
 
 def _artifact_glob_matches(rel_path: str, pattern: str) -> bool:

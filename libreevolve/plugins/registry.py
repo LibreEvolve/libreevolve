@@ -21,6 +21,7 @@ from weakref import WeakKeyDictionary
 
 from libreevolve.plugins.base import PluginBase
 from libreevolve.plugins.causal import CausalPlugin
+from libreevolve.plugins.deep_research import SOURCE_RANKING_POLICIES, DeepResearchPlugin
 from libreevolve.plugins.modular import ModularPlugin
 
 
@@ -83,6 +84,20 @@ _BUILTIN_PLUGIN_DEFINITIONS: tuple[PluginDefinition, ...] = (
         plugin_class=ModularPlugin,
         option_schema={},
         paper_inspiration="ImprovEvolve",
+    ),
+    PluginDefinition(
+        label="deep_research",
+        plugin_class=DeepResearchPlugin,
+        option_schema={
+            "search_every": _POSITIVE_INT,
+            "max_results": _POSITIVE_INT,
+            "max_events": _POSITIVE_INT,
+            "source_ranking_policy": {"type": "enum", "values": SOURCE_RANKING_POLICIES},
+            "artifact_dir": _PATH,
+            "problem_dir": _PATH,
+        },
+        paper_inspiration="DeepEvolve",
+        run_scoped_path_options=("artifact_dir",),
     ),
 )
 

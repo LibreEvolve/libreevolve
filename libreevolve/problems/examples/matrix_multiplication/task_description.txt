@@ -1,0 +1,27 @@
+Find a low-rank decomposition of the tensor of 2x2 by 2x2 matrix
+multiplication: a bilinear algorithm that computes C = A @ B with as few
+scalar multiplications as possible.
+
+Implement solve(n: int = 2) -> list[list[list[int]]]. The evaluator calls
+solve(2). Return a list of 1 to 8 terms [u, v, w]; u, v and w are lists of
+exactly 4 coefficients over the row-major entries (x11, x12, x21, x22). Term r
+computes m_r = (u . vec(A)) * (v . vec(B)) and adds w[k] * m_r to entry k of
+vec(C).
+
+Coefficients must be exact: a Python int, a fractions.Fraction, or a string
+"p" or "p/q". Floats are refused. Every coefficient must satisfy |c| <= 16
+with denominator <= 16.
+
+The evaluator checks the algorithm exactly, in rational arithmetic, on the
+public smoke and main integer fixture cases, then rebuilds the full 4x4x4
+tensor sum_r u_r (x) v_r (x) w_r and compares every entry with the
+matrix-multiplication tensor. Any mismatch, malformed output or exception
+makes the result invalid with score zero. The rank (the number of terms with
+three non-zero factors) and the score inverse_rank = 1 / rank are recomputed
+by the evaluator; never print or return a score.
+
+The seed is the naive rank-8 algorithm (score 0.125). Strassen (1969) showed
+that rank 7 suffices for 2x2 matrices.
+References: Novikov et al., "AlphaEvolve: A coding agent for scientific and
+algorithmic discovery", arXiv:2506.13131, 2025; V. Strassen, "Gaussian
+elimination is not optimal", Numerische Mathematik 13, 354-356, 1969.

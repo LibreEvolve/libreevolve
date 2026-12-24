@@ -332,6 +332,19 @@ def test_circle_packing_example_loads():
     assert p.validate_path.name == "validate.py"
 
 
+def test_matrix_multiplication_example_loads():
+    examples = (
+        Path(__file__).parent.parent.parent / "libreevolve/problems/examples/matrix_multiplication"
+    )
+    p = load_problem(examples)
+    assert p.name == "matrix_multiplication" and len(p.initial_programs) == 1
+    assert p.primary_metric == "inverse_rank"
+    assert p.primary_bounds == (0.0, 1.0)
+    assert "def solve(n: int = 2)" in p.initial_programs[0]
+    assert "matrix-multiplication tensor" in p.task_description
+    assert p.validate_path.name == "validate.py"
+
+
 def test_primary_bounds_default_when_missing():
     with tempfile.TemporaryDirectory() as t:
         d = _make(t)

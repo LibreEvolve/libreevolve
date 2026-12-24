@@ -24,7 +24,8 @@ on `main`.
   backend registry builds through its Python API and which are tested offline
   only, with fake SDKs.
   Bundled example tasks: `bin_packing`, `scheduling_vector_bp`, `circle_packing`,
-  `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`).
+  `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`),
+  `matrix_multiplication`.
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
 - A local sanitized share-export workflow that inspects an allowlisted frozen
   record and renders deterministic static files without executing candidate code

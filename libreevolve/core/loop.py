@@ -3,7 +3,7 @@
 The engineering preview executes bounded proposals and evaluations serially.
 """
 from __future__ import annotations
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 import copy
 import hashlib
 import json
@@ -62,6 +62,11 @@ from libreevolve.llm.budget_report import (
 )
 from libreevolve.llm.tokenization import discover_prompt_token_counter
 from libreevolve.population.dedup_cache import DuplicateWorkCache, DuplicateWorkHit, workspace_fingerprint
+from libreevolve.core.consistency_check import (
+    ConsistencyCheckPolicy,
+    check_workspace_consistency,
+    consistency_rejection_result,
+)
 from libreevolve.population.program import (
     Program,
     format_generated_candidate_id,
@@ -383,16 +388,26 @@ def evolve(
     config: Config,
     *,
     duplicate_cache: DuplicateWorkCache | None = None,
+    consistency_check: ConsistencyCheckPolicy | None = None,
 ) -> "Program | None":
     """Run one optimization.
 
     ``duplicate_cache`` opts in to the durable cross-run duplicate-work cache:
     stored deterministic results replay instead of re-evaluating, and repeated
     programs carry its ``lazy_duplicate_penalty`` in backend and prompt rewards.
+
+    ``consistency_check`` opts in to the static pre-evaluation AST syntax and
+    cross-file import check. Its report is recorded as ``mutation_consistency``
+    metadata; with ``fail_fast`` a broken generated workspace is rejected
+    before the evaluator runs. Seeds are never prefiltered.
     """
     config.validate()
     if duplicate_cache is not None and not isinstance(duplicate_cache, DuplicateWorkCache):
         raise TypeError("duplicate_cache must be a DuplicateWorkCache or None")
+    if consistency_check is not None and not isinstance(
+        consistency_check, ConsistencyCheckPolicy
+    ):
+        raise TypeError("consistency_check must be a ConsistencyCheckPolicy or None")
     run_dir = (Path(config.log_dir) / config.problem_name).resolve(strict=False)
     _validate_problem_for_evolve(problem, config)
     run_rng, rng_resume_status = _initial_run_rng(config)
@@ -1019,6 +1034,8 @@ def evolve(
                 duplicate_cache=duplicate_cache,
                 run_id=config.run_id,
                 duplicate_validator_boundary=duplicate_validator_boundary,
+                consistency_check=consistency_check,
+                metric_specs=problem.metrics,
             )
             evaluation_cache_metadata = result.metadata["evaluation_cache"]
             duplicate_work = result.metadata.get("duplicate_work")
@@ -1105,6 +1122,10 @@ def evolve(
                 )
             if prompt_guard_record is not None:
                 program.metadata["prompt_guard"] = copy.deepcopy(prompt_guard_record)
+            if "mutation_consistency" in result.metadata:
+                program.metadata["mutation_consistency"] = copy.deepcopy(
+                    result.metadata["mutation_consistency"]
+                )
             _annotate_metric_policy(program, problem)
             phase = f"generation:{gen}:evaluated"
             _annotate_metric_policy(program, problem)
@@ -1320,6 +1341,8 @@ def _evaluate_prepared_candidate_synchronously(
     duplicate_cache: DuplicateWorkCache | None = None,
     run_id: str = "",
     duplicate_validator_boundary: Mapping[str, object] | None = None,
+    consistency_check: ConsistencyCheckPolicy | None = None,
+    metric_specs: Sequence[Mapping[str, object]] = (),
 ) -> EvaluationResult:
     fingerprint = None
     observation = None
@@ -1354,10 +1377,40 @@ def _evaluate_prepared_candidate_synchronously(
             )
             _log_candidate_evaluation_cache_hit(db, result)
             return _with_duplicate_work_metadata(result, observation)
+    consistency_report = None
+    if consistency_check is not None and prepared.diff_error is None:
+        consistency_report = check_workspace_consistency(
+            prepared.child_workspace,
+            parent=prepared.parent.workspace(),
+            policy=consistency_check,
+        )
+        if consistency_report.rejects:
+            # Rejected statically: no evaluator subprocess, no evaluator
+            # budget, and no evaluation-cache entry for this policy outcome.
+            result = _evaluation_result_with_cache_metadata(
+                consistency_rejection_result(
+                    consistency_report, prepared.child_workspace, metric_specs
+                ),
+                {
+                    **_evaluation_cache_bypass_metadata(
+                        prepared.child_workspace,
+                        evaluation_cache_contract_sha256,
+                        reason="mutation_consistency_rejected",
+                    ),
+                    "budget_policy": (
+                        "static_prefilter_rejection_does_not_consume_evaluator_budget"
+                    ),
+                },
+            )
+            return _with_duplicate_work_metadata(result, observation)
     result = evaluator.evaluate(
         prepared.child_workspace,
         diff_error=prepared.diff_error,
     )
+    if consistency_report is not None:
+        result = copy.deepcopy(result)
+        result.metadata = dict(result.metadata)
+        result.metadata["mutation_consistency"] = consistency_report.to_record()
     result = _record_uncached_candidate_evaluation(
         prepared,
         result,

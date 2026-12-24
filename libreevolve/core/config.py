@@ -1803,7 +1803,12 @@ def _validate_backends(backends: object) -> None:
             allowed.update(backend_spec_fields(backend_type))
         unsupported = _unsupported_mapping_keys(label, backend, allowed)
         if unsupported:
-            raise ConfigError(f"{label} has unsupported fields {unsupported}")
+            from libreevolve.core.config_profiles import literal_credential_field_hint
+
+            raise ConfigError(
+                f"{label} has unsupported fields {unsupported}"
+                + literal_credential_field_hint(unsupported)
+            )
         _validate_backend_budget_fields(label, backend)
         if backend_type == "ollama":
             _validate_ollama_config_host(label, backend)

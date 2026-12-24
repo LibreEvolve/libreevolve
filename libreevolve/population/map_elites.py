@@ -11,6 +11,16 @@ from libreevolve.population.program import (
     validate_program_metrics,
 )
 from libreevolve.population.sampling import validate_exclude_ids, validate_sample_count
+from libreevolve.population.pareto import (
+    PARETO_REJECTION_REASON,
+    FrontMember,
+    insert_into_front,
+    is_non_dominated_set,
+    lexicographic_key,
+    validate_archive_replacement_policy,
+    validate_pareto_cell_bound,
+    validate_pareto_epsilon,
+)
 
 MAP_ELITES_OBJECTIVE_ARCHIVE_POLICY_SCHEMA = (
     "libreevolve.map_elites_objective_archive_policy.v1"
@@ -37,9 +47,26 @@ _OBJECTIVE_ARCHIVE_SAMPLING_POLICIES = {
     "eligible_for_metric_and_frontier_sampling_via_island_retained_pool",
     "eligible_for_metric_frontier_and_metric_cell_sampling_via_island_retained_pool",
 }
-_OBJECTIVE_ARCHIVE_CELL_REPLACEMENT_POLICIES = {
+MAP_ELITES_ARCHIVE_REPLACEMENT_SCHEMA = "libreevolve.map_elites_archive_replacement.v1"
+_SCALAR_CELL_REPLACEMENT_POLICIES = {
     "map_elites_cells_still_replace_by_scalar_selection_key",
     "scalar_primary_cells_plus_metric_specific_cell_overlays",
+}
+_PARETO_CELL_REPLACEMENT_POLICY = (
+    "pareto_front_non_dominated_cell_sets_plus_metric_specific_cell_overlays"
+)
+_LEXICOGRAPHIC_CELL_REPLACEMENT_POLICY = (
+    "lexicographic_declared_metric_order_then_selection_key_plus_metric_specific_cell_overlays"
+)
+_CELL_REPLACEMENT_POLICY_BY_ARCHIVE_POLICY = {
+    "scalar": "scalar_primary_cells_plus_metric_specific_cell_overlays",
+    "pareto_front": _PARETO_CELL_REPLACEMENT_POLICY,
+    "lexicographic": _LEXICOGRAPHIC_CELL_REPLACEMENT_POLICY,
+}
+_OBJECTIVE_ARCHIVE_CELL_REPLACEMENT_POLICIES = {
+    *_SCALAR_CELL_REPLACEMENT_POLICIES,
+    _PARETO_CELL_REPLACEMENT_POLICY,
+    _LEXICOGRAPHIC_CELL_REPLACEMENT_POLICY,
 }
 
 
@@ -228,43 +255,61 @@ def validate_map_elites_objective_archive_policy(
         _objective_archive_readiness_issues(
             policy.get("readiness"),
             issue_type=ObjectiveArchivePolicyIssue,
+            cell_replacement_policy=cell_policy,
         )
     )
     return ObjectiveArchivePolicyValidation(
         ok=not issues,
         archive_policy_ready=not issues,
-        primary_pareto_replacement_ready=False,
+        primary_pareto_replacement_ready=(
+            not issues and cell_policy == _PARETO_CELL_REPLACEMENT_POLICY
+        ),
         metric_order=list(actual_metric_order),
         bound=normalized_bound,
         issues=issues,
     )
 
 
-def map_elites_objective_archive_readiness() -> dict:
-    return {
-        "schema": MAP_ELITES_OBJECTIVE_ARCHIVE_READINESS_SCHEMA,
-        "primary_pareto_archive_replacement": False,
-        "frontier_dominance_cell_replacement": False,
-        "durable_cross_run_metric_database": False,
-        "metric_target_persistence_tables": False,
-        "llm_feedback_calibration_runner": False,
-        "remaining_gap": [
-            "primary_pareto_archive_replacement",
-            "frontier_dominance_cell_replacement",
-            "durable_cross_run_metric_database",
-            "metric_target_persistence_tables",
-            "llm_feedback_calibration_runner",
-        ],
-    }
+_PARETO_READINESS_FIELDS = (
+    "primary_pareto_archive_replacement",
+    "frontier_dominance_cell_replacement",
+)
+_UNIMPLEMENTED_READINESS_FIELDS = (
+    "durable_cross_run_metric_database",
+    "metric_target_persistence_tables",
+    "llm_feedback_calibration_runner",
+)
+
+
+def map_elites_objective_archive_readiness(
+    archive_replacement_policy: str = "scalar",
+) -> dict:
+    """Readiness record; Pareto fields are true only for active pareto_front cells."""
+    archive_replacement_policy = validate_archive_replacement_policy(
+        archive_replacement_policy
+    )
+    pareto_active = archive_replacement_policy == "pareto_front"
+    readiness: dict = {"schema": MAP_ELITES_OBJECTIVE_ARCHIVE_READINESS_SCHEMA}
+    for field in _PARETO_READINESS_FIELDS:
+        readiness[field] = pareto_active
+    for field in _UNIMPLEMENTED_READINESS_FIELDS:
+        readiness[field] = False
+    readiness["remaining_gap"] = [
+        *(() if pareto_active else _PARETO_READINESS_FIELDS),
+        *_UNIMPLEMENTED_READINESS_FIELDS,
+    ]
+    return readiness
 
 
 def _objective_archive_readiness_issues(
     value: object,
     *,
     issue_type: type[ObjectiveArchivePolicyIssue],
+    cell_replacement_policy: object = None,
 ) -> list[ObjectiveArchivePolicyIssue]:
     if value is None:
         return []
+    pareto_active = cell_replacement_policy == _PARETO_CELL_REPLACEMENT_POLICY
     issues: list[ObjectiveArchivePolicyIssue] = []
     if not isinstance(value, dict):
         return [
@@ -298,13 +343,24 @@ def _objective_archive_readiness_issues(
                 "objective archive policy readiness schema is unsupported",
             )
         )
-    for field in (
-        "primary_pareto_archive_replacement",
-        "frontier_dominance_cell_replacement",
-        "durable_cross_run_metric_database",
-        "metric_target_persistence_tables",
-        "llm_feedback_calibration_runner",
-    ):
+    for field in _PARETO_READINESS_FIELDS:
+        if pareto_active:
+            if value.get(field) is not True:
+                issues.append(
+                    issue_type(
+                        f"{field}_mismatch",
+                        "objective archive policy readiness must report "
+                        f"{field} for pareto_front cell replacement",
+                    )
+                )
+        elif value.get(field) is not False:
+            issues.append(
+                issue_type(
+                    f"{field}_overclaim",
+                    f"objective archive policy readiness must not claim {field}",
+                )
+            )
+    for field in _UNIMPLEMENTED_READINESS_FIELDS:
         if value.get(field) is not False:
             issues.append(
                 issue_type(
@@ -346,6 +402,9 @@ class MAPElites:
         descriptor_axes: list[str] | tuple[str, ...] | None = None,
         metric_order: list[str] | tuple[str, ...] | None = None,
         rng: random.Random | None = None,
+        archive_replacement_policy: str = "scalar",
+        pareto_cell_front_size: int = 8,
+        pareto_epsilon: float = 0.0,
     ):
         if isinstance(bins, bool) or not isinstance(bins, int) or bins < 1:
             raise ValueError("MAP-Elites bins must be a positive integer")
@@ -359,6 +418,20 @@ class MAPElites:
         complexity_max_chars = _validate_complexity_max_chars(complexity_max_chars)
         descriptor_axes = _validate_descriptor_axes(descriptor_axes)
         metric_order = _validate_metric_order(metric_order)
+        archive_replacement_policy = validate_archive_replacement_policy(
+            archive_replacement_policy
+        )
+        pareto_cell_front_size = validate_pareto_cell_bound(pareto_cell_front_size)
+        pareto_epsilon = validate_pareto_epsilon(pareto_epsilon)
+        if archive_replacement_policy != "scalar" and not metric_order:
+            raise ValueError(
+                f"MAP-Elites archive_replacement_policy={archive_replacement_policy!r} "
+                "requires a declared objective metric_order"
+            )
+        self._replacement_policy: str = archive_replacement_policy
+        self._cell_front_size: int = pareto_cell_front_size
+        self._pareto_epsilon: float = pareto_epsilon
+        self._cell_fronts: dict[tuple[int, int, int], list[Program]] = {}
         self.bins = bins
         self._perf_min, self._perf_max = perf_bounds
         self._grid: dict[tuple[int, int, int], Program] = {}
@@ -453,6 +526,10 @@ class MAPElites:
             "metric_cell_retained": False,
             "metric_cell_replacements": [],
             "metric_cell_reason": "not_evaluated",
+            "archive_replacement_policy": self._replacement_policy,
+            "cell_replacement_reason": "not_evaluated",
+            "cell_front_replaced_ids": [],
+            "cell_front_size": 0,
         }
         selection_score = _selection_score(program)
         event["selection_score"] = selection_score if math.isfinite(selection_score) else None
@@ -471,11 +548,22 @@ class MAPElites:
         self._program_descriptors[program.id] = dict(descriptors)
         occ = self._grid.get(cell)
         event["previous_occupant_id"] = occ.id if occ else None
-        if occ is None or _selection_key(program) > _selection_key(occ):
-            self._grid[cell] = program
-            self._cell_descriptors[cell] = dict(descriptors)
-            event["entered_cell"] = True
-            event["cell_replaced"] = occ is not None
+        if self._replacement_policy == "pareto_front":
+            event.update(self._replace_pareto_cell(program, cell, descriptors))
+        elif self._replacement_policy == "lexicographic":
+            event.update(self._replace_lexicographic_cell(program, cell, descriptors))
+        else:
+            if occ is None or _selection_key(program) > _selection_key(occ):
+                self._grid[cell] = program
+                self._cell_descriptors[cell] = dict(descriptors)
+                event["entered_cell"] = True
+                event["cell_replaced"] = occ is not None
+            event["cell_replacement_reason"] = (
+                "scalar_selection_key_improved"
+                if event["entered_cell"]
+                else "not_improving_cell"
+            )
+            event["cell_front_size"] = 1 if cell in self._grid else 0
         self._elite.append(program)
         self._elite.sort(key=_selection_key, reverse=True)
         before_trim_ids = [p.id for p in self._elite]
@@ -504,8 +592,16 @@ class MAPElites:
         event["admitted"] = event["search_state_changed"]
         if event["cell_replaced"]:
             event["reason"] = "cell_replaced"
+        elif event["entered_cell"] and occ is not None:
+            # pareto_front only: a non-dominated tradeoff joined an occupied cell.
+            event["reason"] = "pareto_front_tradeoff"
         elif event["entered_cell"]:
             event["reason"] = "empty_cell"
+        elif event["cell_replacement_reason"] == PARETO_REJECTION_REASON:
+            # Under pareto_front the cell decision is primary: a candidate
+            # dominated inside its cell is reported as such even if a secondary
+            # archive (elite, global frontier, metric cells) still retains it.
+            event["reason"] = PARETO_REJECTION_REASON
         elif event["entered_elite"]:
             event["reason"] = "elite_only"
         elif event["pareto_frontier_retained"]:
@@ -514,6 +610,91 @@ class MAPElites:
             event["reason"] = "metric_cell_only"
         else:
             event["reason"] = "not_improving_cell"
+        return event
+
+    def _replace_pareto_cell(
+        self,
+        program: Program,
+        cell: tuple[int, int, int],
+        descriptors: dict[str, float],
+    ) -> dict:
+        front = list(self._cell_fronts.get(cell, []))
+        event: dict = {
+            "cell_front_size": len(front),
+            "cell_front_replaced_ids": [],
+            "pareto_cell_detail": "incomplete_objective_vector",
+        }
+        vector = _objective_vector(program, self._metric_order)
+        if vector is None:
+            event["cell_replacement_reason"] = "incomplete_objective_vector"
+            return event
+        members = [
+            FrontMember(member.id, member, member_vector)
+            for member in front
+            if (member_vector := _objective_vector(member, self._metric_order))
+            is not None
+        ]
+        insertion = insert_into_front(
+            members,
+            FrontMember(program.id, program, vector),
+            self._metric_order,
+            bound=self._cell_front_size,
+            epsilon=self._pareto_epsilon,
+            tiebreak=_selection_key,
+        )
+        event["pareto_cell_detail"] = insertion.detail
+        event["cell_replacement_reason"] = insertion.reason
+        if insertion.retained or insertion.removed_ids:
+            new_front = [member.item for member in insertion.members]
+            self._cell_fronts[cell] = new_front
+            representative = new_front[0]
+            if self._grid.get(cell) is not representative:
+                self._grid[cell] = representative
+                self._cell_descriptors[cell] = dict(
+                    self._program_descriptors.get(representative.id, descriptors)
+                )
+        event["cell_front_replaced_ids"] = list(insertion.removed_ids)
+        event["cell_front_size"] = len(self._cell_fronts.get(cell, []))
+        event["entered_cell"] = insertion.retained
+        event["cell_replaced"] = insertion.retained and bool(insertion.removed_ids)
+        return event
+
+    def _replace_lexicographic_cell(
+        self,
+        program: Program,
+        cell: tuple[int, int, int],
+        descriptors: dict[str, float],
+    ) -> dict:
+        event: dict = {"cell_front_size": 1 if cell in self._grid else 0}
+        vector = _objective_vector(program, self._metric_order)
+        if vector is None:
+            event["cell_replacement_reason"] = "incomplete_objective_vector"
+            return event
+        occ = self._grid.get(cell)
+        occ_vector = (
+            _objective_vector(occ, self._metric_order) if occ is not None else None
+        )
+        candidate_key = (
+            *lexicographic_key(vector, self._metric_order),
+            *_selection_key(program),
+        )
+        improved = occ_vector is None or candidate_key > (
+            *lexicographic_key(occ_vector, self._metric_order),
+            *_selection_key(occ),  # type: ignore[arg-type]
+        )
+        if improved:
+            self._grid[cell] = program
+            self._cell_descriptors[cell] = dict(descriptors)
+            event["entered_cell"] = True
+            event["cell_replaced"] = occ is not None
+            event["cell_front_size"] = 1
+            if occ is not None:
+                event["cell_front_replaced_ids"] = [occ.id]
+        event["cell_replacement_reason"] = (
+            "lexicographic_objective_improved"
+            if improved
+            else "not_improving_lexicographic_cell"
+        )
         return event
 
     def _retain_metric_cells(
@@ -639,11 +820,30 @@ class MAPElites:
     ) -> list[Program]:
         k = validate_sample_count(k, "MAP-Elites sample count")
         exclude_ids = validate_exclude_ids(exclude_ids, "MAP-Elites exclude_ids")
-        cells = [p for p in self._grid.values() if p.id not in exclude_ids]
+        pool = (
+            self.cell_front_archive()
+            if self._replacement_policy == "pareto_front"
+            else list(self._grid.values())
+        )
+        cells = [p for p in pool if p.id not in exclude_ids]
         return self._rng.sample(cells, min(k, len(cells))) if cells else []
 
     def occupied_cells(self) -> list[Program]:
         return list(self._grid.values())
+
+    def cell_front_archive(self) -> list[Program]:
+        """Every program held by a per-cell Pareto front (pareto_front only)."""
+        pool: dict[str, Program] = {}
+        for cell in sorted(self._cell_fronts):
+            for program in self._cell_fronts[cell]:
+                pool.setdefault(program.id, program)
+        return list(pool.values())
+
+    def cell_front(self, cell: tuple[int, int, int]) -> list[Program]:
+        if self._replacement_policy == "pareto_front":
+            return list(self._cell_fronts.get(tuple(cell), []))
+        occupant = self._grid.get(tuple(cell))
+        return [occupant] if occupant is not None else []
 
     def elite_archive(self) -> list[Program]:
         return list(self._elite)
@@ -659,6 +859,39 @@ class MAPElites:
         return list(pool.values())
 
     def state_snapshot(self) -> dict:
+        snapshot = self._base_state_snapshot()
+        if self._replacement_policy != "scalar":
+            snapshot["archive_replacement"] = {
+                "schema": MAP_ELITES_ARCHIVE_REPLACEMENT_SCHEMA,
+                "policy": self._replacement_policy,
+                "metric_order": list(self._metric_order),
+                "cell_front_size": self._cell_front_size,
+                "epsilon": self._pareto_epsilon,
+            }
+        if self._replacement_policy == "pareto_front":
+            snapshot["cell_pareto_fronts"] = [
+                {
+                    "cell": list(cell),
+                    "members": [
+                        {
+                            "program_id": program.id,
+                            "objective_vector": _objective_vector(
+                                program, self._metric_order
+                            ),
+                            "selection_score": _json_finite_selection_score(program),
+                            "descriptors": _json_finite_descriptors(
+                                self._program_descriptors.get(program.id, {})
+                            ),
+                        }
+                        for program in front
+                    ],
+                }
+                for cell, front in sorted(self._cell_fronts.items())
+                if front
+            ]
+        return snapshot
+
+    def _base_state_snapshot(self) -> dict:
         return {
             "schema": "libreevolve.map_elites_state.v1",
             "bins": self.bins,
@@ -739,9 +972,11 @@ class MAPElites:
                     "eligible_for_metric_frontier_and_metric_cell_sampling_via_island_retained_pool"
                 ),
                 "cell_replacement_policy": (
-                    "scalar_primary_cells_plus_metric_specific_cell_overlays"
+                    _CELL_REPLACEMENT_POLICY_BY_ARCHIVE_POLICY[self._replacement_policy]
                 ),
-                "readiness": map_elites_objective_archive_readiness(),
+                "readiness": map_elites_objective_archive_readiness(
+                    self._replacement_policy
+                ),
             },
             "descriptor_policy": {
                 "schema": "libreevolve.map_elites_descriptor_policy.v1",
@@ -839,14 +1074,48 @@ class MAPElites:
                 metric_cell_elites[metric][cell] = programs_by_id[program_id]
                 if cell_record["descriptors"]:
                     program_descriptors[program_id] = dict(cell_record["descriptors"])
+        cell_fronts: dict[tuple[int, int, int], list[Program]] = {}
+        for front_record in restored["cell_pareto_fronts"]:
+            cell = tuple(front_record["cell"])
+            members: list[Program] = []
+            for member in front_record["members"]:
+                program_id = member["program_id"]
+                if program_id not in programs_by_id:
+                    raise ValueError(
+                        "MAP-Elites snapshot cell Pareto front references missing "
+                        f"program id {program_id!r}"
+                    )
+                program = programs_by_id[program_id]
+                if (
+                    _objective_vector(program, self._metric_order)
+                    != member["objective_vector"]
+                ):
+                    raise ValueError(
+                        "MAP-Elites snapshot cell Pareto front objective_vector "
+                        f"does not match program {program_id!r}"
+                    )
+                members.append(program)
+                if member["descriptors"]:
+                    program_descriptors[program_id] = dict(member["descriptors"])
+            if grid.get(cell) is None or grid[cell].id != members[0].id:
+                raise ValueError(
+                    "MAP-Elites snapshot cell Pareto front representative must match "
+                    "the cell occupant"
+                )
+            cell_fronts[cell] = members
+        if self._replacement_policy == "pareto_front" and set(grid) != set(cell_fronts):
+            raise ValueError(
+                "MAP-Elites snapshot cell_pareto_fronts must cover every occupied cell"
+            )
         self._grid = grid
+        self._cell_fronts = cell_fronts
         self._cell_descriptors = cell_descriptors
         self._program_descriptors = program_descriptors
         self._elite = elite
         self._pareto_elite = pareto_elite
         self._metric_cell_elites = metric_cell_elites
         self._descriptor_model_revision = restored["descriptor_model"]["revision"]
-        return {
+        result = {
             "status": "map_elites_state_restored",
             "occupied_cell_count": len(self._grid),
             "elite_count": len(self._elite),
@@ -855,6 +1124,12 @@ class MAPElites:
                 len(cells) for cells in self._metric_cell_elites.values()
             ),
         }
+        if self._replacement_policy != "scalar":
+            result["archive_replacement_policy"] = self._replacement_policy
+            result["cell_front_member_count"] = sum(
+                len(front) for front in self._cell_fronts.values()
+            )
+        return result
 
 
 def _selection_score(program: Program) -> float:
@@ -1194,6 +1469,8 @@ def _validate_map_elites_snapshot(snapshot: object, archive: MAPElites) -> dict:
         "pareto_frontier_descriptor_records",
         "metric_cell_archives",
         "objective_archive_policy",
+        "archive_replacement",
+        "cell_pareto_fronts",
     }
     missing = required - set(snapshot)
     if missing:
@@ -1268,6 +1545,11 @@ def _validate_map_elites_snapshot(snapshot: object, archive: MAPElites) -> dict:
         snapshot.get("metric_cell_archives", []),
         archive,
     )
+    _validate_archive_replacement_record(snapshot.get("archive_replacement"), archive)
+    cell_pareto_fronts = _validate_cell_pareto_fronts(
+        snapshot.get("cell_pareto_fronts"),
+        archive,
+    )
     if not isinstance(
         descriptor_policy.get("diversity_reference_program_ids"),
         list,
@@ -1295,8 +1577,133 @@ def _validate_map_elites_snapshot(snapshot: object, archive: MAPElites) -> dict:
         "pareto_frontier_program_ids": pareto_frontier_program_ids,
         "pareto_frontier_descriptor_records": pareto_frontier_descriptor_records,
         "metric_cell_archives": metric_cell_archives,
+        "cell_pareto_fronts": cell_pareto_fronts,
         "descriptor_model": descriptor_model,
     }
+
+
+def _validate_archive_replacement_record(value: object, archive: MAPElites) -> None:
+    if value is None:
+        if archive._replacement_policy != "scalar":
+            raise ValueError(
+                "MAP-Elites snapshot archive_replacement is required for "
+                f"archive_replacement_policy={archive._replacement_policy!r}"
+            )
+        return
+    if not isinstance(value, dict):
+        raise ValueError("MAP-Elites snapshot archive_replacement must be an object")
+    fields = {"schema", "policy", "metric_order", "cell_front_size", "epsilon"}
+    if set(value) != fields:
+        raise ValueError(
+            "MAP-Elites snapshot archive_replacement fields must be "
+            f"{sorted(fields)}"
+        )
+    if value["schema"] != MAP_ELITES_ARCHIVE_REPLACEMENT_SCHEMA:
+        raise ValueError("MAP-Elites snapshot archive_replacement schema is unsupported")
+    if value["policy"] != archive._replacement_policy:
+        raise ValueError(
+            "MAP-Elites snapshot archive_replacement.policy must match archive"
+        )
+    if _validate_metric_order(value["metric_order"]) != archive._metric_order:
+        raise ValueError(
+            "MAP-Elites snapshot archive_replacement.metric_order must match archive"
+        )
+    if value["cell_front_size"] != archive._cell_front_size:
+        raise ValueError(
+            "MAP-Elites snapshot archive_replacement.cell_front_size must match archive"
+        )
+    if validate_pareto_epsilon(value["epsilon"]) != archive._pareto_epsilon:
+        raise ValueError(
+            "MAP-Elites snapshot archive_replacement.epsilon must match archive"
+        )
+
+
+def _validate_cell_pareto_fronts(value: object, archive: MAPElites) -> list[dict]:
+    if value is None:
+        if archive._replacement_policy == "pareto_front":
+            raise ValueError(
+                "MAP-Elites snapshot cell_pareto_fronts is required for pareto_front"
+            )
+        return []
+    if archive._replacement_policy != "pareto_front":
+        raise ValueError(
+            "MAP-Elites snapshot cell_pareto_fronts requires pareto_front policy"
+        )
+    if not isinstance(value, list):
+        raise ValueError("MAP-Elites snapshot cell_pareto_fronts must be a list")
+    fronts: list[dict] = []
+    seen_cells: set[tuple[int, int, int]] = set()
+    for index, record in enumerate(value):
+        label = f"cell_pareto_fronts[{index}]"
+        if not isinstance(record, dict) or set(record) != {"cell", "members"}:
+            raise ValueError(
+                f"MAP-Elites snapshot {label} must be an object with cell and members"
+            )
+        cell = _validate_map_elites_cell(record["cell"], archive.bins, index)
+        if tuple(cell) in seen_cells:
+            raise ValueError("MAP-Elites snapshot cell_pareto_fronts has duplicate cells")
+        seen_cells.add(tuple(cell))
+        raw_members = record["members"]
+        if not isinstance(raw_members, list) or not raw_members:
+            raise ValueError(f"MAP-Elites snapshot {label}.members must be a non-empty list")
+        if len(raw_members) > archive._cell_front_size:
+            raise ValueError(
+                f"MAP-Elites snapshot {label}.members exceeds cell_front_size"
+            )
+        members: list[dict] = []
+        seen_ids: set[str] = set()
+        for member_index, member in enumerate(raw_members):
+            member_label = f"{label}.members[{member_index}]"
+            required = {"program_id", "objective_vector", "selection_score"}
+            if not isinstance(member, dict) or not required <= set(member) or (
+                set(member) - required - {"descriptors"}
+            ):
+                raise ValueError(
+                    f"MAP-Elites snapshot {member_label} must contain {sorted(required)}"
+                )
+            program_id = member["program_id"]
+            validate_program_identity(program_id)
+            if program_id in seen_ids:
+                raise ValueError(f"MAP-Elites snapshot {label} has duplicate members")
+            seen_ids.add(program_id)
+            vector = member["objective_vector"]
+            if (
+                not isinstance(vector, dict)
+                or tuple(vector) != archive._metric_order
+                or any(
+                    not _is_finite_real(v) or not 0.0 <= float(v) <= 1.0
+                    for v in vector.values()
+                )
+            ):
+                raise ValueError(
+                    f"MAP-Elites snapshot {member_label}.objective_vector must cover "
+                    "metric_order with values in [0, 1]"
+                )
+            selection_score = member["selection_score"]
+            if selection_score is not None and not _is_finite_real(selection_score):
+                raise ValueError(
+                    f"MAP-Elites snapshot {member_label}.selection_score must be finite or null"
+                )
+            members.append(
+                {
+                    "program_id": program_id,
+                    "objective_vector": {k: float(v) for k, v in vector.items()},
+                    "descriptors": _validate_map_elites_snapshot_descriptors(
+                        member.get("descriptors", {}),
+                        archive._descriptor_axes,
+                        f"{member_label}.descriptors",
+                    ),
+                }
+            )
+        if not is_non_dominated_set(
+            [member["objective_vector"] for member in members],
+            archive._metric_order,
+        ):
+            raise ValueError(
+                f"MAP-Elites snapshot {label} contains a dominated member"
+            )
+        fronts.append({"cell": cell, "members": members})
+    return fronts
 
 
 def _validate_metric_cell_archives(value: object, archive: MAPElites) -> list[dict]:
@@ -1486,9 +1893,20 @@ def _validate_objective_archive_policy(
         raise ValueError(
             "MAP-Elites snapshot objective_archive_policy.cell_replacement_policy is unsupported"
         )
+    expected_cell_policies = (
+        _SCALAR_CELL_REPLACEMENT_POLICIES
+        if archive._replacement_policy == "scalar"
+        else {_CELL_REPLACEMENT_POLICY_BY_ARCHIVE_POLICY[archive._replacement_policy]}
+    )
+    if value["cell_replacement_policy"] not in expected_cell_policies:
+        raise ValueError(
+            "MAP-Elites snapshot objective_archive_policy.cell_replacement_policy "
+            "must match archive_replacement_policy"
+        )
     readiness_issues = _objective_archive_readiness_issues(
         value.get("readiness"),
         issue_type=ObjectiveArchivePolicyIssue,
+        cell_replacement_policy=value["cell_replacement_policy"],
     )
     if readiness_issues:
         raise ValueError(

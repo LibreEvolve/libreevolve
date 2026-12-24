@@ -1,6 +1,8 @@
 """Configuration contracts for the bounded engineering preview."""
 
+import copy
 import dataclasses
+import json
 
 import pytest
 
@@ -56,22 +58,209 @@ def test_subscription_token_and_dollar_caps_are_not_claimed(kwargs):
 
 
 @pytest.mark.parametrize("spec", [
-    {"type": "openai", "model": "gpt-5.6-luna", "reasoning_effort": "high"},
     {"type": "custom", "model": "local", "reasoning_effort": "high"},
     {"type": "codex", "model": "different-model", "reasoning_effort": "high"},
     {"type": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "max"},
+    {"type": "codex", "model": "gpt-5.6-luna"},
 ])
-def test_only_reference_backend_is_configurable(spec):
+def test_codex_lane_and_unknown_fields_are_still_rejected(spec):
     with pytest.raises(ConfigError):
         Config(backends=[spec])
 
 
-def test_backend_ensemble_and_subscription_price_are_rejected():
+def test_codex_ensemble_is_accepted_but_subscription_price_is_rejected():
     backend = Config().backends[0]
-    with pytest.raises(ConfigError, match="one Codex"):
-        Config(backends=[dict(backend), dict(backend)])
+    config = Config(backends=[dict(backend), dict(backend)])
+    assert len(config.backends) == 2
     with pytest.raises(ConfigError, match="charges are unknown"):
         Config(backends=[{**backend, "cost_usd_per_million_tokens": 1}])
+    with pytest.raises(ConfigError, match="charges are unknown"):
+        Config(backends=[
+            {"type": "ollama", "model": "llama3.1", "host": OLLAMA_HOST},
+            {**backend, "cost_usd_per_million_tokens": 1},
+        ])
+
+
+# -- multi-provider backends (#593) -------------------------------------------
+
+OLLAMA_HOST = "http://localhost:11434"
+PROVIDER_SPECS = {
+    "codex": {"type": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "high"},
+    "openai": {"type": "openai", "model": "gpt-4.1", "temperature": 0.2, "seed": 7,
+               "base_url": "https://llm.example.test/v1", "api_key_env": "OPENAI_API_KEY",  # pragma: allowlist secret
+               "provider_max_retries": 0, "cost_usd_per_million_tokens": 2.5},
+    "anthropic": {"type": "anthropic", "model": "claude-fake", "temperature": 0.5,
+                  "stop": "END", "retry_base_delay_sec": 0.5, "retry_max_delay_sec": 2},
+    "gemini": {"type": "gemini", "model": "gemini-2.5-flash", "top_p": 0.9,
+               "api_version": "v1beta", "provider_max_retries": 1},
+    "ollama": {"type": "ollama", "model": "llama3.1", "host": OLLAMA_HOST,
+               "num_ctx": 8192, "keep_alive": "5m", "temperature": 0.1},
+}
+
+
+def test_registry_types_are_the_configurable_types():
+    from libreevolve.llm.backend_registry import builtin_backend_registry
+
+    assert set(PROVIDER_SPECS) == set(builtin_backend_registry())
+    with pytest.raises(ConfigError) as excinfo:
+        Config(backends=[{"type": "mystery", "model": "m"}])
+    message = str(excinfo.value)
+    assert "backends[0].type must be one of" in message
+    for name in (*PROVIDER_SPECS, "custom"):
+        assert repr(name) in message
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDER_SPECS))
+def test_each_registered_provider_is_configurable_alone(provider):
+    spec = copy.deepcopy(PROVIDER_SPECS[provider])
+    config = Config(backends=[spec])
+    assert config.backends == [PROVIDER_SPECS[provider]]
+
+
+def test_multi_provider_ensemble_with_roles_is_accepted_unchanged():
+    specs = [
+        {**PROVIDER_SPECS["ollama"], "role": "mutation", "cost": 0.1},
+        {**PROVIDER_SPECS["openai"], "role": "mutation", "latency": 2.0},
+        {**PROVIDER_SPECS["anthropic"], "role": "critique", "depth": 3.0},
+        PROVIDER_SPECS["gemini"],
+        PROVIDER_SPECS["codex"],
+        {"type": "custom", "import_path": "my_pkg.backends:Echo", "kwargs": {"prefix": ">"}},
+    ]
+    original = copy.deepcopy(specs)
+    config = Config(
+        backends=specs,
+        llm_role_backend_indices={"mutation": [0, 1], "critique": [2]},
+    )
+    # Validation never rewrites the config: keep_alive stays "5m", stop
+    # stays a string, and nothing is normalized into the recorded backends.
+    assert config.backends == original
+    assert json.dumps(config.backends, sort_keys=True) == json.dumps(original, sort_keys=True)
+    assert config.llm_role_backend_indices == {"critique": [2], "mutation": [0, 1]}
+    with pytest.raises(ConfigError, match="between 0 and 5"):
+        Config(backends=specs, llm_role_backend_indices={"mutation": [6]})
+
+
+def test_default_codex_config_stays_byte_identical():
+    config = Config()
+    assert json.dumps(config.backends) == (
+        '[{"type": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "high"}]'
+    )
+    reference = Config(**alpha_config("gpt-5.6-luna"))
+    before = json.dumps(dataclasses.asdict(reference), sort_keys=True, default=str)
+    reference.validate()
+    assert json.dumps(dataclasses.asdict(reference), sort_keys=True, default=str) == before
+
+
+@pytest.mark.parametrize(("backends", "match"), [
+    ([], "non-empty list"),
+    ("codex", "non-empty list"),
+    ([None], r"backends\[0\] must be a mapping"),
+    ([{1: "codex"}], "keys must be strings"),
+    ([{"type": "openai"}], "model"),
+    # Raw keys, header values and injected objects never come from config.
+    ([{"type": "gemini", "model": "gemini-2.5-flash", "api_key": "k"}], "unsupported fields"),  # pragma: allowlist secret
+    ([{"type": "ollama", "model": "l", "host": OLLAMA_HOST, "headers": {"A": "b"}}],
+     "unsupported fields"),
+    ([{"type": "openai", "model": "gpt-4.1", "client": "obj"}], "unsupported fields"),
+    ([{"type": "anthropic", "model": "c", "environ": {}}], "unsupported fields"),
+    ([{"type": "openai", "model": "gpt-4.1", "api_key": "sk-x"}], "unsupported fields"),  # pragma: allowlist secret
+    ([{"type": "openai", "model": "gpt-4.1", "api_key_env": "sk-lower"}],  # pragma: allowlist secret
+     "environment variable"),
+    ([{"type": "custom", "import_path": "pkg.mod:Cls", "kwargs": {"api_key": "x"}}],  # pragma: allowlist secret
+     "looks like a credential"),
+    ([{"type": "custom", "import_path": "pkg.mod:Cls", "kwargs": {"client": 1}}],
+     "reserved"),
+    ([{"type": "custom", "import_path": "not a path"}], "package.module:Class"),
+    ([{"type": "custom"}], "import_path is required"),
+    # Provider request-parameter and field bounds come from the registry.
+    ([{"type": "anthropic", "model": "c", "seed": 1}], "not supported by Anthropic"),
+    ([{"type": "anthropic", "model": "c", "temperature": 1.5}], "between 0 and 1"),
+    ([{"type": "gemini", "model": "g", "stop": ["a"] * 6}], "at most 5"),
+    ([{"type": "openai", "model": "gpt-5", "reasoning_effort": "high", "seed": 1}],
+     "not supported with api_mode=responses"),
+    ([{"type": "openai", "model": "gpt-4.1", "base_url": "https://u:p@h/v1"}],
+     "manifest-safe endpoint"),
+    ([{"type": "ollama", "model": "l", "host": OLLAMA_HOST, "num_ctx": 0}], "positive integer"),
+    ([{"type": "ollama", "model": "l", "host": OLLAMA_HOST, "base_url": "http://h"}],
+     "unsupported fields"),
+    ([{"type": "anthropic", "model": "c", "retry_base_delay_sec": 2,
+       "retry_max_delay_sec": 1}], "retry_max_delay_sec"),
+    # Malformed metadata and non-finite or negative costs fail closed.
+    ([{**PROVIDER_SPECS["openai"], "cost_usd_per_million_tokens": -1}], "cost_usd_per_million_tokens"),
+    ([{**PROVIDER_SPECS["openai"], "cost_usd_per_million_tokens": float("nan")}],
+     "cost_usd_per_million_tokens"),
+    ([{**PROVIDER_SPECS["gemini"], "cost": float("inf")}], "cost"),
+    ([{**PROVIDER_SPECS["gemini"], "latency": 0}], "latency"),
+    ([{**PROVIDER_SPECS["anthropic"], "role": "bad role!"}], "role"),
+    ([{**PROVIDER_SPECS["anthropic"], "max_tokens": 0}], "max_tokens"),
+    ([PROVIDER_SPECS["ollama"], {"type": "openai", "model": "gpt-4.1", "top_p": 0}], "top_p"),
+    ([PROVIDER_SPECS["ollama"], {"type": "openai", "model": "gpt-4.1", "max_tokens": 0}],
+     r"backends\[1\]\.max_tokens"),
+])
+def test_malformed_or_unsafe_backends_fail_closed(backends, match):
+    with pytest.raises(ConfigError, match=match):
+        Config(backends=copy.deepcopy(backends))
+
+
+@pytest.mark.parametrize("host", [
+    None,
+    "localhost:11434",
+    "http://10.0.0.5:11434",
+    "http://ollama.example.test:11434",
+    "http://0.0.0.0:11434",
+    "https://169.254.169.254",
+    12,
+])
+def test_ollama_host_must_be_explicit_and_loopback(host):
+    spec = {"type": "ollama", "model": "llama3.1"}
+    if host is not None:
+        spec["host"] = host
+    with pytest.raises(ConfigError, match="explicit loopback Ollama URL"):
+        Config(backends=[spec])
+
+
+@pytest.mark.parametrize("host", [
+    "http://localhost:11434", "http://LOCALHOST:11500", "http://127.0.0.1:11434",
+    "http://127.0.0.2", "http://[::1]:11434", "https://localhost",
+])
+def test_loopback_ollama_hosts_are_accepted(host):
+    config = Config(backends=[{"type": "ollama", "model": "llama3.1", "host": host}])
+    assert config.backends[0]["host"] == host
+
+
+def test_ollama_host_rejects_credentials_even_on_loopback():
+    with pytest.raises(ConfigError, match="credentials|manifest-safe"):
+        Config(backends=[{"type": "ollama", "model": "l", "host": "http://u:p@localhost:11434"}])
+
+
+def test_ollama_host_validation_never_touches_the_network(monkeypatch):
+    import socket
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("config validation must not open sockets or resolve names")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "gethostbyname", refuse)
+    Config(backends=[PROVIDER_SPECS["ollama"]])
+    with pytest.raises(ConfigError, match="loopback"):
+        Config(backends=[{**PROVIDER_SPECS["ollama"], "host": "http://ollama.example.test"}])
+
+
+def test_custom_allowlist_cannot_come_from_config():
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        Config(llm_custom_backend_allowlist=["my_pkg.backends:Echo"])
+    assert "llm_custom_backend_allowlist" not in {
+        item.name for item in dataclasses.fields(Config)
+    }
+
+
+def test_mutated_provider_backend_is_caught_on_revalidation():
+    config = Config(backends=[copy.deepcopy(PROVIDER_SPECS["gemini"])])
+    config.backends[0]["api_key"] = "late-key"  # pragma: allowlist secret
+    with pytest.raises(ConfigError, match="unsupported fields"):
+        config.validate()
 
 
 @pytest.mark.parametrize("field", [

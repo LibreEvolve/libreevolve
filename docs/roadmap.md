@@ -19,10 +19,10 @@ on `main`.
 - Bounded Python bin-packing initialization and local offline preflight.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
   access and explicit subscription authorization. Built-in backends: `codex`
-  (the only lane the engineering-preview config accepts), plus the optional
-  `anthropic`, `gemini`, `openai` and `ollama` provider adapters, which the
-  backend registry builds through its Python API and which are tested offline
-  only, with fake SDKs.
+  (the only lane with documented live evidence), plus the optional
+  `anthropic`, `gemini`, `openai` and `ollama` provider adapters, which config
+  accepts alone or in an ensemble and which are tested offline only, with fake
+  SDKs.
   Bundled example tasks: `bin_packing`, `scheduling_vector_bp`, `circle_packing`,
   `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`).
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
@@ -81,9 +81,12 @@ offline tests and the "Available today" lists are updated.
   checked without importing them, and are built only when the caller lists the
   exact import path in an allowlist (an opt-in, not a sandbox). Mixed-provider
   ensembles are tested offline with fake SDKs only. No live provider run is
-  claimed, and the engineering-preview config still accepts only the Codex lane.
-- Planned: config-level opt-in for provider and custom backends, and
-  fast/strong model mixes in the spirit of the paper. Provider SDKs stay out of
+  claimed. `Config.backends` accepts one or more entries of any registered
+  type; Codex entries keep the `gpt-5.6-luna`/high lane, Ollama entries need
+  an explicit loopback `host`, and `custom` entries still need the caller's
+  allowlist, which config cannot supply.
+- Planned: a config-level custom-backend opt-in, and fast/strong model mixes
+  in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.
 
 ### 3. Mutation Engines

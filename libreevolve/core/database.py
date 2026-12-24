@@ -1236,12 +1236,23 @@ class ProgramDatabase:
         return _program_snapshot(program) if program is not None else None
 
     def maybe_migrate(self, gen: int) -> list[dict]:
-        if self._interval > 0 and gen > 0 and gen % self._interval == 0:
-            events = self._islands.migrate()
-            for event in events:
-                self._log_archive_event({"event_type": "migration", **event})
-            return events
-        return []
+        """Run a migration round when one is scheduled or stagnation is seen.
+
+        A round is scheduled every ``migration_interval`` generations. With
+        ``migration_stagnation_generations`` set, a round also runs as soon as
+        any island's best program has gone that many generations without
+        improving. Both kinds run the same configured-topology
+        ``IslandModel.migrate()``, so archive event replay verifies them alike.
+        """
+        scheduled = self._interval > 0 and gen > 0 and gen % self._interval == 0
+        stagnant = self._islands.stagnant_islands(gen) if gen > 0 else []
+        if not scheduled and not stagnant:
+            return []
+        events = self._islands.migrate()
+        self._islands.note_migration_round(gen)
+        for event in events:
+            self._log_archive_event({"event_type": "migration", **event})
+        return events
 
     def archive_state_snapshot(self) -> dict:
         return self._islands.state_snapshot()

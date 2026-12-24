@@ -41,6 +41,18 @@ last `admission_sequence` and a SHA-256 over the admission rows, which
 both match. Descriptor drift, a changed outcome, a missing migration round or a
 truncated or edited admission stream raises `ArchiveEventReplayMismatchError`.
 
+Migration rounds follow `config.migration_topology`: `ring` (the default,
+island `i` sends to `(i + 1) % n`), `star` (island 0 is the hub), `hypercube`
+(one-bit neighbours; with a non-power-of-two island count, neighbours whose id
+is `>= n` are dropped), or `all_to_all`. A round runs every
+`migration_interval` generations. When `migration_stagnation_generations` is
+`N > 0`, a round also runs once any island's best program has gone `N`
+generations without improving. Each migration row records `source_island`,
+`target_island` and `program_id` in the unchanged `archive_event.v1` shape.
+Replay re-runs every round with the configured topology, and a different
+topology is reported as a mismatch. The rows carry no generation, so replay
+checks what a stagnation round placed, not when it fired.
+
 Replay never writes or repairs run files. Candidates rejected before the
 archive are not always in `history.jsonl`, so their rejection reason is
 re-derived only when a snapshot exists. Replay cannot start from a database

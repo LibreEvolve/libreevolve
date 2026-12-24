@@ -55,6 +55,9 @@ MAX_ASYNC_EVALUATION_QUEUE_CAPACITY = 4096
 MAX_ASYNC_LLM_SAMPLER_WORKERS = 64
 MAX_ASYNC_LLM_QUEUE_CAPACITY = 4096
 MAX_ASYNC_GENERATION_WINDOW = 64
+# Island migration graphs IslandModel.migrate() can route along. "ring" is the
+# default and keeps the historical (i + 1) % n behaviour byte for byte.
+ISLAND_MIGRATION_TOPOLOGIES = ("ring", "star", "hypercube", "all_to_all")
 
 
 class ConfigError(ValueError):
@@ -160,6 +163,11 @@ class Config:
     n_islands:              int   = 5
     migration_interval:     int   = 25
     migration_ratio:        float = 0.10
+    # Migration graph (see ISLAND_MIGRATION_TOPOLOGIES) and the stagnation
+    # trigger: with N > 0, an extra synchronous migration round runs once any
+    # island's best program has not improved for N generations. 0 disables it.
+    migration_topology:     str   = "ring"
+    migration_stagnation_generations: int = 0
     map_elites_bins:        int   = 10
     map_elites_complexity_max_chars: int = 100_000
     map_elites_descriptor_axes: list[str] = field(
@@ -361,6 +369,16 @@ class Config:
         _require_int("n_islands", self.n_islands, minimum=1)
         _require_int("migration_interval", self.migration_interval, minimum=0)
         _require_probability("migration_ratio", self.migration_ratio)
+        _require_enum(
+            "migration_topology",
+            self.migration_topology,
+            set(ISLAND_MIGRATION_TOPOLOGIES),
+        )
+        _require_int(
+            "migration_stagnation_generations",
+            self.migration_stagnation_generations,
+            minimum=0,
+        )
         _require_int("map_elites_bins", self.map_elites_bins, minimum=1)
         _require_int(
             "map_elites_complexity_max_chars",

@@ -38,7 +38,12 @@ from libreevolve.core.sandbox_oci import (
 
 DIGEST = "sha256:" + "a" * 64
 IMAGE = f"docker.io/library/python:3.12-slim@{DIGEST}"
-PODMAN = OciRuntime(name="podman", executable="/usr/bin/podman", rootless=True, version="podman 5")
+def fake_exe(name: str) -> str:
+    """A platform-native absolute path for a mocked runtime executable."""
+    return os.path.abspath(os.path.join(os.sep, "usr", "bin", name))
+
+
+PODMAN = OciRuntime(name="podman", executable=fake_exe("podman"), rootless=True, version="podman 5")
 
 
 class FakeRuntimeCli:
@@ -74,7 +79,7 @@ class FakeRuntimeCli:
 
 
 def which_only(*names: str):
-    return lambda name: f"/usr/bin/{name}" if name in names else None
+    return lambda name: fake_exe(name) if name in names else None
 
 
 # --- image references -----------------------------------------------------
@@ -170,7 +175,7 @@ def test_build_command_exact_argv(tmp_path):
         container_name="libreevolve-test",
     )
     assert argv == (
-        "/usr/bin/podman",
+        fake_exe("podman"),
         "run",
         "--rm",
         "--network=none",
@@ -323,10 +328,10 @@ def test_detect_fails_closed_when_no_runtime_present():
 def test_detect_prefers_podman_and_probes_rootless():
     fake = FakeRuntimeCli(rootless_output="true")
     runtime = detect_oci_runtime(which=which_only("podman", "docker"), run_process=fake)
-    assert runtime == OciRuntime("podman", "/usr/bin/podman", True, "podman version 5.0")
+    assert runtime == OciRuntime("podman", fake_exe("podman"), True, "podman version 5.0")
     assert [c["argv"] for c in fake.calls] == [
-        ["/usr/bin/podman", "--version"],
-        ["/usr/bin/podman", "info", "--format", "{{.Host.Security.Rootless}}"],
+        [fake_exe("podman"), "--version"],
+        [fake_exe("podman"), "info", "--format", "{{.Host.Security.Rootless}}"],
     ]
 
 
@@ -334,7 +339,19 @@ def test_detect_falls_back_to_rootless_docker():
     fake = FakeRuntimeCli(rootless_output='["name=seccomp,profile=builtin","name=rootless"]')
     runtime = detect_oci_runtime(which=which_only("docker"), run_process=fake)
     assert runtime.name == "docker" and runtime.rootless is True
-    assert fake.calls[-1]["argv"] == ["/usr/bin/docker", "info", "--format", "{{json .SecurityOptions}}"]
+    assert fake.calls[-1]["argv"] == [fake_exe("docker"), "info", "--format", "{{json .SecurityOptions}}"]
+
+
+def test_detect_keeps_absolute_which_result_and_anchors_relative_one():
+    fake = FakeRuntimeCli(rootless_output="true")
+    absolute = fake_exe("podman")
+    runtime = detect_oci_runtime("podman", which=lambda name: absolute, run_process=fake)
+    assert runtime.executable == absolute
+    relative = os.path.join("bin", "podman")
+    runtime = detect_oci_runtime("podman", which=lambda name: relative, run_process=fake)
+    assert os.path.isabs(runtime.executable)
+    assert runtime.executable == os.path.abspath(relative)
+    assert fake.calls[-1]["argv"][0] == os.path.abspath(relative)
 
 
 def test_detect_rejects_rootful_runtime_unless_allowed():
@@ -372,7 +389,7 @@ def test_runner_fails_closed_without_runtime(tmp_path):
 
 
 def test_runner_rejects_rootful_injected_runtime():
-    rootful = OciRuntime("docker", "/usr/bin/docker", rootless=False)
+    rootful = OciRuntime("docker", fake_exe("docker"), rootless=False)
     with pytest.raises(OciRuntimeUnavailableError):
         OciCandidateRunner(OciSandboxConfig(image=IMAGE), runtime=rootful)
 
@@ -413,7 +430,7 @@ def test_runner_timeout_force_removes_container(tmp_path):
     assert result.timed_out is True
     assert result.returncode is None
     assert result.stdout == "partial"
-    assert fake.calls[-1]["argv"] == ["/usr/bin/podman", "rm", "--force", result.container_name]
+    assert fake.calls[-1]["argv"] == [fake_exe("podman"), "rm", "--force", result.container_name]
     assert result.cleanup["ok"] is True
 
 

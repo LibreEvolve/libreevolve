@@ -267,7 +267,10 @@ def detect_oci_runtime(
         if not executable:
             reasons.append(f"{name}: not found on PATH")
             continue
-        executable = os.path.abspath(executable)
+        # Keep the path ``which`` resolved; only anchor a relative result
+        # (from a relative PATH entry) so the launch policy sees an absolute path.
+        if not os.path.isabs(executable):
+            executable = os.path.abspath(executable)
         try:
             version = _probe_version(executable, run_process)
             rootless = _probe_rootless(name, executable, run_process)

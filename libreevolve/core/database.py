@@ -58,7 +58,19 @@ from libreevolve.population.program import (
     validate_program_metadata,
     validate_program_metrics,
 )
-from libreevolve.population.sampling import validate_exclude_ids, validate_sample_count
+from libreevolve.population.sampling import (
+    NOVELTY_ACTION_REJECT,
+    NOVELTY_ACTION_WARN,
+    NOVELTY_REASONS,
+    VISIT_BALANCED_PROBABILITY_MODEL,
+    VISIT_BALANCED_STRATEGY,
+    NoveltyPolicy,
+    NoveltyVerdict,
+    check_candidate_novelty,
+    replay_visit_balanced_plan,
+    validate_exclude_ids,
+    validate_sample_count,
+)
 from libreevolve.problems.loader import _normalize_metric_schema
 
 _MAX_CONTEXT_PROVENANCE_STRING_CHARS = 4096
@@ -74,6 +86,7 @@ DUPLICATE_WORK_LINEAGE_SCHEMA = "libreevolve.duplicate_work_lineage.v1"
 DUPLICATE_WORK_LINEAGE_METADATA_KEY = "duplicate_work_lineage"
 _DUPLICATE_WORK_CACHE_SCOPES = frozenset({"in_run", "durable_duplicate_work"})
 SAMPLING_DECISION_JOURNAL_LIMIT = 256
+SHINKA_SAMPLING_STATISTICS_SCHEMA = "libreevolve.shinka_sampling_statistics.v1"
 _DETERMINISTIC_PARENT_STRATEGIES = frozenset(
     {"exploit", "metric", "frontier", "lineage", "novelty", "recency"}
 )
@@ -267,6 +280,22 @@ class ProgramDatabase:
         self._sampling_decision_sequence: int = 0
         self._sampling_decisions: list[dict] = []
         self._last_sampling_decision: dict | None = None
+        self._parent_selection_strategy = config.parent_selection_strategy
+        self._visit_balanced_decisions: int = 0
+        self._novelty_policy = NoveltyPolicy(
+            mode=config.novelty_rejection_mode,
+            similarity_threshold=config.novelty_similarity_threshold,
+            max_comparisons=config.novelty_max_comparisons,
+        )
+        self._novelty_counts: dict[str, int] = {
+            "checked": 0,
+            "accepted": 0,
+            "warned": 0,
+            "rejected": 0,
+        }
+        self._novelty_reason_counts: dict[str, int] = {
+            reason: 0 for reason in NOVELTY_REASONS
+        }
         self._write_manifest(startup_manifest)
 
     def add(self, program: Program, threshold: float = 0.0) -> dict:
@@ -451,6 +480,9 @@ class ProgramDatabase:
             archive_program.metadata = metadata
         program.metadata = metadata
         self._log_archive_admission_event(program, event)
+        # Every evaluated child, admitted or not, spends one of its parent's
+        # visits (visit-balanced parent sampling reads these counts).
+        self._islands.record_offspring(program.parent_id)
         return event
 
     def log(self, program: Program) -> None:
@@ -516,6 +548,10 @@ class ProgramDatabase:
     ) -> dict:
         program.metadata = validate_program_metadata(program.metadata)
         program.evaluation = validate_program_evaluation(program.evaluation)
+        if admission is None:
+            # Failures that never reached admit() (an LLM mutation failure)
+            # still cost the parent a visit.
+            self._islands.record_offspring(parent.id)
         error = program.evaluation.get("error") if program.evaluation else None
         mutation_payload = _failure_mutation_payload(mutation_text)
         changed_files = _changed_files(parent, program)
@@ -704,6 +740,8 @@ class ProgramDatabase:
         candidate being selected, and the RNG-state digests needed to replay
         the draw with :func:`replay_sampling_decision`.
         """
+        if strategy == VISIT_BALANCED_STRATEGY:
+            return self._sample_visit_balanced()
         rng = self._islands._rng
         exploit_pool = self._parent_exploit_pool()
         explore_pool = self._parent_explore_pool()
@@ -750,6 +788,101 @@ class ProgramDatabase:
             policy_metadata=policy_metadata,
         )
         return _program_snapshot(program) if program is not None else None
+
+    def _sample_visit_balanced(self) -> Program | None:
+        """Power-law rank x offspring-penalty parent draw (ShinkaEvolve-style).
+
+        See :func:`libreevolve.population.sampling.plan_visit_balanced_parent`.
+        The decision records every candidate's rank, offspring count and exact
+        weight, so :func:`replay_sampling_decision` re-executes it.
+        """
+        rng = self._islands._rng
+        pool = self._islands._retained_programs()
+        cursor_state = self._sampling_cursor_state()
+        state_before = _rng_state_sha256(rng)
+        program = self._islands.sample(strategy=VISIT_BALANCED_STRATEGY)
+        state_after = _rng_state_sha256(rng)
+        plan = self._islands.last_visit_balanced_plan()
+        assert plan is not None
+        self._visit_balanced_decisions += 1
+        self._record_sampling_decision(
+            decision_kind="parent",
+            strategy=VISIT_BALANCED_STRATEGY,
+            effective_strategy=VISIT_BALANCED_STRATEGY,
+            probability_model=VISIT_BALANCED_PROBABILITY_MODEL,
+            pool=pool,
+            probabilities=plan.probabilities,
+            selected=[program] if program is not None else [],
+            selected_probability=plan.selected_probability,
+            draws=plan.draws,
+            state_before=state_before,
+            state_after=state_after,
+            cursor_state=cursor_state,
+            policy_metadata=self._islands.last_sample_metadata(),
+            extra={"visit_balanced_plan": plan.plan_record()},
+        )
+        return _program_snapshot(program) if program is not None else None
+
+    def check_candidate_novelty(self, files: Mapping[str, str]) -> NoveltyVerdict:
+        """Run the configured pre-evaluation novelty filter and count the verdict.
+
+        The candidate is compared with the retained island archive. With
+        ``novelty_rejection_mode="off"`` this is a no-op verdict and nothing is
+        counted.
+        """
+        verdict = check_candidate_novelty(
+            files,
+            self._islands.novelty_reference_programs()
+            if self._novelty_policy.enabled
+            else [],
+            self._novelty_policy,
+        )
+        if not self._novelty_policy.enabled:
+            return verdict
+        self._novelty_counts["checked"] += 1
+        if verdict.action == NOVELTY_ACTION_REJECT:
+            self._novelty_counts["rejected"] += 1
+        elif verdict.action == NOVELTY_ACTION_WARN:
+            self._novelty_counts["warned"] += 1
+        else:
+            self._novelty_counts["accepted"] += 1
+        self._novelty_reason_counts[verdict.reason] += 1
+        return verdict
+
+    @property
+    def shinka_sampling_enabled(self) -> bool:
+        """Whether visit-balanced sampling or the novelty filter is in use."""
+        return (
+            self._parent_selection_strategy == VISIT_BALANCED_STRATEGY
+            or self._visit_balanced_decisions > 0
+            or self._novelty_policy.enabled
+        )
+
+    def shinka_sampling_statistics(self) -> dict:
+        """Visit-balanced sampling and novelty-rejection counters for the manifest."""
+        offspring = self._islands.offspring_counts()
+        counts = list(offspring.values())
+        return {
+            "schema": SHINKA_SAMPLING_STATISTICS_SCHEMA,
+            "parent_selection_strategy": self._parent_selection_strategy,
+            "visit_balanced": {
+                "policy": self._islands.visit_balanced_policy.to_record(),
+                "decisions": self._visit_balanced_decisions,
+                "parents_with_offspring": len(counts),
+                "total_offspring": sum(counts),
+                "max_offspring_per_parent": max(counts) if counts else 0,
+            },
+            "novelty": {
+                "policy": self._novelty_policy.to_record(),
+                **self._novelty_counts,
+                "near_duplicates": (
+                    self._novelty_reason_counts["near_duplicate"]
+                    + self._novelty_reason_counts["exact_canonical_duplicate"]
+                ),
+                "rejected_near_duplicates": self._novelty_counts["rejected"],
+                "by_reason": dict(self._novelty_reason_counts),
+            },
+        }
 
     def sample_mixed(self, explore_ratio: float) -> Program | None:
         """Choose explore or exploit with ``explore_ratio``, then sample a parent.
@@ -1486,6 +1619,13 @@ def replay_sampling_decision(
         replayed = replay_metric_diverse_plan(
             decision.get("metric_diverse_plan"), rng  # type: ignore[arg-type]
         )
+    elif model == VISIT_BALANCED_PROBABILITY_MODEL:
+        plan = decision.get("visit_balanced_plan")
+        if not isinstance(plan, Mapping) or set(
+            plan.get("ordered_program_ids") or []
+        ) != set(pool_ids):
+            raise ValueError("visit_balanced plan does not match the candidate pool")
+        replayed = replay_visit_balanced_plan(plan, rng)
     elif model == _PROBABILITY_MODEL_MIXTURE:
         strategy_draw = decision.get("strategy_draw")
         if not isinstance(strategy_draw, Mapping):
@@ -1591,6 +1731,7 @@ def validate_archive_state_snapshot(snapshot: object) -> dict:
         "topology_policy",
         "frontier_sample_index",
         "lineage_sample_index",
+        "offspring_count_by_program_id",
     }
     unsupported = set(snapshot) - required - optional
     if unsupported:
@@ -1662,6 +1803,10 @@ def validate_archive_state_snapshot(snapshot: object) -> dict:
         "archive_sequence_by_program_id": sequence_by_program,
         "islands": islands,
     }
+    if "offspring_count_by_program_id" in snapshot:
+        restored["offspring_count_by_program_id"] = _validate_archive_offspring_counts(
+            snapshot["offspring_count_by_program_id"]
+        )
     if "archive_contents" in snapshot:
         restored["archive_contents"] = _validate_archive_contents_snapshot(
             snapshot["archive_contents"],
@@ -1712,6 +1857,25 @@ def _validate_archive_sequence_by_program(
                 "must be <= archive_sequence"
             )
         restored[program_id] = sequence
+    return dict(sorted(restored.items()))
+
+
+def _validate_archive_offspring_counts(value: object) -> dict[str, int]:
+    if not isinstance(value, dict):
+        raise ArchiveStateRestoreError(
+            "archive state snapshot offspring_count_by_program_id must be an object"
+        )
+    restored: dict[str, int] = {}
+    for program_id, count in value.items():
+        try:
+            validate_program_identity(program_id)
+        except ValueError as exc:
+            raise ArchiveStateRestoreError(
+                f"archive state snapshot offspring_count_by_program_id invalid id: {exc}"
+            ) from exc
+        restored[program_id] = _validate_snapshot_positive_int(
+            count, f"offspring_count_by_program_id.{program_id}"
+        )
     return dict(sorted(restored.items()))
 
 

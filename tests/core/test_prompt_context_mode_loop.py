@@ -48,8 +48,12 @@ def _delta_prompts(prompts: list[str]) -> list[str]:
 
 @pytest.mark.parametrize(
     "overrides",
-    [{}, {"async_generation_window": 2}],
-    ids=["serial", "lookahead"],
+    [
+        {},
+        {"async_generation_window": 2},
+        {"async_candidate_evaluation": True, "async_evaluator_workers": 2},
+    ],
+    ids=["serial", "lookahead", "async_evaluation_window"],
 )
 def test_semantic_delta_mode_packs_admitted_deltas_into_later_prompts(tmp_path, overrides):
     prompts, run_dir = _evolve(
@@ -68,7 +72,11 @@ def test_semantic_delta_mode_packs_admitted_deltas_into_later_prompts(tmp_path, 
     # The 1.0 child of the 0.25 seed is the highest-momentum delta (x=1 -> x=2).
     assert any("+x=2" in p for p in packed)
     assert all(p.count("--- Delta ") <= 2 for p in packed)
-    config = _manifest_config(run_dir)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    if overrides.get("async_candidate_evaluation"):
+        window = manifest["runtime"]["async_evaluation_window"]
+        assert window.get("enabled", True) is True and "fallback_reason" not in window
+    config = manifest["config"]
     assert config["prompt_context_mode"] == "semantic_delta"
     assert config["semantic_delta_max_entries"] == 2
 

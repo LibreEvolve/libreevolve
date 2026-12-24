@@ -1,6 +1,10 @@
 from __future__ import annotations
 import math, random
 import copy
+import hashlib
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
 from libreevolve.core.config import Config
 from libreevolve.population.map_elites import MAPElites, _selection_key
 from libreevolve.population.program import (
@@ -33,6 +37,70 @@ ISLAND_TOPOLOGY_STATUS = "configured_synchronous_ring_topology"
 ISLAND_TOPOLOGY_POLICY = (
     "config_n_islands_controls_local_synchronous_ring_migration_default_five"
 )
+ISLAND_MIGRATION_DECISION_SCHEMA = "libreevolve.island_migration_decision.v1"
+ISLAND_MIGRATION_LINEAGE_SCHEMA = "libreevolve.island_migration_lineage.v1"
+MIGRATION_TOPOLOGIES = ("ring", "seeded_random_target")
+MIGRATION_SELECTIONS = ("top_elites", "seeded_random_elites")
+MIGRATION_DECISION_JOURNAL_LIMIT = 1000
+
+
+@dataclass(frozen=True)
+class MigrationPolicy:
+    """Seeded island migration policy.
+
+    ``topology`` picks each source island's target: ``ring`` sends island
+    ``i`` to ``(i + 1) % n``; ``seeded_random_target`` draws a different
+    island from the policy RNG. ``selection`` picks the migrants:
+    ``top_elites`` takes the leading elites in archive order;
+    ``seeded_random_elites`` draws them from the policy RNG. The policy RNG
+    is a run-local ``random.Random(seed)`` owned by the island model and is
+    separate from the parent/inspiration sampling RNG.
+    """
+
+    topology: str = "ring"
+    selection: str = "top_elites"
+    seed: int = 0
+
+    def __post_init__(self) -> None:
+        if self.topology not in MIGRATION_TOPOLOGIES:
+            raise ValueError(
+                f"migration topology must be one of {list(MIGRATION_TOPOLOGIES)}"
+            )
+        if self.selection not in MIGRATION_SELECTIONS:
+            raise ValueError(
+                f"migration selection must be one of {list(MIGRATION_SELECTIONS)}"
+            )
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
+            raise ValueError("migration policy seed must be an integer")
+
+    @property
+    def name(self) -> str:
+        return f"{self.topology}+{self.selection}"
+
+    @property
+    def uses_rng(self) -> bool:
+        return self.topology != "ring" or self.selection != "top_elites"
+
+    def to_record(self) -> dict:
+        return {
+            "name": self.name,
+            "topology": self.topology,
+            "selection": self.selection,
+            "seed": self.seed,
+        }
+
+    @classmethod
+    def from_record(cls, record: object) -> "MigrationPolicy":
+        if not isinstance(record, Mapping):
+            raise ValueError("migration policy record must be an object")
+        policy = cls(
+            topology=record.get("topology"),  # type: ignore[arg-type]
+            selection=record.get("selection"),  # type: ignore[arg-type]
+            seed=record.get("seed"),  # type: ignore[arg-type]
+        )
+        if record.get("name") != policy.name:
+            raise ValueError("migration policy record name does not match its fields")
+        return policy
 
 
 class IslandModel:
@@ -60,6 +128,8 @@ class IslandModel:
         self._frontier_sample_index = 0
         self._lineage_sample_index = 0
         self._last_sample_metadata: dict = {}
+        self._migration_rngs: dict[int, random.Random] = {}
+        self._migration_decisions: list[dict] = []
         self.islands: list[MAPElites] = [
             MAPElites(
                 bins=config.map_elites_bins,
@@ -441,30 +511,176 @@ class IslandModel:
         candidates with new ids. A target island that already contains that
         candidate id is skipped.
         """
-        events: list[dict] = []
         if self._migration_ratio <= 0:
-            return events
+            return []
         self._migration_sequence += 1
         snapshots = [src.elite_archive() for src in self.islands]
-        for i, elites in enumerate(snapshots):
-            if not elites:
-                continue
-            dst_id = (i + 1) % self.n_islands
+        routes = _plan_migration_routes(
+            [[program.id for program in elites] for elites in snapshots],
+            self._migration_ratio,
+            MigrationPolicy(),
+            None,
+        )
+        return self._apply_migration_routes(snapshots, routes, lineage=None)
+
+    def migrate_with_policy(
+        self, policy: MigrationPolicy, generation: int
+    ) -> list[dict]:
+        """Run one seeded migration round and record it with lineage.
+
+        Behaves like :meth:`migrate` (snapshot first, canonical id references,
+        ``already_present`` skips) but routes and migrants come from
+        ``policy``. Every placement event, and each placed program's
+        ``migration_placements`` metadata, carries the generation, policy and
+        an ``island_migration_lineage.v1`` record of the migrant's id, parent,
+        lineage, score and source-island descriptors. The round is journaled
+        as an ``island_migration_decision.v1`` record (see
+        :meth:`migration_decisions`) that :func:`replay_migration_decision`
+        re-derives and :meth:`apply_migration_decision` re-applies.
+        """
+        if not isinstance(policy, MigrationPolicy):
+            raise ValueError("migration policy must be a MigrationPolicy")
+        generation = _validate_migration_generation(generation)
+        if self._migration_ratio <= 0:
+            return []
+        rng = self._migration_rng(policy.seed)
+        state_before = _rng_state_sha256(rng)
+        snapshots = [src.elite_archive() for src in self.islands]
+        elite_ids = [[program.id for program in elites] for elites in snapshots]
+        draws: list[dict] = []
+        routes = _plan_migration_routes(
+            elite_ids, self._migration_ratio, policy, rng, draws
+        )
+        state_after = _rng_state_sha256(rng)
+        self._migration_sequence += 1
+        decision = {
+            "schema": ISLAND_MIGRATION_DECISION_SCHEMA,
+            "migration_sequence": self._migration_sequence,
+            "generation": generation,
+            "policy": policy.to_record(),
+            "n_islands": self.n_islands,
+            "migration_ratio": self._migration_ratio,
+            "source_elite_ids": copy.deepcopy(elite_ids),
+            "rng": {
+                "seed": policy.seed,
+                "state_sha256_before": state_before,
+                "state_sha256_after": state_after,
+                "consumed": state_before != state_after,
+                "draws": draws,
+            },
+            "routes": copy.deepcopy(routes),
+        }
+        events = self._apply_migration_routes(
+            snapshots,
+            routes,
+            lineage={"generation": generation, "policy": policy},
+        )
+        decision["placements"] = [
+            {
+                "program_id": event["program_id"],
+                "source_island": event["source_island"],
+                "target_island": event["target_island"],
+                "admitted": event["admitted"],
+                "reason": event["reason"],
+            }
+            for event in events
+        ]
+        self._migration_decisions.append(copy.deepcopy(decision))
+        if len(self._migration_decisions) > MIGRATION_DECISION_JOURNAL_LIMIT:
+            del self._migration_decisions[
+                : len(self._migration_decisions) - MIGRATION_DECISION_JOURNAL_LIMIT
+            ]
+        return events
+
+    def migration_decisions(self) -> list[dict]:
+        """Return copies of the journaled policy migration rounds, oldest first.
+
+        At most ``MIGRATION_DECISION_JOURNAL_LIMIT`` records are kept. The
+        journal and policy RNG state are in-memory only; they are not part of
+        :meth:`state_snapshot`.
+        """
+        return copy.deepcopy(self._migration_decisions)
+
+    def apply_migration_decision(self, decision: Mapping[str, object]) -> list[dict]:
+        """Re-apply a recorded migration round to an identical archive state.
+
+        The current elite archives must match the decision's
+        ``source_elite_ids``; the recorded routes are applied without drawing
+        from any RNG, and the resulting placements must match the recorded
+        ones. Raises ``ValueError`` on any mismatch, before mutating archives
+        when the pre-state differs.
+        """
+        record = _validate_migration_decision(decision)
+        if record["n_islands"] != self.n_islands:
+            raise ValueError("migration decision n_islands does not match model")
+        snapshots = [src.elite_archive() for src in self.islands]
+        current = [[program.id for program in elites] for elites in snapshots]
+        if current != record["source_elite_ids"]:
+            raise ValueError(
+                "current elite archives do not match the decision's source_elite_ids"
+            )
+        policy = MigrationPolicy.from_record(record["policy"])
+        self._migration_sequence += 1
+        events = self._apply_migration_routes(
+            snapshots,
+            record["routes"],
+            lineage={"generation": record["generation"], "policy": policy},
+        )
+        placements = [
+            {
+                "program_id": event["program_id"],
+                "source_island": event["source_island"],
+                "target_island": event["target_island"],
+                "admitted": event["admitted"],
+                "reason": event["reason"],
+            }
+            for event in events
+        ]
+        if placements != record["placements"]:
+            raise ValueError("re-applied migration placements do not match the record")
+        return events
+
+    def _migration_rng(self, seed: int) -> random.Random:
+        rng = self._migration_rngs.get(seed)
+        if rng is None:
+            rng = random.Random(seed)
+            self._migration_rngs[seed] = rng
+        return rng
+
+    def _apply_migration_routes(
+        self,
+        snapshots: list[list[Program]],
+        routes: list[dict],
+        *,
+        lineage: dict | None,
+    ) -> list[dict]:
+        events: list[dict] = []
+        for route in routes:
+            source_id = route["source_island"]
+            dst_id = route["target_island"]
+            source = self.islands[source_id]
+            by_id = {program.id: program for program in snapshots[source_id]}
             dst = self.islands[dst_id]
             target_ids = _island_program_ids(dst)
-            n = max(1, math.ceil(len(elites) * self._migration_ratio))
-            for program in elites[:n]:
+            for program_id in route["migrant_ids"]:
+                program = by_id[program_id]
+                source_descriptors = dict(
+                    source._program_descriptors.get(program.id, {})
+                )
                 if program.id in target_ids:
-                    events.append(
-                        _migration_event(
-                            self._migration_sequence,
-                            i,
-                            dst_id,
-                            program,
-                            admitted=False,
-                            reason="already_present",
-                        )
+                    skipped = _migration_event(
+                        self._migration_sequence,
+                        source_id,
+                        dst_id,
+                        program,
+                        admitted=False,
+                        reason="already_present",
                     )
+                    if lineage is not None:
+                        _attach_migration_lineage(
+                            skipped, program, lineage, source_descriptors
+                        )
+                    events.append(skipped)
                     continue
                 event = dst.add(program)
                 target_ids.add(program.id)
@@ -473,7 +689,7 @@ class IslandModel:
                     self._archive_sequences[program.id] = self._sequence
                 placement = _migration_event(
                     self._migration_sequence,
-                    i,
+                    source_id,
                     dst_id,
                     program,
                     admitted=bool(event.get("search_state_changed")),
@@ -481,6 +697,15 @@ class IslandModel:
                     cell=event.get("cell"),
                     selection_score=event.get("selection_score"),
                 )
+                if lineage is not None:
+                    _attach_migration_lineage(
+                        placement, program, lineage, source_descriptors
+                    )
+                    placement["target_descriptors"] = (
+                        dict(event["descriptors"])
+                        if isinstance(event.get("descriptors"), dict)
+                        else {}
+                    )
                 _record_migration_placement(program, placement)
                 events.append(placement)
         return events
@@ -744,6 +969,234 @@ def _migration_objective_vector(program: Program) -> dict | None:
     if isinstance(selection_policy, dict):
         record["selection_policy"] = copy.deepcopy(selection_policy)
     return record
+
+
+def _plan_migration_routes(
+    elite_ids: list[list[str]],
+    ratio: float,
+    policy: MigrationPolicy,
+    rng: random.Random | None,
+    draws: list[dict] | None = None,
+) -> list[dict]:
+    """Pick each source island's target and migrants under ``policy``.
+
+    Islands are visited in id order; for each non-empty island the target is
+    drawn before the migrants, so the RNG draw order is fixed.
+    """
+    n_islands = len(elite_ids)
+    routes: list[dict] = []
+    for source, ids in enumerate(elite_ids):
+        if not ids:
+            continue
+        others = [island for island in range(n_islands) if island != source]
+        if policy.topology == "ring" or not others:
+            target = (source + 1) % n_islands
+        else:
+            if rng is None:
+                raise ValueError("seeded migration policy requires an rng")
+            target = rng.choice(others)
+            if draws is not None:
+                draws.append(
+                    {
+                        "kind": "target",
+                        "source_island": source,
+                        "choices": list(others),
+                        "result": target,
+                    }
+                )
+        count = max(1, math.ceil(len(ids) * ratio))
+        if policy.selection == "top_elites":
+            migrants = list(ids[:count])
+        else:
+            if rng is None:
+                raise ValueError("seeded migration policy requires an rng")
+            migrants = rng.sample(list(ids), min(count, len(ids)))
+            if draws is not None:
+                draws.append(
+                    {
+                        "kind": "migrants",
+                        "source_island": source,
+                        "population": list(ids),
+                        "result": list(migrants),
+                    }
+                )
+        routes.append(
+            {
+                "source_island": source,
+                "target_island": target,
+                "migrant_ids": migrants,
+            }
+        )
+    return routes
+
+
+def replay_migration_decision(
+    decision: Mapping[str, object], rng: random.Random
+) -> list[dict]:
+    """Re-derive a recorded migration round's routes from ``rng``.
+
+    ``rng`` must be in the state recorded as ``state_sha256_before`` (for a
+    fresh replay, ``random.Random(policy seed)`` advanced through the earlier
+    decisions with the same seed). The routes are planned again from the
+    recorded ``source_elite_ids`` and compared with the recorded routes and
+    final RNG state; any mismatch raises ``ValueError``. On success ``rng``
+    is left in the post-decision state.
+    """
+    record = _validate_migration_decision(decision)
+    rng_record = record["rng"]
+    if _rng_state_sha256(rng) != rng_record["state_sha256_before"]:
+        raise ValueError("rng state does not match the decision's recorded state")
+    policy = MigrationPolicy.from_record(record["policy"])
+    if policy.seed != rng_record["seed"]:
+        raise ValueError("migration decision rng seed does not match its policy")
+    routes = _plan_migration_routes(
+        record["source_elite_ids"], record["migration_ratio"], policy, rng
+    )
+    if routes != record["routes"]:
+        raise ValueError(
+            f"replayed migration routes {routes!r} do not match the record"
+        )
+    if _rng_state_sha256(rng) != rng_record["state_sha256_after"]:
+        raise ValueError("replayed rng state does not match the recorded final state")
+    return copy.deepcopy(routes)
+
+
+def _validate_migration_decision(decision: object) -> dict:
+    if (
+        not isinstance(decision, Mapping)
+        or decision.get("schema") != ISLAND_MIGRATION_DECISION_SCHEMA
+    ):
+        raise ValueError("decision must be a recorded island migration decision")
+    required = {
+        "schema",
+        "migration_sequence",
+        "generation",
+        "policy",
+        "n_islands",
+        "migration_ratio",
+        "source_elite_ids",
+        "rng",
+        "routes",
+        "placements",
+    }
+    missing = required - set(decision)
+    if missing:
+        raise ValueError(f"migration decision missing fields: {sorted(missing)}")
+    n_islands = decision["n_islands"]
+    if isinstance(n_islands, bool) or not isinstance(n_islands, int) or n_islands < 1:
+        raise ValueError("migration decision n_islands must be a positive integer")
+    _validate_migration_generation(decision["generation"])
+    ratio = decision["migration_ratio"]
+    if not _is_finite_number(ratio) or not 0.0 < float(ratio) <= 1.0:
+        raise ValueError("migration decision migration_ratio must be in (0, 1]")
+    elite_ids = decision["source_elite_ids"]
+    if (
+        not isinstance(elite_ids, list)
+        or len(elite_ids) != n_islands
+        or not all(
+            isinstance(ids, list) and all(isinstance(i, str) for i in ids)
+            for ids in elite_ids
+        )
+    ):
+        raise ValueError(
+            "migration decision source_elite_ids must list program ids per island"
+        )
+    rng_record = decision["rng"]
+    if not isinstance(rng_record, Mapping) or not {
+        "seed",
+        "state_sha256_before",
+        "state_sha256_after",
+    } <= set(rng_record):
+        raise ValueError("migration decision is missing its rng record")
+    routes = decision["routes"]
+    if not isinstance(routes, list):
+        raise ValueError("migration decision routes must be a list")
+    for index, route in enumerate(routes):
+        if (
+            not isinstance(route, Mapping)
+            or set(route) != {"source_island", "target_island", "migrant_ids"}
+        ):
+            raise ValueError(f"migration decision routes[{index}] is malformed")
+        source = route["source_island"]
+        target = route["target_island"]
+        for value in (source, target):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or not 0 <= value < n_islands
+            ):
+                raise ValueError(
+                    f"migration decision routes[{index}] island is out of range"
+                )
+        migrants = route["migrant_ids"]
+        if not isinstance(migrants, list) or not set(migrants) <= set(
+            elite_ids[source]
+        ):
+            raise ValueError(
+                f"migration decision routes[{index}] migrants are not source elites"
+            )
+    if not isinstance(decision["placements"], list):
+        raise ValueError("migration decision placements must be a list")
+    return {
+        "n_islands": n_islands,
+        "generation": decision["generation"],
+        "migration_ratio": float(ratio),
+        "policy": dict(decision["policy"])
+        if isinstance(decision["policy"], Mapping)
+        else decision["policy"],
+        "source_elite_ids": [list(ids) for ids in elite_ids],
+        "rng": dict(rng_record),
+        "routes": [
+            {
+                "source_island": route["source_island"],
+                "target_island": route["target_island"],
+                "migrant_ids": list(route["migrant_ids"]),
+            }
+            for route in routes
+        ],
+        "placements": [dict(p) for p in decision["placements"]],
+    }
+
+
+def _validate_migration_generation(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("migration generation must be a non-negative integer")
+    return value
+
+
+def _rng_state_sha256(rng: random.Random) -> str:
+    version, internal_state, gauss_next = rng.getstate()
+    payload = json.dumps(
+        [version, list(internal_state), gauss_next], separators=(",", ":")
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _attach_migration_lineage(
+    event: dict,
+    program: Program,
+    lineage: dict,
+    source_descriptors: dict,
+) -> None:
+    policy: MigrationPolicy = lineage["policy"]
+    event["generation"] = lineage["generation"]
+    event["migration_policy"] = policy.name
+    event["lineage"] = {
+        "schema": ISLAND_MIGRATION_LINEAGE_SCHEMA,
+        "program_id": program.id,
+        "parent_id": program.parent_id,
+        "lineage": list(program.lineage),
+        "program_generation": program.generation,
+        "fitness": float(program.fitness)
+        if _is_finite_number(program.fitness)
+        else None,
+        "source_island": event["source_island"],
+        "target_island": event["target_island"],
+        "migration_generation": lineage["generation"],
+        "migration_sequence": event["migration_sequence"],
+        "policy": policy.to_record(),
+        "source_descriptors": dict(source_descriptors),
+    }
 
 
 def _record_migration_placement(program: Program, placement: dict) -> None:

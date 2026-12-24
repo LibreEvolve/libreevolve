@@ -294,8 +294,13 @@ def run_reference_verification(
     ) as ref_tmp, tempfile.TemporaryDirectory(
         prefix="libreevolve-candidate-", ignore_cleanup_errors=True
     ) as cand_tmp:
+        # Internal temp roots use their physical spelling: macOS reaches its
+        # temp directory through a ``/var`` link, and materialization rejects
+        # linked ancestors on purpose.
+        ref_root = _evaluator._canonical_evaluator_temp_path(ref_tmp)
+        cand_base = _evaluator._canonical_evaluator_temp_path(cand_tmp)
         # 2. Private staged copy of the bundle, checked against the pin.
-        staged = Path(ref_tmp) / "bundle"
+        staged = ref_root / "bundle"
         try:
             shutil.copytree(pin.root, staged, symlinks=True)
         except OSError as exc:
@@ -304,7 +309,7 @@ def run_reference_verification(
         failure = run.check_all("staged")
         if failure is not None:
             return failure
-        cand_root = Path(cand_tmp) / "workspace"
+        cand_root = cand_base / "workspace"
         try:
             workspace.materialize(cand_root)
         except (OSError, ValueError) as exc:

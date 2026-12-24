@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -172,6 +173,23 @@ def test_candidate_process_never_receives_reference_locations(bundle: Path, tmp_
     assert str(bundle) not in seen and json.dumps(str(bundle))[1:-1] not in seen
     assert "libreevolve-reference-" not in seen
     assert "fixtures" not in seen
+
+
+def test_symlinked_temp_root_is_canonicalized(bundle: Path, tmp_path: Path, monkeypatch):
+    """macOS reaches its temp dir through ``/var`` -> ``/private/var``."""
+    real = tmp_path / "real_tmp"
+    real.mkdir()
+    linked = tmp_path / "linked_tmp"
+    try:
+        os.symlink(real, linked, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable on this platform")
+    monkeypatch.setattr(tempfile, "tempdir", str(linked))
+    pin = pin_reference_bundle(bundle)
+    result = _verify(_workspace(HONEST), pin)
+    assert result.status == STATUS_COMPLETED, result.detail
+    assert result.passed
+    assert not any(real.iterdir()), "temporary roots must be cleaned up"
 
 
 def test_pin_mismatch_before_evaluation_is_rejected(bundle: Path):

@@ -49,6 +49,7 @@ directory, validator or configuration.
 | B5 | Public evidence to held-out evidence | `libreevolve.core.evidence_partition:discover_held_out_partition`, `libreevolve.core.evidence_partition:verify_prompt_material`, `libreevolve.core.evidence_partition:verify_seed_workspaces`, `libreevolve.core.evidence_partition:verify_workspace_isolation` |
 | B6 | LibreEvolve to the coding agent | `libreevolve.llm.codex_cli:CodexCLIBackend` (default `sandbox="read-only"`), `libreevolve.offline_profile_lint:lint_config` |
 | B7 | Saved candidate to verified export | `libreevolve.alpha_report:verify_candidate`, which runs `libreevolve/alpha_verify_worker.py` in a fresh `python -I` subprocess. **Not a sandbox** (G9). |
+| B8 | Candidate to independent reference verifier and held-out fixtures | `libreevolve.core.reference_verifier:pin_reference_bundle`, `libreevolve.core.reference_verifier:run_reference_verification`, reached from `libreevolve.core.evaluator:CascadeEvaluator` through `verify_with_reference`. The verifier and the candidate run in separate `python -I` host subprocesses. **Not a sandbox** (G5, G9). |
 
 ## Strict untrusted boundary reason codes
 
@@ -72,6 +73,39 @@ error, with exactly one of these reasons
 | `isolation_weakening_option` | A forbidden option such as `--privileged` is present, or the shared OCI policy rejects the argv. |
 | `malformed_launch` | The argv is not `<runtime> run ... <image> ...`, or it has stray positional arguments. |
 
+## Independent reference verifier reason codes
+
+`libreevolve.core.reference_verifier:run_reference_verification` scores a
+candidate with a trusted reference bundle: a verifier script plus its
+held-out fixtures. The bundle is pinned by SHA-256 with
+`libreevolve.core.reference_verifier:pin_reference_bundle` before evaluation.
+It is copied into a private staging directory, and both the original and the
+copy are re-hashed after the cases phase, after the candidate process and
+after scoring. The verifier's `reference_cases` and `reference_score` run in
+their own `python -I` processes. The candidate runs in a third process with
+its own workspace copy, and it gets only the case inputs. A tampered bundle
+is detected before the verifier runs again, so tampered verifier bytes are
+never executed. Every refusal is a `rejected` result with exactly one of
+these reasons (`libreevolve.core.reference_verifier:REFERENCE_VERIFIER_REASONS`):
+
+| Reason | Raised when |
+|--------|-------------|
+| `reference_missing` | The bundle root, the verifier file or a bundle file cannot be found or read. |
+| `reference_link` | The bundle holds a link, junction or special file. |
+| `reference_too_large` | The bundle exceeds the file-count or byte limits. |
+| `reference_inside_workspace` | The bundle overlaps a root the candidate may write, such as the evaluator artifact directory. |
+| `reference_pin_mismatch` | The bundle bytes differ from the caller's pin before evaluation starts. |
+| `reference_fixture_copied` | A candidate file holds the exact bytes of a held-out fixture. |
+| `reference_verifier_tampered` | The verifier file changed, or the bundle disappeared, during the run (original or staged copy). |
+| `reference_fixture_tampered` | A fixture file changed, appeared or disappeared during the run (original or staged copy). |
+| `candidate_workspace_invalid` | The workspace is not a `CandidateWorkspace`, lacks its primary file, or cannot be materialized. |
+| `candidate_failed` | The candidate process raised, exited without a reply, or returned non-JSON or non-finite values. |
+| `candidate_timeout` | The candidate process exceeded its timeout and its process tree was killed. |
+| `candidate_output_malformed` | The candidate reply is not one JSON output per case or exceeds the output limit. |
+| `verifier_failed` | The reference verifier raised or exited without a reply. |
+| `verifier_timeout` | A verifier process exceeded its timeout. |
+| `verifier_output_malformed` | `reference_cases` is not a list, or `reference_score` lacks a boolean `is_valid` and a finite `score`. |
+
 ## Threats and mitigations
 
 | ID | Threat | Attacker | Controls on `main` | Open gaps |
@@ -91,6 +125,7 @@ error, with exactly one of these reasons
 | T13 | Coding agent reads or changes host state, or leaks credentials | A4 | `codex exec --sandbox read-only` by default (`libreevolve.llm.codex_cli:CodexCLIBackend`). The offline profile lint makes `danger-full-access` an error and any sandbox other than read-only a warning (`libreevolve.offline_profile_lint:lint_config`). `OPENAI_API_KEY` is dropped when a Codex auth home is set. Local cancellation kills the process tree. | G8 |
 | T14 | Verifier or report run is subverted by the candidate | A5 | A fresh `python -I` worker with a scrubbed environment and a temporary cwd. Execution is released only after process-group or Windows job containment, output is capped, and code and validator SHA-256 digests are bound into the result (`libreevolve.alpha_report:verify_candidate`). A fresh check, not stored metadata, is export authority. | G9 |
 | T15 | Secrets or hostile markup leak through run artifacts or HTML | A1, A3 | Regex secret redaction (`libreevolve.core.redaction:redact_sensitive_text`). The HTML renderer escapes every value and has no active content. Artifact redaction can be disabled, and the lint warns when it is (`libreevolve.offline_profile_lint:lint_config`). | G11 |
+| T16 | Candidate rewrites the reference verifier or held-out fixtures to pass verification | A1, A5 | Hash pins before and after every step, a private staged copy, and separate verifier and candidate processes. Any change fails closed with `reference_verifier_tampered` or `reference_fixture_tampered` before the verifier runs again (`libreevolve.core.reference_verifier:run_reference_verification`). | G5, G9 |
 
 ## Open gaps
 
@@ -131,11 +166,19 @@ protecting against them.
   enforced by Codex, not by LibreEvolve. The subprocess inherits the full user
   environment apart from `OPENAI_API_KEY`. `sandbox` is configurable, and the
   lint is advisory unless a caller treats its errors as fatal.
-- **G9: the verifier shares an interpreter with the candidate.** The
-  verification worker runs the bundled validator and the candidate in one
-  Python process. A hostile candidate can tamper with the validator namespace
-  or with the worker's output descriptor. The worker and the report command
-  run candidate code on the host.
+- **G9: the bundled export verifier still shares an interpreter with the
+  candidate (narrowed).** `libreevolve.core.reference_verifier` runs a
+  reference verifier and the candidate in separate processes. It hash-pins
+  the verifier and held-out fixtures and re-checks them after every step.
+  But the bundled bin-packing export path (`alpha_report.verify_candidate` and
+  its verification worker) does not use it yet. That worker still runs the
+  bundled validator and the candidate in one Python process, so a hostile
+  candidate there can tamper with the validator namespace or with the
+  worker's output descriptor. Even on the separated path, all processes run
+  on the host as the same user. The pins *detect* on-disk tampering; they do
+  not stop a candidate that finds the bundle from reading it (see G5) or
+  rewriting it. The candidate process can forge its own reply, which only
+  changes the outputs the verifier scores.
 - **G10: host-mode resource limits are partial.** The rlimits are POSIX-only.
   `RLIMIT_AS` applies on Linux only. Nothing enforces a disk quota.
 - **G11: redaction is best effort.** Regex redaction can miss secrets in

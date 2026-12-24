@@ -41,6 +41,12 @@ offline tests and the "Available today" lists are updated.
   parent, builds a prompt, requests one proposal, evaluates it and offers it to
   the program database. Local call, evaluation and runtime limits, cancellation
   and run-local seeded randomness are enforced.
+  `core/async_coordinator.py` is a standalone building block: it runs
+  evaluations on a bounded pool of local worker threads behind a bounded queue,
+  rejects unknown, duplicate, stale or mismatched result receipts, and releases
+  results to `ProgramDatabase.admit()` one at a time in submission order. It
+  is not yet wired into `core/loop.py`, runs in a single process and is not a
+  sandbox; a timeout stops waiting for an evaluation but cannot kill its thread.
 - Planned: an asynchronous pipeline in which proposal and evaluation overlap,
   and a controller with distributed evaluation workers, with archive and
   accounting mutations kept ordered.

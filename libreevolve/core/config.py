@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, DEFAULT_MAX_CANDIDATE_STATIC_FILE_BYTES, DEFAULT_MAX_CANDIDATE_TOTAL_CHARS, DEFAULT_MAX_CANDIDATE_TOTAL_STATIC_BYTES, DEFAULT_MAX_CANDIDATE_WORKSPACE_FILES, MUTATION_MODES
+from libreevolve.core.path_utils import is_windows_reserved_name
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.llm.client_context import validate_backend_client_context
 from libreevolve.llm.request_params import (
@@ -21,14 +22,6 @@ from libreevolve.population.pareto import (
 )
 from libreevolve.population.program import validate_program_metrics
 
-_WINDOWS_RESERVED_NAMES = {
-    "CON",
-    "PRN",
-    "AUX",
-    "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
-}
 MAX_LLM_RETRIES = 10
 MAX_LLM_CALL_ATTEMPTS = 32
 MAX_EVAL_STAGE_RETRIES = 10
@@ -584,8 +577,7 @@ def _validate_log_dir_component(part: str) -> None:
         raise ConfigError("log_dir must be a path-safe log directory")
     if any(ch in part for ch in '<>:"|?*'):
         raise ConfigError("log_dir must be a path-safe log directory")
-    stem = part.split(".", 1)[0].upper()
-    if stem in _WINDOWS_RESERVED_NAMES:
+    if is_windows_reserved_name(part):
         raise ConfigError("log_dir must be a path-safe log directory")
 
 
@@ -604,8 +596,7 @@ def _require_run_name_component(name: str, value: object) -> str:
         raise ConfigError(f"{name} must be a safe run-name component")
     if any(unicodedata.category(ch) == "Cf" for ch in run_name):
         raise ConfigError(f"{name} must be a safe run-name component")
-    stem = run_name.split(".", 1)[0].upper()
-    if stem in _WINDOWS_RESERVED_NAMES:
+    if is_windows_reserved_name(run_name):
         raise ConfigError(f"{name} must be a safe run-name component")
     return run_name
 

@@ -3168,3 +3168,17 @@ def test_workspace_revalidates_evolve_blocks_after_topology_move():
 
     assert result == workspace
     assert err == "moved.py:malformed_evolve_blocks:orphan_end"
+
+
+@pytest.mark.parametrize("path", [
+    "CONIN$", "CONOUT$", "COM0", "LPT0", "CON .py", "nul.txt",
+    "conin$.py", "pkg/Conout$.txt", "src/com0.py", "lpt0.log", "pkg/con .txt",
+])
+def test_candidate_paths_reject_full_windows_device_name_set(path):
+    with pytest.raises(ValueError, match="Unsafe candidate path"):
+        normalize_candidate_path(path)
+
+
+@pytest.mark.parametrize("path", ["console", "com10.py", "conin.py", "pkg/lpt10.log"])
+def test_candidate_paths_allow_windows_device_lookalikes(path):
+    assert normalize_candidate_path(path) == path

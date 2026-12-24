@@ -1,0 +1,24 @@
+Implement choose_machine(demand, free, capacity) -> int for an online
+two-resource (CPU, memory) cluster scheduler over synthetic workloads.
+
+demand is a (cpu, mem) tuple of positive ints. free and capacity are lists of
+(cpu, mem) int tuples, one per machine, in a fixed machine order. The
+simulator calls choose_machine only when at least one machine has room for
+the task. Return the index of a machine whose free CPU and free memory are
+both at least the demand. Return a plain Python int (not a bool, float or
+NumPy scalar). Any other return value, an out-of-range index, a machine
+without room, or an exception is an infeasible placement: the whole
+evaluation becomes invalid with quality zero. Tasks that fit no machine are
+recorded as unplaced without calling choose_machine.
+
+Tasks arrive in time order and leave after their duration; departures at a
+time are applied before arrivals at that time. After every arrival the
+simulator measures stranded capacity: a machine whose free vector cannot hold
+the case's probe shape (the lower-median task CPU and the lower-median task
+memory) strands all of its free CPU and free memory.
+
+Quality is (1 - unplaced_fraction) * (1 - (stranded_cpu_fraction +
+stranded_mem_fraction) / 2), computed exactly over the deterministic training
+corpus. Stranded fractions are stranded units divided by total capacity
+units summed over every snapshot. Higher is better. The first-fit seed is a
+valid baseline that ignores resource balance. Improve its placement choices.

@@ -19,7 +19,7 @@ on `main`.
 - Bounded Python bin-packing initialization and local offline preflight.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
   access and explicit subscription authorization. Built-in backends: `codex`.
-  Bundled example tasks: `bin_packing`.
+  Bundled example tasks: `bin_packing`, `scheduling_vector_bp`.
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
 - A local sanitized share-export workflow that inspects an allowlisted frozen
   record and renders deterministic static files without executing candidate code

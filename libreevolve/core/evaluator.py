@@ -30,6 +30,13 @@ from libreevolve.core.anti_cheat import (
     verify_holdout_isolation,
     verify_result_nonce,
 )
+from libreevolve.core.artifact_source_identity import (
+    ARTIFACT_SOURCE_IDENTITY_SCHEMA,
+    MAX_READ_BYTES as ARTIFACT_SOURCE_MAX_READ_BYTES,
+    ArtifactSourceSelectionError,
+    read_selected_artifact,
+    select_artifact_sources,
+)
 from libreevolve.core.candidate import (
     CandidateMaterializationError,
     CandidateWorkspace,
@@ -3713,6 +3720,13 @@ def _collect_evaluator_artifacts(
         "total_bytes": 0,
         "path_root": "artifact_dir_parent",
         "byte_limit_policy": "precheck_source_size_then_store",
+        # The source helper has a hard read bound. Record both the configured
+        # and effective policy so a larger evaluator budget is never mistaken
+        # for an unbounded source read.
+        "source_read_max_bytes": min(max_bytes, ARTIFACT_SOURCE_MAX_READ_BYTES),
+        "source_read_cap_bytes": ARTIFACT_SOURCE_MAX_READ_BYTES,
+        "source_read_cap_applied": max_bytes > ARTIFACT_SOURCE_MAX_READ_BYTES,
+        "source_read_cap_policy": "artifact_source_identity_max_read_bytes_v1",
     }
     if not artifact_dir or not include:
         return metadata
@@ -3728,21 +3742,49 @@ def _collect_evaluator_artifacts(
     }
     target_root = artifact_dir / collection_id
     metadata["artifact_dir_name"] = artifact_dir.name
-    matched, safety_skips = _matching_artifact_paths(cand_root, include, exclude)
+    try:
+        selected, safety_skips = select_artifact_sources(
+            cand_root,
+            include,
+            exclude,
+            max_files=max_files,
+        )
+    except ArtifactSourceSelectionError as exc:
+        metadata["skipped"].append(
+            {
+                "path": "<selection>",
+                "reason": str(exc.reason),
+                "source_identity": {
+                    "schema": ARTIFACT_SOURCE_IDENTITY_SCHEMA,
+                    "status": "selection_failed",
+                },
+                "source_identity_status": "selection_failed",
+            }
+        )
+        return metadata
     metadata["skipped"].extend(safety_skips)
-    for path in matched:
-        rel = path.relative_to(cand_root).as_posix()
+    source_read_max_bytes = min(max_bytes, ARTIFACT_SOURCE_MAX_READ_BYTES)
+    for selection in selected:
+        rel = selection.relative_path
         if len(metadata["files"]) >= max_files:
             metadata["skipped"].append({"path": rel, "reason": "max_files"})
             continue
-        try:
-            source_bytes = path.stat().st_size
-        except OSError as exc:
+        selection_size = selection.selection_identity.get("size")
+        source_bytes = (
+            selection_size
+            if isinstance(selection_size, int)
+            and not isinstance(selection_size, bool)
+            and selection_size >= 0
+            else None
+        )
+        if source_bytes is None:
             metadata["skipped"].append(
                 {
                     "path": rel,
-                    "reason": "stat_error",
-                    "message": redact_sensitive_text(str(exc)),
+                    "reason": "source_identity_unavailable",
+                    "source_identity": selection.to_metadata(),
+                    "source_identity_status": "platform_limited",
+                    "shared_file": bool(selection.shared_file),
                 }
             )
             continue
@@ -3751,17 +3793,22 @@ def _collect_evaluator_artifacts(
                 {"path": rel, "reason": "max_bytes", "source_bytes": source_bytes}
             )
             continue
-        try:
-            raw = path.read_bytes()
-        except OSError as exc:
+        source_result = read_selected_artifact(
+            selection,
+            max_bytes=source_read_max_bytes,
+        )
+        if not source_result.ok or source_result.data is None:
             metadata["skipped"].append(
                 {
                     "path": rel,
-                    "reason": "read_error",
-                    "message": redact_sensitive_text(str(exc)),
+                    "reason": source_result.reason or source_result.status,
+                    "source_identity": source_result.source_identity,
+                    "source_identity_status": source_result.status,
+                    "shared_file": bool(selection.shared_file),
                 }
             )
             continue
+        raw = source_result.data
         stored_raw, redacted, redaction_status = _artifact_stored_bytes(
             raw, redact_secrets
         )
@@ -3791,6 +3838,9 @@ def _collect_evaluator_artifacts(
             "sha256": hashlib.sha256(stored_raw).hexdigest(),
             "redacted": redacted,
             "redaction_status": redaction_status,
+            "source_identity": source_result.source_identity,
+            "source_identity_status": source_result.status,
+            "shared_file": bool(selection.shared_file),
             "stage_name": stage_name,
             "sample_index": sample_index,
             "attempt": attempt,
@@ -3833,40 +3883,6 @@ def _artifact_stored_bytes(raw: bytes, redact_secrets: bool) -> tuple[bytes, boo
     redacted_text = _redact_secrets(text)
     redacted = redacted_text != text
     return redacted_text.encode("utf-8"), redacted, "redacted" if redacted else "unchanged"
-
-
-def _matching_artifact_paths(cand_root: Path, include: list[str], exclude: list[str]) -> tuple[list[Path], list[dict]]:
-    paths = []
-    skipped = []
-    for path in sorted(cand_root.rglob("*"), key=lambda p: p.as_posix()):
-        rel = path.relative_to(cand_root).as_posix()
-        if not any(_artifact_glob_matches(rel, pattern) for pattern in include):
-            continue
-        if any(_artifact_glob_matches(rel, pattern) for pattern in exclude):
-            continue
-        if path.is_symlink():
-            skipped.append({"path": rel, "reason": "link_not_followed"})
-            continue
-        if not path.is_file():
-            skipped.append({"path": rel, "reason": "not_file"})
-            continue
-        try:
-            resolved = path.resolve(strict=True)
-            resolved_root = cand_root.resolve(strict=True)
-        except OSError as exc:
-            skipped.append(
-                {
-                    "path": rel,
-                    "reason": "resolve_error",
-                    "message": redact_sensitive_text(str(exc)),
-                }
-            )
-            continue
-        if resolved != resolved_root and resolved_root not in resolved.parents:
-            skipped.append({"path": rel, "reason": "path_escape"})
-            continue
-        paths.append(path)
-    return paths, skipped
 
 
 def _artifact_glob_matches(rel_path: str, pattern: str) -> bool:

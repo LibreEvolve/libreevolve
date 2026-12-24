@@ -77,6 +77,14 @@ class Problem:
 
     def normalize_metric(self, name: str, value: float) -> float:
         lo, hi = self.metric_bounds(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("metric value must be a finite number")
+        try:
+            value = float(value)
+        except OverflowError as exc:
+            raise ValueError("metric value must be a finite number") from exc
+        if not math.isfinite(value):
+            raise ValueError("metric value must be a finite number")
         rng = hi - lo
         if rng == 0:
             return 0.5
@@ -87,7 +95,7 @@ class Problem:
         return max(0.0, min(1.0, normalized))
 
     def fitness_from_metrics(self, metrics: dict) -> float:
-        return self.normalize_metric(self.primary_metric, float(metrics[self.primary_metric]))
+        return self.normalize_metric(self.primary_metric, metrics[self.primary_metric])
 
     def objective_schema(self) -> dict:
         return {

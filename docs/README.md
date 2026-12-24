@@ -16,6 +16,8 @@ for clone, install, offline, seed-only and live commands.
   artifacts, holdout boundaries and subscription-use limits.
 - [Saved artifact contract](run-artifacts.md): persisted files, provenance,
   incomplete state and fail-closed behavior.
+- [Evaluation cascade](evaluation-cascade.md): stage order, promotion rules
+  and stable exit-reason categories.
 - [Multi-objective scoring](multi-objective-scoring.md): metrics.yaml
   constraints and weighted, Chebyshev or lexicographic fitness aggregation.
 - [Candidate build inputs](language-build-metadata.md): language, toolchain

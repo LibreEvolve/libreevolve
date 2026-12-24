@@ -1708,13 +1708,13 @@ class CascadeEvaluator:
             )
         workspace = code if isinstance(code, CandidateWorkspace) else CandidateWorkspace.from_code(code)
         if context is None:
-            return self._evaluate_core(workspace, diff_error)
+            return self._evaluate_with_exit_reason(workspace, diff_error)
         bound_context = context.with_hashes(
             workspace_sha256=canonical_workspace_sha256(workspace),
             evaluator_sha256=evaluator_contract_sha256(self),
         )
         started = time.perf_counter()
-        result = self._evaluate_core(workspace, diff_error)
+        result = self._evaluate_with_exit_reason(workspace, diff_error)
         observation = build_evaluation_observation(
             bound_context,
             result,
@@ -1748,6 +1748,18 @@ class CascadeEvaluator:
             )
             observation.acknowledgements.append(ack_record)
             result.metadata["evaluation_observation"] = observation.to_dict()
+        return result
+
+    def _evaluate_with_exit_reason(
+        self,
+        workspace: CandidateWorkspace,
+        diff_error: object | None,
+    ) -> "EvaluationResult":
+        result = self._evaluate_core(workspace, diff_error)
+        result.metadata = dict(result.metadata)
+        result.metadata["cascade_exit"] = _cascade_exit_record(
+            result, len(self._stages)
+        )
         return result
 
     def _evaluate_core(
@@ -2134,9 +2146,13 @@ class CascadeEvaluator:
                     statistical_gate_result=statistical_gate_result,
                 )
             )
+            if passed:
+                configured_stage_results[-1]["exit_reason"] = CASCADE_EXIT_PASSED
             if not passed:
                 if result.error:
                     stop_reason = result.error
+                elif not result.is_valid:
+                    stop_reason = STAGE_INVALID_ERROR
                 elif not gate_passed:
                     stop_reason = "statistical_gate_rejected"
                 elif (
@@ -2147,6 +2163,9 @@ class CascadeEvaluator:
                 else:
                     stop_reason = "stage_threshold_not_met"
                 configured_stage_results[-1]["stop_reason"] = stop_reason
+                configured_stage_results[-1]["exit_reason"] = cascade_exit_category(
+                    stop_reason, is_valid=False
+                )
                 return EvaluationResult(
                     fitness=result.fitness,
                     metrics=result.metrics,
@@ -6482,6 +6501,116 @@ def _configured_stage_result_record(
         record["statistical_gate"] = copy.deepcopy(statistical_gate_result)
         record["pruning_reason"] = statistical_gate_result.get("pruning_reason")
     return record
+
+
+# --- cascade exit reasons ----------------------------------------------------
+#
+# ``EvaluationResult.error`` keeps the detailed, pre-existing code (for example
+# ``domain_invalid`` or ``stage_threshold_not_met``). Every evaluation also
+# records one stable category from the closed set below, so consumers can branch
+# on a small typed vocabulary without parsing free-form codes. Validity and
+# fitness stay separate: the category reflects only whether the candidate
+# cleared each stage, never the fitness value itself.
+
+CASCADE_EXIT_SCHEMA = "cascade_exit_v1"
+CASCADE_EXIT_PASSED = "passed"
+CASCADE_EXIT_BELOW_THRESHOLD = "below_threshold"
+CASCADE_EXIT_GATE_REJECTED = "gate_rejected"
+CASCADE_EXIT_INVALID = "invalid"
+CASCADE_EXIT_TIMEOUT = "timeout"
+CASCADE_EXIT_BUDGET_EXHAUSTED = "budget_exhausted"
+CASCADE_EXIT_BOUNDARY_REFUSED = "boundary_refused"
+CASCADE_EXIT_INTEGRITY_VIOLATION = "integrity_violation"
+CASCADE_EXIT_ERROR = "error"
+CASCADE_EXIT_CATEGORIES: tuple[str, ...] = (
+    CASCADE_EXIT_PASSED,
+    CASCADE_EXIT_BELOW_THRESHOLD,
+    CASCADE_EXIT_GATE_REJECTED,
+    CASCADE_EXIT_INVALID,
+    CASCADE_EXIT_TIMEOUT,
+    CASCADE_EXIT_BUDGET_EXHAUSTED,
+    CASCADE_EXIT_BOUNDARY_REFUSED,
+    CASCADE_EXIT_INTEGRITY_VIOLATION,
+    CASCADE_EXIT_ERROR,
+)
+STAGE_INVALID_ERROR = "sample_invalid"
+
+_CASCADE_EXIT_CODE_CATEGORIES: dict[str, str] = {
+    "stage_threshold_not_met": CASCADE_EXIT_BELOW_THRESHOLD,
+    "statistical_gate_rejected": CASCADE_EXIT_GATE_REJECTED,
+    "hypothesis_test_not_met": CASCADE_EXIT_GATE_REJECTED,
+    "timeout": CASCADE_EXIT_TIMEOUT,
+    "stage_budget_exhausted": CASCADE_EXIT_BUDGET_EXHAUSTED,
+    "sample_budget_exhausted": CASCADE_EXIT_BUDGET_EXHAUSTED,
+    RESOURCE_BUDGET_EXHAUSTED_ERROR: CASCADE_EXIT_BUDGET_EXHAUSTED,
+    UNTRUSTED_BOUNDARY_ERROR: CASCADE_EXIT_BOUNDARY_REFUSED,
+    "runner_tamper": CASCADE_EXIT_INTEGRITY_VIOLATION,
+    "held_out_isolation_violation": CASCADE_EXIT_INTEGRITY_VIOLATION,
+    STAGE_INVALID_ERROR: CASCADE_EXIT_INVALID,
+    "domain_invalid": CASCADE_EXIT_INVALID,
+    CONSTRAINT_VIOLATION_ERROR: CASCADE_EXIT_INVALID,
+    "malformed_metrics": CASCADE_EXIT_INVALID,
+    "syntax_error": CASCADE_EXIT_INVALID,
+    "materialization_error": CASCADE_EXIT_INVALID,
+    "unknown_diff_error": CASCADE_EXIT_INVALID,
+    "malformed_diff_error": CASCADE_EXIT_INVALID,
+    **{reason: CASCADE_EXIT_INVALID for reason in _PENALTIES},
+    "subprocess_error": CASCADE_EXIT_ERROR,
+}
+
+
+def cascade_exit_category(code: str | None, *, is_valid: bool) -> str:
+    """Map a detailed evaluator exit code to its stable category.
+
+    Only a valid result without an error code is ``passed``. Unknown codes
+    fail closed to ``error`` and never to ``passed``.
+    """
+
+    if code is None:
+        return CASCADE_EXIT_PASSED if is_valid else CASCADE_EXIT_INVALID
+    category = _CASCADE_EXIT_CODE_CATEGORIES.get(code)
+    if category is not None:
+        return category
+    if code.startswith("anti_cheat_") and code.endswith("_violation"):
+        return CASCADE_EXIT_INTEGRITY_VIOLATION
+    return CASCADE_EXIT_ERROR
+
+
+def _cascade_exit_record(result: "EvaluationResult", stages_planned: int | None) -> dict:
+    """Summarise where and why the cascade exited for ``result``."""
+
+    passed = result.is_valid and result.error is None
+    code = CASCADE_EXIT_PASSED if passed else (result.error or STAGE_INVALID_ERROR)
+    configured = result.metadata.get("configured_stage_results")
+    configured = configured if isinstance(configured, list) else []
+    promoted = [
+        record.get("name")
+        for record in configured
+        if isinstance(record, dict) and record.get("passed") is True
+    ]
+    stage_index: int | None = None
+    if passed:
+        exit_stage = result.stages[-1].name if result.stages else None
+    elif isinstance(result.metadata.get("stopped_at"), str):
+        exit_stage = result.metadata["stopped_at"]
+        stage_index = configured[-1].get("stage_index") if configured else None
+    else:
+        failed = [stage.name for stage in result.stages if not stage.passed]
+        exit_stage = failed[0] if failed else (
+            result.stages[-1].name if result.stages else None
+        )
+    return {
+        "schema": CASCADE_EXIT_SCHEMA,
+        "category": cascade_exit_category(
+            None if passed else code, is_valid=passed
+        ),
+        "code": code,
+        "stage": exit_stage,
+        "configured_stage_index": stage_index,
+        "configured_stages_planned": stages_planned,
+        "configured_stages_run": len(configured),
+        "promoted_stages": promoted,
+    }
 
 
 def _gate_observation(spec: GateSpec, result: "EvaluationResult") -> object | None:

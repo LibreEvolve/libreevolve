@@ -401,6 +401,12 @@ def test_rejection_result_mirrors_syntax_failure_shape():
     assert [stage.name for stage in result.stages] == ["mutation_consistency"]
     assert result.error == report.error_summary()
     assert result.metadata["mutation_consistency"]["status"] == "failed"
+    exit_record = result.metadata["cascade_exit"]
+    assert exit_record["schema"] == "cascade_exit_v1"
+    assert exit_record["category"] == "invalid"
+    assert exit_record["code"] == "mutation_consistency_rejected"
+    assert exit_record["stage"] == "mutation_consistency"
+    assert exit_record["configured_stages_run"] == 0
     passed = check_workspace_consistency(_ws({"main.py": "x = 1\n"}))
     with pytest.raises(ValueError):
         consistency_rejection_result(passed, workspace, [])
@@ -541,6 +547,16 @@ def test_evolve_fail_fast_rejects_broken_rename_before_evaluation(tmp_path):
     assert diag["path"] == "pkg/runner.py"
     assert diag["suggestion"] == ".helper"
     assert candidate["evaluation"]["stages"][0]["name"] == "mutation_consistency"
+    # Acceptance (#576 follow-up): the statically rejected row carries a
+    # cascade exit with the same fields as a real evaluator exit (the seed's).
+    cascade_exit = candidate["evaluation"]["metadata"]["cascade_exit"]
+    assert cascade_exit["code"] == "mutation_consistency_rejected"
+    assert cascade_exit["category"] == "invalid"
+    assert cascade_exit["stage"] == "mutation_consistency"
+    assert cascade_exit["configured_stages_run"] == 0
+    seed_exit = history[0]["evaluation"]["metadata"]["cascade_exit"]
+    assert set(cascade_exit) == set(seed_exit)
+    assert cascade_exit["schema"] == seed_exit["schema"]
     cache = candidate["metadata"]["evaluation_cache"]
     assert cache["status"] == "bypassed"
     assert cache["reason"] == "mutation_consistency_rejected"

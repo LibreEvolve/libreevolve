@@ -1900,7 +1900,7 @@ def _read_seed_workspace_text(
 
 
 def _validate_seed_evolve_blocks(path: Path, content: str) -> None:
-    marker_error = validate_evolve_blocks(content)
+    marker_error = validate_evolve_blocks(content, path=path.name)
     if marker_error is not None:
         raise ValueError(f"{path}: malformed evolve-block markers: {marker_error}")
 

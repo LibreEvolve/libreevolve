@@ -4010,7 +4010,7 @@ def _validate_workspace_evolve_blocks(
     index: int, workspace: CandidateWorkspace
 ) -> None:
     for path, content in workspace.files.items():
-        marker_error = validate_evolve_blocks(content)
+        marker_error = validate_evolve_blocks(content, path=path)
         if marker_error is not None:
             raise ValueError(
                 f"initial_workspaces[{index}].files[{path!r}] has malformed "

@@ -23,6 +23,7 @@ from libreevolve.core.candidate import (
 from libreevolve.core.config import MAX_EVALUATOR_STDIN_CHARS, _require_bool, _require_int, _require_positive_number, _validate_evaluator_stdin_text, _validate_artifact_glob_list, _validate_eval_stages, _validate_validator_network_policy, canonicalize_env_var_allowlist
 from libreevolve.core.jsonl import strict_json_dumps
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.core.sandbox_oci import OciCandidateRunner, OciRunResult
 from libreevolve.population.program import (
     validate_program_metadata,
     validate_program_metrics,
@@ -5283,3 +5284,68 @@ def _quantile(values: list[float], q: float) -> float:
         return ordered[lower_index]
     fraction = position - lower_index
     return ordered[lower_index] + (ordered[upper_index] - ordered[lower_index]) * fraction
+
+
+def run_candidate_workspace_in_oci(
+    workspace: CandidateWorkspace,
+    command: list[str],
+    runner: OciCandidateRunner,
+    *,
+    timeout_sec: float,
+    stdin_text: str | None = None,
+    output_max_chars: int = _DEFAULT_EVALUATOR_OUTPUT_MAX_CHARS,
+) -> OciRunResult:
+    """Materialize ``workspace`` and run ``command`` inside an OCI container.
+
+    The candidate files are written to a fresh temporary directory, bind
+    mounted at ``/workspace`` (read-only unless the runner config says
+    otherwise), and the command runs with the runner's network, filesystem
+    and cgroup limits. The temporary directory is removed afterwards.
+
+    Materialized files are made world-readable (directories also
+    world-searchable) because a rootless runtime maps the in-container
+    non-root user to a subordinate host uid that cannot read the host user's
+    private files; the enclosing temporary directory stays private on the
+    host. Output is redacted and truncated like local validator output, and
+    ``boundary`` carries the requested isolation, which LibreEvolve does not
+    independently verify. If no runtime is available this raises
+    ``OciRuntimeUnavailableError`` without running anything on the host.
+    """
+    if isinstance(output_max_chars, bool) or not isinstance(output_max_chars, int) or output_max_chars < 0:
+        raise ValueError("output_max_chars must be an integer >= 0")
+    _validate_evaluator_stdin_text("stdin_text", stdin_text)
+    runner.runtime()  # fail closed before writing candidate files
+    with tempfile.TemporaryDirectory() as tmp:
+        cand_root = _canonical_evaluator_temp_path(tmp) / "candidate"
+        workspace.materialize(cand_root)
+        _make_tree_container_readable(cand_root, writable=runner.config.workspace_writable)
+        result = runner.run(
+            cand_root,
+            list(command),
+            timeout_sec=timeout_sec,
+            stdin_text=stdin_text,
+        )
+    stdout, stderr, diagnostic_output = _validator_output_diagnostics(
+        result.stdout,
+        result.stderr,
+        output_max_chars,
+    )
+    result.stdout = stdout
+    result.stderr = stderr
+    result.boundary = dict(result.boundary)
+    result.boundary["diagnostic_output"] = diagnostic_output
+    result.boundary["primary_file"] = workspace.primary_file
+    result.boundary["files"] = sorted(workspace.files)
+    return result
+
+
+def _make_tree_container_readable(root: Path, *, writable: bool) -> None:
+    dir_mode = 0o777 if writable else 0o755
+    file_mode = 0o666 if writable else 0o644
+    for dirpath, _dirnames, filenames in os.walk(root):
+        os.chmod(dirpath, dir_mode)
+        for name in filenames:
+            path = Path(dirpath) / name
+            if not path.is_symlink():
+                executable = path.stat().st_mode & 0o100
+                os.chmod(path, file_mode | (0o111 if executable else 0))

@@ -67,6 +67,11 @@ from libreevolve.core.evidence_partition import (
     require_public_paths,
     verify_workspace_isolation,
 )
+from libreevolve.core.reference_verifier import (
+    ReferencePin,
+    ReferenceVerificationResult,
+    run_reference_verification,
+)
 from libreevolve.core.evaluation_operation import (
     EvaluationCheckpoint,
     EvaluationObservationError,
@@ -3376,6 +3381,35 @@ class CascadeEvaluator:
                     elapsed_sec=elapsed,
                     metadata=metadata,
                 )
+
+
+    def verify_with_reference(
+        self,
+        workspace: CandidateWorkspace,
+        pin: ReferencePin,
+        *,
+        entrypoint: str = "solve",
+        extra_forbidden_roots: tuple[str | Path, ...] = (),
+    ) -> ReferenceVerificationResult:
+        """Score ``workspace`` with an independent, hash-pinned reference verifier.
+
+        This is separate from the task cascade: the reference verifier and the
+        candidate run in different local processes, and the bundle is re-hashed
+        around every step (``libreevolve.core.reference_verifier``). Local host
+        subprocesses, not a security sandbox.
+        """
+        forbidden = list(extra_forbidden_roots)
+        if self._artifact_dir is not None:
+            forbidden.append(self._artifact_dir)
+        return run_reference_verification(
+            workspace,
+            pin,
+            entrypoint=entrypoint,
+            candidate_timeout_sec=self._timeout,
+            verifier_timeout_sec=self._timeout,
+            env_allowlist=self._validator_env_allowlist,
+            forbidden_roots=forbidden,
+        )
 
 
     def _held_out_isolation_failure(

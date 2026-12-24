@@ -14,6 +14,11 @@ from typing import TYPE_CHECKING
 
 from libreevolve.core.candidate import MUTATION_MODES, normalize_candidate_path
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.population.metric_diverse import (
+    INSPIRATION_ROLES,
+    ROLE_METRIC_LEADER,
+    distinct_metric_niches,
+)
 from libreevolve.population.program import Program, validate_program_metrics
 from libreevolve.problems.loader import Problem
 from libreevolve.core.prompt_context_policy import *  # noqa: F401,F403
@@ -131,6 +136,7 @@ PROMPT_CONTEXT_POLICY_INSPIRATION_STRATEGIES = frozenset(
         "lineage",
         "novelty",
         "recency",
+        "metric_diverse",
     }
 )
 PROMPT_CONTEXT_POLICY_CONTEXT_SOURCE_TRUNCATION = frozenset(
@@ -533,12 +539,19 @@ class PromptSampler:
         context_policy: Mapping[str, object] | None = None,
         failure_memory: FailureMemory | None = None,
         failure_memory_top_k: int = 5,
+        inspiration_selection: Mapping[str, object] | None = None,
     ) -> str:
         parent = validate_prompt_parent(parent)
         failure_memory_section, failure_memory_metadata = _render_failure_memory(
             failure_memory, parent, failure_memory_top_k
         )
         inspirations = validate_prompt_inspirations(inspirations)
+        if inspiration_selection is not None and not isinstance(
+            inspiration_selection, Mapping
+        ):
+            raise PromptTemplateError(
+                "inspiration_selection must be a mapping of sample metadata"
+            )
         self.prompt_format_options = validate_prompt_format_options(
             self.prompt_format_options
         )
@@ -1100,6 +1113,12 @@ class PromptSampler:
         metadata["inspiration_policy"] = _inspiration_policy_metadata(
             inspirations,
             prompt_context_policy["inspiration_limit"],
+        )
+        metadata["inspiration_provenance"] = inspiration_role_provenance(
+            _selected_inspirations(
+                inspirations, prompt_context_policy["inspiration_limit"]
+            ),
+            inspiration_selection,
         )
         metadata["parent_code_policy"] = parent_code_policy_metadata
         metadata["extra_context_policy"] = extra_context_policy_metadata
@@ -6728,6 +6747,101 @@ def _render_failure_memory(
         ],
     }
     return render_failure_memory_reminders(reminders), metadata
+
+
+def inspiration_role_provenance(
+    visible_inspirations: list[Program],
+    selection_metadata: Mapping[str, object] | None,
+) -> dict[str, object]:
+    """Record why each prompt-visible inspiration was chosen.
+
+    Roles come from the sampler's ``selected_inspiration_roles`` when it
+    records them (the ``metric_diverse`` strategy), else from its
+    ``target_metrics`` metric leaders (the ``metric`` strategy), else every
+    inspiration carries the generic ``strategy_selection`` role.
+    ``distinct_metric_niches_covered`` lists the declared metrics whose
+    leader is visible in the prompt, so it only counts what the model saw.
+    """
+    selection = selection_metadata if isinstance(selection_metadata, Mapping) else {}
+    strategy = selection.get("strategy")
+    strategy = strategy if isinstance(strategy, str) else None
+    recorded: dict[str, dict] = {}
+    raw_roles = selection.get("selected_inspiration_roles")
+    if isinstance(raw_roles, list):
+        for entry in raw_roles:
+            if (
+                isinstance(entry, Mapping)
+                and isinstance(entry.get("program_id"), str)
+                and entry.get("role") in INSPIRATION_ROLES
+            ):
+                recorded.setdefault(entry["program_id"], dict(entry))
+    leader_niches: dict[str, list[str]] = {}
+    raw_targets = selection.get("target_metrics")
+    if isinstance(raw_targets, list):
+        for target in raw_targets:
+            if not isinstance(target, Mapping):
+                continue
+            metric = target.get("metric")
+            program_id = target.get("program_id")
+            if isinstance(metric, str) and metric and isinstance(program_id, str):
+                niches = leader_niches.setdefault(program_id, [])
+                if metric not in niches:
+                    niches.append(metric)
+    roles: list[dict[str, object]] = []
+    for index, program in enumerate(visible_inspirations):
+        entry = recorded.get(program.id)
+        if entry is not None:
+            role = str(entry["role"])
+            niches = [
+                name
+                for name in entry.get("metric_niches") or []
+                if isinstance(name, str) and name
+            ]
+            source = "selection_metadata.selected_inspiration_roles"
+        elif program.id in leader_niches:
+            role = ROLE_METRIC_LEADER
+            niches = list(leader_niches[program.id])
+            source = "selection_metadata.target_metrics"
+        else:
+            role = "strategy_selection"
+            niches = []
+            source = "selection_metadata.strategy"
+        roles.append(
+            {
+                "program_id": program.id,
+                "visible_index": index,
+                "role": role,
+                "metric_niches": niches,
+                "role_source": source,
+            }
+        )
+    metric_order = selection.get("metric_order")
+    metric_order = (
+        [name for name in metric_order if isinstance(name, str)]
+        if isinstance(metric_order, list)
+        else []
+    )
+    covered = distinct_metric_niches(roles, metric_order)
+    available = selection.get("available_metric_niches")
+    available_niches = (
+        [name for name in available if isinstance(name, str)]
+        if isinstance(available, list)
+        else None
+    )
+    return {
+        "schema": "libreevolve.inspiration_role_provenance.v1",
+        "selection_strategy": strategy,
+        "fallback_strategy": (
+            selection.get("fallback_strategy")
+            if isinstance(selection.get("fallback_strategy"), str)
+            else None
+        ),
+        "visible_count": len(visible_inspirations),
+        "selected_inspiration_roles": roles,
+        "distinct_metric_niches_covered": covered,
+        "distinct_metric_niche_count": len(covered),
+        "available_metric_niches": available_niches,
+    }
 
 
 def _render_failures(

@@ -10,6 +10,17 @@ from urllib.parse import urlparse
 from libreevolve.core.redaction import redact_sensitive_text
 
 CLIENT_CONTEXT_FIELDS = {"api_version", "base_url", "organization", "project", "host"}
+# Client context a provider accepts from a backend spec.  A spec without a
+# ``type`` is treated as Codex, which accepts none (engineering-preview config).
+PROVIDER_CLIENT_CONTEXT_FIELDS: dict[str, frozenset[str]] = {
+    "codex": frozenset(),
+    "anthropic": frozenset(),
+    "gemini": frozenset({"api_version"}),
+    "openai": frozenset({"base_url", "organization", "project"}),
+    "ollama": frozenset({"host"}),
+}
+_ENDPOINT_FIELDS = ("base_url", "host")
+_LABEL_FIELDS = ("api_version", "organization", "project")
 _CLIENT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
@@ -18,10 +29,33 @@ def validate_backend_client_context(
     *,
     field_prefix: str = "backend",
 ) -> dict[str, object]:
-    unsupported = sorted(set(spec) & CLIENT_CONTEXT_FIELDS)
+    """Validate and return the client context fields ``spec`` sets.
+
+    Endpoints must be credential-free http(s) URLs and labels manifest-safe,
+    because the normalized values are recorded in run manifests and
+    ``llm_calls.jsonl``.
+    """
+
+    backend_type = spec.get("type", "codex")
+    allowed = (
+        PROVIDER_CLIENT_CONTEXT_FIELDS.get(backend_type, frozenset())
+        if isinstance(backend_type, str)
+        else frozenset()
+    )
+    present = set(spec) & CLIENT_CONTEXT_FIELDS
+    unsupported = sorted(present - allowed)
     if unsupported:
         raise ValueError(f"{field_prefix} has unsupported client context fields {unsupported}")
-    return {}
+    normalized: dict[str, object] = {}
+    for key in _ENDPOINT_FIELDS:
+        if key in present:
+            normalized[key] = validate_endpoint_url(spec[key], field=f"{field_prefix}.{key}")
+    for key in _LABEL_FIELDS:
+        if key in present:
+            normalized[key] = validate_client_context_label(
+                spec[key], field=f"{field_prefix}.{key}"
+            )
+    return normalized
 
 
 def validate_endpoint_url(value: object, *, field: str) -> str:

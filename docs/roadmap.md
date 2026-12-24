@@ -18,7 +18,11 @@ on `main`.
 - Source installation from the public checkout.
 - Bounded Python bin-packing initialization and local offline preflight.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
-  access and explicit subscription authorization. Built-in backends: `codex`.
+  access and explicit subscription authorization. Built-in backends: `codex`
+  (the only lane the engineering-preview config accepts), plus the optional
+  `anthropic`, `gemini`, `openai` and `ollama` provider adapters, which the
+  backend registry builds through its Python API and which are tested offline
+  only, with fake SDKs.
   Bundled example tasks: `bin_packing`, `scheduling_vector_bp`.
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
 - A local sanitized share-export workflow that inspects an allowlisted frozen
@@ -61,11 +65,16 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: `llm/ensemble.py` schedules calls across configured backends
   (UCB1 or throughput/depth strategies) with per-role limits and an
-  `llm_calls.jsonl` ledger. The only built-in backend is Codex OAuth
-  (`llm/codex_cli.py`). Offline contracts parse decoded Responses, Messages and
-  Ollama envelopes from fixtures; they are not provider adapters and make no
-  requests.
-- Planned: additional provider adapters, each optional and tested offline, and
+  `llm_calls.jsonl` ledger. `llm/backend_registry.py` builds Codex OAuth
+  (`llm/codex_cli.py`) and the optional Anthropic, Gemini, OpenAI and Ollama
+  adapters, importing each provider SDK only when its backend is built.
+  Per-provider sampling parameters and client context are validated when specs
+  are parsed and forwarded to the adapters. Custom `module:Class` backends are
+  checked without importing them, and are built only when the caller lists the
+  exact import path in an allowlist (an opt-in, not a sandbox). Mixed-provider
+  ensembles are tested offline with fake SDKs only. No live provider run is
+  claimed, and the engineering-preview config still accepts only the Codex lane.
+- Planned: config-level opt-in for provider and custom backends, and
   fast/strong model mixes in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.
 

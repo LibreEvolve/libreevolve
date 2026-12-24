@@ -28,6 +28,7 @@ from libreevolve.llm.client_context import (
 from libreevolve.llm.request_params import (
     REQUEST_PARAMETER_FIELDS,
     validate_backend_request_parameters,
+    validate_request_parameters_telemetry,
 )
 from libreevolve.llm.provider_metadata import (
     provider_response_metadata_record,
@@ -1072,6 +1073,11 @@ class LLMEnsemble:
         client_context, client_context_diagnostic = _backend_client_context_telemetry(backend)
         if client_context_diagnostic:
             telemetry_diagnostics.append(client_context_diagnostic)
+        provider_profile, provider_profile_diagnostic = _backend_provider_profile_telemetry(
+            backend
+        )
+        if provider_profile_diagnostic:
+            telemetry_diagnostics.append(provider_profile_diagnostic)
         prompt_role_policy, prompt_role_policy_diagnostic = _backend_prompt_role_policy_telemetry(
             backend,
             role,
@@ -1105,6 +1111,7 @@ class LLMEnsemble:
             "request_parameters": request_parameters,
             "backend_defaults": backend_defaults,
             "client_context": client_context,
+            "provider_profile": provider_profile,
             "prompt_role_policy": prompt_role_policy,
             "call_timeout_sec": self.call_timeout_sec,
             "max_prompt_chars": self.max_prompt_chars,
@@ -1491,7 +1498,12 @@ def _backend_name_telemetry(backend: object) -> tuple[str, list[dict]]:
 
 def _backend_request_parameters_telemetry(backend: object) -> tuple[dict, dict | None]:
     try:
-        value = getattr(backend, "request_parameters", {})
+        # ``request_parameters`` is the common seam; OpenAIBackend (#580)
+        # reports the same validated values as ``sampling_parameters``.
+        if hasattr(backend, "request_parameters"):
+            value = getattr(backend, "request_parameters")
+        else:
+            value = getattr(backend, "sampling_parameters", {})
     except Exception as exc:
         return {}, {
             "field": "request_parameters",
@@ -1547,6 +1559,27 @@ def _backend_client_context_telemetry(backend: object) -> tuple[dict, dict | Non
     except ValueError:
         return {}, {
             "field": "client_context",
+            "reason": "unsafe_or_non_string",
+            "value_type": type(value).__name__,
+        }
+
+
+def _backend_provider_profile_telemetry(backend: object) -> tuple[dict, dict | None]:
+    try:
+        value = getattr(backend, "provider_profile", {})
+    except Exception as exc:
+        return {}, {
+            "field": "provider_profile",
+            "reason": "attribute_error",
+            "error_type": exc.__class__.__name__,
+        }
+    if value.__class__.__module__.startswith("unittest.mock"):
+        return {}, None
+    try:
+        return _validate_provider_profile_telemetry(value, "provider_profile"), None
+    except ValueError:
+        return {}, {
+            "field": "provider_profile",
             "reason": "unsafe_or_non_string",
             "value_type": type(value).__name__,
         }
@@ -3517,15 +3550,7 @@ def _validate_request_parameters_telemetry(value: object, path: str) -> dict:
         return {}
     if not isinstance(value, dict):
         raise ValueError(f"{path} must be a mapping")
-    supported = REQUEST_PARAMETER_FIELDS
-    unsupported = sorted(set(value) - supported)
-    if unsupported:
-        raise ValueError(f"{path} has unsupported fields: {unsupported}")
-    normalized = validate_backend_request_parameters(
-        {"type": "codex", **value},
-        field_prefix=path,
-    )
-    return normalized
+    return validate_request_parameters_telemetry(value, path)
 
 
 def _validate_backend_defaults_telemetry(value: object, path: str) -> dict:
@@ -3592,9 +3617,48 @@ def _validate_client_context_telemetry(value: object, path: str) -> dict:
         normalized["base_url"] = validate_endpoint_url(value["base_url"], field=f"{path}.base_url")
     if "host" in value:
         normalized["host"] = validate_endpoint_url(value["host"], field=f"{path}.host")
-    for key in ("organization", "project"):
+    for key in ("api_version", "organization", "project"):
         if key in value:
             normalized[key] = validate_client_context_label(value[key], field=f"{path}.{key}")
+    return normalized
+
+
+_PROVIDER_PROFILE_LABEL_FIELDS = (
+    "type",
+    "provider_service",
+    "model_lane",
+    "api_version",
+    "credential_source",
+)
+
+
+def _validate_provider_profile_telemetry(value: object, path: str) -> dict:
+    """Validate an optional provider-specific profile (e.g. Gemini's lane).
+
+    Provider details that do not fit ``backend_defaults`` (model lane, API
+    version, which credential source was used, never the credential) are
+    recorded here as manifest-safe labels.
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} must be a mapping")
+    unsupported = sorted(set(value) - {"model", *_PROVIDER_PROFILE_LABEL_FIELDS})
+    if unsupported:
+        raise ValueError(f"{path} has unsupported fields: {unsupported}")
+    normalized: dict[str, object] = {}
+    if value.get("model") is not None:
+        normalized["model"] = validate_backend_model_id(value["model"], field=f"{path}.model")
+    for key in _PROVIDER_PROFILE_LABEL_FIELDS:
+        if key not in value:
+            continue
+        item = value[key]
+        if item is None:
+            normalized[key] = None
+        elif _is_safe_api_mode(item):
+            normalized[key] = item
+        else:
+            raise ValueError(f"{path}.{key} must be a manifest-safe label or null")
     return normalized
 
 
@@ -3910,6 +3974,9 @@ def build_llm(config) -> LLMEnsemble:
     backends, metadata = build_registry_backends(
         config.backends,
         prompt_roles=prompt_roles,
+        # Custom import-path backends need an explicit caller allowlist; the
+        # engineering-preview Config defines none, so none are importable.
+        custom_backend_allowlist=getattr(config, "llm_custom_backend_allowlist", None),
     )
     return LLMEnsemble(
         backends,
@@ -3935,9 +4002,18 @@ def build_llm(config) -> LLMEnsemble:
 
 
 def _normalize_backend_specs(backends: object) -> list[dict]:
+    from libreevolve.llm.backend_registry import (
+        BACKEND_TYPES,
+        CUSTOM_BACKEND_SPEC_FIELDS,
+        CUSTOM_BACKEND_TYPE,
+        backend_spec_fields,
+        normalize_provider_backend_fields,
+        validate_custom_backend_spec,
+    )
+
     if not isinstance(backends, list) or not backends:
         raise ValueError("backends must be a non-empty list of mappings")
-    allowed_types = {"codex"}
+    allowed_types = set(BACKEND_TYPES)
     common_keys = {
         "type",
         "model",
@@ -3963,35 +4039,18 @@ def _normalize_backend_specs(backends: object) -> list[dict]:
         if backend_type not in allowed_types:
             raise ValueError(f"{label}.type must be one of {sorted(allowed_types)}")
         allowed = set(common_keys)
-        if backend_type == "codex":
-            allowed.update(
-                {
-                    "cwd",
-                    "sandbox",
-                    "timeout_sec",
-                    "reasoning_effort",
-                    "transcript_dir",
-                    "codex_home",
-                    "auth_name",
-                    "auth_homes",
-                    "auth_registry_path",
-                    "profile",
-                    "approval_policy",
-                    "ignore_user_config",
-                    "ignore_rules",
-                    "ephemeral",
-                    "output_json_field",
-                    "enable_features",
-                    "disable_features",
-                }
-            )
+        if backend_type == CUSTOM_BACKEND_TYPE:
+            allowed.update(CUSTOM_BACKEND_SPEC_FIELDS)
+        else:
+            allowed.update(backend_spec_fields(backend_type))
         unsupported = sorted(set(spec) - allowed)
         if unsupported:
             raise ValueError(f"{label} has unsupported fields {unsupported}")
-        item = {
-            "type": backend_type,
-            "model": validate_backend_model_id(spec.get("model"), field=f"{label}.model"),
-        }
+        item: dict = {"type": backend_type}
+        if backend_type != CUSTOM_BACKEND_TYPE or "model" in spec:
+            item["model"] = validate_backend_model_id(spec.get("model"), field=f"{label}.model")
+        if backend_type == CUSTOM_BACKEND_TYPE:
+            item.update(validate_custom_backend_spec(spec, label=label))
         if "max_tokens" in spec:
             item["max_tokens"] = validate_backend_max_tokens(
                 spec["max_tokens"],
@@ -4024,6 +4083,8 @@ def _normalize_backend_specs(backends: object) -> list[dict]:
             for field_name in ("ignore_user_config", "ignore_rules", "ephemeral"):
                 if field_name in spec:
                     item[field_name] = bool(spec[field_name])
+        elif backend_type != CUSTOM_BACKEND_TYPE:
+            item.update(normalize_provider_backend_fields(backend_type, spec, label=label))
         for field_name in ("cost", "latency", "depth"):
             if field_name in spec:
                 item[field_name] = _validate_positive_metadata_number(

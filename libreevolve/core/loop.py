@@ -21,7 +21,7 @@ from libreevolve.core.best_artifacts import (
 from libreevolve.core.budget import RunBudget
 from libreevolve.core.config import Config, MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT
 from libreevolve.core.candidate import CandidateWorkspace, apply_workspace_mutation, validate_evolve_blocks, validate_candidate_workspace_limits
-from libreevolve.core.database import ProgramDatabase, validate_seed_source_record
+from libreevolve.core.database import DUPLICATE_WORK_LINEAGE_METADATA_KEY, ProgramDatabase, validate_seed_source_record
 from libreevolve.core.diff import extract_explanatory_preamble, extract_proposal_metadata, strip_proposal_metadata, validate_proposal_metadata_preamble
 from libreevolve.core.evaluator import (
     CascadeEvaluator,
@@ -1045,6 +1045,20 @@ def evolve(
 
             if duplicate_work is not None:
                 program.metadata["duplicate_work"] = copy.deepcopy(duplicate_work)
+            # A reused evaluation keeps this attempt's own causal provenance
+            # and links it to the original evaluation it replayed.
+            duplicate_work_lineage = db.duplicate_work_lineage(
+                program,
+                evaluation_cache_metadata,
+                run_id=config.run_id,
+                mutation_text=diff,
+                prompt_program_id=prompt_program.id,
+                backend_idx=backend_idx,
+            )
+            if duplicate_work_lineage is not None:
+                program.metadata[DUPLICATE_WORK_LINEAGE_METADATA_KEY] = (
+                    duplicate_work_lineage
+                )
             _annotate_metric_policy(program, problem)
             phase = f"generation:{gen}:evaluated"
             _annotate_metric_policy(program, problem)

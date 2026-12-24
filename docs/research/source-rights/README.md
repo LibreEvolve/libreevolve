@@ -1,0 +1,7 @@
+# Source rights receipt
+
+`python -m libreevolve.source_rights records.json` validates a JSON array and emits a deterministic receipt containing the SHA-256 of the exact input bytes. Each record requires a unique `id`, `edition`, `authority`, `scope`, `license`, and `statement` (a locator for the issuer's statement), plus `rights` with `quote`, `artifact`, and `derivative` values. Each value is `stated`, `denied`, or `unknown`. The receipt flags unresolved or denied categories. Unknown and denied rights must block copying; an unflagged record does not authorize copying. A `stated` value records an operator's assertion, not a legal determination or permission to copy. It is deliberately conservative and does not execute or authorize copying.
+
+Before entering a real record, verify the primary issuer's current license statement, the specific edition and material to which it applies, and any separate third-party rights. Record the actual authority, scope and statement locator; use `unknown` whenever a right has not been established. Do not place paper text, code, or data in the record. A digest identifies the supplied bytes but does not authenticate them or detect changes without a trusted separately retained digest. The tool does not fetch or verify license statements, evaluate their conditions, or provide legal advice.
+
+The fictional tests exercise the CLI without network access. They are not an audit of any real source or evidence of scientific reproduction.

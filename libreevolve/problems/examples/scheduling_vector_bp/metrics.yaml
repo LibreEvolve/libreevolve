@@ -1,0 +1,25 @@
+metrics:
+  - name: quality
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: stranded_cpu_fraction
+    direction: minimize
+    primary: false
+    bounds: [0.0, 1.0]
+  - name: stranded_mem_fraction
+    direction: minimize
+    primary: false
+    bounds: [0.0, 1.0]
+  - name: unplaced_fraction
+    direction: minimize
+    primary: false
+    bounds: [0.0, 1.0]
+  - name: placed_tasks
+    direction: maximize
+    primary: false
+    bounds: [0.0, 100000.0]
+  - name: case_count
+    direction: maximize
+    primary: false
+    bounds: [0.0, 100.0]

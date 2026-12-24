@@ -34,6 +34,11 @@ from libreevolve.llm.provider_metadata import (
     validate_provider_response_metadata,
 )
 from libreevolve.llm.provider_retry import validate_provider_max_retries
+from libreevolve.llm.rate_limiter import (
+    ProviderRateLimiter,
+    RateLimitLease,
+    retry_after_from_exception,
+)
 from libreevolve.llm.prompt_roles import (
     prompt_role_policy_record,
     validate_prompt_role_policy,
@@ -115,6 +120,8 @@ class LLMEnsemble:
         max_calls_by_role: Mapping[str, int] | None = None,
         role_backend_indices: Mapping[str, list[int] | tuple[int, ...]] | None = None,
         role_failure_quarantine_after: Mapping[str, int] | None = None,
+        rate_limiter: ProviderRateLimiter | None = None,
+        rate_limit_keys: list[str | None] | tuple[str | None, ...] | None = None,
     ):
         if not backends:
             raise ValueError("LLMEnsemble requires at least one backend.")
@@ -167,6 +174,11 @@ class LLMEnsemble:
         self._logical_role_calls: dict[str, int] = {}
         self._provider_failure_state: dict[str, dict[int, dict]] = {}
         self._call_id_namespace: str | None = None
+        self.rate_limiter, self._rate_limit_keys = _validate_rate_limit_seam(
+            rate_limiter,
+            rate_limit_keys,
+            backend_count=len(backends),
+        )
 
     def generate(self, prompt: str, role: str = "mutation") -> tuple[str, int]:
         """Returns (diff_text, backend_index)."""
@@ -223,6 +235,11 @@ class LLMEnsemble:
             for retry_attempt in range(self.max_retries + 1):
                 if attempt_index >= self.max_call_attempts:
                     break
+                lease = self._acquire_rate_limit(
+                    idx,
+                    prompt,
+                    prompt_provider_tokens=prompt_provider_tokens,
+                )
                 started = time.perf_counter()
                 record = self._call_record(
                     role=role,
@@ -239,12 +256,16 @@ class LLMEnsemble:
                 )
                 attempt_index += 1
                 try:
-                    response = _call_backend_generate(
-                        backend,
-                        prompt,
-                        role=role,
-                        timeout_sec=self.call_timeout_sec,
-                    )
+                    try:
+                        response = _call_backend_generate(
+                            backend,
+                            prompt,
+                            role=role,
+                            timeout_sec=self.call_timeout_sec,
+                        )
+                    finally:
+                        if lease is not None:
+                            lease.release()
                     response = _require_response_text(
                         response,
                         max_chars=self.max_response_chars,
@@ -278,6 +299,13 @@ class LLMEnsemble:
                         self._counts[idx] += 1
                         self._record_role_scheduler_count(role, idx)
                     failure_category = _provider_failure_category(exc)
+                    if self.rate_limiter is not None:
+                        record["rate_limit"] = self._rate_limit_feedback(
+                            idx,
+                            lease,
+                            provider_metadata.get("usage"),
+                            exc=exc if failure_category == "rate_limit" else None,
+                        )
                     failure_policy_state = self._record_provider_failure_policy_state(
                         role=role,
                         backend_idx=idx,
@@ -336,6 +364,12 @@ class LLMEnsemble:
                     record["backend_telemetry_diagnostics"].append(
                         provider_metadata_diagnostic
                     )
+                if self.rate_limiter is not None:
+                    record["rate_limit"] = self._rate_limit_feedback(
+                        idx,
+                        lease,
+                        provider_metadata.get("usage"),
+                    )
                 if reward_accounted:
                     self._counts[idx] += 1
                     self._record_role_scheduler_count(role, idx)
@@ -379,6 +413,68 @@ class LLMEnsemble:
             excluded.add(idx)
         assert last_exc is not None
         raise last_exc
+
+    def _acquire_rate_limit(
+        self,
+        backend_idx: int,
+        prompt: str,
+        *,
+        prompt_provider_tokens: int | None,
+    ) -> RateLimitLease | None:
+        """Block until the backend's provider/model key admits one attempt.
+
+        The token reservation is the provider prompt token count when known
+        (else the chars/4 estimate) plus the backend's declared
+        ``reserved_output_tokens``; it is settled against reported usage.
+        """
+        if self.rate_limiter is None:
+            return None
+        key = self._rate_limit_keys[backend_idx]
+        if key is None:
+            return None
+        prompt_tokens = (
+            prompt_provider_tokens
+            if prompt_provider_tokens is not None
+            else _estimate_prompt_tokens(len(prompt))
+        )
+        metadata = self._backend_metadata[backend_idx]
+        reserved_output = metadata.get(_RESERVED_OUTPUT_TOKENS_FIELD, 0)
+        if isinstance(reserved_output, bool) or not isinstance(reserved_output, int):
+            reserved_output = 0
+        return self.rate_limiter.acquire(key, prompt_tokens + reserved_output)
+
+    def _rate_limit_feedback(
+        self,
+        backend_idx: int,
+        lease: RateLimitLease | None,
+        usage: object,
+        *,
+        exc: Exception | None = None,
+    ) -> dict:
+        """Settle reported usage and apply 429 feedback; return the call-record field."""
+        assert self.rate_limiter is not None
+        key = self._rate_limit_keys[backend_idx]
+        record: dict = {
+            "key": key,
+            "limited": lease is not None,
+            "lease": None,
+            "throttle": None,
+        }
+        if lease is None or key is None:
+            return record
+        actual_tokens = _usage_total_tokens(usage)
+        if actual_tokens is not None:
+            lease.settle(actual_tokens)
+        record["lease"] = lease.record()
+        if exc is not None:
+            record["throttle"] = self.rate_limiter.record_rate_limited(
+                key,
+                retry_after_from_exception(exc),
+            )
+        return record
+
+    def rate_limit_snapshot(self) -> dict | None:
+        return None if self.rate_limiter is None else self.rate_limiter.snapshot()
 
     @property
     def call_history(self) -> list[dict]:
@@ -1930,6 +2026,40 @@ def _validate_optional_max_prompt_estimated_tokens(value: object) -> int | None:
             "llm max_prompt_estimated_tokens must be a positive integer or None"
         )
     return value
+
+
+def _validate_rate_limit_seam(
+    rate_limiter: object,
+    rate_limit_keys: object,
+    *,
+    backend_count: int,
+) -> tuple[ProviderRateLimiter | None, list[str | None]]:
+    if rate_limiter is None:
+        if rate_limit_keys is not None:
+            raise ValueError("rate_limit_keys requires rate_limiter")
+        return None, [None] * backend_count
+    if not isinstance(rate_limiter, ProviderRateLimiter):
+        raise ValueError("rate_limiter must be a ProviderRateLimiter")
+    if not isinstance(rate_limit_keys, (list, tuple)) or len(rate_limit_keys) != backend_count:
+        raise ValueError("rate_limit_keys must contain one key (or null) per backend")
+    keys: list[str | None] = []
+    for index, key in enumerate(rate_limit_keys):
+        if key is not None and (not isinstance(key, str) or not rate_limiter.has_key(key)):
+            raise ValueError(f"rate_limit_keys[{index}] is not a key of rate_limiter")
+        keys.append(key)
+    return rate_limiter, keys
+
+
+def _usage_total_tokens(usage: object) -> int | None:
+    if not isinstance(usage, Mapping):
+        return None
+    total = usage.get("total_tokens")
+    if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
+        return total
+    parts = [usage.get("input_tokens"), usage.get("output_tokens")]
+    if all(isinstance(p, int) and not isinstance(p, bool) and p >= 0 for p in parts):
+        return parts[0] + parts[1]
+    return None
 
 
 def _estimate_prompt_tokens(chars: int) -> int:

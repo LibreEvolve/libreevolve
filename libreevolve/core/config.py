@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, DEFAULT_MAX_CANDIDATE_STATIC_FILE_BYTES, DEFAULT_MAX_CANDIDATE_TOTAL_CHARS, DEFAULT_MAX_CANDIDATE_TOTAL_STATIC_BYTES, DEFAULT_MAX_CANDIDATE_WORKSPACE_FILES, MUTATION_MODES
+from libreevolve.core.cascade_stats import GateConfigError, GateSpec
 from libreevolve.core.path_utils import is_windows_reserved_name
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.llm.client_context import validate_backend_client_context
@@ -835,6 +836,8 @@ def _validate_eval_stages(stages: object) -> None:
             "metric_aggregation",
             "metric_thresholds",
             "hypothesis_test",
+            "gate_policy",
+            "gate",
             "min_artifacts",
             "program_output_checks",
             "require_program_output",
@@ -955,6 +958,8 @@ def _validate_eval_stages(stages: object) -> None:
                     f"{label}.sample_workers is incompatible with "
                     "hypothesis_test.sequential_stopping"
                 )
+        if "gate_policy" in stage or "gate" in stage:
+            _validate_stage_statistical_gate(label, stage)
         if "min_artifacts" in stage:
             _require_int(f"{label}.min_artifacts", stage["min_artifacts"], minimum=0)
         if "require_program_output" in stage:
@@ -1240,6 +1245,33 @@ def _validate_metric_thresholds(label: str, value: object) -> None:
             _require_number(f"{metric_label}.max", spec["max"])
         if "min" in spec and "max" in spec and float(spec["min"]) > float(spec["max"]):
             raise ConfigError(f"{metric_label}.min must be <= max")
+
+
+def _validate_stage_statistical_gate(label: str, stage: dict) -> None:
+    if "gate_policy" not in stage:
+        raise ConfigError(f"{label}.gate requires {label}.gate_policy")
+    if "hypothesis_test" in stage:
+        raise ConfigError(
+            f"{label}.gate_policy and {label}.hypothesis_test cannot both be configured"
+        )
+    seeds = stage.get("seeds")
+    planned = stage.get("samples", len(seeds) if isinstance(seeds, list) and seeds else 1)
+    try:
+        spec = GateSpec.from_config(
+            stage["gate_policy"],
+            stage.get("gate"),
+            planned_samples=planned,
+            label=label,
+        )
+    except GateConfigError as exc:
+        raise ConfigError(str(exc)) from exc
+    if spec.metric not in {"fitness", "is_valid"}:
+        try:
+            validate_program_metrics({spec.metric: 0.0})
+        except ValueError as exc:
+            raise ConfigError(
+                f"{label}.gate.metric must be 'fitness', 'is_valid', or a manifest-safe metric name"
+            ) from exc
 
 
 def _validate_stage_hypothesis_test(

@@ -5,7 +5,9 @@ import contextvars
 import copy
 import ctypes
 import hashlib
+import dataclasses
 import json, math, secrets, sys, tempfile
+from fractions import Fraction
 import os
 import re
 import signal
@@ -37,6 +39,13 @@ from libreevolve.core.artifact_source_identity import (
     ArtifactSourceSelectionError,
     read_selected_artifact,
     select_artifact_sources,
+)
+from libreevolve.core.cascade_stats import (
+    REJECT as GATE_REJECT,
+    GateDecision,
+    GateSpec,
+    evaluate_gate,
+    gate_record,
 )
 from libreevolve.core.candidate import (
     CandidateMaterializationError,
@@ -2095,10 +2104,20 @@ class CascadeEvaluator:
                 result,
                 stage.get("hypothesis_test"),
             )
+            statistical_gate_result = (
+                result.metadata.get("statistical_gate")
+                if "gate_policy" in stage
+                else None
+            )
+            gate_passed = (
+                statistical_gate_result is None
+                or statistical_gate_result.get("passed") is True
+            )
             passed = (
                 result.is_valid
                 and threshold_passed
                 and hypothesis_test_result["passed"]
+                and gate_passed
             )
             configured_stage_results.append(
                 _configured_stage_result_record(
@@ -2110,15 +2129,21 @@ class CascadeEvaluator:
                     threshold_result=threshold_result,
                     hypothesis_test_result=hypothesis_test_result,
                     passed=passed,
+                    statistical_gate_result=statistical_gate_result,
                 )
             )
             if not passed:
-                stop_reason = result.error or (
-                    "hypothesis_test_not_met"
-                    if hypothesis_test_result["configured"]
+                if result.error:
+                    stop_reason = result.error
+                elif not gate_passed:
+                    stop_reason = "statistical_gate_rejected"
+                elif (
+                    hypothesis_test_result["configured"]
                     and not hypothesis_test_result["passed"]
-                    else "stage_threshold_not_met"
-                )
+                ):
+                    stop_reason = "hypothesis_test_not_met"
+                else:
+                    stop_reason = "stage_threshold_not_met"
                 configured_stage_results[-1]["stop_reason"] = stop_reason
                 return EvaluationResult(
                     fitness=result.fitness,
@@ -2166,6 +2191,16 @@ class CascadeEvaluator:
         sample_workers = min(int(stage.get("sample_workers", 1)), samples)
         retries = int(stage.get("retries", 0))
         artifact_policy = self._artifact_policy(stage)
+        gate_spec = (
+            GateSpec.from_config(
+                stage["gate_policy"],
+                stage.get("gate"),
+                planned_samples=samples,
+                label=stage_name,
+            )
+            if "gate_policy" in stage
+            else None
+        )
         results: list[EvaluationResult] = []
         sequential_stop_decision: dict | None = None
         stage_wall_clock_started = time.perf_counter()
@@ -2216,6 +2251,14 @@ class CascadeEvaluator:
                 results.append(result)
                 if result.error == "stage_budget_exhausted":
                     break
+                if gate_spec is not None and (
+                    gate_spec.early_stopping or not result.is_valid
+                ):
+                    gate_decision, _ = _sequential_stage_gate(
+                        gate_spec, results, sampling_finished=False
+                    )
+                    if gate_decision.decisive:
+                        break
                 sequential_stop = self._hypothesis_test_sequential_stop(
                     stage_name,
                     results,
@@ -2227,7 +2270,14 @@ class CascadeEvaluator:
                     sequential_stop_decision = sequential_stop
                     break
         stage_wall_clock_elapsed_sec = time.perf_counter() - stage_wall_clock_started
+        statistical_gate = (
+            _statistical_gate_record(gate_spec, results, seeds)
+            if gate_spec is not None
+            else None
+        )
         if len(results) == 1:
+            if statistical_gate is not None:
+                results[0].metadata["statistical_gate"] = statistical_gate
             results[0].metadata["sample_execution"] = _sample_execution_metadata(
                 requested_workers=int(stage.get("sample_workers", 1)),
                 effective_workers=sample_workers,
@@ -2250,6 +2300,8 @@ class CascadeEvaluator:
             aggregate.metadata["hypothesis_test_sequential_stopping"] = (
                 sequential_stop_decision
             )
+        if statistical_gate is not None:
+            aggregate.metadata["statistical_gate"] = statistical_gate
         return aggregate
 
     def _run_stage_sample(
@@ -6402,8 +6454,9 @@ def _configured_stage_result_record(
     threshold_result: dict,
     hypothesis_test_result: dict,
     passed: bool,
+    statistical_gate_result: dict | None = None,
 ) -> dict:
-    return {
+    record = {
         "name": name,
         "stage_index": stage_index,
         "passed": passed,
@@ -6423,6 +6476,104 @@ def _configured_stage_result_record(
         "stages": [stage.to_dict() for stage in result.stages],
         "metadata": copy.deepcopy(result.metadata),
     }
+    if statistical_gate_result is not None:
+        record["statistical_gate"] = copy.deepcopy(statistical_gate_result)
+        record["pruning_reason"] = statistical_gate_result.get("pruning_reason")
+    return record
+
+
+def _gate_observation(spec: GateSpec, result: "EvaluationResult") -> object | None:
+    """Return one sample's gate observation, or None when it is missing."""
+
+    if spec.metric == "fitness":
+        value: object = result.fitness
+    elif spec.metric == "is_valid":
+        value = result.is_valid
+    else:
+        value = result.metrics.get(spec.metric)
+    if spec.is_bernoulli and spec.success_threshold is None:
+        return value if isinstance(value, bool) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(float(value)):
+        return None
+    if spec.is_bernoulli:
+        assert spec.success_threshold is not None
+        return Fraction(repr(float(value))) >= spec.success_threshold
+    return value
+
+
+def _sequential_stage_gate(
+    spec: GateSpec,
+    results: list["EvaluationResult"],
+    *,
+    sampling_finished: bool = True,
+) -> tuple[GateDecision, list[GateDecision]]:
+    """Apply ``spec`` to sample results in index order.
+
+    With ``sampling_finished`` the stage ran out of samples: an undecided
+    gate that stopped before the planned samples (for example because the
+    stage budget ran out) rejects with ``samples_incomplete``.
+
+    An invalid sample, or one without the gate metric, prunes the stage at
+    that sample: the aggregate of an invalid sample can never pass.
+    """
+
+    observations: list[object] = []
+    trace: list[GateDecision] = []
+    for index, result in enumerate(results):
+        count = index + 1
+        observation = _gate_observation(spec, result) if result.is_valid else None
+        if observation is None:
+            stats = evaluate_gate(spec, observations, final=False)
+            reason = "invalid_sample" if not result.is_valid else "missing_metric_observation"
+            pruned = dataclasses.replace(
+                stats,
+                decision=GATE_REJECT,
+                sample_count=count,
+                final=True,
+                reason=reason,
+                summary={
+                    **stats.summary,
+                    "pruned_sample_index": index,
+                    "sample_error": result.error,
+                },
+            )
+            trace.append(pruned)
+            return pruned, trace
+        observations.append(observation)
+        decision = evaluate_gate(
+            spec, observations, final=count >= spec.planned_samples
+        )
+        trace.append(decision)
+        if decision.decisive:
+            return decision, trace
+    if not trace:
+        trace.append(evaluate_gate(spec, [], final=True))
+    elif sampling_finished and len(results) < spec.planned_samples:
+        # Stopped before the planned samples without a decision.
+        trace.append(
+            dataclasses.replace(
+                trace[-1],
+                decision=GATE_REJECT,
+                final=True,
+                reason="samples_incomplete",
+            )
+        )
+    return trace[-1], trace
+
+
+def _statistical_gate_record(
+    spec: GateSpec, results: list["EvaluationResult"], seeds: list
+) -> dict:
+    decision, trace = _sequential_stage_gate(spec, results)
+    return gate_record(
+        spec,
+        decision,
+        trace,
+        executed_samples=len(results),
+        seeds=seeds,
+    )
 
 
 def _stage_threshold_result(

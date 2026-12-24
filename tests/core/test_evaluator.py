@@ -913,6 +913,146 @@ def test_background_child_stdout_json_cannot_replace_returned_metrics():
         shutil.rmtree(d)
 
 
+def _sharing_violation(path="candidate"):
+    # ``OSError`` only populates ``winerror`` on Windows; set it explicitly so
+    # these tests exercise the Windows branch on every CI platform.
+    exc = PermissionError(13, "The process cannot access the file", path)
+    exc.winerror = 32
+    return exc
+
+
+class _FakeClock:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class _FlakyRemover:
+    def __init__(self, failures, error_factory=_sharing_violation):
+        self.failures = failures
+        self.error_factory = error_factory
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        if self.failures is None or self.calls <= self.failures:
+            raise self.error_factory()
+
+
+def test_windows_temp_cleanup_retries_sharing_violation_until_success(monkeypatch):
+    monkeypatch.setattr(evaluator.os, "name", "nt")
+    clock = _FakeClock()
+    remover = _FlakyRemover(3)
+    attempts = evaluator._remove_temp_tree_with_windows_retry(
+        "C:/tmp/x", remover, budget_sec=3.0, sleep=clock.sleep, monotonic=clock.monotonic
+    )
+    assert attempts == 4
+    assert remover.calls == 4
+    assert clock.sleeps == [0.05, 0.1, 0.2]
+
+
+def test_windows_temp_cleanup_raises_clear_error_when_budget_exhausted(monkeypatch):
+    monkeypatch.setattr(evaluator.os, "name", "nt")
+    clock = _FakeClock()
+    remover = _FlakyRemover(None)
+    with pytest.raises(evaluator.CandidateTempCleanupError) as excinfo:
+        evaluator._remove_temp_tree_with_windows_retry(
+            "C:/tmp/x", remover, budget_sec=2.0, sleep=clock.sleep, monotonic=clock.monotonic
+        )
+    err = excinfo.value
+    assert err.path == "C:/tmp/x"
+    assert err.attempts == remover.calls
+    assert "WinError 32" in str(err)
+    assert "C:/tmp/x" in str(err)
+    assert isinstance(err.__cause__, PermissionError)
+    assert sum(clock.sleeps) <= 2.0
+    assert max(clock.sleeps) <= evaluator._WINDOWS_TEMP_CLEANUP_MAX_DELAY_SEC
+    assert 2 < remover.calls < 20
+
+
+@pytest.mark.parametrize(
+    "error_factory",
+    [
+        lambda: PermissionError(13, "Access is denied", "candidate"),
+        lambda: FileNotFoundError(2, "missing", "candidate"),
+        lambda: ValueError("not an OSError"),
+    ],
+)
+def test_windows_temp_cleanup_propagates_other_errors_immediately(monkeypatch, error_factory):
+    monkeypatch.setattr(evaluator.os, "name", "nt")
+    clock = _FakeClock()
+    remover = _FlakyRemover(None, error_factory)
+    expected = type(error_factory())
+    with pytest.raises(expected) as excinfo:
+        evaluator._remove_temp_tree_with_windows_retry(
+            "C:/tmp/x", remover, sleep=clock.sleep, monotonic=clock.monotonic
+        )
+    assert not isinstance(excinfo.value, evaluator.CandidateTempCleanupError)
+    assert remover.calls == 1
+    assert clock.sleeps == []
+
+
+def test_posix_temp_cleanup_never_retries_even_sharing_violation(monkeypatch):
+    monkeypatch.setattr(evaluator.os, "name", "posix")
+    clock = _FakeClock()
+    remover = _FlakyRemover(1)
+    with pytest.raises(PermissionError) as excinfo:
+        evaluator._remove_temp_tree_with_windows_retry(
+            "/tmp/x", remover, sleep=clock.sleep, monotonic=clock.monotonic
+        )
+    assert not isinstance(excinfo.value, evaluator.CandidateTempCleanupError)
+    assert remover.calls == 1
+    assert clock.sleeps == []
+
+
+def test_evaluator_temporary_directory_removes_tree_on_success_and_failure():
+    with evaluator._evaluator_temporary_directory(prefix="le-519-") as tmp:
+        Path(tmp, "candidate").mkdir()
+        Path(tmp, "candidate", "x.py").write_text("x=1", encoding="utf-8")
+        assert Path(tmp).name.startswith("le-519-")
+    assert not Path(tmp).exists()
+    with pytest.raises(RuntimeError, match="body"):
+        with evaluator._evaluator_temporary_directory() as tmp2:
+            Path(tmp2, "f").write_text("x", encoding="utf-8")
+            raise RuntimeError("body")
+    assert not Path(tmp2).exists()
+
+
+def test_evaluator_temporary_directory_keeps_body_error_and_reports_leftover(monkeypatch):
+    def failing_retry(path, remover):
+        remover()
+        raise evaluator.CandidateTempCleanupError("cleanup failed", path, 1)
+
+    monkeypatch.setattr(evaluator, "_remove_temp_tree_with_windows_retry", failing_retry)
+    with pytest.raises(KeyboardInterrupt) as excinfo:
+        with evaluator._evaluator_temporary_directory() as tmp:
+            raise KeyboardInterrupt
+    notes = getattr(excinfo.value, "__notes__", [])
+    # The runtime note formats the path with ``!r``; match that exact form so
+    # Windows backslash escaping in ``repr`` does not break the assertion.
+    expected = f"candidate files may remain at {tmp!r}: cleanup failed"
+    assert any(
+        "cleanup also failed" in note and expected in note for note in notes
+    ), notes
+    with pytest.raises(evaluator.CandidateTempCleanupError):
+        with evaluator._evaluator_temporary_directory():
+            pass
+
+
+def test_drain_windows_job_is_noop_off_windows_or_unassigned(monkeypatch):
+    monkeypatch.setattr(evaluator.os, "name", "posix")
+    assert evaluator._drain_windows_job({"assigned": True, "handle": 1}) == {"attempted": False}
+    monkeypatch.setattr(evaluator.os, "name", "nt")
+    assert evaluator._drain_windows_job({"assigned": False}) == {"attempted": False}
+
+
 @pytest.mark.parametrize(
     ("expression", "type_name"),
     [

@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import math
 import os
+import random
 import re
 import tempfile
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from libreevolve.core import jsonl_storage as _jsonl_storage
 from libreevolve.core.redaction import redact_sensitive_text
@@ -16,6 +19,23 @@ from libreevolve.core.redaction import redact_sensitive_text
 
 class StrictJsonlError(ValueError):
     """Raised when a run record cannot be written as strict finite JSON."""
+
+
+class JsonlLockTimeoutError(StrictJsonlError):
+    """Raised when a strict JSONL lock is still contended at its deadline."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        lock_path: Path,
+        timeout_seconds: float,
+        attempts: int,
+    ) -> None:
+        super().__init__(message)
+        self.lock_path = lock_path
+        self.timeout_seconds = timeout_seconds
+        self.attempts = attempts
 
 
 class DuplicateJsonObjectNameError(ValueError):
@@ -607,6 +627,117 @@ def _jsonl_lock_path(path: Path) -> Path:
     return path.with_name(f".{path.name}.lock")
 
 
+# Windows lock acquisition.  ``msvcrt.LK_LOCK`` retries only ten times, about
+# once a second, and then raises EDEADLK, which heavily contended writers can
+# exceed.  Instead poll with ``LK_NBLCK`` under our own bounded deadline.
+JSONL_LOCK_TIMEOUT_ENV = "LIBREEVOLVE_JSONL_LOCK_TIMEOUT_SECONDS"
+DEFAULT_JSONL_LOCK_TIMEOUT_SECONDS = 60.0
+_WINDOWS_LOCK_INITIAL_SLEEP_SECONDS = 0.005
+_WINDOWS_LOCK_MAX_SLEEP_SECONDS = 0.25
+_WINDOWS_LOCK_RETRYABLE_ERRNOS = frozenset(
+    code
+    for code in (
+        errno.EACCES,
+        errno.EDEADLK,
+        getattr(errno, "EDEADLOCK", None),
+        errno.EAGAIN,
+    )
+    if code is not None
+)
+
+
+def jsonl_lock_timeout_seconds() -> float:
+    """Return the Windows strict JSONL lock deadline in seconds.
+
+    The default can be overridden with ``LIBREEVOLVE_JSONL_LOCK_TIMEOUT_SECONDS``;
+    the value must be a finite number greater than zero.
+    """
+
+    raw = os.environ.get(JSONL_LOCK_TIMEOUT_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_JSONL_LOCK_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value <= 0:
+        raise StrictJsonlError(
+            f"{JSONL_LOCK_TIMEOUT_ENV} must be a finite number of seconds "
+            f"greater than zero, got {_bounded_redacted_text(raw, 100)!r}"
+        )
+    return value
+
+
+def _is_windows_lock_platform() -> bool:
+    return os.name == "nt"
+
+
+def _is_retryable_windows_lock_error(exc: OSError) -> bool:
+    return isinstance(exc, BlockingIOError) or exc.errno in _WINDOWS_LOCK_RETRYABLE_ERRNOS
+
+
+def _windows_lock_backoff_seconds(attempt: int, rng: Callable[[], float]) -> float:
+    """Return a jittered sleep for retry ``attempt`` (1-based).
+
+    The ceiling doubles per attempt up to ``_WINDOWS_LOCK_MAX_SLEEP_SECONDS``;
+    the sleep is drawn from the upper half of ``[0, ceiling]`` so contending
+    processes desynchronize without ever spinning with a zero sleep.
+    """
+
+    exponent = min(max(attempt - 1, 0), 32)
+    ceiling = min(
+        _WINDOWS_LOCK_MAX_SLEEP_SECONDS,
+        _WINDOWS_LOCK_INITIAL_SLEEP_SECONDS * (2**exponent),
+    )
+    fraction = min(max(float(rng()), 0.0), 1.0)
+    return ceiling * (0.5 + 0.5 * fraction)
+
+
+def _acquire_windows_jsonl_file_lock(
+    handle,
+    lock_path: Path,
+    msvcrt_module: Any,
+    *,
+    timeout_seconds: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    rng: Callable[[], float] = random.random,
+) -> int:
+    """Lock byte 0 of ``handle`` with ``LK_NBLCK`` under a bounded deadline.
+
+    Contention (``EACCES``, ``EDEADLK`` or ``BlockingIOError``) is retried with
+    jittered exponential backoff; any other ``OSError`` propagates at once.
+    Returns the number of attempts made.  Raises ``JsonlLockTimeoutError``
+    when the lock is still contended at the deadline.
+    """
+
+    if timeout_seconds is None:
+        timeout_seconds = jsonl_lock_timeout_seconds()
+    deadline = clock() + timeout_seconds
+    attempt = 0
+    while True:
+        attempt += 1
+        handle.seek(0)
+        try:
+            msvcrt_module.locking(handle.fileno(), msvcrt_module.LK_NBLCK, 1)
+            return attempt
+        except OSError as exc:
+            if not _is_retryable_windows_lock_error(exc):
+                raise
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise JsonlLockTimeoutError(
+                    f"Timed out after {timeout_seconds:g}s and {attempt} attempts "
+                    f"acquiring strict JSONL lock at {_safe_path_text(lock_path)}: "
+                    f"{exc.__class__.__name__}: "
+                    f"{_bounded_redacted_text(str(exc), _MAX_JSON_ERROR_MESSAGE_CHARS)}",
+                    lock_path=lock_path,
+                    timeout_seconds=timeout_seconds,
+                    attempts=attempt,
+                ) from exc
+        sleep(min(_windows_lock_backoff_seconds(attempt, rng), remaining))
+
+
 def _acquire_jsonl_file_lock(handle, lock_path: Path) -> None:
     try:
         handle.seek(0, os.SEEK_END)
@@ -615,10 +746,10 @@ def _acquire_jsonl_file_lock(handle, lock_path: Path) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         handle.seek(0)
-        if os.name == "nt":
+        if _is_windows_lock_platform():
             import msvcrt
 
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            _acquire_windows_jsonl_file_lock(handle, lock_path, msvcrt)
         else:
             import fcntl
 
@@ -634,7 +765,7 @@ def _acquire_jsonl_file_lock(handle, lock_path: Path) -> None:
 def _release_jsonl_file_lock(handle, lock_path: Path) -> None:
     try:
         handle.seek(0)
-        if os.name == "nt":
+        if _is_windows_lock_platform():
             import msvcrt
 
             msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)

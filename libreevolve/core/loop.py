@@ -3230,6 +3230,7 @@ def _runtime_history_summary(
         "failure_index": db.failure_index_snapshot(),
         "evaluator_result_export": _write_evaluator_results(run_dir, programs),
         "archive_state": db.archive_state_snapshot(),
+        "archive_admission_stream_commitment": db.admission_stream_commitment(),
         "controller_state": _runtime_controller_state(
             run_dir,
             budget,

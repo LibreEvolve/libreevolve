@@ -1,5 +1,6 @@
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import copy
 import ctypes
 import hashlib
@@ -15,6 +16,7 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 import fnmatch
+from typing import Callable, Iterator
 from uuid import uuid4
 from libreevolve.core.candidate import (
     CandidateMaterializationError,
@@ -115,6 +117,26 @@ MAX_ARTIFACT_CONTENT_EXCERPT_CHARS = 300
 _PROCESS_TERMINATE = 0x0001
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 _JobObjectExtendedLimitInformation = 9
+_JobObjectBasicAccountingInformation = 1
+_WINDOWS_JOB_DRAIN_TIMEOUT_SEC = 2.0
+_WINDOWS_JOB_DRAIN_POLL_SEC = 0.02
+_WINDOWS_ERROR_SHARING_VIOLATION = 32
+_WINDOWS_TEMP_CLEANUP_BUDGET_SEC = 3.0
+_WINDOWS_TEMP_CLEANUP_INITIAL_DELAY_SEC = 0.05
+_WINDOWS_TEMP_CLEANUP_MAX_DELAY_SEC = 0.5
+
+
+class _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_int64),
+        ("TotalKernelTime", ctypes.c_int64),
+        ("ThisPeriodTotalUserTime", ctypes.c_int64),
+        ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+        ("TotalPageFaultCount", wintypes.DWORD),
+        ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD),
+        ("TotalTerminatedProcesses", wintypes.DWORD),
+    ]
 
 
 class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
@@ -1217,7 +1239,7 @@ class CascadeEvaluator:
             stdin_file,
             self._problem.problem_dir,
         )
-        with tempfile.TemporaryDirectory() as tmp:
+        with _evaluator_temporary_directory() as tmp:
             tmp_path = _canonical_evaluator_temp_path(tmp)
             runner = tmp_path / "_runner.py"
             result_path = tmp_path / "evaluator_result.json"
@@ -1513,7 +1535,7 @@ class CascadeEvaluator:
         stage_context = stage_context or {"name": stage_name, "mode": "embedded_evaluate"}
         artifact_policy = artifact_policy or self._artifact_policy({})
         stage_context = _stage_context_with_rng_seed(stage_context)
-        with tempfile.TemporaryDirectory() as tmp:
+        with _evaluator_temporary_directory() as tmp:
             tmp_path = _canonical_evaluator_temp_path(tmp)
             runner = tmp_path / "_embedded_evaluate_runner.py"
             result_path = tmp_path / "evaluator_result.json"
@@ -2517,6 +2539,10 @@ def _run_validator_process(
             timeout=timeout_sec,
         )
         if job is not None:
+            # A background child can outlive ``communicate()``.  Terminate
+            # the job and wait (bounded) for its processes to exit so they
+            # release handles inside the candidate directory before cleanup.
+            _drain_windows_job(job)
             _close_windows_job(job)
         stdout, stdout_meta = _decode_validator_stream(stdout_raw)
         stderr, stderr_meta = _decode_validator_stream(stderr_raw)
@@ -2531,10 +2557,12 @@ def _run_validator_process(
             },
         )
     except subprocess.TimeoutExpired:
+        job_drain = _drain_windows_job(job) if job is not None else None
         job_cleanup = _close_windows_job(job) if job is not None else None
         cleanup = _terminate_process_tree(proc)
         if job is not None:
             cleanup["job_object"] = job_cleanup
+            cleanup["job_object_drain"] = job_drain
         try:
             stdout_raw, stderr_raw = proc.communicate(timeout=2.0)
         except subprocess.TimeoutExpired:
@@ -2734,6 +2762,151 @@ def _close_windows_job(assignment: dict) -> dict:
     except Exception as exc:
         result.update(_bounded_cleanup_error(exc))
     return result
+
+
+def _drain_windows_job(
+    assignment: dict,
+    *,
+    timeout_sec: float = _WINDOWS_JOB_DRAIN_TIMEOUT_SEC,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> dict:
+    """Terminate every process in a Windows kill job and wait for them to exit.
+
+    Closing a kill-on-close job terminates its processes asynchronously, so a
+    background child may still hold a handle in the candidate directory when
+    temporary-directory cleanup starts.  This waits a bounded time for the
+    job's active process count to reach zero.  It never raises; failures are
+    recorded in the returned dict.  It is a no-op off Windows.
+    """
+    result: dict = {"attempted": False}
+    if os.name != "nt" or not assignment.get("assigned") or "handle" not in assignment:
+        return result
+    result.update({"attempted": True, "timeout_sec": timeout_sec, "drained": False})
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = assignment["handle"]
+        if not kernel32.TerminateJobObject(handle, 1):
+            result["terminate_error"] = f"TerminateJobObject failed: {ctypes.get_last_error()}"
+        info = _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        deadline = monotonic() + timeout_sec
+        while True:
+            ok = kernel32.QueryInformationJobObject(
+                handle,
+                _JobObjectBasicAccountingInformation,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+                None,
+            )
+            if not ok:
+                result["error"] = f"QueryInformationJobObject failed: {ctypes.get_last_error()}"
+                return result
+            result["active_processes"] = int(info.ActiveProcesses)
+            if info.ActiveProcesses == 0:
+                result["drained"] = True
+                return result
+            if monotonic() >= deadline:
+                result["timed_out"] = True
+                return result
+            sleep(_WINDOWS_JOB_DRAIN_POLL_SEC)
+    except Exception as exc:
+        result.update(_bounded_cleanup_error(exc))
+    return result
+
+
+class CandidateTempCleanupError(OSError):
+    """Raised when an evaluator temporary directory could not be removed.
+
+    The candidate files under :attr:`path` may still exist on disk.
+    """
+
+    def __init__(self, message: str, path: str, attempts: int) -> None:
+        super().__init__(message)
+        self.path = path
+        self.attempts = attempts
+
+
+def _is_windows_sharing_violation(exc: BaseException) -> bool:
+    return (
+        isinstance(exc, OSError)
+        and getattr(exc, "winerror", None) == _WINDOWS_ERROR_SHARING_VIOLATION
+    )
+
+
+def _remove_temp_tree_with_windows_retry(
+    path: str,
+    remover: Callable[[], None],
+    *,
+    budget_sec: float = _WINDOWS_TEMP_CLEANUP_BUDGET_SEC,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> int:
+    """Run ``remover`` to delete ``path`` and return the number of attempts.
+
+    On POSIX the remover runs exactly once and any error propagates
+    unchanged.  On Windows, only ``ERROR_SHARING_VIOLATION`` (WinError 32,
+    a handle still held by an exiting process) is retried, with exponential
+    backoff bounded by ``budget_sec``.  Any other error propagates at once.
+    If sharing violations persist past the budget, a
+    :class:`CandidateTempCleanupError` naming the left-behind path is raised
+    from the last error.
+    """
+    if os.name != "nt":
+        remover()
+        return 1
+    deadline = monotonic() + budget_sec
+    delay = _WINDOWS_TEMP_CLEANUP_INITIAL_DELAY_SEC
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            remover()
+            return attempts
+        except OSError as exc:
+            if not _is_windows_sharing_violation(exc):
+                raise
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise CandidateTempCleanupError(
+                    "evaluator temporary directory cleanup failed after "
+                    f"{attempts} attempts over {budget_sec:g}s because a "
+                    "process still holds a file handle (WinError 32); "
+                    f"candidate files may remain at {path!r}",
+                    path,
+                    attempts,
+                ) from exc
+            sleep(min(delay, remaining))
+            delay = min(delay * 2, _WINDOWS_TEMP_CLEANUP_MAX_DELAY_SEC)
+
+
+@contextmanager
+def _evaluator_temporary_directory(prefix: str | None = None) -> Iterator[str]:
+    """``tempfile.TemporaryDirectory`` with bounded Windows handle-race retry.
+
+    POSIX cleanup is the standard library cleanup, run once.  When the body
+    raises and cleanup also fails, the original exception is re-raised with a
+    note naming the directory that may have been left behind.
+    """
+    manager = tempfile.TemporaryDirectory(prefix=prefix)
+    name = manager.__enter__()
+
+    def remove() -> None:
+        # ``TemporaryDirectory.__exit__`` runs its cleanup, which is safe to
+        # repeat: it only removes the tree while the directory still exists.
+        manager.__exit__(None, None, None)
+
+    try:
+        yield name
+    except BaseException as exc:
+        try:
+            _remove_temp_tree_with_windows_retry(name, remove)
+        except Exception as cleanup_exc:
+            exc.add_note(
+                f"evaluator temporary directory cleanup also failed; candidate "
+                f"files may remain at {name!r}: {cleanup_exc}"
+            )
+        raise
+    _remove_temp_tree_with_windows_retry(name, remove)
 
 
 def _decode_validator_stream(raw: object) -> tuple[str, dict]:
@@ -4286,7 +4459,7 @@ def _preflight_evaluator_module(
     allowed_dependency_paths: list[Path],
 ) -> None:
     env = _validator_env(validator_env_allowlist)
-    with tempfile.TemporaryDirectory(prefix="libreevolve-preflight-") as tmp:
+    with _evaluator_temporary_directory(prefix="libreevolve-preflight-") as tmp:
         result = _run_validator_process(
             [
                 sys.executable,

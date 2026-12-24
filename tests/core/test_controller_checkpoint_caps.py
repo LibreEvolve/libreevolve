@@ -554,3 +554,54 @@ def test_every_hard_limit_bounds_physical_and_charged_work(tmp_path, limit, cap)
     assert budget.evaluations == len(evaluator.calls)
     assert budget.llm_calls == len(llm.steps)
     assert controller.checkpoint().pending == ()
+
+
+# ------------------------------------------------ provider-attempt semantics
+
+
+def test_single_attempt_proposals_are_limited_by_calls_not_attempts(tmp_path):
+    """With headroom on the run-wide attempt budget, 12 calls make 12 proposals."""
+
+    controller, budget, llm, _, _ = _build(
+        tmp_path,
+        "attempts-headroom",
+        max_generations=4,
+        proposals_per_generation=3,
+        config_overrides={"max_llm_calls": 12, "max_llm_provider_attempts": 12},
+    )
+    report = controller.run()
+    assert len(llm.steps) == budget.llm_calls == 12
+    assert budget.llm_provider_attempts == 12  # one attempt charged per call
+    assert report.stop_reason == "max_generations"
+
+
+def test_default_provider_attempt_budget_is_run_wide_like_the_loop(tmp_path):
+    """``max_llm_provider_attempts`` is a cumulative RunBudget limit.
+
+    ``evolve()`` checks it the same way (``budget_contract``), so the Config
+    default of 3 ends a single-attempt run after three proposals there too.
+    """
+
+    controller, budget, llm, _, _ = _build(
+        tmp_path,
+        "attempts-default",
+        config_overrides={"max_llm_calls": 12, "max_llm_provider_attempts": 3},
+    )
+    report = controller.run()
+    assert len(llm.steps) == budget.llm_provider_attempts == 3
+    assert report.stop_reason == "max_llm_provider_attempts"
+
+
+def test_worst_case_three_attempts_per_call_never_exceeds_the_cap(tmp_path):
+    controller, budget, llm, _, _ = _build(
+        tmp_path,
+        "attempts-worst",
+        config_overrides={"max_llm_calls": 12, "max_llm_provider_attempts": 10},
+        llm_call_reservation={"llm_provider_attempts": 3},
+    )
+    report = controller.run()
+    physical_worst_case = 3 * len(llm.steps)
+    assert len(llm.steps) == 3
+    assert physical_worst_case <= 10
+    assert budget.llm_provider_attempts == 9 <= 10
+    assert report.stop_reason == "max_llm_provider_attempts"

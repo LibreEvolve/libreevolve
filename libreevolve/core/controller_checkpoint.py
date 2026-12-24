@@ -805,6 +805,16 @@ class CheckpointedGenerationController:
     charged as measured; an evaluation that exceeds its reservation is still
     charged and admitted, and no new work starts afterwards.
 
+    ``max_llm_provider_attempts`` and the other LLM limits are run-wide
+    cumulative ``RunBudget`` limits, checked exactly as ``evolve()`` checks
+    them; they are not per-call retry limits. The controller does not settle
+    a call's charge down to its actual usage: ``propose`` reports none, and a
+    settled amount would have to be journaled for replay to rebuild the same
+    counters. Each call is therefore charged its declared worst case, so
+    physical usage stays within the cap and an adapter that uses less is
+    overcharged, never undercharged. With the default of one provider attempt
+    per call, a single-attempt adapter is charged exactly what it uses.
+
     ``rng`` must be the same object the database samples with. Pass
     ``resume_from`` (from :func:`load_controller_checkpoint`) together with a
     fresh database, a fresh RNG seeded as before and a fresh ``budget`` to

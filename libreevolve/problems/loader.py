@@ -17,6 +17,12 @@ from libreevolve.core.candidate import (
     normalize_candidate_path,
     validate_evolve_blocks,
 )
+from libreevolve.core.evidence_partition import (
+    HeldOutPartition,
+    discover_held_out_partition,
+    verify_prompt_material,
+    verify_seed_workspaces,
+)
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
 from libreevolve.core.yaml_utils import redacted_yaml_error, safe_load_unique
@@ -48,6 +54,8 @@ class Problem:
         default_factory=lambda: {"path": "config.yaml", "status": "not_loaded"}
     )
     spec:             ProblemSpec | None = None
+    # Hashed ``held_out/`` partition; never part of prompts or search-time data.
+    held_out:         HeldOutPartition | None = None
 
     def __post_init__(self) -> None:
         configured_primary_bounds = self.primary_bounds
@@ -64,6 +72,23 @@ class Problem:
         self.problem_dir = Path(self.problem_dir)
         if self.spec is not None:
             _validate_spec_matches_problem(self.spec, self)
+        if self.held_out is not None:
+            if not isinstance(self.held_out, HeldOutPartition):
+                raise ValueError("held_out must be a HeldOutPartition or None")
+            verify_prompt_material(self.held_out, self.prompt_material())
+
+    def prompt_material(self) -> dict[str, object]:
+        """Problem-sourced text that may reach a model prompt."""
+        material: dict[str, object] = {"task_description": self.task_description}
+        for name, text in self.context_files.items():
+            material[f"context file {name!r}"] = text
+        for index, workspace in enumerate(self.initial_workspaces):
+            for rel, text in workspace.files.items():
+                material[f"seed workspace {index} file {rel!r}"] = text
+        if not self.initial_workspaces:
+            for index, text in enumerate(self.initial_programs):
+                material[f"seed program {index}"] = text
+        return material
 
     def metric(self, name: str) -> Mapping[str, object]:
         for metric in self.metrics:
@@ -170,8 +195,11 @@ def load_problem(problem_dir: str | Path) -> Problem:
         validate_script_present=validate_script_present,
         eval_stages=eval_stages,
     )
+    # Hash held-out evidence before any seed is read so a leak fails closed.
+    held_out = discover_held_out_partition(d)
     seed_dir = d / "initial_programs"
     workspaces, seed_sources, seed_skipped, seed_policy = _load_initial_workspaces(seed_dir)
+    verify_seed_workspaces(held_out, seed_dir, workspaces)
     seeds = [workspace.code for workspace in workspaces]
     if not seeds:
         detail = _seed_skipped_error_detail(seed_skipped)
@@ -192,6 +220,7 @@ def load_problem(problem_dir: str | Path) -> Problem:
                    initial_workspace_skipped=seed_skipped,
                    initial_workspace_policy=seed_policy,
                    spec=spec,
+                   held_out=held_out,
                    )
 
 

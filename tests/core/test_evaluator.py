@@ -1035,7 +1035,12 @@ def test_evaluator_temporary_directory_keeps_body_error_and_reports_leftover(mon
         with evaluator._evaluator_temporary_directory() as tmp:
             raise KeyboardInterrupt
     notes = getattr(excinfo.value, "__notes__", [])
-    assert any(tmp in note and "cleanup also failed" in note for note in notes)
+    # The runtime note formats the path with ``!r``; match that exact form so
+    # Windows backslash escaping in ``repr`` does not break the assertion.
+    expected = f"candidate files may remain at {tmp!r}: cleanup failed"
+    assert any(
+        "cleanup also failed" in note and expected in note for note in notes
+    ), notes
     with pytest.raises(evaluator.CandidateTempCleanupError):
         with evaluator._evaluator_temporary_directory():
             pass

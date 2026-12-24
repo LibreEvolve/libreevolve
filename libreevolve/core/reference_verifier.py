@@ -14,7 +14,9 @@ the caller first trusts it and is checked again around every step:
    fresh directory and must not hold copies of fixture bytes
    (``reference_fixture_copied``). Neither path is passed to the candidate.
 3. **Verifier process, cases phase.** ``python -I`` runs the staged verifier's
-   ``reference_cases(fixture_root)`` and returns JSON case inputs.
+   ``reference_cases(fixture_root)`` and returns JSON case inputs. An empty
+   list is refused (``reference_cases_empty``): zero observations are not
+   evidence for verification, acceptance or export.
 4. **Candidate process.** A separate ``python -I`` process loads the
    candidate's entry file, calls ``entrypoint(case)`` for each case and returns
    JSON outputs. It never imports the verifier and never receives the bundle
@@ -58,7 +60,13 @@ from libreevolve.core.candidate import CandidateWorkspace, materialized_tree_dig
 from libreevolve.core.path_utils import is_path_link
 
 REFERENCE_PIN_SCHEMA = "libreevolve.reference_pin.v1"
-REFERENCE_VERIFICATION_SCHEMA = "libreevolve.reference_verification.v1"
+# v2 binds the receipt to what was executed (primary file, entrypoint,
+# verifier identity, case count) and adds ``receipt_digest``. v1 records stay
+# readable through :func:`read_reference_verification_record`, but they are
+# never usable for acceptance or export.
+REFERENCE_VERIFICATION_SCHEMA = "libreevolve.reference_verification.v2"
+REFERENCE_VERIFICATION_SCHEMA_V1 = "libreevolve.reference_verification.v1"
+REFERENCE_RECEIPT_SCHEMA = "libreevolve.reference_receipt.v1"
 
 STATUS_COMPLETED = "completed"
 STATUS_REJECTED = "rejected"
@@ -73,6 +81,7 @@ REFERENCE_VERIFIER_REASONS = frozenset(
         "reference_fixture_copied",
         "reference_verifier_tampered",
         "reference_fixture_tampered",
+        "reference_cases_empty",
         "candidate_workspace_invalid",
         "candidate_failed",
         "candidate_timeout",
@@ -203,6 +212,11 @@ class ReferenceVerificationResult:
     reference_digest: str | None = None
     candidate_digest: str | None = None
     integrity_checks: list[dict] = field(default_factory=list)
+    primary_file: str | None = None
+    entrypoint: str | None = None
+    verifier_path: str | None = None
+    verifier_sha256: str | None = None
+    case_count: int | None = None
 
     def __post_init__(self) -> None:
         if self.status not in (STATUS_COMPLETED, STATUS_REJECTED):
@@ -211,10 +225,52 @@ class ReferenceVerificationResult:
             raise ValueError(f"rejected verification needs a typed reason, got {self.reason!r}")
         if self.status == STATUS_COMPLETED and self.reason is not None:
             raise ValueError("completed verification must not carry a reason")
+        if self.case_count is not None and (
+            isinstance(self.case_count, bool)
+            or not isinstance(self.case_count, int)
+            or self.case_count < 0
+        ):
+            raise ValueError("case_count must be an integer >= 0")
+        if self.status == STATUS_COMPLETED and not self.execution_bound:
+            raise ValueError(
+                "completed verification needs a bound execution identity with at least one case"
+            )
+
+    @property
+    def execution_bound(self) -> bool:
+        """True when every receipt identity field is set and cases were seen."""
+        return (
+            isinstance(self.reference_digest, str)
+            and isinstance(self.candidate_digest, str)
+            and isinstance(self.primary_file, str)
+            and isinstance(self.entrypoint, str)
+            and isinstance(self.verifier_path, str)
+            and isinstance(self.verifier_sha256, str)
+            and isinstance(self.case_count, int)
+            and self.case_count > 0
+        )
 
     @property
     def passed(self) -> bool:
-        return self.status == STATUS_COMPLETED and self.is_valid is True
+        """Usable for acceptance and export: completed, valid and execution-bound."""
+        return self.status == STATUS_COMPLETED and self.is_valid is True and self.execution_bound
+
+    def receipt_identity(self) -> dict:
+        """What was evaluated: file digests plus the execution choice."""
+        return {
+            "schema": REFERENCE_RECEIPT_SCHEMA,
+            "reference_digest": self.reference_digest,
+            "candidate_digest": self.candidate_digest,
+            "primary_file": self.primary_file,
+            "entrypoint": self.entrypoint,
+            "verifier_path": self.verifier_path,
+            "verifier_sha256": self.verifier_sha256,
+            "case_count": self.case_count,
+        }
+
+    @property
+    def receipt_digest(self) -> str:
+        return _receipt_digest(self.receipt_identity())
 
     def to_dict(self) -> dict:
         return {
@@ -227,6 +283,15 @@ class ReferenceVerificationResult:
             "detail": self.detail,
             "reference_digest": self.reference_digest,
             "candidate_digest": self.candidate_digest,
+            "execution": {
+                "primary_file": self.primary_file,
+                "entrypoint": self.entrypoint,
+                "verifier_path": self.verifier_path,
+                "verifier_sha256": self.verifier_sha256,
+                "case_count": self.case_count,
+            },
+            "receipt_digest": self.receipt_digest,
+            "acceptance_usable": self.passed,
             "integrity_checks": [dict(item) for item in self.integrity_checks],
             "boundary": "local_host_subprocesses_not_a_security_sandbox",
         }
@@ -270,10 +335,11 @@ def run_reference_verification(
             math.isfinite(value) and value > 0
         ):
             raise ValueError(f"{label} must be a finite number > 0")
-    run = _Run(pin)
+    run = _Run(pin, entrypoint)
 
     if not isinstance(workspace, CandidateWorkspace):
         return run.reject("candidate_workspace_invalid", "workspace must be a CandidateWorkspace")
+    run.primary_file = workspace.primary_file
 
     # 1. Pre-evaluation pin and placement checks.
     for root in forbidden_roots:
@@ -344,6 +410,12 @@ def run_reference_verification(
             return cases_reply
         if not isinstance(cases_reply, list):
             return run.reject("verifier_output_malformed", "reference_cases must return a list")
+        run.case_count = len(cases_reply)
+        if not cases_reply:
+            # Zero observations are not evidence: never verify, accept or export.
+            return run.reject(
+                "reference_cases_empty", "reference_cases returned no cases to evaluate"
+            )
         failure = run.check_all("after_cases")
         if failure is not None:
             return failure
@@ -387,27 +459,39 @@ def run_reference_verification(
             is_valid=metrics["is_valid"],
             score=score,
             metrics=metrics,
-            reference_digest=pin.digest,
-            candidate_digest=run.candidate_digest,
             integrity_checks=run.checks,
+            **run.identity(),
         )
 
 
 class _Run:
-    def __init__(self, pin: ReferencePin) -> None:
+    def __init__(self, pin: ReferencePin, entrypoint: str) -> None:
         self.pin = pin
+        self.entrypoint = entrypoint
+        self.primary_file: str | None = None
+        self.case_count: int | None = None
         self.staged_root: Path | None = None
         self.candidate_digest: str | None = None
         self.checks: list[dict] = []
+
+    def identity(self) -> dict:
+        return {
+            "reference_digest": self.pin.digest,
+            "candidate_digest": self.candidate_digest,
+            "primary_file": self.primary_file,
+            "entrypoint": self.entrypoint,
+            "verifier_path": self.pin.verifier,
+            "verifier_sha256": self.pin.file_map()[self.pin.verifier],
+            "case_count": self.case_count,
+        }
 
     def reject(self, reason: str, detail: str) -> ReferenceVerificationResult:
         return ReferenceVerificationResult(
             status=STATUS_REJECTED,
             reason=reason,
             detail=_bounded(detail),
-            reference_digest=self.pin.digest,
-            candidate_digest=self.candidate_digest,
             integrity_checks=self.checks,
+            **self.identity(),
         )
 
     def _check(
@@ -505,6 +589,73 @@ class _Run:
                 "candidate_output_malformed", "candidate must return one output per case"
             )
         return outputs
+
+
+def read_reference_verification_record(record: object) -> dict:
+    """Read a saved verification record of any supported version.
+
+    Returns ``{"schema", "status", "receipt_digest", "acceptance_usable"}``.
+    v1 records predate execution binding: they stay readable but are never
+    acceptance-usable. For v2 the receipt digest is recomputed from the
+    record, so an edited identity field makes the record unusable.
+    """
+    if not isinstance(record, dict):
+        raise ValueError("reference verification record must be an object")
+    schema = record.get("schema")
+    status = record.get("status")
+    if status not in (STATUS_COMPLETED, STATUS_REJECTED):
+        raise ValueError(f"unknown reference verification status: {status!r}")
+    if schema == REFERENCE_VERIFICATION_SCHEMA_V1:
+        return {
+            "schema": schema,
+            "status": status,
+            "receipt_digest": None,
+            "acceptance_usable": False,
+            "unusable_reason": "legacy_receipt_without_execution_identity",
+        }
+    if schema != REFERENCE_VERIFICATION_SCHEMA:
+        raise ValueError(f"unsupported reference verification schema: {schema!r}")
+    execution = record.get("execution")
+    if not isinstance(execution, dict):
+        raise ValueError("v2 reference verification record needs an execution object")
+    identity = {
+        "schema": REFERENCE_RECEIPT_SCHEMA,
+        "reference_digest": record.get("reference_digest"),
+        "candidate_digest": record.get("candidate_digest"),
+        "primary_file": execution.get("primary_file"),
+        "entrypoint": execution.get("entrypoint"),
+        "verifier_path": execution.get("verifier_path"),
+        "verifier_sha256": execution.get("verifier_sha256"),
+        "case_count": execution.get("case_count"),
+    }
+    digest = _receipt_digest(identity)
+    case_count = identity["case_count"]
+    reason = None
+    if record.get("receipt_digest") != digest:
+        reason = "receipt_digest_mismatch"
+    elif status != STATUS_COMPLETED or record.get("is_valid") is not True:
+        reason = "not_a_passing_verification"
+    elif (
+        isinstance(case_count, bool) or not isinstance(case_count, int) or case_count < 1
+        or any(not isinstance(identity[key], str) for key in (
+            "reference_digest", "candidate_digest", "primary_file", "entrypoint",
+            "verifier_path", "verifier_sha256"))
+    ):
+        reason = "execution_identity_incomplete"
+    result = {
+        "schema": schema,
+        "status": status,
+        "receipt_digest": digest,
+        "acceptance_usable": reason is None,
+    }
+    if reason is not None:
+        result["unusable_reason"] = reason
+    return result
+
+
+def _receipt_digest(identity: dict) -> str:
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _finite_float(value: object) -> float | None:

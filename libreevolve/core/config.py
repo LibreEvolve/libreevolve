@@ -10,6 +10,11 @@ from uuid import uuid4
 from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, DEFAULT_MAX_CANDIDATE_STATIC_FILE_BYTES, DEFAULT_MAX_CANDIDATE_TOTAL_CHARS, DEFAULT_MAX_CANDIDATE_TOTAL_STATIC_BYTES, DEFAULT_MAX_CANDIDATE_WORKSPACE_FILES, MUTATION_MODES
 from libreevolve.core.cascade_stats import GateConfigError, GateSpec
 from libreevolve.core.path_utils import is_windows_reserved_name
+from libreevolve.core.prompt_guards import (
+    validate_prompt_example_guard_mode,
+    validate_prompt_guard_examples,
+    validate_prompt_holdout_labels,
+)
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.llm.client_context import validate_backend_client_context
 from libreevolve.llm.request_params import (
@@ -88,6 +93,13 @@ class Config:
     prompt_reward_bounds:   list[float] = field(default_factory=lambda: [0.0, 1.0])
     prompt_explore_coeff:   float = 1.0
     capture_proposal_metadata: bool = False
+    # Prompt guards (libreevolve.core.prompt_guards): example-copy enforcement
+    # ("off", "warn" or "reject"), extra illustrative examples to guard, and
+    # held-out labels that must never appear in a prompt. Held-out leakage in
+    # an assembled prompt always fails closed, whatever the mode.
+    prompt_example_guard_mode: str = "warn"
+    prompt_guard_examples:  list[str] = field(default_factory=list)
+    prompt_holdout_labels:  list[str] = field(default_factory=list)
     # Population
     n_islands:              int   = 5
     migration_interval:     int   = 25
@@ -426,6 +438,15 @@ class Config:
             {"full", "redacted", "hash_only", "off"},
         )
         _require_bool("capture_proposal_metadata", self.capture_proposal_metadata)
+        self.prompt_example_guard_mode = validate_prompt_example_guard_mode(
+            self.prompt_example_guard_mode
+        )
+        self.prompt_guard_examples = validate_prompt_guard_examples(
+            self.prompt_guard_examples
+        )
+        self.prompt_holdout_labels = validate_prompt_holdout_labels(
+            self.prompt_holdout_labels
+        )
         self.log_dir = _normalize_path_string("log_dir", self.log_dir)
         self.problem_name = _require_run_name_component("problem_name", self.problem_name)
         _require_integer("seed", self.seed)

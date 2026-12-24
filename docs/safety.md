@@ -82,6 +82,16 @@ of, or a link to, a held-out file is rejected before any validator runs. These
 checks cover paths, links and bytes. They are not a sandbox: code that
 bypasses Python's `open` (for example `os.open` or native code) is not stopped.
 
+Before each mutation prompt is sent, `libreevolve.core.prompt_guards` scans
+the assembled text for held-out file text (whitespace, line endings and
+zero-width characters normalized), `held_out/` paths, the absolute held-out
+root and any `prompt_holdout_labels` you configure. A match blocks the prompt
+with a typed reason (`holdout_text_leak`, `holdout_path_leak`,
+`holdout_label_leak`, or `scan_limit_exceeded` for an oversized prompt). The
+prompt is not sent or retained, and the `failure_history.jsonl` row records
+only reasons and SHA-256 references. This check matches text; it cannot catch
+paraphrased or derived held-out content.
+
 ## Cancellation and recovery
 
 Ctrl+C attempts to preserve an aborted manifest and best-so-far artifacts. Local

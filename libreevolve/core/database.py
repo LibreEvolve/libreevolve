@@ -9,6 +9,7 @@ import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 import shutil
+from libreevolve.core.prompt_guards import guard_record_copy
 from libreevolve.core.artifact_schema import ARCHIVE_EVENT_RECORD_SCHEMA, ARTIFACT_SCHEMA_VERSION, FAILURE_RECORD_SCHEMA, HISTORY_RECORD_SCHEMA, LLM_CALL_RECORD_SCHEMA, LLM_REWARD_RECORD_SCHEMA, RUN_ARTIFACT_NAMES, run_artifact_schema, versioned_record
 from libreevolve.core.budget import (
     CONTROLLER_BUDGET_EVENT_SCHEMA,
@@ -551,6 +552,9 @@ class ProgramDatabase:
         failure_llm = _failure_program_llm_summary(program)
         if failure_llm:
             record["llm"] = failure_llm
+        prompt_guard = guard_record_copy(program.metadata.get("prompt_guard"))
+        if prompt_guard is not None:
+            record["prompt_guard"] = prompt_guard
         record = versioned_record(FAILURE_RECORD_SCHEMA, record)
         if score_diagnostic is not None:
             record["score_diagnostic"] = score_diagnostic

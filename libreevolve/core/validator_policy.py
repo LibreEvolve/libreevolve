@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from libreevolve.core.prompt_guards import PROMPT_HOLDOUT_LEAK_ERROR
 from libreevolve.core.jsonl import (
     StrictJsonlError,
     iter_strict_jsonl_objects,
@@ -408,11 +409,19 @@ def _is_non_validator_attempt_record(
             return True
         if error == "syntax_error":
             return True
-        if error == "llm_mutation_failed" and stages == []:
+        if error in _NON_VALIDATOR_ERRORS and stages == []:
             return True
-    if record.get("error") == "llm_mutation_failed" or record.get("diff_error") == "llm_mutation_failed":
+    if (
+        record.get("error") in _NON_VALIDATOR_ERRORS
+        or record.get("diff_error") in _NON_VALIDATOR_ERRORS
+    ):
         return True
     return False
+
+
+# Failures recorded before any candidate reached a validator: the model call
+# failed, or the prompt guard blocked a prompt that would leak held-out data.
+_NON_VALIDATOR_ERRORS = ("llm_mutation_failed", PROMPT_HOLDOUT_LEAK_ERROR)
 
 
 def _candidate_runner_scorer_states(value: object) -> list[bool]:

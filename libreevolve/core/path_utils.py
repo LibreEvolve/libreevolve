@@ -13,6 +13,37 @@ import stat
 _WINDOWS_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
 
 
+# Win32 device names that ``CreateFile`` resolves to a device in any directory
+# and with any extension.  ``CONIN$``/``CONOUT$`` are the console buffers, and
+# ``COM0``/``LPT0`` are reserved alongside ``COM1``-``COM9``/``LPT1``-``LPT9``.
+WINDOWS_RESERVED_DEVICE_NAMES: frozenset[str] = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "CONIN$",
+        "CONOUT$",
+        *(f"COM{i}" for i in range(10)),
+        *(f"LPT{i}" for i in range(10)),
+    }
+)
+
+
+def is_windows_reserved_name(component: str) -> bool:
+    """Return whether one path *component* names a Windows device.
+
+    The device stem is everything before the first ``.``, compared
+    case-insensitively.  Win32 path parsing ignores trailing spaces in that
+    stem, so ``"CON .py"`` opens the console just like ``"CON.py"``.
+    Lookalikes such as ``"console"``, ``"com10.py"`` or ``"conin.py"`` are not
+    devices.
+    """
+
+    stem = component.split(".", 1)[0].rstrip(" ").upper()
+    return stem in WINDOWS_RESERVED_DEVICE_NAMES
+
+
 def is_path_link(path: Path) -> bool:
     """Return whether *path* is a symlink or Windows directory junction.
 

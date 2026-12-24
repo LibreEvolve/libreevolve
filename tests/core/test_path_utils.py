@@ -77,3 +77,30 @@ def test_linked_existing_ancestor_returns_link_path(tmp_path, monkeypatch):
     )
 
     assert path_utils.linked_existing_ancestor(child) == linked.absolute()
+
+
+WINDOWS_DEVICE_NAMES = [
+    "CONIN$", "CONOUT$", "COM0", "LPT0", "CON .py", "nul.txt",
+    "conin$", "Conout$.log", "com0.py", "lpt0", "Con", "prn.tar.gz",
+    "AUX  .txt", "COM9", "lpt9.log",
+]
+WINDOWS_DEVICE_LOOKALIKES = [
+    "console", "com10.py", "conin.py", "conout", "lpt10", "nul_file.txt",
+    "com", "auxiliary.py", " CON", "x.CON",
+]
+
+
+@pytest.mark.parametrize("component", WINDOWS_DEVICE_NAMES)
+def test_is_windows_reserved_name_rejects_device_names(component):
+    assert path_utils.is_windows_reserved_name(component) is True
+
+
+@pytest.mark.parametrize("component", WINDOWS_DEVICE_LOOKALIKES)
+def test_is_windows_reserved_name_allows_lookalikes(component):
+    assert path_utils.is_windows_reserved_name(component) is False
+
+
+def test_windows_reserved_device_names_cover_zero_ports_and_console_buffers():
+    names = path_utils.WINDOWS_RESERVED_DEVICE_NAMES
+    assert {"CONIN$", "CONOUT$", "COM0", "LPT0", "COM9", "LPT9"} <= names
+    assert "COM10" not in names and "LPT10" not in names

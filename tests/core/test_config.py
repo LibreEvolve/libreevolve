@@ -106,3 +106,28 @@ def test_revalidation_catches_mutated_backend_before_run():
     config.backends[0]["model"] = "different-model"
     with pytest.raises(ConfigError):
         config.validate()
+
+
+RESERVED_DEVICE_COMPONENTS = [
+    "CONIN$", "CONOUT$", "COM0", "LPT0", "CON .py", "CON .log", "nul.txt",
+    "conin$", "Conout$.txt", "com0.log", "lpt0", "Nul",
+]
+RESERVED_DEVICE_LOOKALIKES = ["console", "com10.py", "conin.py", "lpt10.log"]
+
+
+@pytest.mark.parametrize("component", RESERVED_DEVICE_COMPONENTS)
+def test_log_dir_rejects_windows_device_components(component):
+    with pytest.raises(ConfigError, match="path-safe log directory"):
+        Config(log_dir=f"runs/{component}/logs")
+
+
+@pytest.mark.parametrize("component", RESERVED_DEVICE_COMPONENTS)
+def test_run_name_component_rejects_windows_device_names(component):
+    with pytest.raises(ConfigError, match="safe run-name component"):
+        Config(problem_name=component)
+
+
+@pytest.mark.parametrize("component", RESERVED_DEVICE_LOOKALIKES)
+def test_config_paths_allow_windows_device_lookalikes(component):
+    assert Config(log_dir=f"runs/{component}").log_dir == f"runs/{component}"
+    assert Config(problem_name=component).problem_name == component

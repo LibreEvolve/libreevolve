@@ -28,7 +28,11 @@ from libreevolve.core.diff import (
     strip_proposal_metadata,
 )
 from libreevolve.core.redaction import redact_sensitive_text
-from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
+from libreevolve.core.path_utils import (
+    is_path_link,
+    is_windows_reserved_name,
+    linked_existing_ancestor,
+)
 
 EVOLVE_BLOCK_START = "# EVOLVE-BLOCK-START"
 EVOLVE_BLOCK_END = "# EVOLVE-BLOCK-END"
@@ -59,16 +63,6 @@ _STATIC_MEMBER_MUTATION_POLICIES = frozenset(
     {"immutable", "metadata_only", "llm_editable"}
 )
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-_WINDOWS_RESERVED_NAMES = {
-    "CON",
-    "PRN",
-    "AUX",
-    "NUL",
-    "CONIN$",
-    "CONOUT$",
-    *(f"COM{i}" for i in range(10)),
-    *(f"LPT{i}" for i in range(10)),
-}
 
 _BLOCK_SECTION_PATTERN = re.compile(
     r"^<<<BLOCK[ \t]*(.*?)\n(.*?)\n^>>>BLOCK[ \t]*(?:\n|$)",
@@ -681,10 +675,7 @@ def _unsafe_candidate_path_component(component: str, *, allow_reserved: bool = F
         return True
     if any(char in _HOST_INVALID_CHARS for char in component):
         return True
-    # Win32 path parsing ignores trailing spaces in a device-name stem, so
-    # "CON .py" opens the console just like "CON.py".
-    stem = component.split(".", 1)[0].rstrip(" ").upper()
-    return stem in _WINDOWS_RESERVED_NAMES
+    return is_windows_reserved_name(component)
 
 
 def safe_candidate_path(

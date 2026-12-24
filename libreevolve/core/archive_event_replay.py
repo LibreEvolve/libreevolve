@@ -8,7 +8,7 @@ state from those rows alone:
 * each admission row that reached the archive is re-admitted from its checked
   ``history.jsonl`` Program snapshot, and the replayed outcome (island, cell,
   descriptors, retention flags) must equal the persisted outcome;
-* each migration round is re-run with the normal ring migration and its
+* each migration round is re-run with the configured-topology migration and its
   placements must equal the persisted rows;
 * an optional producer commitment (see
   :meth:`ProgramDatabase.admission_stream_commitment`) proves the admission

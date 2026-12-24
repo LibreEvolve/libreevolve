@@ -319,7 +319,7 @@ def test_single_island_random_target_falls_back_to_self_without_draw():
 @pytest.mark.parametrize(
     "kwargs, message",
     [
-        ({"topology": "star"}, "topology"),
+        ({"topology": "mesh"}, "topology"),
         ({"selection": "worst"}, "selection"),
         ({"seed": True}, "seed"),
         ({"seed": 1.5}, "seed"),

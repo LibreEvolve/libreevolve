@@ -5,7 +5,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from libreevolve.core.config import Config
+from libreevolve.core.config import Config, ISLAND_MIGRATION_TOPOLOGIES
 from libreevolve.population.map_elites import MAPElites, _selection_key
 from libreevolve.population.program import (
     Program,
@@ -44,9 +44,22 @@ ISLAND_TOPOLOGY_STATUS = "configured_synchronous_ring_topology"
 ISLAND_TOPOLOGY_POLICY = (
     "config_n_islands_controls_local_synchronous_ring_migration_default_five"
 )
+# Non-ring configured topologies report these instead; the ring record above
+# stays byte-identical for existing runs.
+ISLAND_CONFIGURED_TOPOLOGY_STATUS = "configured_synchronous_graph_topology"
+ISLAND_CONFIGURED_TOPOLOGY_POLICY = (
+    "config_migration_topology_controls_local_synchronous_migration_graph"
+)
+STAR_HUB_ISLAND = 0
 ISLAND_MIGRATION_DECISION_SCHEMA = "libreevolve.island_migration_decision.v1"
 ISLAND_MIGRATION_LINEAGE_SCHEMA = "libreevolve.island_migration_lineage.v1"
-MIGRATION_TOPOLOGIES = ("ring", "seeded_random_target")
+MIGRATION_TOPOLOGIES = (
+    "ring",
+    "seeded_random_target",
+    "star",
+    "hypercube",
+    "all_to_all",
+)
 MIGRATION_SELECTIONS = ("top_elites", "seeded_random_elites")
 MIGRATION_DECISION_JOURNAL_LIMIT = 1000
 
@@ -55,11 +68,13 @@ MIGRATION_DECISION_JOURNAL_LIMIT = 1000
 class MigrationPolicy:
     """Seeded island migration policy.
 
-    ``topology`` picks each source island's target: ``ring`` sends island
-    ``i`` to ``(i + 1) % n``; ``seeded_random_target`` draws a different
-    island from the policy RNG. ``selection`` picks the migrants:
-    ``top_elites`` takes the leading elites in archive order;
-    ``seeded_random_elites`` draws them from the policy RNG. The policy RNG
+    ``topology`` picks each source island's targets: ``ring`` sends island
+    ``i`` to ``(i + 1) % n``; ``seeded_random_target`` draws one different
+    island from the policy RNG; ``star``, ``hypercube`` and ``all_to_all``
+    send to every neighbour :func:`migration_targets` lists. ``selection``
+    picks the migrants once per source island: ``top_elites`` takes the
+    leading elites in archive order; ``seeded_random_elites`` draws them from
+    the policy RNG. The policy RNG
     is a run-local ``random.Random(seed)`` owned by the island model and is
     separate from the parent/inspiration sampling RNG.
     """
@@ -86,7 +101,10 @@ class MigrationPolicy:
 
     @property
     def uses_rng(self) -> bool:
-        return self.topology != "ring" or self.selection != "top_elites"
+        return (
+            self.topology == "seeded_random_target"
+            or self.selection != "top_elites"
+        )
 
     def to_record(self) -> dict:
         return {
@@ -111,10 +129,12 @@ class MigrationPolicy:
 
 
 class IslandModel:
-    """Configurable independent MAP-Elites archives with ring-topology migration.
+    """Configurable independent MAP-Elites archives with graph migration.
 
     Inspired by island population models; this is a synchronous local archive
-    rotation and migration policy.
+    rotation and migration policy. ``config.migration_topology`` picks the
+    migration graph (``ring`` by default, or ``star``, ``hypercube`` and
+    ``all_to_all``); see :func:`migration_targets`.
     """
 
     def __init__(
@@ -126,6 +146,16 @@ class IslandModel:
     ):
         self.n_islands = config.n_islands
         self._migration_ratio = config.migration_ratio
+        self._topology = getattr(config, "migration_topology", "ring")
+        if self._topology not in ISLAND_MIGRATION_TOPOLOGIES:
+            raise ValueError(
+                "migration topology must be one of "
+                f"{list(ISLAND_MIGRATION_TOPOLOGIES)}"
+            )
+        self._stagnation = MigrationStagnationTracker(
+            self.n_islands,
+            getattr(config, "migration_stagnation_generations", 0),
+        )
         self._metric_order = list(metric_order or [])
         self._rng = rng if rng is not None else random.Random()
         self._sequence = 0
@@ -329,7 +359,9 @@ class IslandModel:
                 if self._visit_balanced_active
                 else {}
             ),
-            "topology_policy": island_topology_policy(self.n_islands),
+            "topology_policy": island_topology_policy(
+                self.n_islands, self._topology
+            ),
             "migration_replay": _migration_replay_policy(self._migration_sequence),
             "archive_sequence_by_program_id": dict(
                 sorted(self._archive_sequences.items())
@@ -363,7 +395,9 @@ class IslandModel:
 
     def restore_cursor_state(self, snapshot: dict) -> dict:
         """Restore compact cursor/counter state without archive cell contents."""
-        restored = _validate_cursor_state_snapshot(snapshot, self.n_islands)
+        restored = _validate_cursor_state_snapshot(
+            snapshot, self.n_islands, self._topology
+        )
         self._current = restored["next_island_id"]
         self._sequence = restored["archive_sequence"]
         self._migration_sequence = restored["migration_sequence"]
@@ -559,8 +593,31 @@ class IslandModel:
         cands = [i.best() for i in self.islands if i.best()]
         return max(cands, key=_selection_key) if cands else None
 
+    @property
+    def topology(self) -> str:
+        return self._topology
+
+    def stagnant_islands(self, generation: int) -> list[int]:
+        """Observe island bests at ``generation``; return the stagnant islands.
+
+        Always ``[]`` when ``migration_stagnation_generations`` is 0. See
+        :class:`MigrationStagnationTracker`.
+        """
+        return self._stagnation.observe(self.islands, generation)
+
+    def note_migration_round(self, generation: int) -> None:
+        """Restart every island's stagnation clock after a migration round."""
+        self._stagnation.reset(self.islands, generation)
+
     def migrate(self) -> list[dict]:
-        """Ring: island i copies top migrants to island (i+1) % n.
+        """Island i copies its top migrants to each configured neighbour.
+
+        With the default ``ring`` topology island i sends to (i + 1) % n,
+        exactly as before topologies were configurable; ``star``,
+        ``hypercube`` and ``all_to_all`` send the same migrants to every
+        target :func:`migration_targets` lists, in ascending target order.
+        Only programs already retained in a source island's elite archive can
+        migrate, so rejected or invalid candidates never do.
 
         Snapshot all elite archives first so that migrants added during this
         round are not themselves propagated in the same step (i.e. island 0
@@ -578,7 +635,7 @@ class IslandModel:
         routes = _plan_migration_routes(
             [[program.id for program in elites] for elites in snapshots],
             self._migration_ratio,
-            MigrationPolicy(),
+            MigrationPolicy(topology=self._topology),
             None,
         )
         return self._apply_migration_routes(snapshots, routes, lineage=None)
@@ -1031,6 +1088,48 @@ def _migration_objective_vector(program: Program) -> dict | None:
     return record
 
 
+def migration_targets(topology: str, n_islands: int, source: int) -> list[int]:
+    """Deterministic migration neighbours of ``source``, in ascending order.
+
+    * ``ring``: ``[(source + 1) % n]``.
+    * ``star``: island ``STAR_HUB_ISLAND`` (0) sends to every other island and
+      every other island sends to the hub.
+    * ``all_to_all``: every other island.
+    * ``hypercube``: islands whose id differs from ``source`` in exactly one
+      bit, over ``(n - 1).bit_length()`` bits. When ``n`` is not a power of
+      two the graph is the *incomplete hypercube*: neighbours with an id
+      ``>= n`` are dropped. Every island keeps at least one neighbour for
+      ``n >= 2`` (island 0 flips bit 0; any other island clears its highest
+      set bit), and the graph stays symmetric.
+
+    With one island every topology returns ``[0]``, matching ring's
+    historical self-route (which records ``already_present`` skips).
+    ``seeded_random_target`` has no fixed neighbours and is rejected here.
+    """
+    if isinstance(n_islands, bool) or not isinstance(n_islands, int) or n_islands < 1:
+        raise ValueError("n_islands must be a positive integer")
+    if isinstance(source, bool) or not isinstance(source, int) or not 0 <= source < n_islands:
+        raise ValueError("source island is out of range")
+    if topology == "ring" or n_islands == 1:
+        if topology not in ISLAND_MIGRATION_TOPOLOGIES:
+            raise ValueError(f"unknown fixed migration topology {topology!r}")
+        return [(source + 1) % n_islands]
+    if topology == "star":
+        if source == STAR_HUB_ISLAND:
+            return [i for i in range(n_islands) if i != STAR_HUB_ISLAND]
+        return [STAR_HUB_ISLAND]
+    if topology == "all_to_all":
+        return [i for i in range(n_islands) if i != source]
+    if topology == "hypercube":
+        dims = (n_islands - 1).bit_length()
+        return sorted(
+            neighbour
+            for neighbour in (source ^ (1 << bit) for bit in range(dims))
+            if neighbour < n_islands
+        )
+    raise ValueError(f"unknown fixed migration topology {topology!r}")
+
+
 def _plan_migration_routes(
     elite_ids: list[list[str]],
     ratio: float,
@@ -1038,10 +1137,13 @@ def _plan_migration_routes(
     rng: random.Random | None,
     draws: list[dict] | None = None,
 ) -> list[dict]:
-    """Pick each source island's target and migrants under ``policy``.
+    """Pick each source island's targets and migrants under ``policy``.
 
-    Islands are visited in id order; for each non-empty island the target is
-    drawn before the migrants, so the RNG draw order is fixed.
+    Islands are visited in id order. For ``ring`` and
+    ``seeded_random_target`` each non-empty island has one route and its
+    target is drawn before its migrants, so the RNG draw order is fixed. For
+    the multi-target graphs the migrants are chosen once per source island
+    and sent along one route per target, in ascending target order.
     """
     n_islands = len(elite_ids)
     routes: list[dict] = []
@@ -1049,9 +1151,7 @@ def _plan_migration_routes(
         if not ids:
             continue
         others = [island for island in range(n_islands) if island != source]
-        if policy.topology == "ring" or not others:
-            target = (source + 1) % n_islands
-        else:
+        if policy.topology == "seeded_random_target" and others:
             if rng is None:
                 raise ValueError("seeded migration policy requires an rng")
             target = rng.choice(others)
@@ -1064,6 +1164,11 @@ def _plan_migration_routes(
                         "result": target,
                     }
                 )
+            targets = [target]
+        elif policy.topology == "seeded_random_target":
+            targets = [(source + 1) % n_islands]
+        else:
+            targets = migration_targets(policy.topology, n_islands, source)
         count = max(1, math.ceil(len(ids) * ratio))
         if policy.selection == "top_elites":
             migrants = list(ids[:count])
@@ -1080,14 +1185,78 @@ def _plan_migration_routes(
                         "result": list(migrants),
                     }
                 )
-        routes.append(
-            {
-                "source_island": source,
-                "target_island": target,
-                "migrant_ids": migrants,
-            }
-        )
+        for target in targets:
+            routes.append(
+                {
+                    "source_island": source,
+                    "target_island": target,
+                    "migrant_ids": list(migrants),
+                }
+            )
     return routes
+
+
+class MigrationStagnationTracker:
+    """Stagnation trigger for extra synchronous migration rounds.
+
+    ``observe(islands, generation)`` records, per island, the generation at
+    which its best program's selection key last rose. An island is stagnant
+    once it has a best program and ``generation - last_improvement >= N``.
+    Islands first observed at ``generation`` start their clock there.
+    ``reset`` restarts every clock after a migration round, so a stagnant
+    island triggers at most one round per ``N`` generations.
+
+    The tracker is in-memory scheduler state. It is not part of
+    ``IslandModel.state_snapshot()``: a stagnation-triggered round is an
+    ordinary topology round, so ``archive_events.jsonl`` replay re-runs it
+    with :meth:`IslandModel.migrate` like any scheduled round, but the
+    trigger time itself is not re-derived (rows carry no generation), and a
+    resumed run restarts the clocks.
+    """
+
+    def __init__(self, n_islands: int, generations: int) -> None:
+        if isinstance(generations, bool) or not isinstance(generations, int) or generations < 0:
+            raise ValueError(
+                "migration_stagnation_generations must be a non-negative integer"
+            )
+        self.generations = generations
+        self._best_keys: list[tuple | None] = [None] * n_islands
+        self._since: list[int | None] = [None] * n_islands
+
+    @property
+    def enabled(self) -> bool:
+        return self.generations > 0
+
+    def observe(self, islands: list[MAPElites], generation: int) -> list[int]:
+        generation = _validate_migration_generation(generation)
+        if not self.enabled:
+            return []
+        stagnant: list[int] = []
+        for island_id, island in enumerate(islands):
+            best = island.best()
+            key = _selection_key(best) if best is not None else None
+            recorded = self._best_keys[island_id]
+            if self._since[island_id] is None or (
+                key is not None and (recorded is None or key > recorded)
+            ):
+                self._best_keys[island_id] = key
+                self._since[island_id] = generation
+                continue
+            since = self._since[island_id]
+            if key is not None and generation - since >= self.generations:
+                stagnant.append(island_id)
+        return stagnant
+
+    def reset(self, islands: list[MAPElites], generation: int) -> None:
+        generation = _validate_migration_generation(generation)
+        if not self.enabled:
+            return
+        for island_id, island in enumerate(islands):
+            best = island.best()
+            self._best_keys[island_id] = (
+                _selection_key(best) if best is not None else None
+            )
+            self._since[island_id] = generation
 
 
 def replay_migration_decision(
@@ -1268,7 +1437,9 @@ def _record_migration_placement(program: Program, placement: dict) -> None:
     program.metadata = metadata
 
 
-def _validate_cursor_state_snapshot(snapshot: object, n_islands: int) -> dict:
+def _validate_cursor_state_snapshot(
+    snapshot: object, n_islands: int, topology: str = "ring"
+) -> dict:
     if not isinstance(snapshot, dict):
         raise ValueError("island cursor state snapshot must be an object")
     if snapshot.get("schema") != "libreevolve.island_state.v1":
@@ -1312,6 +1483,7 @@ def _validate_cursor_state_snapshot(snapshot: object, n_islands: int) -> dict:
     topology_policy = validate_island_topology_policy(
         snapshot.get("topology_policy"),
         n_islands,
+        topology,
     )
     migration_replay = _validate_migration_replay_policy(
         snapshot.get("migration_replay"),
@@ -1460,31 +1632,63 @@ def _migration_replay_policy(migration_sequence: int) -> dict:
     }
 
 
-def island_topology_policy(n_islands: int) -> dict:
+def island_topology_policy(n_islands: int, topology: str = "ring") -> dict:
+    if topology not in ISLAND_MIGRATION_TOPOLOGIES:
+        raise ValueError(
+            f"migration topology must be one of {list(ISLAND_MIGRATION_TOPOLOGIES)}"
+        )
+    if topology == "ring":
+        return {
+            "schema": ISLAND_TOPOLOGY_POLICY_SCHEMA,
+            "status": ISLAND_TOPOLOGY_STATUS,
+            "policy": ISLAND_TOPOLOGY_POLICY,
+            "configured_n_islands": n_islands,
+            "default_n_islands": 5,
+            "island_count_configurable": True,
+            "migration_topology": "ring",
+            "migration_execution": "synchronous_local_generation_boundary",
+            "adaptive_island_count_supported": False,
+            "non_ring_topologies_supported": False,
+            "alphaevolve_policy_ready": False,
+            "limitations": [
+                "no_adaptive_island_count_policy",
+                "no_non_ring_migration_topology",
+                "no_topology_specific_ablation_evidence",
+                "not_claimed_as_alphaevolve_identical_policy",
+            ],
+        }
     return {
         "schema": ISLAND_TOPOLOGY_POLICY_SCHEMA,
-        "status": ISLAND_TOPOLOGY_STATUS,
-        "policy": ISLAND_TOPOLOGY_POLICY,
+        "status": ISLAND_CONFIGURED_TOPOLOGY_STATUS,
+        "policy": ISLAND_CONFIGURED_TOPOLOGY_POLICY,
         "configured_n_islands": n_islands,
         "default_n_islands": 5,
         "island_count_configurable": True,
-        "migration_topology": "ring",
+        "migration_topology": topology,
         "migration_execution": "synchronous_local_generation_boundary",
         "adaptive_island_count_supported": False,
-        "non_ring_topologies_supported": False,
+        "non_ring_topologies_supported": True,
         "alphaevolve_policy_ready": False,
         "limitations": [
             "no_adaptive_island_count_policy",
-            "no_non_ring_migration_topology",
             "no_topology_specific_ablation_evidence",
             "not_claimed_as_alphaevolve_identical_policy",
         ],
     }
 
 
-def validate_island_topology_policy(value: object, n_islands: int) -> dict:
+def validate_island_topology_policy(
+    value: object, n_islands: int, topology: str | None = None
+) -> dict:
+    """Validate a ``island_topology_policy.v1`` record.
+
+    ``topology``, when given, is the configured topology the record must
+    report; a missing record then defaults to that topology's record.
+    Without it any supported topology is accepted, but the record's status,
+    policy and ``non_ring_topologies_supported`` must match its topology.
+    """
     if value is None:
-        return island_topology_policy(n_islands)
+        return island_topology_policy(n_islands, topology or "ring")
     if not isinstance(value, dict):
         raise ValueError("island topology policy must be an object")
     required = {
@@ -1511,9 +1715,19 @@ def validate_island_topology_policy(value: object, n_islands: int) -> dict:
         )
     if value["schema"] != ISLAND_TOPOLOGY_POLICY_SCHEMA:
         raise ValueError("island topology policy schema is unsupported")
-    if value["status"] != ISLAND_TOPOLOGY_STATUS:
+    recorded_topology = value["migration_topology"]
+    if recorded_topology not in ISLAND_MIGRATION_TOPOLOGIES:
+        raise ValueError("island topology policy migration_topology is unsupported")
+    if topology is not None and recorded_topology != topology:
+        raise ValueError(
+            "island topology policy migration_topology must match the configured topology"
+        )
+    is_ring = recorded_topology == "ring"
+    expected_status = ISLAND_TOPOLOGY_STATUS if is_ring else ISLAND_CONFIGURED_TOPOLOGY_STATUS
+    expected_policy = ISLAND_TOPOLOGY_POLICY if is_ring else ISLAND_CONFIGURED_TOPOLOGY_POLICY
+    if value["status"] != expected_status:
         raise ValueError("island topology policy status is unsupported")
-    if value["policy"] != ISLAND_TOPOLOGY_POLICY:
+    if value["policy"] != expected_policy:
         raise ValueError("island topology policy is unsupported")
     if value["configured_n_islands"] != n_islands:
         raise ValueError("island topology policy configured_n_islands must match model")
@@ -1521,14 +1735,15 @@ def validate_island_topology_policy(value: object, n_islands: int) -> dict:
         raise ValueError("island topology policy default_n_islands must remain five")
     if value["island_count_configurable"] is not True:
         raise ValueError("island topology policy must preserve configurable island count")
-    if value["migration_topology"] != "ring":
-        raise ValueError("island topology policy migration_topology is unsupported")
     if value["migration_execution"] != "synchronous_local_generation_boundary":
         raise ValueError("island topology policy migration_execution is unsupported")
     if value["adaptive_island_count_supported"] is not False:
         raise ValueError("island topology policy must not claim adaptive island counts")
-    if value["non_ring_topologies_supported"] is not False:
-        raise ValueError("island topology policy must not claim non-ring topologies")
+    if value["non_ring_topologies_supported"] is not (not is_ring):
+        raise ValueError(
+            "island topology policy non_ring_topologies_supported must match "
+            "its migration_topology"
+        )
     if value["alphaevolve_policy_ready"] is not False:
         raise ValueError("island topology policy must not claim AlphaEvolve parity")
     limitations = value["limitations"]

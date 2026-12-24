@@ -479,3 +479,125 @@ def test_prompt_sampler_opt_in_renders_ranked_chunks_with_manifest():
 def test_prompt_sampler_rejects_non_policy_retrieval_setting():
     with pytest.raises(ValueError, match="ContextRetrievalPolicy"):
         PromptSampler(context_retrieval={"budget_chars": 10})  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Problem context loader integration (excerpt_policy: bm25_chunks)
+# ---------------------------------------------------------------------------
+
+
+def _context_dir(tmp_path: Path, manifest: str | None) -> Path:
+    context = tmp_path / "context"
+    context.mkdir()
+    if manifest is not None:
+        (context / "context.yaml").write_text(manifest, encoding="utf-8")
+    return context
+
+
+def _long_notes() -> str:
+    return (
+        _filler("alpha", 300)
+        + "The bin packing heuristic must sort items by decreasing size.\n"
+        + _filler("omega", 300)
+    )
+
+
+def test_context_loader_default_head_excerpt_is_unchanged(tmp_path):
+    from libreevolve.problems.context_loader import load_context_files
+
+    context = _context_dir(tmp_path, None)
+    (context / "notes.md").write_text(_long_notes(), encoding="utf-8")
+    (context / "paper.pdf").write_bytes(b"%PDF-1.4\n")
+    files, sources, policy = load_context_files(
+        tmp_path, task_description="bin packing heuristic"
+    )
+    assert files["notes.md"].startswith("alpha filler line 0 ")
+    assert "bin packing heuristic" not in files["notes.md"]
+    assert sources[0]["excerpt_policy"] == "head"
+    assert "chunks" not in sources[0]
+    assert "excerpt_policy" not in policy
+    assert ".pdf" not in policy["extensions"]
+    assert {"path": "paper.pdf", "reason": "unsupported_type"} in policy["skipped"]
+
+
+def test_context_loader_bm25_chunks_ranks_against_task(tmp_path):
+    from libreevolve.problems.context_loader import load_context_files
+
+    context = _context_dir(tmp_path, "excerpt_policy: bm25_chunks\nmax_chars_per_source: 800\n")
+    raw = _long_notes().encode("utf-8")
+    (context / "notes.md").write_bytes(raw)
+    (context / "short.txt").write_text("tiny note\n", encoding="utf-8")
+    files, sources, policy = load_context_files(
+        tmp_path, task_description="Improve the bin packing heuristic."
+    )
+    assert policy["excerpt_policy"] == "bm25_chunks"
+    assert len(files["notes.md"]) <= 800
+    assert "bin packing heuristic must sort" in files["notes.md"]
+    assert files["notes.md"].startswith("[lines ")
+    by_path = {source["path"]: source for source in sources}
+    notes = by_path["notes.md"]
+    assert notes["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert notes["ranked"] is True and notes["truncated"] is True
+    text = raw.decode("utf-8")
+    for span in notes["chunks"]:
+        piece = text[span["start_char"] : span["end_char"]]
+        assert hashlib.sha256(piece.encode("utf-8")).hexdigest() == span["chunk_sha256"]
+    assert files["short.txt"] == "tiny note\n"
+    assert by_path["short.txt"]["ranked"] is False
+
+
+def test_context_loader_rejects_unknown_excerpt_policy(tmp_path):
+    from libreevolve.problems.context_loader import ContextLoadError, load_context_files
+
+    _context_dir(tmp_path, "excerpt_policy: dense\n")
+    with pytest.raises(ContextLoadError, match="excerpt_policy"):
+        load_context_files(tmp_path)
+
+
+def test_context_loader_bm25_chunks_loads_pdf_with_page_citations(tmp_path):
+    pytest.importorskip("pypdf")
+    from libreevolve.problems.context_loader import load_context_files
+
+    context = _context_dir(tmp_path, "excerpt_policy: bm25_chunks\nmax_chars_per_source: 60\n")
+    raw = _minimal_pdf(["Introduction to evolutionary search", "Bin packing heuristic results"])
+    (context / "paper.pdf").write_bytes(raw)
+    files, sources, _ = load_context_files(tmp_path, task_description="bin packing heuristic")
+    assert files["paper.pdf"].startswith("[page 2 lines 1-")
+    assert "Introduction" not in files["paper.pdf"]
+    assert sources[0]["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert sources[0]["source_type"] == "pdf"
+    assert sources[0]["page_count"] == 2
+    assert sources[0]["chunks"][0]["page"] == 2
+
+
+def test_context_loader_bm25_chunks_skips_broken_pdf_when_configured(tmp_path):
+    pytest.importorskip("pypdf")
+    from libreevolve.problems.context_loader import ContextLoadError, load_context_files
+
+    context = _context_dir(tmp_path, "excerpt_policy: bm25_chunks\n")
+    (context / "broken.pdf").write_bytes(b"not a pdf")
+    with pytest.raises(ContextLoadError, match="context_pdf_extraction"):
+        load_context_files(tmp_path)
+    (context / "context.yaml").write_text(
+        "excerpt_policy: bm25_chunks\non_source_failure: skip\n", encoding="utf-8"
+    )
+    files, _, policy = load_context_files(tmp_path)
+    assert files == {}
+    assert policy["skipped"][-1]["reason"] == "context_pdf_extraction"
+
+
+def test_ranked_excerpt_respects_budget_with_citations():
+    from libreevolve.problems.context_retrieval import ranked_excerpt
+
+    doc = document_from_text("notes.md", _long_notes())
+    excerpt, spans, ranked = ranked_excerpt(
+        doc, query_text="bin packing heuristic", max_chars=500
+    )
+    assert ranked is True
+    assert len(excerpt) <= 500
+    assert "bin packing heuristic" in excerpt
+    assert spans and all(isinstance(span["rank"], int) for span in spans)
+    whole, whole_spans, whole_ranked = ranked_excerpt(
+        doc, query_text="x", max_chars=len(doc.text)
+    )
+    assert whole == doc.text and whole_ranked is False and len(whole_spans) == 1

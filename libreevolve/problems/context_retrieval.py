@@ -595,6 +595,54 @@ def retrieve_context(
     return ContextRetrievalResult(text=rendered, manifest=manifest, selected=selected)
 
 
+def ranked_excerpt(
+    document: ContextDocument,
+    *,
+    query_text: str,
+    max_chars: int,
+    error_trace: str = "",
+    policy: ContextRetrievalPolicy | None = None,
+) -> tuple[str, list[dict[str, object]], bool]:
+    """Return a redacted excerpt of one source of at most ``max_chars``.
+
+    A source whose redacted text fits is returned whole. Otherwise its chunks
+    are ranked against ``query_text`` plus ``error_trace`` and the best ones
+    that fit, citation markers included, are rendered in reading order. The
+    result is ``(excerpt, selected chunk spans, ranked)``; spans index the
+    document text.
+    """
+    _require_int("max_chars", max_chars, minimum=0)
+    whole = redact_sensitive_text(document.text)
+    if len(whole) <= max_chars:
+        spans = [chunk.span_record() for chunk in _whole_chunks(document)]
+        return whole, spans, False
+    if policy is None:
+        policy = ContextRetrievalPolicy(
+            budget_chars=max_chars,
+            chunk_max_chars=max(1, min(DEFAULT_CHUNK_MAX_CHARS, max_chars // 2)),
+        )
+    chunks = chunk_document(document, policy)
+    terms = query_terms(query_text, error_trace, limit=policy.max_query_terms)
+    scored = rank_chunks(chunks, terms, policy)
+    remaining = max_chars
+    chosen: list[tuple[ScoredChunk, str]] = []
+    for item in scored:
+        block = f"[{item.chunk.citation}]\n{redact_sensitive_text(item.chunk.text)}"
+        cost = len(block) + (2 if chosen else 0)
+        if cost <= remaining:
+            chosen.append((item, block))
+            remaining -= cost
+    chosen.sort(key=lambda pair: pair[0].chunk.start_char)
+    excerpt = "\n\n".join(block for _, block in chosen)
+    spans = []
+    for item, _ in chosen:
+        record = item.chunk.span_record()
+        record["rank"] = item.rank
+        record["score"] = item.score
+        spans.append(record)
+    return excerpt, spans, True
+
+
 def documents_from_context_files(
     context_files: Mapping[str, str],
     order: Sequence[str],

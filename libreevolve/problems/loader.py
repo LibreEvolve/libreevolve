@@ -887,7 +887,7 @@ def load_problem(problem_dir: str | Path) -> Problem:
     # Context is read after held-out discovery so copies of held-out evidence
     # are rejected before any of it can reach a prompt.
     context_files, context_sources, context_policy = load_context_files(
-        d, held_out=held_out
+        d, held_out=held_out, task_description=task
     )
     return Problem(name=d.name, task_description=task, metrics=metrics,
                    primary_metric=primary_metric,

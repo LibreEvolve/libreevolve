@@ -28,6 +28,12 @@ from libreevolve.core.diff import (
     strip_proposal_metadata,
 )
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.core.text_edit_regions import (
+    CommentGrammar,
+    MarkerSyntaxError,
+    comment_grammar_for_path,
+    find_language_markers,
+)
 from libreevolve.core.path_utils import (
     is_path_link,
     is_windows_reserved_name,
@@ -992,6 +998,19 @@ class EvolveSkeleton:
     block_names: tuple[str, ...]
     fixed_segments: tuple[str, ...]
 
+    def sha256(self) -> str:
+        """Return a digest of the ordered region names and fixed segments.
+
+        The digest covers the canonical JSON encoding of both tuples, so two
+        skeletons have the same digest exactly when they are equal.
+        """
+        payload = json.dumps(
+            [list(self.block_names), list(self.fixed_segments)],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
+
 
 @dataclass(frozen=True)
 class _EvolveMarker:
@@ -1000,27 +1019,34 @@ class _EvolveMarker:
     line_end: int
 
 
-def extract_evolve_blocks(code: str) -> list[EvolveBlock]:
-    """Return marked evolvable regions while preserving surrounding skeleton."""
-    return _parse_evolve_blocks(code)[0]
+def extract_evolve_blocks(code: str, *, path: str | None = None) -> list[EvolveBlock]:
+    """Return marked evolvable regions while preserving surrounding skeleton.
+
+    ``path`` selects the marker grammar by extension (see
+    :data:`libreevolve.core.text_edit_regions.LANGUAGE_COMMENT_GRAMMARS`).
+    ``None``, ``.py`` and unsupported extensions use the Python grammar.
+    """
+    return _parse_evolve_blocks(code, path)[0]
 
 
-def validate_evolve_blocks(code: str) -> str | None:
+def validate_evolve_blocks(code: str, *, path: str | None = None) -> str | None:
     """Return an error code when EVOLVE-BLOCK markers are malformed."""
-    return _parse_evolve_blocks(code)[1]
+    return _parse_evolve_blocks(code, path)[1]
 
 
-def has_evolve_blocks(code: str) -> bool:
-    return bool(extract_evolve_blocks(code))
+def has_evolve_blocks(code: str, *, path: str | None = None) -> bool:
+    return bool(extract_evolve_blocks(code, path=path))
 
 
-def extract_evolve_skeleton(code: str) -> EvolveSkeleton | None:
+def extract_evolve_skeleton(
+    code: str, *, path: str | None = None
+) -> EvolveSkeleton | None:
     """Return the fixed skeleton of ``code``, or None when it has no regions.
 
     Raises ValueError when EVOLVE-BLOCK markers are malformed, so callers can
     never mistake an unparsable file for one without a fixed skeleton.
     """
-    blocks, error = _parse_evolve_blocks(code)
+    blocks, error = _parse_evolve_blocks(code, path)
     if error is not None:
         raise ValueError(f"malformed_evolve_blocks:{error}")
     if not blocks:
@@ -1037,31 +1063,36 @@ def extract_evolve_skeleton(code: str) -> EvolveSkeleton | None:
     )
 
 
-def editable_evolve_spans(code: str) -> list[tuple[int, int]]:
+def editable_evolve_spans(
+    code: str, *, path: str | None = None
+) -> list[tuple[int, int]]:
     """Return the ``(start, end)`` offsets of each editable region interior."""
     return [
         (block.content_start, block.end_marker_start)
-        for block in extract_evolve_blocks(code)
+        for block in extract_evolve_blocks(code, path=path)
     ]
 
 
-def validate_skeleton_preserved(original: str, candidate: str) -> str | None:
+def validate_skeleton_preserved(
+    original: str, candidate: str, *, path: str | None = None
+) -> str | None:
     """Return an explicit ``skeleton_violation:*`` code if the skeleton changed.
 
     Only the interiors of the original file's EVOLVE-BLOCK regions may differ.
     A file without regions has no fixed skeleton and always passes. Added,
     removed, renamed or reordered regions and any change to text outside the
     interiors (marker lines included) fail closed, independent of how the edit
-    was expressed or whether its diff syntax parsed.
+    was expressed or whether its diff syntax parsed. ``path`` selects the
+    marker grammar for both versions.
     """
     try:
-        before = extract_evolve_skeleton(original)
+        before = extract_evolve_skeleton(original, path=path)
     except ValueError as exc:
         return str(exc)
     if before is None:
         return None
     try:
-        after = extract_evolve_skeleton(candidate)
+        after = extract_evolve_skeleton(candidate, path=path)
     except ValueError:
         return skeleton_violation("evolve_markers_broken")
     if after is None:
@@ -1070,7 +1101,7 @@ def validate_skeleton_preserved(original: str, candidate: str) -> str | None:
         return skeleton_violation("block_count_changed")
     if after.block_names != before.block_names:
         return skeleton_violation("block_names_changed")
-    if after.fixed_segments != before.fixed_segments:
+    if after.fixed_segments != before.fixed_segments or after.sha256() != before.sha256():
         return skeleton_violation("fixed_text_changed")
     return None
 
@@ -1245,12 +1276,14 @@ def validate_untouched_files(
     for path in sorted(set(before) | set(after)):
         if path in editable:
             original_text = original.files.get(path)
-            if original_text is None or not has_evolve_blocks(original_text):
+            if original_text is None or not has_evolve_blocks(original_text, path=path):
                 continue
             candidate_text = candidate.files.get(path)
             if candidate_text is None:
                 return f"{path}:{skeleton_violation('fixed_skeleton_file_deleted')}"
-            skeleton_error = validate_skeleton_preserved(original_text, candidate_text)
+            skeleton_error = validate_skeleton_preserved(
+                original_text, candidate_text, path=path
+            )
             if skeleton_error is not None:
                 return f"{path}:{skeleton_error}"
             continue
@@ -1269,8 +1302,12 @@ def apply_candidate_mutation(
     mutation_mode: str = "diff",
     *,
     allow_blank_payload: bool = False,
+    path: str | None = None,
 ) -> tuple[str, str | None]:
     """Apply an LLM mutation response to a candidate program.
+
+    ``path`` names the file being mutated and selects its EVOLVE-BLOCK marker
+    grammar by extension; ``None`` keeps the Python grammar.
 
     `diff` mode applies SEARCH/REPLACE blocks. When EVOLVE-BLOCK markers are
     present, matches are restricted to marked regions so the skeleton is
@@ -1298,20 +1335,20 @@ def apply_candidate_mutation(
     )
     if payload_error is not None:
         return code, payload_error
-    marker_error = validate_evolve_blocks(code)
+    marker_error = validate_evolve_blocks(code, path=path)
     if marker_error is not None:
         return code, f"malformed_evolve_blocks:{marker_error}"
     if mutation_mode == "diff":
-        result, err = _apply_diff_to_candidate(code, mutation_text)
+        result, err = _apply_diff_to_candidate(code, mutation_text, path)
     elif mutation_mode == "full":
-        result, err = _apply_full_replacement(code, mutation_text)
+        result, err = _apply_full_replacement(code, mutation_text, path)
     else:
         return code, "unknown_mutation_mode"
     if err is not None:
         return code, err
     if _candidate_text_utf8_error(result) is not None:
         return code, "non_utf8_content"
-    skeleton_error = validate_skeleton_preserved(code, result)
+    skeleton_error = validate_skeleton_preserved(code, result, path=path)
     if skeleton_error is not None:
         return code, skeleton_error
     return result, None
@@ -1402,7 +1439,10 @@ def _apply_workspace_mutation_unchecked(
     sections = _parse_file_sections(normalized_text)
     if not sections:
         code, err = apply_candidate_mutation(
-            workspace.code, mutation_text, mutation_mode=mutation_mode
+            workspace.code,
+            mutation_text,
+            mutation_mode=mutation_mode,
+            path=workspace.primary_file,
         )
         if err is not None:
             return workspace, err
@@ -1531,7 +1571,7 @@ def _apply_workspace_mutation_unchecked(
             new_code, err = body, None
         else:
             new_code, err = apply_candidate_mutation(
-                current, body, mutation_mode, allow_blank_payload=True
+                current, body, mutation_mode, allow_blank_payload=True, path=rel_path
             )
         if err is not None:
             return workspace, f"{rel_path}:{err}"
@@ -1574,7 +1614,7 @@ def _stage_topology_delete(
     """Delete ``rel_path`` from a staged file map; return (primary, error)."""
     if rel_path not in files:
         return primary_file, f"{rel_path}:missing_source"
-    if has_evolve_blocks(files[rel_path]):
+    if has_evolve_blocks(files[rel_path], path=rel_path):
         return primary_file, (
             f"{rel_path}:{skeleton_violation('fixed_skeleton_file_deleted')}"
         )
@@ -1592,7 +1632,7 @@ def _stage_topology_rename(
         return primary_file, f"{rel_path}:missing_source"
     if target_path in files:
         return primary_file, f"{target_path}:target_exists"
-    if has_evolve_blocks(files[rel_path]):
+    if has_evolve_blocks(files[rel_path], path=rel_path):
         return primary_file, (
             f"{rel_path}:{skeleton_violation('fixed_skeleton_file_moved')}"
         )
@@ -1922,7 +1962,7 @@ def validate_workspace_evolve_blocks(files: Mapping[str, str]) -> str | None:
         marker_error = _unsupported_evolve_marker_error(rel_path, files[rel_path])
         if marker_error is not None:
             return f"{rel_path}:{marker_error}"
-        marker_error = validate_evolve_blocks(files[rel_path])
+        marker_error = validate_evolve_blocks(files[rel_path], path=rel_path)
         if marker_error is not None:
             return f"{rel_path}:malformed_evolve_blocks:{marker_error}"
     return None
@@ -1939,17 +1979,13 @@ def validate_workspace_unsupported_evolve_markers(
 
 
 def _unsupported_evolve_marker_error(rel_path: str, content: str) -> str | None:
-    if _supports_python_evolve_markers(rel_path):
+    if comment_grammar_for_path(rel_path) is not None:
         return None
     for line in content.splitlines():
         stripped = line.strip()
         if _non_python_marker_line(stripped):
             return "unsupported_evolve_block_marker_syntax"
     return None
-
-
-def _supports_python_evolve_markers(rel_path: str) -> bool:
-    return Path(rel_path).suffix.lower() == ".py"
 
 
 def _non_python_marker_line(stripped: str) -> bool:
@@ -2215,7 +2251,22 @@ def _validate_block_name(name: str) -> str | None:
     return None
 
 
-def _parse_evolve_blocks(code: str) -> tuple[list[EvolveBlock], str | None]:
+def _language_grammar(path: str | None) -> CommentGrammar | None:
+    """Return a non-Python marker grammar for ``path``, else None."""
+    if path is None:
+        return None
+    grammar = comment_grammar_for_path(path)
+    if grammar is None or grammar.lexer == "python":
+        return None
+    return grammar
+
+
+def _parse_evolve_blocks(
+    code: str, path: str | None = None
+) -> tuple[list[EvolveBlock], str | None]:
+    grammar = _language_grammar(path)
+    if grammar is not None:
+        return _parse_language_evolve_blocks(code, grammar)
     blocks: list[EvolveBlock] = []
     seen_names: set[str] = set()
     open_block: tuple[str, int, int] | None = None
@@ -2273,6 +2324,61 @@ def _parse_evolve_blocks(code: str) -> tuple[list[EvolveBlock], str | None]:
     return blocks, None
 
 
+def _parse_language_evolve_blocks(
+    code: str, grammar: CommentGrammar
+) -> tuple[list[EvolveBlock], str | None]:
+    """Parse non-Python markers with the same region rules as Python.
+
+    Marker syntax, comment and string context come from
+    :func:`libreevolve.core.text_edit_regions.find_language_markers`; region
+    naming, nesting and pairing errors use the Python grammar's codes.
+    """
+    blocks: list[EvolveBlock] = []
+    try:
+        markers = find_language_markers(code, grammar)
+    except MarkerSyntaxError as exc:
+        return blocks, exc.code
+    seen_names: set[str] = set()
+    open_block: tuple[str, int, int] | None = None
+    for marker in markers:
+        if marker.kind == "START":
+            if open_block is not None:
+                return blocks, "nested_start"
+            name = marker.name or f"block_{len(blocks)}"
+            name_error = _validate_block_name(name)
+            if name_error is not None:
+                return blocks, name_error
+            if name in seen_names:
+                return blocks, "duplicate_name"
+            open_block = (name, marker.line_start, marker.line_end)
+            continue
+        if marker.name is not None:
+            return blocks, "invalid_end_marker"
+        if open_block is None:
+            return blocks, "orphan_end"
+        name, start, content_start = open_block
+        end_marker_start = marker.line_start
+        content_end = end_marker_start
+        if content_end > content_start and code[content_end - 1] == "\n":
+            content_end -= 1
+        blocks.append(
+            EvolveBlock(
+                name=name,
+                start=start,
+                content_start=content_start,
+                content_end=content_end,
+                end=marker.line_end,
+                content=code[content_start:content_end],
+                end_marker_start=end_marker_start,
+            )
+        )
+        seen_names.add(name)
+        open_block = None
+    if open_block is not None:
+        return blocks, "missing_end"
+    return blocks, None
+
+
 def _evolve_marker_comments(code: str, lines: list[str]) -> tuple[list[_EvolveMarker], bool]:
     line_offsets: list[int] = []
     offset = 0
@@ -2322,8 +2428,10 @@ def _has_raw_evolve_marker_lines(lines: list[str]) -> bool:
     return False
 
 
-def _apply_diff_to_candidate(code: str, diff_text: str) -> tuple[str, str | None]:
-    blocks = extract_evolve_blocks(code)
+def _apply_diff_to_candidate(
+    code: str, diff_text: str, path: str | None = None
+) -> tuple[str, str | None]:
+    blocks = extract_evolve_blocks(code, path=path)
     if not blocks:
         return apply_diff(code, diff_text)
 
@@ -2335,21 +2443,21 @@ def _apply_diff_to_candidate(code: str, diff_text: str) -> tuple[str, str | None
         if not search.strip():
             return code, "search_not_found"
         matches: list[EvolveBlock] = []
-        for block in extract_evolve_blocks(result):
+        for block in extract_evolve_blocks(result, path=path):
             count = _line_ending_tolerant_matches(block.content, search)
             if count > 1:
                 return code, "ambiguous_search_match"
             if count == 1:
                 matches.append(block)
         if not matches:
-            skeleton_error = _search_skeleton_violation(result, search)
+            skeleton_error = _search_skeleton_violation(result, search, path)
             if skeleton_error is not None:
                 return code, skeleton_error
             return code, "search_not_found"
         if len(matches) > 1:
             return code, "ambiguous_search_match"
         block = matches[0]
-        for current_block in extract_evolve_blocks(result):
+        for current_block in extract_evolve_blocks(result, path=path):
             if current_block.name == block.name:
                 block = current_block
                 new_content = _replace_line_ending_tolerant(
@@ -2366,12 +2474,14 @@ def _apply_diff_to_candidate(code: str, diff_text: str) -> tuple[str, str | None
     return result, None
 
 
-def _search_skeleton_violation(code: str, search: str) -> str | None:
+def _search_skeleton_violation(
+    code: str, search: str, path: str | None = None
+) -> str | None:
     """Explain a SEARCH that matches the file but no single region interior."""
     spans = find_search_spans(code, search)
     if not spans:
         return None
-    regions = editable_evolve_spans(code)
+    regions = editable_evolve_spans(code, path=path)
     outside = [span for span in spans if not span_within_regions(span, regions)]
     if not outside:
         return None
@@ -2401,14 +2511,16 @@ def _validate_mutation_payload(
     return mutation_text, None
 
 
-def _apply_full_replacement(code: str, mutation_text: str) -> tuple[str, str | None]:
+def _apply_full_replacement(
+    code: str, mutation_text: str, path: str | None = None
+) -> tuple[str, str | None]:
     replacement = _strip_fences(mutation_text.replace("\r\n", "\n"))
     same_line_block_error = _same_line_section_envelope_error(
         replacement, "<<<BLOCK", ">>>BLOCK", "block"
     )
     if same_line_block_error is not None:
         return code, same_line_block_error
-    blocks = extract_evolve_blocks(code)
+    blocks = extract_evolve_blocks(code, path=path)
     if not blocks:
         return (replacement, None) if replacement != code else (code, "no_valid_changes")
     has_block_sections = bool(

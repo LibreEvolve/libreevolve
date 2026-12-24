@@ -29,6 +29,62 @@ from libreevolve.population.program import (
 )
 from libreevolve.problems.loader import Problem
 
+EVALUATE_IO_CONTRACT = "libreevolve.evaluate_io.v1"
+"""Fixed evaluate() input/output dictionary contract.
+
+Inputs: an external validator's ``evaluate`` takes ``(code)``,
+``(code, workspace)`` or ``(code, workspace, stage)`` with ``stage`` a dict; a
+candidate's embedded ``evaluate`` takes exactly ``(eval_inputs)`` with
+``eval_inputs`` a dict. Both must be plain synchronous functions with
+positional parameters only.
+
+Output: a dict with string keys holding every declared evaluator metric as a
+finite real number, ``is_valid`` as a bool, optionally one of ``outputs`` or
+``program_output`` (strict JSON), and nothing else.
+"""
+
+EVALUATE_CONTRACT_REASONS = frozenset(
+    {
+        "non_mapping_result",
+        "missing_declared_metrics",
+        "undeclared_metrics",
+        "invalid_is_valid",
+        "invalid_metric_type",
+        "nonfinite_metric",
+        "non_string_keys",
+        "not_json_serializable",
+        "malformed_outputs",
+        "missing_evaluate",
+        "unsupported_evaluate_signature",
+        "invalid_eval_inputs",
+        "evaluate_import_error",
+        "evaluate_raised",
+    }
+)
+
+# Transport error codes written by the subprocess runners, mapped to the typed
+# contract reason the host reports.
+_RUNNER_CONTRACT_ERROR_REASONS = {
+    "missing_validator_evaluate": "missing_evaluate",
+    "missing_candidate_evaluate": "missing_evaluate",
+    "unsupported_validator_evaluate_signature": "unsupported_evaluate_signature",
+    "unsupported_candidate_evaluate_signature": "unsupported_evaluate_signature",
+    "invalid_eval_inputs": "invalid_eval_inputs",
+    "candidate_import_error": "evaluate_import_error",
+    "candidate_evaluate_error": "evaluate_raised",
+}
+
+
+class EvaluateContractError(ValueError):
+    """A typed violation of the fixed evaluate() input/output contract."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        if reason not in EVALUATE_CONTRACT_REASONS:
+            raise ValueError(f"unknown evaluate contract reason: {reason!r}")
+        super().__init__(message)
+        self.reason = reason
+        self.contract = EVALUATE_IO_CONTRACT
+
 _PENALTIES = {
     "no_diff_blocks": -0.4,
     "non_text_mutation_payload": -0.4,
@@ -192,9 +248,25 @@ _RUNNER = (
     "spec=importlib.util.spec_from_file_location(module_name,entrypoint,submodule_search_locations=submodules)\n"
     "mod=importlib.util.module_from_spec(spec);sys.modules[module_name]=mod;spec.loader.exec_module(mod)\n"
     "_enforce_problem_module_scope()\n"
+    "def _emit_contract_error(error,message):\n"
+    "    with open(result_path,'w',encoding='utf-8') as handle:\n"
+    "        handle.write(json.dumps({'ok':False,'error':error,'message':message}))\n"
+    "    sys.exit(0)\n"
+    "func=getattr(mod,'evaluate',None)\n"
+    "if not callable(func):\n"
+    "    _emit_contract_error('missing_validator_evaluate','validator module must define callable evaluate(code[, workspace[, stage]])')\n"
+    "if inspect.iscoroutinefunction(func) or inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func):\n"
+    "    _emit_contract_error('unsupported_validator_evaluate_signature','validator evaluate must be a plain synchronous function')\n"
+    "try:\n"
+    "    signature=inspect.signature(func)\n"
+    "except (TypeError,ValueError):\n"
+    "    _emit_contract_error('unsupported_validator_evaluate_signature','cannot inspect validator evaluate signature')\n"
+    "params=list(signature.parameters.values())\n"
+    "_allowed_kinds=(inspect.Parameter.POSITIONAL_ONLY,inspect.Parameter.POSITIONAL_OR_KEYWORD)\n"
+    "if len(params) not in (1,2,3) or any(param.kind not in _allowed_kinds for param in params):\n"
+    "    _emit_contract_error('unsupported_validator_evaluate_signature',f'validator evaluate must have signature evaluate(code[, workspace[, stage]]), got {signature}')\n"
     "code=open(sys.argv[2],encoding='utf-8').read()\n"
-    "params=inspect.signature(mod.evaluate).parameters\n"
-    "result=mod.evaluate(code, workspace, stage) if len(params) >= 3 else (mod.evaluate(code, workspace) if len(params) >= 2 else mod.evaluate(code))\n"
+    "result=func(*(code,workspace,stage)[:len(params)])\n"
     "_enforce_problem_module_scope()\n"
     "def _validate_json_value(value,path='$',active=None,depth=0,max_depth=100):\n"
     "    if depth > max_depth:\n"
@@ -333,19 +405,34 @@ _EMBEDDED_EVALUATE_RUNNER = (
     "        sys.exit(0)\n"
     "    mod=importlib.util.module_from_spec(spec)\n"
     "    sys.modules[spec.name]=mod\n"
-    "    spec.loader.exec_module(mod)\n"
-    "    _enforce_workspace_module_scope()\n"
+    "    try:\n"
+    "        spec.loader.exec_module(mod)\n"
+    "        _enforce_workspace_module_scope()\n"
+    "    except Exception as exc:\n"
+    "        _emit(False,error='candidate_import_error',message=f'{exc.__class__.__name__}: {exc}')\n"
+    "        sys.exit(0)\n"
     "    func=getattr(mod,'evaluate',None)\n"
     "    if not callable(func):\n"
     "        _emit(False,error='missing_candidate_evaluate',message='candidate primary module must define callable evaluate(eval_inputs)')\n"
     "        sys.exit(0)\n"
-    "    signature=inspect.signature(func)\n"
+    "    if inspect.iscoroutinefunction(func) or inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func):\n"
+    "        _emit(False,error='unsupported_candidate_evaluate_signature',message='candidate evaluate(eval_inputs) must be a plain synchronous function')\n"
+    "        sys.exit(0)\n"
+    "    try:\n"
+    "        signature=inspect.signature(func)\n"
+    "    except (TypeError,ValueError):\n"
+    "        _emit(False,error='unsupported_candidate_evaluate_signature',message='cannot inspect candidate evaluate(eval_inputs) signature')\n"
+    "        sys.exit(0)\n"
     "    params=list(signature.parameters.values())\n"
     "    allowed=(inspect.Parameter.POSITIONAL_ONLY,inspect.Parameter.POSITIONAL_OR_KEYWORD)\n"
     "    if len(params)!=1 or params[0].kind not in allowed:\n"
     "        _emit(False,error='unsupported_candidate_evaluate_signature',message=f'candidate evaluate must have signature evaluate(eval_inputs), got {signature}')\n"
     "        sys.exit(0)\n"
-    "    result=func(stage.get('eval_inputs',{}))\n"
+    "    eval_inputs=stage.get('eval_inputs',{})\n"
+    "    if not isinstance(eval_inputs,dict):\n"
+    "        _emit(False,error='invalid_eval_inputs',message='eval_inputs must be a JSON object, got '+type(eval_inputs).__name__)\n"
+    "        sys.exit(0)\n"
+    "    result=func(eval_inputs)\n"
     "    _enforce_workspace_module_scope()\n"
     "except Exception as exc:\n"
     "    _emit(False,error='candidate_evaluate_error',message=f'{exc.__class__.__name__}: {exc}')\n"
@@ -427,8 +514,10 @@ _PREFLIGHT_RUNNER = (
     "    return os.path.normcase(os.path.realpath(absolute))\n"
     "problem_root=_canonical_path(sys.argv[2])\n"
     "allowed_problem_files={_canonical_path(item) for item in json.loads(sys.argv[3])}\n"
-    "def emit(ok,message=''):\n"
-    "    print(json.dumps({'ok':ok,'message':message}))\n"
+    "def emit(ok,message='',error=''):\n"
+    "    payload={'ok':ok,'message':message}\n"
+    "    if error: payload['error']=error\n"
+    "    print(json.dumps(payload))\n"
     "    sys.exit(0 if ok else 1)\n"
     "entrypoint=_canonical_path(path)\n"
     "validate_dir=os.path.dirname(entrypoint)\n"
@@ -493,25 +582,25 @@ _PREFLIGHT_RUNNER = (
     "except Exception as exc:\n"
     "    emit(False,f'import failed: {exc}')\n"
     "evaluate=getattr(module,'evaluate',None)\n"
-    "if not callable(evaluate): emit(False,'missing callable evaluate')\n"
+    "if not callable(evaluate): emit(False,'missing callable evaluate','missing_validator_evaluate')\n"
     "if inspect.iscoroutinefunction(evaluate):\n"
-    "    emit(False,'async evaluate functions are unsupported')\n"
+    "    emit(False,'async evaluate functions are unsupported','unsupported_validator_evaluate_signature')\n"
     "if inspect.isgeneratorfunction(evaluate) or inspect.isasyncgenfunction(evaluate):\n"
-    "    emit(False,'generator evaluate functions are unsupported')\n"
+    "    emit(False,'generator evaluate functions are unsupported','unsupported_validator_evaluate_signature')\n"
     "try:\n"
     "    signature=inspect.signature(evaluate)\n"
     "except (TypeError,ValueError):\n"
-    "    emit(False,'cannot inspect evaluate signature')\n"
+    "    emit(False,'cannot inspect evaluate signature','unsupported_validator_evaluate_signature')\n"
     "parameters=list(signature.parameters.values())\n"
     "bad_kind={inspect.Parameter.VAR_POSITIONAL,inspect.Parameter.VAR_KEYWORD,inspect.Parameter.KEYWORD_ONLY}\n"
     "if len(parameters) not in {1,2,3} or any(parameter.kind in bad_kind for parameter in parameters):\n"
-    "    emit(False,f'unsupported evaluate signature {signature}')\n"
+    "    emit(False,f'unsupported evaluate signature {signature}','unsupported_validator_evaluate_signature')\n"
     "param_count=len(parameters)\n"
     "arg_count=3 if param_count >= 3 else (2 if param_count >= 2 else 1)\n"
     "try:\n"
     "    signature.bind(*([None]*arg_count))\n"
     "except TypeError:\n"
-    "    emit(False,f'unsupported evaluate signature {signature}')\n"
+    "    emit(False,f'unsupported evaluate signature {signature}','unsupported_validator_evaluate_signature')\n"
     "emit(True)\n"
 )
 
@@ -2983,12 +3072,21 @@ def _truncate_diagnostic_text(text: str, max_chars: int) -> str:
 def _malformed_metrics_metadata(exc: Exception) -> dict:
     return {
         "reason": _malformed_metrics_reason(exc),
-        "exception_type": exc.__class__.__name__,
+        "contract": EVALUATE_IO_CONTRACT,
+        # Contract violations keep the stable ``ValueError`` category; the
+        # typed classification is carried by ``reason``.
+        "exception_type": (
+            "ValueError"
+            if isinstance(exc, EvaluateContractError)
+            else exc.__class__.__name__
+        ),
         "message": _bounded_redacted_text(str(exc), 500),
     }
 
 
 def _malformed_metrics_reason(exc: Exception) -> str:
+    if isinstance(exc, EvaluateContractError):
+        return exc.reason
     if isinstance(exc, json.JSONDecodeError):
         return "invalid_json"
     message = str(exc)
@@ -3013,6 +3111,14 @@ def _malformed_metrics_reason(exc: Exception) -> str:
     if "must be a metrics dictionary" in message:
         return "non_mapping_result"
     return "malformed_metrics"
+
+
+def _json_transport_reason(message: str) -> str:
+    if "evaluator result keys must be strings" in message:
+        return "non_string_keys"
+    if "$.outputs" in message or "$.program_output" in message:
+        return "malformed_outputs"
+    return "not_json_serializable"
 
 
 def _bounded_redacted_text(text: str, max_chars: int) -> str:
@@ -4083,7 +4189,11 @@ def _preflight_evaluator_module(
         raise ValueError(f"Evaluator preflight failed for {path_context}: timeout")
     message = _preflight_process_message(result)
     if result.returncode != 0:
-        raise ValueError(f"Evaluator preflight failed for {path_context}: {message}")
+        text = f"Evaluator preflight failed for {path_context}: {message}"
+        reason = _RUNNER_CONTRACT_ERROR_REASONS.get(_preflight_process_error_code(result) or "")
+        if reason is not None:
+            raise EvaluateContractError(reason, text)
+        raise ValueError(text)
     if message is None:
         return
     raise ValueError(
@@ -4113,6 +4223,20 @@ def _preflight_process_message(result: _ValidatorProcessResult) -> str | None:
     return f"returncode_{result.returncode}"
 
 
+def _preflight_process_error_code(result: _ValidatorProcessResult) -> str | None:
+    for line in reversed((result.stdout or "").splitlines()):
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            return None
+        if isinstance(payload, dict) and isinstance(payload.get("error"), str):
+            return payload["error"]
+        return None
+    return None
+
+
 def _read_evaluator_result(path: Path) -> object:
     if not path.exists():
         raise ValueError("evaluator result file was not written")
@@ -4121,12 +4245,21 @@ def _read_evaluator_result(path: Path) -> object:
         raise ValueError("evaluator result envelope must be an object")
     if payload.get("ok") is not True:
         message = payload.get("message")
-        if isinstance(message, str) and message:
-            raise ValueError(message)
         error = payload.get("error")
-        if isinstance(error, str) and error:
-            raise ValueError(error)
-        raise ValueError("evaluator result transport failed")
+        text = (
+            message
+            if isinstance(message, str) and message
+            else (error if isinstance(error, str) and error else "")
+        )
+        if not text:
+            raise ValueError("evaluator result transport failed")
+        if isinstance(error, str):
+            reason = _RUNNER_CONTRACT_ERROR_REASONS.get(error)
+            if reason is None and error == "result_not_json_serializable":
+                reason = _json_transport_reason(text)
+            if reason is not None:
+                raise EvaluateContractError(reason, text)
+        raise ValueError(text)
     if "result" not in payload:
         raise ValueError("evaluator result envelope is missing result")
     return payload["result"]
@@ -4944,7 +5077,18 @@ def _lookup_dotted_output_path(value: object, path: str) -> tuple[bool, object]:
 
 def _validate_metrics(raw: object, problem: Problem) -> dict:
     if not isinstance(raw, dict):
-        raise ValueError("evaluator output must be a metrics dictionary")
+        raise EvaluateContractError(
+            "non_mapping_result",
+            "evaluator output must be a metrics dictionary, got "
+            f"{type(raw).__name__}",
+        )
+    non_string_keys = sorted({type(key).__name__ for key in raw if not isinstance(key, str)})
+    if non_string_keys:
+        raise EvaluateContractError(
+            "non_string_keys",
+            "evaluator result keys must be strings; non_string_key_types="
+            + ",".join(non_string_keys),
+        )
     metrics = dict(raw)
     declared = {
         str(metric["name"])
@@ -4954,18 +5098,35 @@ def _validate_metrics(raw: object, problem: Problem) -> dict:
     declared.add("is_valid")
     missing = sorted(declared - set(metrics))
     if missing:
-        raise ValueError(f"evaluator output missing declared metrics: {missing}")
+        raise EvaluateContractError(
+            "missing_declared_metrics",
+            f"evaluator output missing declared metrics: {missing}",
+        )
     undeclared = sorted(set(metrics) - declared)
     if undeclared:
-        raise ValueError(f"evaluator output included undeclared metrics: {undeclared}")
+        raise EvaluateContractError(
+            "undeclared_metrics",
+            f"evaluator output included undeclared metrics: {undeclared}",
+        )
     if not isinstance(metrics.get("is_valid"), bool):
-        raise ValueError("evaluator output metric 'is_valid' must be boolean")
+        raise EvaluateContractError(
+            "invalid_is_valid",
+            "evaluator output metric 'is_valid' must be boolean, got "
+            f"{type(metrics.get('is_valid')).__name__}",
+        )
     for name in sorted(declared - {"is_valid"}):
         value = metrics[name]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"evaluator output metric {name!r} must be numeric")
+            raise EvaluateContractError(
+                "invalid_metric_type",
+                f"evaluator output metric {name!r} must be numeric, got "
+                f"{type(value).__name__}",
+            )
         if not math.isfinite(float(value)):
-            raise ValueError(f"evaluator output metric {name!r} must be finite")
+            raise EvaluateContractError(
+                "nonfinite_metric",
+                f"evaluator output metric {name!r} must be finite",
+            )
         metrics[name] = float(value)
     return metrics
 
@@ -4976,7 +5137,10 @@ def _split_evaluator_result(raw: object) -> tuple[object, dict | None]:
     has_outputs = "outputs" in raw
     has_program_output = "program_output" in raw
     if has_outputs and has_program_output:
-        raise ValueError("evaluator output must use either 'outputs' or 'program_output', not both")
+        raise EvaluateContractError(
+            "malformed_outputs",
+            "evaluator output must use either 'outputs' or 'program_output', not both",
+        )
     if not has_outputs and not has_program_output:
         return raw, None
     key = "outputs" if has_outputs else "program_output"
@@ -4991,7 +5155,9 @@ def _program_outputs_metadata(value: object, source_key: str) -> dict:
     try:
         json_text = strict_json_dumps(safe_value, sort_keys=True, separators=(",", ":"))
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"evaluator outputs must be strict JSON: {exc}") from exc
+        raise EvaluateContractError(
+            "malformed_outputs", f"evaluator outputs must be strict JSON: {exc}"
+        ) from exc
     digest = hashlib.sha256(json_text.encode("utf-8")).hexdigest()
     metadata = {
         "source_key": source_key,

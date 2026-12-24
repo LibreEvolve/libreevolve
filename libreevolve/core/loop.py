@@ -55,7 +55,14 @@ from libreevolve.llm.budget_report import (
 )
 from libreevolve.llm.tokenization import discover_prompt_token_counter
 from libreevolve.population.program import Program
-from libreevolve.problems.loader import Problem
+from libreevolve.problems.loader import (
+    Problem,
+    SeedPin,
+    SeedValidation,
+    SeedValidationReport,
+    classify_seed,
+    pin_seed_workspaces,
+)
 
 VALID_THRESHOLD = 0.0
 CONTROLLER_STATE_VALIDATION_SCHEMA = "libreevolve.controller_state_validation.v1"
@@ -474,10 +481,14 @@ def evolve(
 
         recent_failures: list[dict] = []
         _MAX_FAILURES = MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT
-        strict_seed_invalid_count = 0
 
-        # Seed population (diff_error=None bypasses Tier 0)
+        # Seed population (diff_error=None bypasses Tier 0). Every seed digest
+        # is pinned before the first evaluation, so before any generation 0
+        # mutation can read a seed.
         seed_entries = _seed_workspace_entries(problem)
+        seed_pins = _pinned_seed_digests(problem, seed_entries)
+        declared_metric_names = _declared_metric_names(problem)
+        seed_validations: list[SeedValidation] = []
         for seed_index, (seed_workspace, seed_source) in enumerate(seed_entries):
             phase = "seed_evaluation"
             if budget.check_before_evaluation():
@@ -532,10 +543,22 @@ def evolve(
                     "budget": budget.snapshot(),
                 },
             )
+            seed_validation = classify_seed(
+                seed_pins[seed_index],
+                workspaces_after=(seed_workspace, program.workspace()),
+                evaluation=program.evaluation,
+                metrics=program.metrics,
+                fitness=program.fitness,
+                declared_metrics=declared_metric_names,
+                valid_threshold=VALID_THRESHOLD,
+            )
+            seed_validations.append(seed_validation)
+            program.metadata["seed_validation"] = {
+                "policy": config.initial_program_validity_policy,
+                **seed_validation.to_record(),
+            }
             _annotate_metric_policy(program, problem)
             admission = db.admit(program, threshold=VALID_THRESHOLD)
-            if not _seed_meets_strict_initial_program_contract(program, problem):
-                strict_seed_invalid_count += 1
             if not admission.get("admitted"):
                 failure = db.log_seed_failure(program, admission)
                 recent_failures.append(failure)
@@ -543,10 +566,12 @@ def evolve(
             db.log(program)
 
         proposal_count = config.proposals_per_generation
-        if (
-            config.initial_program_validity_policy == "alphaevolve_strict"
-            and strict_seed_invalid_count > 0
-        ):
+        seed_validation_report = _seed_validation_report(
+            config.initial_program_validity_policy,
+            seed_pins,
+            seed_validations,
+        )
+        if seed_validation_report.blocks_evolution and budget.stop_reason is None:
             budget.stop_reason = "invalid_initial_programs"
         for proposal_loop_index in range(config.max_generations * proposal_count):
             if budget.stop_reason is not None:
@@ -2908,20 +2933,54 @@ def _runtime_history_summary(
     return summary
 
 
-def _seed_meets_strict_initial_program_contract(
-    program: Program,
-    problem: Problem,
-) -> bool:
-    metric_names = [
+def _declared_metric_names(problem: Problem) -> tuple[str, ...]:
+    return tuple(
         metric.get("name")
         for metric in problem.metrics
         if isinstance(metric, Mapping) and isinstance(metric.get("name"), str)
-    ]
-    return (
-        isinstance(program.evaluation, Mapping)
-        and program.evaluation.get("is_valid") is True
-        and all(name in program.metrics for name in metric_names)
     )
+
+
+def _pinned_seed_digests(
+    problem: Problem,
+    seed_entries: list[tuple[CandidateWorkspace, dict]],
+) -> tuple[SeedPin, ...]:
+    """Return the seed pins taken at load time, or pin the seeds now.
+
+    A problem built by ``load_problem`` carries pins taken when its seed files
+    were read; those stay authoritative, so a seed edited in memory afterwards
+    is reported as ``seed_workspace_mutated`` instead of being re-pinned.
+    """
+    if not problem.seed_pins:
+        return pin_seed_workspaces([workspace for workspace, _ in seed_entries])
+    if len(problem.seed_pins) != len(seed_entries):
+        raise ValueError(
+            "Problem seed workspaces changed after load: "
+            f"{len(problem.seed_pins)} pinned, {len(seed_entries)} present"
+        )
+    return problem.seed_pins
+
+
+def _seed_validation_report(
+    policy: str,
+    seed_pins: tuple[SeedPin, ...],
+    seed_validations: list[SeedValidation],
+) -> SeedValidationReport:
+    """Complete the report: seeds the budget skipped are not evaluated."""
+    validations = list(seed_validations)
+    for pin in seed_pins[len(validations):]:
+        validations.append(
+            classify_seed(
+                pin,
+                workspaces_after=(),
+                evaluation=None,
+                metrics=None,
+                fitness=None,
+                declared_metrics=(),
+                valid_threshold=VALID_THRESHOLD,
+            )
+        )
+    return SeedValidationReport(policy, seed_pins, tuple(validations))
 
 
 def _write_evaluator_results(run_dir: Path, programs: list[Program]) -> dict:

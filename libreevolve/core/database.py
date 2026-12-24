@@ -2709,9 +2709,10 @@ def _startup_manifest_payload(
                 ),
                 "strict_behavior": (
                     "stop_after_seed_evaluation_when_any_seed_lacks_evaluator_"
-                    "validity_or_declared_metrics"
+                    "validity_or_declared_metrics_or_its_pinned_workspace_digest"
                 ),
                 "strict_stop_reason": "invalid_initial_programs",
+                "seed_validation_metadata": "program.metadata.seed_validation",
             },
             "candidate_workspace_size": {
                 "policy": "reject_oversized_text_and_static_workspace",

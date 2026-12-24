@@ -2930,7 +2930,7 @@ def _validator_boundary_metadata(network_policy: str = "host") -> dict:
             "process_count": "unsupported",
         },
         "resource_limit_policy": _validator_resource_limit_policy(),
-        "secret_boundary": "minimal_environment_allowlist_with_redacted_diagnostics",
+        "secret_boundary": "minimal_environment_allowlist_with_redacted_diagnostics",  # pragma: allowlist secret
     }
 
 

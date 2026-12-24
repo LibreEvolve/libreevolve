@@ -469,7 +469,7 @@ def test_rejects_metrics_yaml_anchors_and_aliases(yaml_text, message):
 def test_redacts_secret_like_duplicate_metrics_yaml_key():
     with tempfile.TemporaryDirectory() as t:
         d = _make(t)
-        secret_key = "api_key=sk-proj_yamldiagsecret1234567890"
+        secret_key = "api_key=sk-proj_yamldiagsecret1234567890"  # pragma: allowlist secret
         (d / "metrics.yaml").write_text(
             f"{secret_key}: 1\n{secret_key}: 2\n",
             encoding="utf-8",

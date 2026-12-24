@@ -2901,7 +2901,7 @@ def _validator_execution_policy(configured_network_policy: str) -> dict:
             "process_count": "unsupported",
         },
         "resource_limit_policy": _validator_resource_limit_policy(),
-        "secret_boundary": "minimal_environment_allowlist_with_redacted_diagnostics",
+        "secret_boundary": "minimal_environment_allowlist_with_redacted_diagnostics",  # pragma: allowlist secret
         "startup_manifest_only": True,
         "per_evaluation_metadata": "evaluation.metadata.validator_boundary",
         "boundary_consistency_validator": (

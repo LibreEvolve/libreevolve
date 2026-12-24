@@ -485,3 +485,25 @@ def test_reported_metric_without_partition_keeps_default_behaviour(tmp_path, mon
     root = _write_problem(tmp_path / "problem", held_out=None)
     best, _, _ = _run(tmp_path, "default", root, generations=1)
     assert best.metrics.get("held_out_score") == 1.0
+
+
+def test_empty_held_out_partition_still_fails_closed(tmp_path, monkeypatch):
+    """An empty ``held_out/`` directory is a declared partition with zero
+    cases: it keeps every guard on and never counts as passing evidence."""
+    _forge_held_out_metric(monkeypatch)
+    root = _write_problem(tmp_path / "p")
+    (root / HELD_OUT_DIRNAME / "cases.json").unlink()
+    problem = load_problem(root)
+
+    assert problem.held_out is not None
+    assert problem.held_out.records == ()
+    with pytest.raises(HeldOutIsolationError):
+        require_public_metrics(problem.held_out, {"holdout_score": 1.0}, label="stage")
+    result = CascadeEvaluator(problem).evaluate(_workspace(), None)
+    assert result.is_valid is False
+    assert result.error == "held_out_isolation_violation"
+    assert "held_out_score" not in result.metrics
+    with pytest.raises(PromptLeakError):
+        PromptSampler(holdout_guard=HoldoutLeakGuard.from_partition(problem.held_out)).build(
+            _program({"score": 0.5, "is_valid": True, "holdout_score": 1.0}), [], problem, ""
+        )

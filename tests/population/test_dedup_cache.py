@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -224,8 +225,14 @@ def test_cache_records_are_strict_and_omit_evaluator_output(tmp_path):
     path = tmp_path / "dedup.jsonl"
     _store(DuplicateWorkCache(path), FORMATTED)
     raw = path.read_bytes()
-    assert raw.endswith(b"\n") and b"\r\n" not in raw
-    record = json.loads(raw)
+    # One complete record, terminated by the platform newline that the shared
+    # strict JSONL storage writes (LF on POSIX, CRLF on Windows).
+    newline = os.linesep.encode("ascii")
+    assert raw.endswith(newline)
+    lines = raw.splitlines()
+    assert len(lines) == 1
+    assert raw == lines[0] + newline
+    record = json.loads(lines[0])
     assert record["schema"] == DEDUP_CACHE_RECORD_SCHEMA
     assert record["evaluator_contract_sha256"] == CONTRACT
     assert record["canonicalizer"] == CANONICALIZER_ID
@@ -319,8 +326,6 @@ def test_concurrent_processes_append_whole_records(tmp_path):
 
 
 def _inherited_env() -> dict[str, str]:
-    import os
-
     return {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
 
 

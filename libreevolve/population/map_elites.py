@@ -1,7 +1,9 @@
 from __future__ import annotations
 import random
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
+from fractions import Fraction
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -31,6 +33,14 @@ MAP_ELITES_OBJECTIVE_ARCHIVE_READINESS_SCHEMA = (
 MAP_ELITES_DESCRIPTOR_READINESS_SCHEMA = (
     "libreevolve.map_elites_descriptor_readiness.v1"
 )
+MAP_ELITES_FIXED_DESCRIPTOR_MODEL_SCHEMA = (
+    "libreevolve.map_elites_fixed_descriptor_model.v1"
+)
+FIXED_DESCRIPTOR_BIN_RULE = (
+    "exact_rational_floor_of_value_minus_lo_times_bins_over_span_clamped_to_last_bin"
+)
+MISSING_FIXED_DESCRIPTOR_REASON = "missing_fixed_descriptor"
+_BUILTIN_DESCRIPTOR_AXES = ("performance", "complexity", "diversity")
 _OBJECTIVE_ARCHIVE_POLICY_REQUIRED_FIELDS = {
     "schema",
     "status",
@@ -389,8 +399,26 @@ def _objective_archive_readiness_issues(
 class MAPElites:
     """3D MAP-Elites: selection score x workspace complexity x diversity.
 
-    This is a fixed local quality-diversity heuristic, not a canonical
-    user-defined behavior descriptor implementation.
+    The default axes are a fixed local quality-diversity heuristic, not a
+    canonical user-defined behavior descriptor implementation.
+
+    ``descriptor_bounds`` calibrates ``metric:``, ``evaluation_metadata:``,
+    ``candidate_metadata:`` and ``descriptor:`` axes to declared finite
+    ``(lo, hi)`` bounds, either as ``{axis: (lo, hi)}`` or as a
+    :class:`~libreevolve.population.cvt_elites.DescriptorSpace` (each declared
+    name ``n`` calibrates axis ``descriptor:n``). A calibrated axis bins the
+    raw coordinate with exact rational arithmetic, so bin ``k`` is
+    ``[lo + k*span/bins, lo + (k+1)*span/bins)`` and ``hi`` falls in the last
+    bin; values outside the bounds clamp to the edge bins. The bounds never
+    change after construction, so a coordinate maps to the same cell however
+    the archive grows.
+
+    ``fixed_descriptor_model=True`` additionally requires every axis to be
+    insertion-order independent: the TF-IDF ``diversity`` axis (whose value
+    depends on the current elite archive) is refused, every non-builtin axis
+    must be calibrated, and a candidate missing a calibrated coordinate is
+    rejected with reason ``missing_fixed_descriptor`` instead of being binned
+    at the lower edge.
     """
 
     def __init__(
@@ -405,6 +433,8 @@ class MAPElites:
         archive_replacement_policy: str = "scalar",
         pareto_cell_front_size: int = 8,
         pareto_epsilon: float = 0.0,
+        descriptor_bounds: object = None,
+        fixed_descriptor_model: bool = False,
     ):
         if isinstance(bins, bool) or not isinstance(bins, int) or bins < 1:
             raise ValueError("MAP-Elites bins must be a positive integer")
@@ -417,6 +447,11 @@ class MAPElites:
         perf_bounds = _validate_perf_bounds(perf_bounds)
         complexity_max_chars = _validate_complexity_max_chars(complexity_max_chars)
         descriptor_axes = _validate_descriptor_axes(descriptor_axes)
+        if not isinstance(fixed_descriptor_model, bool):
+            raise ValueError("MAP-Elites fixed_descriptor_model must be a boolean")
+        bounds = _validate_descriptor_bounds(descriptor_bounds, descriptor_axes)
+        if fixed_descriptor_model:
+            _require_fixed_descriptor_axes(descriptor_axes, bounds)
         metric_order = _validate_metric_order(metric_order)
         archive_replacement_policy = validate_archive_replacement_policy(
             archive_replacement_policy
@@ -439,6 +474,8 @@ class MAPElites:
         self._program_descriptors: dict[str, dict[str, float]] = {}
         self._complexity_max_chars: int = complexity_max_chars
         self._descriptor_axes: tuple[str, str, str] = descriptor_axes
+        self._descriptor_bounds: dict[str, tuple[float, float]] = bounds
+        self._fixed_descriptor_model: bool = fixed_descriptor_model
         self._metric_order: tuple[str, ...] = metric_order
         self._metric_cell_elites: dict[str, dict[tuple[int, int, int], Program]] = {
             metric: {} for metric in self._metric_order
@@ -478,28 +515,102 @@ class MAPElites:
         sims = cosine_similarity(mat[-1], mat[:-1])[0]
         return max(0.0, min(1.0, float(np.mean(1.0 - sims))))
 
+    @property
+    def descriptor_bounds(self) -> dict[str, tuple[float, float]]:
+        """Declared calibration bounds by axis (a copy; never mutated)."""
+        return dict(self._descriptor_bounds)
+
+    @property
+    def fixed_descriptor_model(self) -> bool:
+        return self._fixed_descriptor_model
+
+    @property
+    def insertion_order_independent(self) -> bool:
+        """True when no axis depends on the archive contents at insertion time."""
+        return "diversity" not in self._descriptor_axes
+
+    def _locate(
+        self, p: Program
+    ) -> tuple[tuple[int, int, int], dict[str, float], list[str]]:
+        descriptor_text: str | None = None
+        descriptors: dict[str, float] = {}
+        cell: list[int] = []
+        missing: list[str] = []
+        for axis in self._descriptor_axes:
+            bounds = self._descriptor_bounds.get(axis)
+            if bounds is not None:
+                raw = _descriptor_axis_raw_value(axis, p)
+                if raw is None:
+                    missing.append(axis)
+                    raw = bounds[0]
+                normalized, bin_index = _fixed_descriptor_coordinate(
+                    raw, bounds, self.bins
+                )
+                descriptors[axis] = normalized
+                cell.append(bin_index)
+                continue
+            if axis == "performance":
+                value = self._norm_perf(_selection_score(p))
+            elif axis == "complexity":
+                if descriptor_text is None:
+                    descriptor_text = _descriptor_text(p)
+                value = self._norm_complexity(descriptor_text)
+            elif axis == "diversity":
+                if descriptor_text is None:
+                    descriptor_text = _descriptor_text(p)
+                value = self._diversity(descriptor_text)
+            else:
+                value = _descriptor_axis_value(axis, p, {})
+            descriptors[axis] = value
+            cell.append(max(0, min(self.bins - 1, int(value * self.bins))))
+        return (cell[0], cell[1], cell[2]), descriptors, missing
+
     def _cell_with_descriptors(
         self, p: Program
     ) -> tuple[tuple[int, int, int], dict[str, float]]:
-        descriptor_text = _descriptor_text(p)
-        base_descriptors = {
-            "performance": self._norm_perf(_selection_score(p)),
-            "complexity": self._norm_complexity(descriptor_text),
-            "diversity": self._diversity(descriptor_text),
-        }
-        descriptors = {
-            axis: _descriptor_axis_value(axis, p, base_descriptors)
-            for axis in self._descriptor_axes
-        }
-        c = lambda x: max(0, min(self.bins - 1, int(x * self.bins)))
-        return (
-            c(descriptors[self._descriptor_axes[0]]),
-            c(descriptors[self._descriptor_axes[1]]),
-            c(descriptors[self._descriptor_axes[2]]),
-        ), descriptors
+        cell, descriptors, _missing = self._locate(p)
+        return cell, descriptors
 
     def _cell(self, p: Program) -> tuple[int, int, int]:
         return self._cell_with_descriptors(p)[0]
+
+    def cell_for_descriptor_values(
+        self, values: Mapping[str, object]
+    ) -> tuple[int, int, int]:
+        """Map raw coordinates of calibrated axes to their fixed cell.
+
+        Every axis must be calibrated by ``descriptor_bounds``; ``values``
+        names every axis with a finite number. The result depends only on the
+        values, the declared bounds and ``bins``, never on archive contents.
+        """
+        uncalibrated = [
+            axis for axis in self._descriptor_axes if axis not in self._descriptor_bounds
+        ]
+        if uncalibrated:
+            raise ValueError(
+                "MAP-Elites cell_for_descriptor_values requires calibrated bounds "
+                f"for every axis; uncalibrated: {uncalibrated}"
+            )
+        if not isinstance(values, Mapping):
+            raise ValueError("MAP-Elites descriptor values must be a mapping")
+        unexpected = sorted(str(key) for key in set(values) - set(self._descriptor_axes))
+        if unexpected:
+            raise ValueError(f"MAP-Elites descriptor values name unknown axes: {unexpected}")
+        cell: list[int] = []
+        for axis in self._descriptor_axes:
+            if axis not in values:
+                raise ValueError(f"MAP-Elites descriptor values are missing axis {axis!r}")
+            raw = values[axis]
+            if not _is_finite_real(raw):
+                raise ValueError(
+                    f"MAP-Elites descriptor value for {axis!r} must be a finite number"
+                )
+            cell.append(
+                _fixed_descriptor_coordinate(
+                    float(raw), self._descriptor_bounds[axis], self.bins
+                )[1]
+            )
+        return (cell[0], cell[1], cell[2])
 
     def add(self, program: Program) -> dict:
         validate_program_identity(program.id, program.parent_id, program.lineage)
@@ -542,7 +653,11 @@ class MAPElites:
             return event
         if not math.isfinite(selection_score):
             return event
-        cell, descriptors = self._cell_with_descriptors(program)
+        cell, descriptors, missing_axes = self._locate(program)
+        if missing_axes and self._fixed_descriptor_model:
+            event["reason"] = MISSING_FIXED_DESCRIPTOR_REASON
+            event["missing_descriptor_axes"] = missing_axes
+            return event
         event["cell"] = list(cell)
         event["descriptors"] = descriptors
         self._program_descriptors[program.id] = dict(descriptors)
@@ -860,6 +975,8 @@ class MAPElites:
 
     def state_snapshot(self) -> dict:
         snapshot = self._base_state_snapshot()
+        if self._descriptor_bounds or self._fixed_descriptor_model:
+            snapshot["fixed_descriptor_model"] = self._fixed_descriptor_model_record()
         if self._replacement_policy != "scalar":
             snapshot["archive_replacement"] = {
                 "schema": MAP_ELITES_ARCHIVE_REPLACEMENT_SCHEMA,
@@ -890,6 +1007,20 @@ class MAPElites:
                 if front
             ]
         return snapshot
+
+    def _fixed_descriptor_model_record(self) -> dict:
+        return {
+            "schema": MAP_ELITES_FIXED_DESCRIPTOR_MODEL_SCHEMA,
+            "strict": self._fixed_descriptor_model,
+            "bins": self.bins,
+            "bin_rule": FIXED_DESCRIPTOR_BIN_RULE,
+            "calibrated_axes": [
+                {"axis": axis, "bounds": list(self._descriptor_bounds[axis])}
+                for axis in self._descriptor_axes
+                if axis in self._descriptor_bounds
+            ],
+            "insertion_order_independent": self.insertion_order_independent,
+        }
 
     def _base_state_snapshot(self) -> dict:
         return {
@@ -1301,8 +1432,9 @@ def _descriptor_axis_value(
     if axis.startswith("descriptor:"):
         # Evaluator-supplied descriptors (validated by the evaluator against
         # its declared descriptor_space) are fixed at evaluation time, so this
-        # axis never drifts as the archive grows. Grid axes are unit-interval;
-        # use CVTArchive for descriptors with other declared bounds.
+        # axis never drifts as the archive grows. Uncalibrated axes clamp to
+        # the unit interval; pass descriptor_bounds (or a DescriptorSpace) to
+        # calibrate other declared bounds.
         metadata = program.evaluation.get("metadata")
         descriptors = metadata.get("descriptors") if isinstance(metadata, dict) else None
         value = (
@@ -1327,6 +1459,191 @@ def _nested_numeric(root: object, path: str) -> float | None:
 
 def _unit_interval(value: float) -> float:
     return max(0.0, min(1.0, value))
+
+
+def fixed_descriptor_bin(value: float, bounds: tuple[float, float], bins: int) -> int:
+    """Return the calibrated bin of a raw coordinate under fixed bounds.
+
+    Bin ``k`` covers ``[lo + k*span/bins, lo + (k+1)*span/bins)`` computed
+    with exact rational arithmetic on the given floats, so edges do not move
+    with floating-point rounding or platform; ``hi`` and values above it map
+    to ``bins - 1`` and values below ``lo`` map to ``0``.
+    """
+    if isinstance(bins, bool) or not isinstance(bins, int) or bins < 1:
+        raise ValueError("MAP-Elites bins must be a positive integer")
+    if not _is_finite_real(value):
+        raise ValueError("MAP-Elites descriptor value must be a finite number")
+    lo, hi = _validate_axis_bounds("descriptor", bounds)
+    return _fixed_descriptor_coordinate(float(value), (lo, hi), bins)[1]
+
+
+def _fixed_descriptor_coordinate(
+    value: float, bounds: tuple[float, float], bins: int
+) -> tuple[float, int]:
+    lo, hi = bounds
+    offset = Fraction(value) - Fraction(lo)
+    span = Fraction(hi) - Fraction(lo)
+    bin_index = math.floor(offset * bins / span)
+    bin_index = max(0, min(bins - 1, bin_index))
+    normalized = _unit_interval(float(offset / span))
+    return normalized, bin_index
+
+
+def _descriptor_axis_raw_value(axis: str, program: Program) -> float | None:
+    """Uncalibrated coordinate of a non-builtin axis, or ``None`` if absent."""
+    kind, _, name = axis.partition(":")
+    if kind == "metric":
+        value = program.metrics.get(name)
+        return float(value) if _is_finite_real(value) else None
+    if kind == "evaluation_metadata":
+        return _nested_numeric(program.evaluation.get("metadata"), name)
+    if kind == "candidate_metadata":
+        return _nested_numeric(program.metadata, name)
+    if kind == "descriptor":
+        metadata = program.evaluation.get("metadata")
+        descriptors = metadata.get("descriptors") if isinstance(metadata, dict) else None
+        value = descriptors.get(name) if isinstance(descriptors, dict) else None
+        return float(value) if _is_finite_real(value) else None
+    return None
+
+
+def _validate_axis_bounds(axis: str, bounds: object) -> tuple[float, float]:
+    if isinstance(bounds, (str, bytes)) or not isinstance(bounds, (list, tuple)):
+        raise ValueError(f"MAP-Elites descriptor_bounds[{axis!r}] must be [lo, hi]")
+    if len(bounds) != 2:
+        raise ValueError(f"MAP-Elites descriptor_bounds[{axis!r}] must be [lo, hi]")
+    lo_raw, hi_raw = bounds
+    if not _is_finite_real(lo_raw) or not _is_finite_real(hi_raw):
+        raise ValueError(
+            f"MAP-Elites descriptor_bounds[{axis!r}] must be finite numbers"
+        )
+    lo, hi = float(lo_raw), float(hi_raw)
+    if not lo < hi or not math.isfinite(hi - lo):
+        raise ValueError(
+            f"MAP-Elites descriptor_bounds[{axis!r}] must satisfy lo < hi with a finite span"
+        )
+    return lo, hi
+
+
+def _validate_descriptor_bounds(
+    value: object, descriptor_axes: tuple[str, str, str]
+) -> dict[str, tuple[float, float]]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        declared = getattr(value, "axes", None)
+        if not isinstance(declared, tuple):
+            raise ValueError(
+                "MAP-Elites descriptor_bounds must be a mapping of axis to [lo, hi] "
+                "or a DescriptorSpace"
+            )
+        space_bounds = {
+            f"descriptor:{axis.name}": (axis.lo, axis.hi) for axis in declared
+        }
+        undeclared = [
+            axis
+            for axis in descriptor_axes
+            if axis.startswith("descriptor:") and axis not in space_bounds
+        ]
+        if undeclared:
+            raise ValueError(
+                "MAP-Elites descriptor axes are not declared by the descriptor space: "
+                f"{undeclared}"
+            )
+        value = {axis: space_bounds[axis] for axis in descriptor_axes if axis in space_bounds}
+    bounds: dict[str, tuple[float, float]] = {}
+    for axis, axis_bounds in value.items():
+        if not isinstance(axis, str) or axis not in descriptor_axes:
+            raise ValueError(
+                f"MAP-Elites descriptor_bounds names an axis outside descriptor_axes: {axis!r}"
+            )
+        if axis in _BUILTIN_DESCRIPTOR_AXES:
+            raise ValueError(
+                f"MAP-Elites descriptor_bounds cannot calibrate builtin axis {axis!r}; "
+                "use perf_bounds or complexity_max_chars"
+            )
+        bounds[axis] = _validate_axis_bounds(axis, axis_bounds)
+    return {axis: bounds[axis] for axis in descriptor_axes if axis in bounds}
+
+
+def _require_fixed_descriptor_axes(
+    descriptor_axes: tuple[str, str, str],
+    bounds: dict[str, tuple[float, float]],
+) -> None:
+    if "diversity" in descriptor_axes:
+        raise ValueError(
+            "MAP-Elites fixed_descriptor_model refuses the 'diversity' axis: its "
+            "TF-IDF value depends on the elite archive at insertion time"
+        )
+    uncalibrated = [
+        axis
+        for axis in descriptor_axes
+        if axis not in _BUILTIN_DESCRIPTOR_AXES and axis not in bounds
+    ]
+    if uncalibrated:
+        raise ValueError(
+            "MAP-Elites fixed_descriptor_model requires descriptor_bounds for "
+            f"{uncalibrated}"
+        )
+
+
+def _validate_fixed_descriptor_model_record(value: object, archive: MAPElites) -> None:
+    expected_present = bool(archive._descriptor_bounds) or archive._fixed_descriptor_model
+    if value is None:
+        if expected_present:
+            raise ValueError(
+                "MAP-Elites snapshot fixed_descriptor_model is required for an "
+                "archive with calibrated descriptor bounds"
+            )
+        return
+    if not expected_present:
+        raise ValueError(
+            "MAP-Elites snapshot fixed_descriptor_model is unsupported for an "
+            "archive without calibrated descriptor bounds"
+        )
+    if not isinstance(value, dict):
+        raise ValueError("MAP-Elites snapshot fixed_descriptor_model must be an object")
+    expected = archive._fixed_descriptor_model_record()
+    if set(value) != set(expected):
+        raise ValueError(
+            "MAP-Elites snapshot fixed_descriptor_model fields must be "
+            f"{sorted(expected)}"
+        )
+    if value["schema"] != MAP_ELITES_FIXED_DESCRIPTOR_MODEL_SCHEMA:
+        raise ValueError("MAP-Elites snapshot fixed_descriptor_model schema is unsupported")
+    calibrated = value["calibrated_axes"]
+    if not isinstance(calibrated, list):
+        raise ValueError(
+            "MAP-Elites snapshot fixed_descriptor_model.calibrated_axes must be a list"
+        )
+    restored: list[dict] = []
+    for index, record in enumerate(calibrated):
+        if not isinstance(record, dict) or set(record) != {"axis", "bounds"}:
+            raise ValueError(
+                "MAP-Elites snapshot fixed_descriptor_model.calibrated_axes"
+                f"[{index}] must have exactly 'axis' and 'bounds'"
+            )
+        axis = record["axis"]
+        if not isinstance(axis, str):
+            raise ValueError(
+                "MAP-Elites snapshot fixed_descriptor_model.calibrated_axes"
+                f"[{index}].axis must be a string"
+            )
+        restored.append(
+            {"axis": axis, "bounds": list(_validate_axis_bounds(axis, record["bounds"]))}
+        )
+    if restored != expected["calibrated_axes"]:
+        raise ValueError(
+            "MAP-Elites snapshot fixed_descriptor_model.calibrated_axes must match "
+            "archive descriptor bounds"
+        )
+    for field in ("strict", "bins", "bin_rule", "insertion_order_independent"):
+        if value[field] != expected[field] or type(value[field]) is not type(
+            expected[field]
+        ):
+            raise ValueError(
+                f"MAP-Elites snapshot fixed_descriptor_model.{field} must match archive"
+            )
 
 
 def _objective_vector(
@@ -1487,6 +1804,7 @@ def _validate_map_elites_snapshot(snapshot: object, archive: MAPElites) -> dict:
         "objective_archive_policy",
         "archive_replacement",
         "cell_pareto_fronts",
+        "fixed_descriptor_model",
     }
     missing = required - set(snapshot)
     if missing:
@@ -1510,6 +1828,9 @@ def _validate_map_elites_snapshot(snapshot: object, archive: MAPElites) -> dict:
     descriptor_axes = _validate_descriptor_axes(snapshot["descriptor_axes"])
     if descriptor_axes != archive._descriptor_axes:
         raise ValueError("MAP-Elites snapshot descriptor_axes must match archive")
+    _validate_fixed_descriptor_model_record(
+        snapshot.get("fixed_descriptor_model"), archive
+    )
     descriptor_policy = snapshot["descriptor_policy"]
     if not isinstance(descriptor_policy, dict):
         raise ValueError("MAP-Elites snapshot descriptor_policy must be an object")

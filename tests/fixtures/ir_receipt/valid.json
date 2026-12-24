@@ -1,0 +1,7 @@
+{
+  "format": "fictional-ir-receipt-v1",
+  "ir_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "toolchain_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "cases": [{"id": "case-1", "reference_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "candidate_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "equal": true}],
+  "timing": {"baseline_ns": 100, "candidate_ns": 110, "outcome": "slower"}
+}

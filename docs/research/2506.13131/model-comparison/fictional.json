@@ -1,0 +1,10 @@
+{
+  "kind": "fictional_model_comparison_v1",
+  "target": "fictional_target",
+  "budget_unit": "fictional_calls",
+  "arms": {
+    "fast_baseline": {"roles": ["fast"], "budget": 10, "uncertainty": "not_measured"},
+    "strong_baseline": {"roles": ["strong"], "budget": 10, "uncertainty": "not_measured"},
+    "combination": {"roles": ["fast", "strong"], "budget": 10, "uncertainty": "not_measured"}
+  }
+}

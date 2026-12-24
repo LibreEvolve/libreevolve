@@ -1257,6 +1257,9 @@ def _is_supported_descriptor_axis(axis: str) -> bool:
         return _safe_metric_or_path(axis.split(":", 1)[1])
     if axis.startswith("candidate_metadata:"):
         return _safe_metric_or_path(axis.split(":", 1)[1])
+    if axis.startswith("descriptor:"):
+        name = axis.split(":", 1)[1]
+        return "." not in name and _safe_metric_or_path(name)
     return False
 
 
@@ -1295,6 +1298,19 @@ def _descriptor_axis_value(
     if axis.startswith("candidate_metadata:"):
         value = _nested_numeric(program.metadata, axis.split(":", 1)[1])
         return _unit_interval(value) if value is not None else 0.0
+    if axis.startswith("descriptor:"):
+        # Evaluator-supplied descriptors (validated by the evaluator against
+        # its declared descriptor_space) are fixed at evaluation time, so this
+        # axis never drifts as the archive grows. Grid axes are unit-interval;
+        # use CVTArchive for descriptors with other declared bounds.
+        metadata = program.evaluation.get("metadata")
+        descriptors = metadata.get("descriptors") if isinstance(metadata, dict) else None
+        value = (
+            descriptors.get(axis.split(":", 1)[1])
+            if isinstance(descriptors, dict)
+            else None
+        )
+        return _unit_interval(float(value)) if _is_finite_real(value) else 0.0
     return 0.0
 
 

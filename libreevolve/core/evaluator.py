@@ -70,6 +70,12 @@ from libreevolve.population.program import (
     validate_program_metadata,
     validate_program_metrics,
 )
+from libreevolve.population.cvt_elites import (
+    DESCRIPTOR_VALIDATION_REASONS,
+    EVALUATION_DESCRIPTORS_KEY,
+    DescriptorSpace,
+    DescriptorValidationError,
+)
 from libreevolve.problems.loader import Problem
 
 EVALUATE_IO_CONTRACT = "libreevolve.evaluate_io.v1"
@@ -83,7 +89,9 @@ positional parameters only.
 
 Output: a dict with string keys holding every declared evaluator metric as a
 finite real number, ``is_valid`` as a bool, optionally one of ``outputs`` or
-``program_output`` (strict JSON), and nothing else.
+``program_output`` (strict JSON), optionally ``descriptors`` (a behavioral
+descriptor vector, accepted only when the evaluator declares a
+``descriptor_space``), and nothing else.
 """
 
 EVALUATE_CONTRACT_REASONS = frozenset(
@@ -105,6 +113,7 @@ EVALUATE_CONTRACT_REASONS = frozenset(
         "invalid_eval_inputs",
         "evaluate_import_error",
         "evaluate_raised",
+        *DESCRIPTOR_VALIDATION_REASONS,
     }
 )
 
@@ -950,6 +959,7 @@ class CascadeEvaluator:
         operation_context: EvaluationOperationContext | dict | None = None,
         observation_callback: OperationObservationCallback | None = None,
         checkpoint_callback: OperationCheckpointCallback | None = None,
+        descriptor_space: DescriptorSpace | dict | list | None = None,
     ):
         stage_specs = copy.deepcopy(stages or [])
         _validate_eval_stages(stage_specs)
@@ -966,6 +976,11 @@ class CascadeEvaluator:
         _require_int("artifact_max_bytes", artifact_max_bytes, minimum=0)
         _require_bool("artifact_redact_secrets", artifact_redact_secrets)
         self._problem = problem
+        self._descriptor_space: DescriptorSpace | None = (
+            None
+            if descriptor_space is None
+            else DescriptorSpace.from_config(descriptor_space)
+        )
         self._timeout = float(timeout_sec)
         self._stages = stage_specs
         self._validator_env_allowlist = canonicalize_env_var_allowlist(
@@ -1990,6 +2005,9 @@ class CascadeEvaluator:
                     )
             try:
                 raw_result = _read_evaluator_result(result_path)
+                raw_result, descriptors = _split_evaluator_descriptors(
+                    raw_result, self._descriptor_space
+                )
                 raw_metrics, program_outputs = _split_evaluator_result(raw_result)
                 m = _validate_metrics(raw_metrics, self._problem)
                 metadata = _eval_metadata(
@@ -2005,6 +2023,8 @@ class CascadeEvaluator:
                 metadata["diagnostic_output"] = diagnostic_output
                 if program_outputs is not None:
                     metadata["program_outputs"] = program_outputs
+                if descriptors is not None:
+                    metadata[EVALUATION_DESCRIPTORS_KEY] = descriptors
                 _add_metric_bound_diagnostics(metadata, self._problem, m)
                 if not m.get("is_valid", False):
                     return EvaluationResult(
@@ -2283,6 +2303,9 @@ class CascadeEvaluator:
                 )
             try:
                 raw_result = _read_evaluator_result(result_path)
+                raw_result, descriptors = _split_evaluator_descriptors(
+                    raw_result, self._descriptor_space
+                )
                 raw_metrics, program_outputs = _split_evaluator_result(raw_result)
                 m = _validate_metrics(raw_metrics, self._problem)
                 metadata = _eval_metadata(
@@ -2297,6 +2320,8 @@ class CascadeEvaluator:
                 metadata["diagnostic_output"] = diagnostic_output
                 if program_outputs is not None:
                     metadata["program_outputs"] = program_outputs
+                if descriptors is not None:
+                    metadata[EVALUATION_DESCRIPTORS_KEY] = descriptors
                 _add_metric_bound_diagnostics(metadata, self._problem, m)
                 if not m.get("is_valid", False):
                     return EvaluationResult(
@@ -6110,6 +6135,32 @@ def _validate_metrics(raw: object, problem: Problem) -> dict:
     for name in sorted(declared - {"is_valid"}):
         metrics[name] = finite_metric_value(name, metrics[name])
     return metrics
+
+
+def _split_evaluator_descriptors(
+    raw: object, space: DescriptorSpace | None
+) -> tuple[object, dict[str, float] | None]:
+    """Pop and validate the optional ``descriptors`` key of an evaluate result.
+
+    Descriptors must name every axis of the evaluator's declared
+    ``descriptor_space`` (or list them positionally) with finite values inside
+    the declared bounds. Without a declared space the key is rejected as
+    undeclared, so metric validation never mistakes it for a metric.
+    """
+    if not isinstance(raw, dict) or EVALUATION_DESCRIPTORS_KEY not in raw:
+        return raw, None
+    remaining = dict(raw)
+    value = remaining.pop(EVALUATION_DESCRIPTORS_KEY)
+    if space is None:
+        raise EvaluateContractError(
+            "undeclared_descriptors",
+            "evaluator output included 'descriptors' but no descriptor_space is declared",
+        )
+    try:
+        descriptors = space.validate(value)
+    except DescriptorValidationError as exc:
+        raise EvaluateContractError(exc.reason, str(exc)) from exc
+    return remaining, descriptors
 
 
 def _split_evaluator_result(raw: object) -> tuple[object, dict | None]:

@@ -82,6 +82,32 @@ The output path must be a new `.html` file and an existing file or symlink is
 rejected. Review run status, validity, training quality, held-out quality,
 retention, source identity and usage separately.
 
+## Deterministic ids and replay audit
+
+Seeded runs give every program a content-addressed id:
+`candidate-seed-<index>-<digest>` for seeds and
+`candidate-gen-<generation>-<loop index>-p<proposal>-<digest>` for generated
+candidates. Each digest is the first 16 hex characters of a SHA-256 over the
+candidate's workspace and, for generated candidates, its parent, prompt and
+mutation text. Seed prompts use `prompt-seed-<index>-<template digest>`.
+Two runs with the same problem, configuration, seed and LLM responses
+therefore write the same program ids, prompt ids, lineage and archive events.
+Runs saved with random UUID4 hex ids still load. The audit classifies those ids
+as `legacy_uuid4_hex`.
+
+`libreevolve.core.replay_audit.audit_replay_pair(LEFT, RIGHT)` compares two
+saved runs offline and read-only. It removes the declared volatile fields
+before it compares anything: wall-clock timestamps, measured durations,
+`run_id` and the manifest's per-artifact `bytes`/`sha256`. Limits such as
+`max_runtime_seconds` are still compared. Every other difference becomes a typed
+finding with a JSON path. `identity_drift`, `content_drift`,
+`record_count_drift`, `bytes_drift` and `digest_mismatch` are errors.
+`environment_drift` (hashes of absolute problem or log paths) is a warning.
+Prompts embed some of those hashes, so runs from different directories can
+still show prompt `content_drift`. `audit_run_identifiers(RUN)` classifies one
+run's ids and checks parent and prompt references. A clean audit shows that
+the recorded artifacts agree. It is not fresh evidence of candidate quality.
+
 ## Verified export
 
 `libreevolve alpha export RUN DESTINATION` independently evaluates the selected

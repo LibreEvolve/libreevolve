@@ -3,12 +3,23 @@
 This page labels direction separately from what the engineering preview ships.
 There is no release schedule implied by these notes.
 
+LibreEvolve is being expanded from its narrow Python bin-packing preview toward
+an open-source implementation of the architecture described in the AlphaEvolve
+paper (Novikov et al., arXiv:2506.13131, including its appendices; see the
+[source record](research/2506.13131/source.md)). The paper describes the
+authors' system; nothing on this page claims that LibreEvolve reproduces it,
+matches its results or has run its experiments.
+
 ## Available today
+
+Every item in this section is implemented and covered by the offline test suite
+on `main`.
 
 - Source installation from the public checkout.
 - Bounded Python bin-packing initialization and local offline preflight.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
-  access and explicit subscription authorization.
+  access and explicit subscription authorization. Built-in backends: `codex`.
+  Bundled example tasks: `bin_packing`.
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
 - A local sanitized share-export workflow that inspects an allowlisted frozen
   record and renders deterministic static files without executing candidate code
@@ -16,18 +27,111 @@ There is no release schedule implied by these notes.
 - The static website source and a local preview build. This does not
   include an approved authentic example or a deployment.
 
+The parts of each epic that exist today are listed with the epic below.
+
+## Open-source AlphaEvolve architecture
+
+Each epic lists what is **available today** and what is **planned**. Planned
+items are target subsystems, not current capabilities, until they land with
+offline tests and the "Available today" lists are updated.
+
+### 1. Core Loop & Async Distributed
+
+- Available today: `core/loop.py` runs a serial, bounded loop that samples a
+  parent, builds a prompt, requests one proposal, evaluates it and offers it to
+  the program database. Local call, evaluation and runtime limits, cancellation
+  and run-local seeded randomness are enforced.
+- Planned: an asynchronous pipeline in which proposal and evaluation overlap,
+  and a controller with distributed evaluation workers, with archive and
+  accounting mutations kept ordered.
+
+### 2. LLM Ensemble
+
+- Available today: `llm/ensemble.py` schedules calls across configured backends
+  (UCB1 or throughput/depth strategies) with per-role limits and an
+  `llm_calls.jsonl` ledger. The only built-in backend is Codex OAuth
+  (`llm/codex_cli.py`). Offline contracts parse decoded Responses, Messages and
+  Ollama envelopes from fixtures; they are not provider adapters and make no
+  requests.
+- Planned: additional provider adapters, each optional and tested offline, and
+  fast/strong model mixes in the spirit of the paper. Provider SDKs stay out of
+  the core dependencies.
+
+### 3. Mutation Engines
+
+- Available today: SEARCH/REPLACE diff and full-rewrite mutation modes over
+  `EVOLVE-BLOCK` regions, with strict parsing (`core/diff.py`,
+  `core/string_edit_parser.py`, `core/candidate.py`).
+- Planned: further edit strategies and policies for choosing between them.
+
+### 4. Prompt Evolution
+
+- Available today: `PromptSampler` builds prompts from the task, parents and
+  inspirations; `core/meta_prompt.py` keeps a local prompt database that
+  selects prompt variants and records their rewards.
+- Planned: model-written meta-prompt and instruction evolution, logged with the
+  same provenance as program candidates.
+
+### 5. Population/QD
+
+- Available today: `ProgramDatabase` combines an island model with migration
+  and MAP-Elites cell retention (`population/islands.py`,
+  `population/map_elites.py`). Admission and sampling eligibility are distinct.
+- Planned: configurable behavior descriptors and multi-objective archives.
+
+### 6. Evaluation & Sandboxing
+
+- Available today: a staged local evaluator cascade (`core/evaluator.py`) and
+  fresh-subprocess candidate verification on named training and held-out cases
+  (`alpha_verify_worker.py`). Local subprocess execution has host access and is
+  not a security sandbox.
+- Planned: optional container or VM isolation. It will be described as an
+  option with its own limits, never assumed to make untrusted code safe.
+
+### 7. Math & Systems Benchmarks
+
+- Available today: one bundled Python bin-packing task. Research dossiers under
+  [docs](README.md#research) are documentation only.
+- Planned: mathematical-construction and systems tasks with documented
+  evaluators and held-out cases kept outside editable workspaces and prompts.
+
+### 8. Multi-Language Runners
+
+- Available today: Python seed programs with Python validators.
+- Planned: runners for other languages behind the same evaluator contract.
+
+### 9. Optional Plugins/ThetaEvolve
+
+- Available today: none.
+- Planned: an optional, separately installed plugin interface, including
+  ThetaEvolve-style extensions. Plugins will not be part of the default install
+  or the offline CI lane.
+
+### 10. Observability & Provenance
+
+- Available today: run artifacts (`manifest.json`, history, failure and
+  quarantine streams, `archive_events.jsonl`, `llm_calls.jsonl`,
+  `best_workspace/`), git and runtime provenance, the HTML report, verified
+  export, sanitized share export and release-artifact provenance checks. See
+  the [artifact contract](run-artifacts.md).
+- Planned: lineage views, dashboards and cross-run comparison that read the
+  same artifacts.
+
 ## Intentionally outside the public lane
 
 - Generic arbitrary-repository optimization.
 - A public multi-provider or plugin marketplace.
-- A hardened or security sandbox for candidate code.
+- Treating local subprocess execution as a hardened or security sandbox.
 - Guaranteed improvement, optimality, universal correctness or benchmark wins.
+- Live-model evidence or dollar caps inferred from offline tests; subscription
+  and API charges may remain unknown.
 - Native Windows live parity or an external-usability claim.
 - Automatic upload and telemetry, public sharing without separate approval, or
   a package-registry release.
 
 ## Planned or proposed work
 
+- The epic-level target subsystems listed above.
 - A reviewed authentic example viewer with a reproducible, sanitized result.
 - Website publication and organization-surface integration after their
   destinations, assets and settings receive separate review.

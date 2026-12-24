@@ -22,6 +22,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,18 @@ _MEMORY_ADDRESS = re.compile(r"0x[0-9a-fA-F]+")
 _DURABLE_FSYNC = os.fsync
 _DURABLE_OPEN = os.open
 _DURABLE_CLOSE = os.close
+# Filesystem timestamps are only as precise as the kernel or volume clock that
+# produces them: FAT keeps 2 s mtimes, HFS+ 1 s, and Linux, macOS and Windows
+# all stamp writes from a coarse tick. A journal change stamp captured within
+# this window of the journal's own mtime/ctime is "racy": a later same-size
+# rewrite could keep identical metadata, so such stamps carry a content digest.
+_RACY_STAMP_WINDOW_NS = 2_000_000_000
+# The racy content digest covers the whole journal up to this size. Larger
+# journals digest only this many leading and trailing bytes, so the check stays
+# bounded; changes past that region still need the stat stamp to move.
+_RACY_DIGEST_MAX_BYTES = 32 * 1024 * 1024
+_RACY_DIGEST_CHUNK_BYTES = 1024 * 1024
+_STAMP_DIGEST_PREFIX = "sha256="
 
 
 class JsonlWriterError(_jsonl.StrictJsonlError):
@@ -1122,8 +1135,10 @@ class JsonlWriter:
                     and (
                         (
                             expected_change_stamp is not None
-                            and expected_change_stamp
-                            != _journal_change_stamp(self.transaction_path)
+                            and not _journal_change_stamp_matches(
+                                self.transaction_path,
+                                expected_change_stamp,
+                            )
                         )
                         or (
                             expected_change_stamp is None
@@ -2077,22 +2092,20 @@ def _set_index_meta(
     )
 
 
-def _journal_change_stamp(path: Path) -> str:
-    """Return a local filesystem change identity for the journal file.
-
-    The stamp detects ordinary external replacement or mutation so the writer
-    can switch to rare full verification. It is cooperative evidence, not a
-    defense against a privileged actor that can restore file metadata.
-    """
+def _journal_stat(path: Path) -> os.stat_result | None:
+    """Return the journal's stat result, or ``None`` when it does not exist."""
 
     try:
-        stat_result = path.stat()
+        return path.stat()
     except FileNotFoundError:
-        return "missing"
+        return None
     except OSError as exc:
         raise JsonlWriterError(
             f"could not inspect JSONL writer journal {path.name!r}"
         ) from exc
+
+
+def _journal_stat_identity(stat_result: os.stat_result) -> str:
     return ":".join(
         str(value)
         for value in (
@@ -2105,9 +2118,108 @@ def _journal_change_stamp(path: Path) -> str:
     )
 
 
+def _journal_stamp_is_racy(stat_result: os.stat_result) -> bool:
+    """Return whether later same-tick writes could reuse this metadata.
+
+    Like Git's racy-index rule, metadata is trusted only once the file's last
+    change is older than any filesystem timestamp tick. A file timestamp ahead
+    of the local clock (for example on a skewed network share) is also racy.
+    """
+
+    newest_change_ns = max(
+        int(getattr(stat_result, "st_mtime_ns", 0)),
+        int(getattr(stat_result, "st_ctime_ns", 0)),
+    )
+    return time.time_ns() - newest_change_ns < _RACY_STAMP_WINDOW_NS
+
+
+def _journal_content_digest(path: Path, size: int) -> str:
+    """Digest the journal bytes that a racy change stamp vouches for.
+
+    Reads at most ``_RACY_DIGEST_MAX_BYTES`` bytes in fixed chunks: the whole
+    journal when it fits, else the leading and trailing halves of that budget. The size is part of the digest so truncation is never hidden.
+    """
+
+    digest = hashlib.sha256(f"{size}:".encode("ascii"))
+    if size <= _RACY_DIGEST_MAX_BYTES:
+        regions = ((0, size),)
+    else:
+        half = _RACY_DIGEST_MAX_BYTES // 2
+        regions = ((0, half), (size - half, half))
+    try:
+        with path.open("rb") as handle:
+            for start, length in regions:
+                handle.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = handle.read(min(_RACY_DIGEST_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                # A short read means the file shrank mid-digest; recording the
+                # shortfall keeps the digest distinct from the full-size bytes.
+                digest.update(f"|{start}:{length - remaining}".encode("ascii"))
+    except FileNotFoundError:
+        return "missing"
+    except OSError as exc:
+        raise JsonlWriterError(
+            f"could not inspect JSONL writer journal {path.name!r}"
+        ) from exc
+    return digest.hexdigest()
+
+
+def _journal_change_stamp(path: Path) -> str:
+    """Return a local filesystem change identity for the journal file.
+
+    The stamp detects ordinary external replacement or mutation so the writer
+    can switch to rare full verification. It is cooperative evidence, not a
+    defense against a privileged actor that can restore file metadata.
+
+    Stat metadata alone misses a same-size rewrite inside one filesystem
+    timestamp tick, so a stamp captured while the journal's metadata is still
+    racy also records a bounded content digest (see
+    ``_journal_change_stamp_matches``). Settled stamps stay O(1).
+    """
+
+    stat_result = _journal_stat(path)
+    if stat_result is None:
+        return "missing"
+    identity = _journal_stat_identity(stat_result)
+    if not _journal_stamp_is_racy(stat_result):
+        return identity
+    content = _journal_content_digest(path, int(stat_result.st_size))
+    return f"{identity}:{_STAMP_DIGEST_PREFIX}{content}"
+
+
+def _journal_change_stamp_matches(path: Path, expected: str | None) -> bool:
+    """Return whether the journal still matches a stamp captured earlier.
+
+    Metadata must match first. When the expected stamp was racy, the journal's
+    content digest must match too, whatever the current clock says: equal
+    timestamps from a racy capture prove nothing about the bytes.
+    """
+
+    if expected is None:
+        return False
+    stat_result = _journal_stat(path)
+    if stat_result is None:
+        return expected == "missing"
+    identity = _journal_stat_identity(stat_result)
+    expected_identity, separator, expected_digest = expected.partition(
+        f":{_STAMP_DIGEST_PREFIX}"
+    )
+    if expected_identity != identity:
+        return False
+    if not separator:
+        return True
+    return expected_digest == _journal_content_digest(
+        path, int(stat_result.st_size)
+    )
+
+
 def _journal_change_matches(path: Path, meta: dict[str, str]) -> bool:
-    expected = meta.get("journal_change_stamp")
-    return expected is not None and expected == _journal_change_stamp(path)
+    return _journal_change_stamp_matches(path, meta.get("journal_change_stamp"))
 
 
 def _journal_anchor_matches(journal_path: Path, meta: dict[str, str]) -> bool:

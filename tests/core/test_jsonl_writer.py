@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,56 @@ from libreevolve.core.prompt_table_export import (
     CommittedJsonlPayloadMismatchError,
     write_atomic_jsonl_records,
 )
+
+
+@pytest.fixture
+def coarse_journal_timestamps(monkeypatch):
+    """Simulate a filesystem whose write metadata cannot move within one tick.
+
+    Windows reports creation time as ``st_ctime`` (so writes never change it),
+    and coarse timestamp clocks give same-tick writes identical mtimes. With
+    ``_rewrite_with_same_metadata`` restoring the exact mtime, a same-size
+    rewrite is metadata-identical on every platform, reproducing the
+    stat-only stamp bug deterministically even on fine-grained Linux.
+    """
+
+    real_stat = writer_module._journal_stat
+    births: dict[tuple[int, int], int] = {}
+
+    def creation_time_stat(path):
+        result = real_stat(path)
+        if result is None:
+            return None
+        birth = births.setdefault(
+            (result.st_dev, result.st_ino), result.st_ctime_ns
+        )
+        return SimpleNamespace(
+            st_dev=result.st_dev,
+            st_ino=result.st_ino,
+            st_size=result.st_size,
+            st_mtime_ns=result.st_mtime_ns,
+            st_ctime_ns=birth,
+        )
+
+    monkeypatch.setattr(writer_module, "_journal_stat", creation_time_stat)
+    # Every stamp in these tests is captured right after a write; pin the
+    # racy window open so a stalled CI worker cannot make one look settled.
+    monkeypatch.setattr(writer_module, "_RACY_STAMP_WINDOW_NS", 10**18)
+
+
+def _rewrite_with_same_metadata(path: Path, payload: bytes) -> None:
+    """Overwrite ``path`` in place keeping its size and exact timestamps."""
+
+    before = os.stat(path)
+    assert len(payload) == before.st_size
+    path.write_bytes(payload)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(path)
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+    )
 
 
 def test_writer_allocates_monotonic_unique_sequences_across_processes(tmp_path):
@@ -272,7 +323,9 @@ def test_writer_rebuilds_incomplete_index_without_duplicate_sequence(tmp_path):
     assert [record["sequence"] for record in starts] == [1, 2, 3]
 
 
-def test_writer_rejects_middle_mutation_of_indexed_retry(tmp_path):
+def test_writer_rejects_middle_mutation_of_indexed_retry(
+    tmp_path, coarse_journal_timestamps
+):
     path = tmp_path / "history.jsonl"
     writer = JsonlWriter(path)
     padding = "x" * 900
@@ -286,12 +339,13 @@ def test_writer_rejects_middle_mutation_of_indexed_retry(tmp_path):
     journal_bytes = journal.read_bytes()
     assert len(journal_bytes) > 8_192
     assert b'"transaction_id": "op-10"' in journal_bytes
-    journal.write_bytes(
+    _rewrite_with_same_metadata(
+        journal,
         journal_bytes.replace(
             b'"transaction_id": "op-10"',
             b'"transaction_id": "zz-10"',
             1,
-        )
+        ),
     )
 
     with pytest.raises(JsonlWriterError, match="JSONL writer journal"):
@@ -307,7 +361,9 @@ def test_writer_rejects_middle_mutation_of_indexed_retry(tmp_path):
         )
 
 
-def test_writer_rejects_middle_mutation_of_committed_terminal(tmp_path):
+def test_writer_rejects_middle_mutation_of_committed_terminal(
+    tmp_path, coarse_journal_timestamps
+):
     path = tmp_path / "history.jsonl"
     writer = JsonlWriter(path)
     padding = "x" * 900
@@ -335,7 +391,7 @@ def test_writer_rejects_middle_mutation_of_committed_terminal(tmp_path):
         b'"sequence": 12',
         1,
     )
-    journal.write_bytes(b"".join(lines))
+    _rewrite_with_same_metadata(journal, b"".join(lines))
 
     with pytest.raises(JsonlWriterError, match="terminal sequence"):
         JsonlWriter(path).append(
@@ -573,7 +629,9 @@ def test_writer_repairs_torn_quarantine_in_place_without_synthetic_acceptance(
     ).repair_torn_final_records()["status"] == "unchanged"
 
 
-def test_writer_rechecks_owned_append_stamp_before_indexing(tmp_path, monkeypatch):
+def test_writer_rechecks_owned_append_stamp_before_indexing(
+    tmp_path, monkeypatch, coarse_journal_timestamps
+):
     path = tmp_path / "history.jsonl"
     padding = "x" * 900
     writer = JsonlWriter(path)
@@ -597,12 +655,13 @@ def test_writer_rechecks_owned_append_stamp_before_indexing(tmp_path, monkeypatc
         if allow_expected_append and not injected:
             payload = journal.read_bytes()
             assert b'"transaction_id": "op-10"' in payload
-            journal.write_bytes(
+            _rewrite_with_same_metadata(
+                journal,
                 payload.replace(
                     b'"transaction_id": "op-10"',
                     b'"transaction_id": "zz-10"',
                     1,
-                )
+                ),
             )
             injected = True
         return original_ensure(
@@ -618,6 +677,114 @@ def test_writer_rechecks_owned_append_stamp_before_indexing(tmp_path, monkeypatc
             operation_id="after-stamp-race",
         )
     assert injected is True
+
+
+def test_stat_only_stamp_misses_same_metadata_rewrite(
+    tmp_path, monkeypatch, coarse_journal_timestamps
+):
+    """Negative control: the simulation reproduces the stat-only bug."""
+
+    journal = tmp_path / "journal.jsonl"
+    journal.write_bytes(b'{"id": "op-10"}\n')
+
+    monkeypatch.setattr(writer_module, "_RACY_STAMP_WINDOW_NS", 0)
+    stat_only = writer_module._journal_change_stamp(journal)
+    assert writer_module._STAMP_DIGEST_PREFIX not in stat_only
+    monkeypatch.setattr(writer_module, "_RACY_STAMP_WINDOW_NS", 10**18)
+    racy = writer_module._journal_change_stamp(journal)
+    assert racy.startswith(stat_only + ":" + writer_module._STAMP_DIGEST_PREFIX)
+
+    _rewrite_with_same_metadata(journal, b'{"id": "zz-10"}\n')
+
+    assert writer_module._journal_change_stamp_matches(journal, stat_only)
+    assert not writer_module._journal_change_stamp_matches(journal, racy)
+
+
+def test_settled_stamp_skips_content_digest(tmp_path, monkeypatch):
+    journal = tmp_path / "journal.jsonl"
+    journal.write_bytes(b'{"id": "op-1"}\n')
+    settled_ns = 1_000_000_000_000_000_000
+    os.utime(journal, ns=(settled_ns, settled_ns))
+    monkeypatch.setattr(writer_module.time, "time_ns", lambda: settled_ns * 2)
+
+    def unexpected_digest(path, size):
+        raise AssertionError("settled stamps must not read journal content")
+
+    monkeypatch.setattr(writer_module, "_journal_content_digest", unexpected_digest)
+    stamp = writer_module._journal_change_stamp(journal)
+    assert writer_module._STAMP_DIGEST_PREFIX not in stamp
+    assert writer_module._journal_change_stamp_matches(journal, stamp)
+
+
+def test_racy_stamp_detects_rewrite_even_after_clock_settles(
+    tmp_path, monkeypatch, coarse_journal_timestamps
+):
+    journal = tmp_path / "journal.jsonl"
+    journal.write_bytes(b'{"id": "op-1"}\n')
+    racy = writer_module._journal_change_stamp(journal)
+    _rewrite_with_same_metadata(journal, b'{"id": "op-2"}\n')
+    monkeypatch.setattr(writer_module, "_RACY_STAMP_WINDOW_NS", 0)
+
+    assert not writer_module._journal_change_stamp_matches(journal, racy)
+
+
+def test_racy_stamp_tracks_missing_journal(tmp_path):
+    journal = tmp_path / "journal.jsonl"
+    assert writer_module._journal_change_stamp(journal) == "missing"
+    assert writer_module._journal_change_stamp_matches(journal, "missing")
+    assert not writer_module._journal_change_stamp_matches(journal, None)
+    journal.write_bytes(b"{}\n")
+    assert not writer_module._journal_change_stamp_matches(journal, "missing")
+
+
+def test_racy_content_digest_is_bounded_for_large_journals(tmp_path, monkeypatch):
+    monkeypatch.setattr(writer_module, "_RACY_DIGEST_MAX_BYTES", 64)
+    monkeypatch.setattr(writer_module, "_RACY_DIGEST_CHUNK_BYTES", 7)
+    journal = tmp_path / "journal.jsonl"
+    original = bytes(range(256))
+    journal.write_bytes(original)
+    reads: list[int] = []
+    real_open = Path.open
+
+    class CountingHandle:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            self._handle.close()
+
+        def seek(self, offset):
+            return self._handle.seek(offset)
+
+        def read(self, size=-1):
+            chunk = self._handle.read(size)
+            reads.append(len(chunk))
+            return chunk
+
+    def counting_open(self, *args, **kwargs):
+        return CountingHandle(real_open(self, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "open", counting_open)
+    digest = writer_module._journal_content_digest(journal, len(original))
+    assert sum(reads) == 64
+    assert max(reads) <= 7
+    monkeypatch.setattr(Path, "open", real_open)
+
+    def digest_with(position: int) -> str:
+        mutated = bytearray(original)
+        mutated[position] ^= 0xFF
+        journal.write_bytes(bytes(mutated))
+        return writer_module._journal_content_digest(journal, len(original))
+
+    assert digest_with(0) != digest
+    assert digest_with(255) != digest
+    # Bytes outside the bounded head/tail budget rely on the stat stamp.
+    assert digest_with(128) == digest
+    journal.write_bytes(original[:200])
+    assert writer_module._journal_content_digest(journal, len(original)) != digest
 
 
 @pytest.mark.parametrize(

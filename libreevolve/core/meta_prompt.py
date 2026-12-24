@@ -22,14 +22,29 @@ from libreevolve.core.jsonl import (
     iter_strict_jsonl_objects,
     strict_json_dumps,
 )
-from libreevolve.core.prompt import DEFAULT_TEMPLATE, PromptTemplateError, prompt_context_policy_sha256, validate_configured_prompt_template_semantics, validate_prompt_context_policy, validate_prompt_template, validate_prompt_variant_semantic_policy
+from libreevolve.core.prompt import (
+    DEFAULT_TEMPLATE,
+    PromptTemplateError,
+    prompt_context_policy_sha256,
+    prompt_template_fields,
+    validate_configured_prompt_template_semantics,
+    validate_prompt_context_policy,
+    validate_prompt_template,
+    validate_prompt_variant_semantic_policy,
+)
 from libreevolve.core.redaction import redact_sensitive_text
 
 _PROMPT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 PROMPT_ID_SCHEME_SEED = "prompt_seed_sha256_v1"
 PROMPT_ID_SCHEME_LEGACY_UUID4 = "legacy_uuid4_hex"
+PROMPT_ID_SCHEME_MUTATION = "prompt_mutation_sha256_v1"
 PROMPT_ID_SCHEME_OPAQUE = "opaque"
 _SEED_PROMPT_ID_RE = re.compile(r"prompt-seed-(0|[1-9][0-9]*)-[0-9a-f]{16}")
+_MUTATION_PROMPT_ID_RE = re.compile(
+    r"prompt-mut-(0|[1-9][0-9]*)-(0|[1-9][0-9]*)-[0-9a-f]{16}"
+)
+PROMPT_MUTATION_RESPONSE_SCHEMA = "libreevolve.prompt_mutation_response.v1"
+_PROMPT_MUTATION_RESPONSE_FIELDS = frozenset({"schema", "template", "context_policy"})
 _LEGACY_UUID4_HEX_RE = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 _PROMPT_REWARD_MODES = {"absolute", "improvement"}
 _PROMPT_METADATA_KEY_CHARS = 160
@@ -38,6 +53,21 @@ _PROMPT_METADATA_STRING_CHARS = 1000
 
 class PromptHistoryReplayError(ValueError):
     """Raised when prompt_history.jsonl cannot be replayed safely."""
+
+
+class PromptMutationResponseError(PromptTemplateError):
+    """Raised when a model's prompt-mutation response cannot be accepted.
+
+    ``code`` is a stable machine-readable reason (for example
+    ``"malformed_json"`` or ``"unsupported_fields"``). Template and context
+    policy validation failures keep their own ``PromptTemplateError`` text and
+    use the codes ``"invalid_template"`` and ``"invalid_context_policy"``.
+    Subclassing ``PromptTemplateError`` keeps existing handlers working.
+    """
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass
@@ -238,6 +268,73 @@ class PromptDatabase:
             raise
 
 
+    def mutate(
+        self,
+        parent_id: str,
+        template: str,
+        generation: int,
+        metadata: dict | None = None,
+        context_policy: dict | None = None,
+    ) -> PromptProgram | None:
+        """Add a child prompt derived from ``parent_id``, or reject it.
+
+        An invalid template, an invalid context policy, or a template that
+        drops a placeholder the parent used is quarantined with a redacted,
+        bounded copy of the template, and the parent receives one penalty use
+        at the lower reward bound. Rejection returns ``None``. Child ids are
+        deterministic: the same parent, generation, child index, template and
+        policy replay to the same id.
+        """
+        parent = self._get_program(
+            parent_id,
+            "mutate",
+            generation=generation,
+            template=template,
+            metadata=metadata,
+        )
+        validate_prompt_program(parent)
+        _validate_generation(generation, "prompt mutation generation")
+        try:
+            validate_prompt_template(template)
+            child_context_policy = (
+                validate_prompt_context_policy(context_policy)
+                if context_policy is not None
+                else validate_prompt_context_policy(parent.context_policy)
+            )
+        except PromptTemplateError as exc:
+            self._reject_mutation(parent, template, generation, str(exc), metadata)
+            return None
+        missing_parent_fields = sorted(
+            prompt_template_fields(parent.template) - prompt_template_fields(template)
+        )
+        if missing_parent_fields:
+            self._reject_mutation(
+                parent,
+                template,
+                generation,
+                f"prompt mutation dropped parent placeholders {missing_parent_fields}",
+                metadata,
+            )
+            return None
+        child_index = sum(
+            1 for program in self._programs.values() if program.parent_id == parent.id
+        )
+        child = PromptProgram(
+            template=template,
+            context_policy=child_context_policy,
+            id=_deterministic_mutated_prompt_id(
+                parent_id=parent.id,
+                generation=generation,
+                child_index=child_index,
+                template=template,
+                context_policy=child_context_policy,
+            ),
+            parent_id=parent.id,
+            generation=generation,
+            metadata=metadata or {"source": "mutation"},
+        )
+        return self.add(child)
+
     def all(self) -> list[PromptProgram]:
         return [_copy_prompt_program(program) for program in self._programs.values()]
 
@@ -346,6 +443,59 @@ class PromptDatabase:
             quarantine_snapshot_retention_mode=self._quarantine_snapshot_retention_mode,
         )
 
+    def _reject_mutation(
+        self,
+        parent: PromptProgram,
+        template: str,
+        generation: int,
+        error: str,
+        metadata: dict | None,
+    ) -> None:
+        # The quarantine record is written first: if the caller's metadata
+        # cannot be serialized, nothing about the parent changes.
+        rejection_record = {
+            "event": "reject",
+            "parent_id": parent.id,
+            "generation": generation,
+            **_rejected_template_record(template),
+            "error": error,
+            "metadata": metadata or {"source": "mutation"},
+        }
+        append_strict_jsonl(
+            self._quarantine_path,
+            rejection_record,
+            quarantine_path=self._quarantine_path,
+            quarantine_snapshot_retention_mode=self._quarantine_snapshot_retention_mode,
+        )
+        validate_prompt_program(parent)
+        previous_uses = parent.uses
+        previous_reward_sum = parent.reward_sum
+        previous_metadata = dict(parent.metadata)
+        penalty_raw = self._reward_bounds[0]
+        penalty_normalized = self._normalize_reward(penalty_raw)
+        parent.uses += 1
+        parent.reward_sum += penalty_normalized
+        rejected = list(parent.metadata.get("rejected_prompt_mutations", []))
+        rejected.append({"generation": generation, "error": error})
+        parent.metadata = dict(parent.metadata)
+        parent.metadata["rejected_prompt_mutations"] = rejected
+        parent.metadata["last_prompt_penalty"] = {
+            "reason": "invalid_mutation",
+            "generation": generation,
+            "mode": self._reward_mode,
+            "raw": penalty_raw,
+            "normalized": penalty_normalized,
+            "bounds": [self._reward_bounds[0], self._reward_bounds[1]],
+            "error": error,
+        }
+        try:
+            self._write("penalty", parent)
+        except Exception:
+            parent.uses = previous_uses
+            parent.reward_sum = previous_reward_sum
+            parent.metadata = previous_metadata
+            raise
+
     def _write_reference_error(
         self,
         operation: str,
@@ -380,6 +530,126 @@ class PromptDatabase:
             quarantine_path=self._quarantine_path,
             quarantine_snapshot_retention_mode=self._quarantine_snapshot_retention_mode,
         )
+
+
+def parse_prompt_mutation_response(
+    response: str,
+    *,
+    parent_context_policy: dict | None = None,
+) -> tuple[str, dict, dict]:
+    """Parse a model's prompt-mutation response deterministically.
+
+    Two shapes are accepted, decided only by the first non-blank character
+    (so a JSON array is treated, and rejected, as template text):
+
+    * Plain template text (does not start with ``{``). The text is returned
+      byte for byte, whitespace included, and inherits the parent's context
+      policy.
+    * A JSON object (starts with ``{``) with only the fields ``schema``
+      (optional, must equal ``PROMPT_MUTATION_RESPONSE_SCHEMA``),
+      ``template`` (required text) and ``context_policy`` (optional; when
+      absent the parent's policy is inherited).
+
+    Returns ``(template, context_policy, metadata)``. Every rejection raises
+    ``PromptMutationResponseError`` (a ``PromptTemplateError``) with a stable
+    ``code``.
+    """
+    if not isinstance(response, str) or not response.strip():
+        raise PromptMutationResponseError(
+            "empty_response", "prompt mutation response must be non-empty text"
+        )
+    text = response.strip()
+    inherited_policy = _parse_mutation_policy(parent_context_policy)
+    if not text.startswith("{"):
+        _parse_mutation_template(response)
+        return (
+            response,
+            inherited_policy,
+            _prompt_mutation_response_metadata(
+                "template_text", "inherited_parent_policy", inherited_policy
+            ),
+        )
+    try:
+        payload = json.loads(text, object_pairs_hook=_reject_duplicate_mutation_keys)
+    except json.JSONDecodeError as exc:
+        raise PromptMutationResponseError(
+            "malformed_json", f"malformed prompt mutation JSON: {exc}"
+        ) from exc
+    # A response that starts with "{" decodes to an object or fails above.
+    unsupported = sorted(
+        str(key) for key in payload if key not in _PROMPT_MUTATION_RESPONSE_FIELDS
+    )
+    if unsupported:
+        raise PromptMutationResponseError(
+            "unsupported_fields",
+            f"prompt mutation JSON has unsupported fields {unsupported}",
+        )
+    schema = payload.get("schema", PROMPT_MUTATION_RESPONSE_SCHEMA)
+    if schema != PROMPT_MUTATION_RESPONSE_SCHEMA:
+        raise PromptMutationResponseError(
+            "unsupported_schema",
+            f"prompt mutation JSON.schema must be {PROMPT_MUTATION_RESPONSE_SCHEMA!r}",
+        )
+    template = payload.get("template")
+    if not isinstance(template, str):
+        raise PromptMutationResponseError(
+            "missing_template", "prompt mutation JSON.template must be text"
+        )
+    _parse_mutation_template(template)
+    if "context_policy" in payload:
+        policy = _parse_mutation_policy(payload["context_policy"])
+        policy_source = "mutation_response"
+    else:
+        policy = inherited_policy
+        policy_source = "inherited_parent_policy"
+    return (
+        template,
+        policy,
+        _prompt_mutation_response_metadata("json_object", policy_source, policy),
+    )
+
+
+def _reject_duplicate_mutation_keys(pairs: list[tuple[str, object]]) -> dict:
+    result: dict = {}
+    for key, value in pairs:
+        if key in result:
+            raise PromptMutationResponseError(
+                "duplicate_field",
+                f"prompt mutation JSON repeats field {_bounded_redacted_repr(key, 80)}",
+            )
+        result[key] = value
+    return result
+
+
+def _parse_mutation_template(template: str) -> None:
+    try:
+        validate_prompt_template(template)
+    except PromptMutationResponseError:
+        raise
+    except PromptTemplateError as exc:
+        raise PromptMutationResponseError("invalid_template", str(exc)) from exc
+
+
+def _parse_mutation_policy(policy: object) -> dict:
+    try:
+        return validate_prompt_context_policy(policy)
+    except PromptMutationResponseError:
+        raise
+    except PromptTemplateError as exc:
+        raise PromptMutationResponseError("invalid_context_policy", str(exc)) from exc
+
+
+def _prompt_mutation_response_metadata(
+    response_format: str,
+    policy_source: str,
+    policy: dict,
+) -> dict:
+    return {
+        "schema": PROMPT_MUTATION_RESPONSE_SCHEMA,
+        "format": response_format,
+        "context_policy_source": policy_source,
+        "context_policy_sha256": prompt_context_policy_sha256(policy),
+    }
 
 
 def validate_prompt_program(program: PromptProgram) -> None:
@@ -708,17 +978,55 @@ def _deterministic_seed_prompt_id(index: int, template: str) -> str:
     return f"prompt-seed-{index}-{digest}"
 
 
+def _rejected_template_record(template: object, max_length: int = 500) -> dict:
+    text = template if isinstance(template, str) else _bounded_redacted_repr(template)
+    redacted = redact_sensitive_text(text)
+    truncated = len(redacted) > max_length
+    safe_text = redacted[: max_length - 15] + "...<truncated>" if truncated else redacted
+    return {
+        "template": safe_text,
+        "template_raw_chars": len(text),
+        "template_sha256": _template_sha256(text),
+        "template_redacted": redacted != text,
+        "template_truncated": truncated,
+    }
+
+
+def _deterministic_mutated_prompt_id(
+    *,
+    parent_id: str,
+    generation: int,
+    child_index: int,
+    template: str,
+    context_policy: dict,
+) -> str:
+    payload = {
+        "parent_id": parent_id,
+        "generation": generation,
+        "child_index": child_index,
+        "template_sha256": _template_sha256(template),
+        "context_policy_sha256": prompt_context_policy_sha256(context_policy),
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"prompt-mut-{generation}-{child_index}-{digest}"
+
+
 def prompt_id_scheme(prompt_id: object) -> str:
     """Classify a prompt id: content-addressed seed, legacy UUID4 hex, or opaque.
 
-    Seed prompts get ids derived from their index and template digest, so the
-    same templates replay to the same ids. Prompt histories saved with random
+    Seed prompts get ids derived from their index and template digest, and
+    mutated prompts from their parent, generation, child index, template and
+    context policy, so the same inputs replay to the same ids. Prompt histories saved with random
     UUID4 hex ids still restore; they classify as ``legacy_uuid4_hex``.
     """
     if not isinstance(prompt_id, str):
         return PROMPT_ID_SCHEME_OPAQUE
     if _SEED_PROMPT_ID_RE.fullmatch(prompt_id):
         return PROMPT_ID_SCHEME_SEED
+    if _MUTATION_PROMPT_ID_RE.fullmatch(prompt_id):
+        return PROMPT_ID_SCHEME_MUTATION
     if _LEGACY_UUID4_HEX_RE.fullmatch(prompt_id):
         return PROMPT_ID_SCHEME_LEGACY_UUID4
     return PROMPT_ID_SCHEME_OPAQUE

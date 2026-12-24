@@ -96,6 +96,31 @@ finishes the sweep, restoring any victim that has become reachable since.
 Disk savings come only from the store copies; this is not a bound on the
 JSONL streams.
 
+## Causal lineage of reused evaluations
+
+An identical workspace is evaluated once per run. This needs no opt-in: the
+in-run evaluation cache does it, and the durable cache above extends it across
+runs. Every generated candidate whose result was replayed from either cache
+records `metadata.duplicate_work_lineage`
+(`libreevolve.duplicate_work_lineage.v1`). The record has two parts:
+
+- `attempt` is the candidate's own causal provenance: run, program id, parent,
+  lineage, generation, prompt program, backend and a SHA-256 of the mutation
+  text.
+- `original_evaluation` is the evaluation it reused: cache scope and match,
+  cache key, evaluator contract hash, stored workspace hash, and the source
+  run, program, generation and candidate type.
+
+The source's parent and lineage are resolved from the current run's history.
+A durable hit from another run records `lineage_status = "not_in_run_history"`
+and leaves them `null`; the source run's `history.jsonl` holds that program.
+Candidate ids are deterministic, so a cross-run source can share the attempt's
+program id. Compare `(run_id, program_id)` pairs to tell them apart.
+`ProgramDatabase.reused_evaluation_attempts(program_id)` lists the attempts in
+a run that reused one evaluation. Candidates evaluated themselves, and
+proposals with a diff error, carry no lineage record. No cache record format
+changes.
+
 ## Inspection and reporting
 
 `libreevolve show RUN` inspects the saved run. Modern runs report manifest

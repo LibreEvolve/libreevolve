@@ -69,6 +69,9 @@ _MAX_FAILURE_INDEX_FINGERPRINTS = 50
 _MAX_FAILURE_INDEX_RECORDS_PER_FINGERPRINT = 5
 CANDIDATE_LANGUAGE_POLICY_SCHEMA = "libreevolve.candidate_language_policy.v1"
 SAMPLING_DECISION_SCHEMA = "libreevolve.sampling_decision.v1"
+DUPLICATE_WORK_LINEAGE_SCHEMA = "libreevolve.duplicate_work_lineage.v1"
+DUPLICATE_WORK_LINEAGE_METADATA_KEY = "duplicate_work_lineage"
+_DUPLICATE_WORK_CACHE_SCOPES = frozenset({"in_run", "durable_duplicate_work"})
 SAMPLING_DECISION_JOURNAL_LIMIT = 256
 _DETERMINISTIC_PARENT_STRATEGIES = frozenset(
     {"exploit", "metric", "frontier", "lineage", "novelty", "recency"}
@@ -1138,6 +1141,123 @@ class ProgramDatabase:
     def failure_memory(self) -> FailureMemory:
         """Bounded, queryable failure memory for this run's failure records."""
         return self._failure_memory
+
+    def logged_program(self, program_id: str) -> Program | None:
+        """Return a snapshot of a program logged to this run's history."""
+        program = self._logged_programs_by_id.get(program_id)
+        return None if program is None else _program_snapshot(program)
+
+    def duplicate_work_lineage(
+        self,
+        attempt: Program,
+        evaluation_cache: Mapping[str, object],
+        *,
+        run_id: str,
+        mutation_text: str,
+        prompt_program_id: str,
+        backend_idx: int,
+    ) -> dict | None:
+        """Link an attempt that reused an evaluation to the original one.
+
+        Returns ``None`` when ``evaluation_cache`` is not a cache hit, so the
+        attempt was evaluated itself. Otherwise the record keeps the attempt's
+        own causal provenance (parent, lineage, prompt, backend and mutation
+        digest) next to the original evaluation it reused: cache key,
+        evaluator contract hash, source run and program, and the source's
+        parent and lineage. The source's parent and lineage come from this
+        run's history. A durable hit from another run records
+        ``lineage_status="not_in_run_history"``; that run's ``history.jsonl``
+        holds the source program.
+        """
+        if evaluation_cache.get("cache_hit") is not True:
+            return None
+        if not isinstance(mutation_text, str):
+            raise TypeError("mutation_text must be a string")
+        if isinstance(backend_idx, bool) or not isinstance(backend_idx, int):
+            raise TypeError("backend_idx must be an integer")
+        scope = evaluation_cache.get("cache_scope", "in_run")
+        if scope not in _DUPLICATE_WORK_CACHE_SCOPES:
+            raise ValueError(f"unknown evaluation cache scope {scope!r}")
+        source_program_id = evaluation_cache.get("source_program_id")
+        if not isinstance(source_program_id, str) or not source_program_id:
+            raise ValueError("evaluation cache hit has no source_program_id")
+        source_run_id = evaluation_cache.get("source_run_id", run_id)
+        if not isinstance(source_run_id, str) or not source_run_id:
+            raise ValueError("evaluation cache hit has no source_run_id")
+        # Candidate ids are deterministic across runs, so a durable hit from
+        # another run may share this attempt's id; only (run, id) is unique.
+        if source_run_id == run_id and source_program_id == attempt.id:
+            raise ValueError("an attempt cannot reuse its own evaluation")
+        contract = evaluation_cache.get("evaluator_contract_sha256")
+        if not _is_sha256_hex(contract):
+            raise ValueError("evaluation cache hit has no evaluator contract hash")
+        source = (
+            self._logged_programs_by_id.get(source_program_id)
+            if source_run_id == run_id
+            else None
+        )
+        source_parent_id = None if source is None else source.parent_id
+        original = {
+            "cache_scope": scope,
+            "match": evaluation_cache.get("match", "exact"),
+            "cache_key_sha256": evaluation_cache.get("cache_key_sha256"),
+            "evaluator_contract_sha256": contract,
+            "workspace_sha256": evaluation_cache.get(
+                "stored_workspace_sha256",
+                evaluation_cache.get("workspace_sha256"),
+            ),
+            "run_id": source_run_id,
+            "program_id": source_program_id,
+            "generation": evaluation_cache.get("source_generation"),
+            "candidate_type": evaluation_cache.get("source_candidate_type"),
+            "parent_id": source_parent_id,
+            "lineage": None if source is None else list(source.lineage),
+            "lineage_status": (
+                "not_in_run_history" if source is None else "resolved_from_run_history"
+            ),
+        }
+        return {
+            "schema": DUPLICATE_WORK_LINEAGE_SCHEMA,
+            "evaluation_reused": True,
+            "evaluator_budget_policy": "reused_result_consumed_no_evaluator_call",
+            "attempt": {
+                "run_id": run_id,
+                "program_id": attempt.id,
+                "parent_id": attempt.parent_id,
+                "lineage": list(attempt.lineage),
+                "generation": attempt.generation,
+                "prompt_program_id": prompt_program_id,
+                "backend_idx": backend_idx,
+                "mutation_sha256": hashlib.sha256(
+                    mutation_text.encode("utf-8")
+                ).hexdigest(),
+                "workspace_sha256": evaluation_cache.get("workspace_sha256"),
+            },
+            "original_evaluation": original,
+            "same_parent_as_original": (
+                None if source is None else attempt.parent_id == source_parent_id
+            ),
+        }
+
+    def reused_evaluation_attempts(
+        self, source_program_id: str, *, run_id: str | None = None
+    ) -> list[str]:
+        """Return ids of logged attempts that reused ``source_program_id``'s
+        evaluation, in history order. ``run_id`` narrows to one source run."""
+        attempts: list[str] = []
+        for program in self._all:
+            record = program.metadata.get(DUPLICATE_WORK_LINEAGE_METADATA_KEY)
+            if not isinstance(record, Mapping):
+                continue
+            original = record.get("original_evaluation")
+            if not isinstance(original, Mapping):
+                continue
+            if original.get("program_id") != source_program_id:
+                continue
+            if run_id is not None and original.get("run_id") != run_id:
+                continue
+            attempts.append(program.id)
+        return attempts
 
     def failure_index_snapshot(self) -> dict:
         return _failure_index_snapshot(

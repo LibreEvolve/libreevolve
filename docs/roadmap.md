@@ -49,14 +49,21 @@ offline tests and the "Available today" lists are updated.
   evaluations on a bounded pool of local worker threads behind a bounded queue,
   rejects unknown, duplicate, stale or mismatched result receipts, and releases
   results to `ProgramDatabase.admit()` one at a time in submission order. It
-  is not yet wired into `core/loop.py`, runs in a single process and is not a
-  sandbox; a timeout stops waiting for an evaluation but cannot kill its thread.
-  `core/async_evaluator.py` puts an asyncio interface over that coordinator
-  (awaiting backpressure, in-order release checks, interval overlap
-  telemetry), and `core/async_sampler.py` runs proposal requests on bounded
-  asyncio workers that each own one LLM, merging results in submission order.
-  Neither is wired into `core/loop.py` yet; both are single-process and are
-  tested only with fake samplers and evaluators.
+  runs in a single process and is not a sandbox; a timeout stops waiting for an
+  evaluation but cannot kill its thread. With `async_candidate_evaluation`
+  enabled, `evolve()` uses it in one of two ways. `core/evaluation_window.py`
+  overlaps the evaluator calls of one generation with the preparation of later
+  proposals. `core/lookahead.py` (`async_generation_window` above one)
+  overlaps later generations' sampling with evaluation on one worker. In both,
+  recording, archive admission, failure logs and rewards stay on the main
+  thread in submission order. Both are tested offline with fake LLMs and the
+  local validator. `core/async_evaluator.py` puts an asyncio interface over
+  that coordinator (awaiting backpressure, in-order release checks, interval
+  overlap telemetry), and `core/async_sampler.py` runs proposal requests on
+  bounded asyncio workers that each own one LLM, merging results in submission
+  order. Neither is wired into `core/loop.py` yet, so LLM calls stay serial even
+  when `async_llm_sampling` is set. Both are single-process and are tested only
+  with fake samplers and evaluators.
 - Planned: an asynchronous pipeline in which proposal and evaluation overlap,
   and a controller with distributed evaluation workers, with archive and
   accounting mutations kept ordered.

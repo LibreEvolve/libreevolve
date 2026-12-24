@@ -1,6 +1,11 @@
 """Core evolution loop: prompt construction, LLM-driven mutation, evaluation.
 
-The engineering preview executes bounded proposals and evaluations serially.
+The engineering preview prepares bounded proposals serially. Candidate
+evaluation is serial by default; with ``async_candidate_evaluation`` a
+generation's evaluator calls overlap on local worker threads
+(``core/evaluation_window.py``), or, with ``async_generation_window`` above one,
+across generations (``core/lookahead.py``). Recording and archive admission stay
+on the main thread in submission order.
 """
 from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
@@ -36,8 +41,17 @@ from libreevolve.core.lookahead import (
     CandidateAdmissionCapture,
     CrossGenerationLookahead,
     barrier_fallback_telemetry,
+    detailed_evaluator_budget_fields,
     effective_generation_window,
 )
+from libreevolve.core.evaluation_window import (
+    ASYNC_EVALUATION_WINDOW_SCHEMA,
+    ITEM_DEFERRED,
+    ITEM_SUBMITTED,
+    AsyncEvaluationWindow,
+    workspace_dedupe_keys,
+)
+from libreevolve.plugins.base import PluginBase
 from libreevolve.core.meta_prompt import PromptDatabase, build_meta_prompt_controller
 from libreevolve.core.prompt_guards import (
     PROMPT_EXAMPLE_COPY_DIFF_ERROR,
@@ -48,7 +62,7 @@ from libreevolve.core.prompt_guards import (
 )
 from libreevolve.core.mutation_mode_selection import select_mutation_mode
 from libreevolve.core.prompt import PromptSampler, validate_direct_context_files, validate_direct_task_description, validate_prompt_context_policy
-from libreevolve.core.provenance import git_state, problem_provenance, runtime_environment_provenance, source_provenance
+from libreevolve.core.provenance import git_state, plugin_identity_record, plugin_provenance, problem_provenance, runtime_environment_provenance, source_provenance
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.validator_policy import validate_run_artifact_validator_boundary_consistency
 from libreevolve.llm.ensemble import (
@@ -92,6 +106,14 @@ from libreevolve.problems.loader import (
 
 VALID_THRESHOLD = 0.0
 CONTROLLER_STATE_VALIDATION_SCHEMA = "libreevolve.controller_state_validation.v1"
+PLUGIN_RUNTIME_SCHEMA = "libreevolve.plugin_runtime.v1"
+PLUGIN_SCORE_COMPOSITION_SCHEMA = "libreevolve.plugin_score_composition.v1"
+PLUGIN_PROMPT_CONTEXT_SCHEMA = "libreevolve.plugin_prompt_context.v1"
+_PROPOSAL_BATCH_SEQUENTIAL = "sequential"
+_PROPOSAL_BATCH_ASYNC_EVALUATION = "async_evaluation_window"
+_ASYNC_EVALUATION_FALLBACK_DETAILED_BUDGET = (
+    "detailed_evaluator_budget_requires_exact_pre_reservation"
+)
 _MAX_ABORT_MESSAGE_CHARS = 2048
 _MAX_ARTIFACT_ERROR_CHARS = 500
 _MAX_VALIDATOR_BOUNDARY_ISSUES = 8
@@ -398,6 +420,7 @@ def evolve(
     *,
     duplicate_cache: DuplicateWorkCache | None = None,
     consistency_check: ConsistencyCheckPolicy | None = None,
+    plugins: Sequence[PluginBase] | None = None,
 ) -> "Program | None":
     """Run one optimization.
 
@@ -409,8 +432,29 @@ def evolve(
     cross-file import check. Its report is recorded as ``mutation_consistency``
     metadata; with ``fail_fast`` a broken generated workspace is rejected
     before the evaluator runs. Seeds are never prefiltered.
+
+    ``plugins`` opts in to plugin lifecycle hooks (``PluginBase``), run on the
+    main thread: ``on_run_start``, ``on_generation_start``, ``on_prompt_build``
+    (its text fills the prompt's extra-context slot), ``on_candidate_evaluated``
+    (its score feeds the prompt reward only; archive admission always uses the
+    evaluator fitness), ``on_generation_end`` and ``on_run_end`` (normal
+    completion, including a budget stop). A hook exception aborts the run.
+
+    With ``config.async_candidate_evaluation`` and an
+    ``async_generation_window`` of one, the evaluator calls of one generation
+    run on ``config.async_evaluator_workers`` local threads while later
+    proposals are prepared. Recording, archive admission, failure logs and
+    rewards stay on the main thread in submission order. Parents and prompts
+    for a generation's later proposals are then chosen before that generation's
+    earlier candidates are admitted. Detailed evaluator budgets, which cannot
+    be reserved before an evaluation runs, keep the serial path. The default
+    serial path is unchanged.
     """
     config.validate()
+    active_plugins = _validate_plugins_for_evolve(plugins)
+    proposal_batch_policy = _PROPOSAL_BATCH_SEQUENTIAL
+    evaluation_window: AsyncEvaluationWindow | None = None
+    orchestration: dict = {}
     if duplicate_cache is not None and not isinstance(duplicate_cache, DuplicateWorkCache):
         raise TypeError("duplicate_cache must be a DuplicateWorkCache or None")
     if consistency_check is not None and not isinstance(
@@ -547,6 +591,9 @@ def evolve(
 
         recent_failures: list[dict] = []
         _MAX_FAILURES = MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT
+        for plugin in active_plugins:
+            phase = "plugin_on_run_start"
+            plugin.on_run_start(run_dir)
 
         # Seed population (diff_error=None bypasses Tier 0). Every seed digest
         # is pinned before the first evaluation, so before any generation 0
@@ -711,7 +758,7 @@ def evolve(
                               metadata={"candidate_type": "generated",
                                         "loop_generation_index": gen,
                                         "proposal_batch": {
-                                            "policy": "sequential",
+                                            "policy": proposal_batch_policy,
                                             "proposal_index": proposal_index,
                                             "proposal_number": proposal_index + 1,
                                             "proposals_per_generation": proposal_count,
@@ -773,9 +820,20 @@ def evolve(
                 )
             if novelty_verdict is not None:
                 program.metadata["novelty_check"] = novelty_verdict.to_record()
+            if active_plugins:
+                program.metadata["plugin_context"] = copy.deepcopy(
+                    prepared.plugin_context
+                )
             _annotate_metric_policy(program, problem)
             phase = f"generation:{gen}:evaluated"
             _annotate_metric_policy(program, problem)
+            reward_score = score
+            if active_plugins:
+                phase = f"generation:{gen}:plugin_on_candidate_evaluated"
+                reward_score, plugin_scores = _apply_plugin_scores(
+                    program, score, active_plugins
+                )
+                program.metadata["plugin_scores"] = plugin_scores
 
             phase = f"generation:{gen}:history_logging"
             admission = db.admit(program, threshold=VALID_THRESHOLD)
@@ -804,7 +862,9 @@ def evolve(
                 mutation_llm_call,
             )
             db.log(program)
-            prompt_reward = _prompt_reward(score, parent.fitness, config.prompt_reward_mode)
+            prompt_reward = _prompt_reward(
+                reward_score, parent.fitness, config.prompt_reward_mode
+            )
             prompt_reward_metadata = {
                 "last_generation": candidate_generation,
                 "last_program_id": program.id,
@@ -815,7 +875,7 @@ def evolve(
                 prompt_reward, meta_prompt_reward_metadata = (
                     meta_prompt_controller.child_reward(
                         prompt_program.id,
-                        child_score=score,
+                        child_score=reward_score,
                         parent_score=parent.fitness,
                         valid=bool(
                             program.fitness >= VALID_THRESHOLD
@@ -824,6 +884,8 @@ def evolve(
                     )
                 )
                 prompt_reward_metadata.update(meta_prompt_reward_metadata)
+            if reward_score != score:
+                prompt_reward_metadata["last_plugin_adjusted_score"] = reward_score
             if duplicate_penalty:
                 # Lazy: the penalty lands on this repeat's reward only.
                 prompt_reward -= duplicate_penalty
@@ -841,6 +903,104 @@ def evolve(
                 phase = f"generation:{gen}:generation_end"
                 budget.record_generation_complete()
                 db.log_controller_budget_event({"kind": "generation_completed"})
+                for plugin in active_plugins:
+                    phase = f"generation:{gen}:plugin_on_generation_end"
+                    plugin.on_generation_end(gen, best)
+
+        def _queue_window_evaluation(
+            prepared: _PreparedCandidate, capture: CandidateAdmissionCapture
+        ) -> None:
+            # Main thread. Cache and duplicate bookkeeping happens here, in
+            # submission order; only the evaluator call goes to a worker.
+            assert evaluation_window is not None
+            dedupe_keys: frozenset[str] = frozenset()
+            if prepared.diff_error is None:
+                ast_identity = None
+                if duplicate_cache is not None and duplicate_cache.replay_match == "ast":
+                    fingerprint = workspace_fingerprint(prepared.child_workspace)
+                    ast_identity = (fingerprint.canonicalizer, fingerprint.ast_sha256)
+                dedupe_keys = workspace_dedupe_keys(
+                    prepared.child_workspace, ast_identity=ast_identity
+                )
+                if dedupe_keys & evaluation_window.in_flight_keys():
+                    # The same work is already running: resolve this one after
+                    # the earlier candidate is recorded, exactly as serially.
+                    evaluation_window.add_deferred(
+                        prepared.candidate_id, prepared, state=(None, capture)
+                    )
+                    return
+            begun = _begin_prepared_candidate_evaluation(
+                prepared,
+                evaluation_cache=evaluation_cache,
+                evaluation_cache_contract_sha256=evaluation_cache_contract_sha256,
+                db=db,
+                duplicate_cache=duplicate_cache,
+                duplicate_validator_boundary=duplicate_validator_boundary,
+                consistency_check=consistency_check,
+                metric_specs=problem.metrics,
+            )
+            if begun.result is not None:
+                evaluation_window.add_resolved(
+                    prepared.candidate_id, prepared, begun.result, state=(begun, capture)
+                )
+                return
+            evaluation_window.submit(
+                prepared.candidate_id,
+                prepared,
+                prepared.child_workspace,
+                prepared.diff_error,
+                state=(begun, capture),
+                dedupe_keys=dedupe_keys,
+            )
+
+        def _drain_evaluation_window() -> None:
+            nonlocal phase
+            if evaluation_window is None:
+                return
+            while (head := evaluation_window.peek()) is not None:
+                # Set before waiting, so a worker failure is attributed here.
+                phase = (
+                    f"generation:{head.payload.loop_generation_index}"
+                    ":candidate_evaluation"
+                )
+                item = evaluation_window.release_next()
+                prepared = item.payload
+                begun, capture = item.state
+                if item.kind == ITEM_DEFERRED:
+                    result = _evaluate_prepared_candidate_synchronously(
+                        prepared,
+                        evaluator=evaluator,
+                        evaluation_cache=evaluation_cache,
+                        evaluation_cache_contract_sha256=(
+                            evaluation_cache_contract_sha256
+                        ),
+                        budget=budget,
+                        db=db,
+                        duplicate_cache=duplicate_cache,
+                        run_id=config.run_id,
+                        duplicate_validator_boundary=duplicate_validator_boundary,
+                        consistency_check=consistency_check,
+                        metric_specs=problem.metrics,
+                    )
+                elif item.kind == ITEM_SUBMITTED:
+                    assert item.result is not None
+                    result = _complete_prepared_candidate_evaluation(
+                        prepared,
+                        begun,
+                        item.result,
+                        evaluation_cache=evaluation_cache,
+                        evaluation_cache_contract_sha256=(
+                            evaluation_cache_contract_sha256
+                        ),
+                        budget=budget,
+                        db=db,
+                        duplicate_cache=duplicate_cache,
+                        run_id=config.run_id,
+                    )
+                else:
+                    assert item.result is not None
+                    result = item.result
+                _admit_prepared_candidate(prepared, result, capture)
 
         def _admit_lookahead_items(items) -> None:
             nonlocal phase
@@ -877,6 +1037,25 @@ def evolve(
             )
         elif config.async_generation_window > 1:
             controller_telemetry = barrier_fallback_telemetry(config)
+        if lookahead is None and config.async_candidate_evaluation is True:
+            if detailed_evaluator_budget_fields(config):
+                orchestration["async_evaluation_window"] = {
+                    "schema": ASYNC_EVALUATION_WINDOW_SCHEMA,
+                    "enabled": False,
+                    "fallback_reason": _ASYNC_EVALUATION_FALLBACK_DETAILED_BUDGET,
+                    "detailed_evaluator_budgets": detailed_evaluator_budget_fields(
+                        config
+                    ),
+                }
+            else:
+                evaluation_window = AsyncEvaluationWindow(
+                    lambda workspace, diff_error: evaluator.evaluate(
+                        workspace, diff_error=diff_error
+                    ),
+                    worker_count=config.async_evaluator_workers,
+                    queue_capacity=config.async_evaluation_queue_capacity,
+                )
+                proposal_batch_policy = _PROPOSAL_BATCH_ASYNC_EVALUATION
         for proposal_loop_index in range(config.max_generations * proposal_count):
             if budget.stop_reason is not None:
                 break
@@ -895,6 +1074,14 @@ def evolve(
                     # evaluation limit decides whether to sample again.
                     _admit_lookahead_items(lookahead.drain_all())
                 lookahead.mark_sampling(gen)
+            if evaluation_window is not None and (
+                proposal_index == 0
+                or _evaluation_reservation_exhausted(budget, evaluation_window)
+            ):
+                # A generation's candidates are all admitted before the next
+                # generation samples parents, and work in flight never
+                # overshoots max_evaluations.
+                _drain_evaluation_window()
             phase = f"generation:{gen}:budget_check"
             if proposal_index == 0 and budget.check_before_generation():
                 break
@@ -944,6 +1131,9 @@ def evolve(
                         if _is_llm_budget_exhaustion(exc):
                             break
                         raise
+                for plugin in active_plugins:
+                    phase = f"generation:{gen}:plugin_on_generation_start"
+                    plugin.on_generation_start(gen, db)
 
             prompt_program = prompt_db.select()
             prompt_context_policy = validate_prompt_context_policy(
@@ -1055,6 +1245,13 @@ def evolve(
             )
             phase = f"generation:{gen}:context"
             context = ""
+            plugin_context: list[dict] = []
+            if active_plugins:
+                phase = f"generation:{gen}:plugin_context"
+                context, plugin_context = _build_plugin_context(
+                    active_plugins, parent, inspirations
+                )
+                phase = f"generation:{gen}:context"
             try:
                 prompt = prompt_sampler.build(
                     parent, inspirations, problem, context,
@@ -1080,6 +1277,7 @@ def evolve(
                     prompt_program_id=prompt_program.id,
                     mutation_mode=mutation_mode,
                     budget=budget,
+                    proposal_batch_policy=proposal_batch_policy,
                 )
                 recent_failures.append(failure)
                 recent_failures = recent_failures[-_MAX_FAILURES:]
@@ -1304,6 +1502,7 @@ def evolve(
                 proposal_llm_calls=copy.deepcopy(
                     _llm_call_span(llm, candidate_llm_call_start)
                 ),
+                plugin_context=copy.deepcopy(plugin_context),
             )
             capture = CandidateAdmissionCapture(
                 prompt=prompt,
@@ -1347,6 +1546,21 @@ def evolve(
                     candidate_id=prepared.candidate_id,
                 )
                 continue
+            if evaluation_window is not None:
+                phase = f"generation:{gen}:async_evaluation_submit"
+                _queue_window_evaluation(
+                    prepared,
+                    CandidateAdmissionCapture(
+                        prompt=prompt,
+                        prompt_metadata=prepared.prompt_diagnostics,
+                        context_text=prompt_sampler.last_context_text,
+                        llm_call_start=candidate_llm_call_start,
+                        llm_call_end=_llm_call_count(llm),
+                        prompt_guard_record=copy.deepcopy(prompt_guard_record),
+                        novelty_verdict=novelty_verdict,
+                    ),
+                )
+                continue
             phase = f"generation:{gen}:candidate_evaluation"
             result = _evaluate_prepared_candidate_synchronously(
                 prepared,
@@ -1369,7 +1583,17 @@ def evolve(
             _admit_lookahead_items(lookahead.drain_all())
             lookahead.close()
             controller_telemetry = lookahead.telemetry()
+        if evaluation_window is not None:
+            _drain_evaluation_window()
+            phase = "async_evaluation_window_close"
+            evaluation_window.close()
+            orchestration["async_evaluation_window"] = evaluation_window.snapshot()
         best = db.best()
+        for plugin in active_plugins:
+            phase = "plugin_on_run_end"
+            plugin.on_run_end(best)
+        if active_plugins:
+            orchestration["plugins"] = _plugin_runtime_record(active_plugins)
         phase = "normal_finalization"
         validator_boundary_validation = _finalization_validator_boundary_summary(
             run_dir, budget, best_found=best is not None,
@@ -1395,9 +1619,24 @@ def evolve(
             rng_resume_status=rng_resume_status,
             llm_scheduler_resume_status=llm_scheduler_resume_status,
             controller_telemetry=controller_telemetry,
+            orchestration=orchestration,
         )
         return best
     except BaseException as exc:
+        if evaluation_window is not None:
+            try:
+                evaluation_window.close(cancel_pending=True)
+            except BaseException as close_exc:
+                _note_abort_finalization_failure(exc, close_exc)
+            try:
+                orchestration["async_evaluation_window"] = evaluation_window.snapshot()
+            except BaseException as snapshot_exc:
+                _note_abort_finalization_failure(exc, snapshot_exc)
+        if active_plugins and "plugins" not in orchestration:
+            try:
+                orchestration["plugins"] = _plugin_runtime_record(active_plugins)
+            except BaseException as plugin_exc:
+                _note_abort_finalization_failure(exc, plugin_exc)
         if lookahead is not None:
             try:
                 lookahead.close(cancel_pending=True)
@@ -1421,10 +1660,139 @@ def evolve(
                 rng_resume_status=rng_resume_status,
                 llm_scheduler_resume_status=llm_scheduler_resume_status,
                 controller_telemetry=controller_telemetry,
+                orchestration=orchestration,
             )
         except BaseException as finalize_exc:
             _note_abort_finalization_failure(exc, finalize_exc)
         raise
+
+
+def _attach_orchestration_runtime(
+    runtime: dict, orchestration: Mapping[str, object] | None
+) -> None:
+    """Record opt-in orchestration blocks; absent for a default run."""
+    for key, value in (orchestration or {}).items():
+        runtime[key] = copy.deepcopy(value)
+
+
+def _validate_plugins_for_evolve(
+    plugins: Sequence[PluginBase] | None,
+) -> list[PluginBase]:
+    if plugins is None:
+        return []
+    if isinstance(plugins, (str, bytes)) or not isinstance(plugins, Sequence):
+        raise TypeError("plugins must be a sequence of PluginBase instances or None")
+    active = list(plugins)
+    for index, plugin in enumerate(active):
+        if not isinstance(plugin, PluginBase):
+            raise TypeError(f"plugins[{index}] must be a PluginBase instance")
+    if len({id(plugin) for plugin in active}) != len(active):
+        raise ValueError("plugins must not repeat the same plugin instance")
+    return active
+
+
+def _build_plugin_context(
+    plugins: Sequence[PluginBase],
+    parent: Program,
+    inspirations: Sequence[Program],
+) -> tuple[str, list[dict]]:
+    """Collect ``on_prompt_build`` text in plugin order, plus digest records."""
+    sections: list[str] = []
+    records: list[dict] = []
+    for index, plugin in enumerate(plugins):
+        text = plugin.on_prompt_build(parent, list(inspirations))
+        if not isinstance(text, str):
+            raise TypeError(
+                f"plugin {index} on_prompt_build must return text, "
+                f"not {type(text).__name__}"
+            )
+        stripped = text.strip()
+        records.append(
+            {
+                "schema": PLUGIN_PROMPT_CONTEXT_SCHEMA,
+                **plugin_identity_record(plugin, index),
+                "included": bool(stripped),
+                "chars": len(stripped),
+                "sha256": hashlib.sha256(stripped.encode("utf-8")).hexdigest(),
+            }
+        )
+        if stripped:
+            sections.append(stripped)
+    return "\n\n".join(sections), records
+
+
+def _apply_plugin_scores(
+    program: Program,
+    score: float,
+    plugins: Sequence[PluginBase],
+) -> tuple[float, dict]:
+    """Run ``on_candidate_evaluated`` hooks; the result feeds rewards only.
+
+    The evaluator's fitness, metrics and evaluation record are the archive's
+    authority: a hook that changes them aborts the run.
+    """
+    current = float(score)
+    records: list[dict] = []
+    for index, plugin in enumerate(plugins):
+        fitness_before = program.fitness
+        evaluation_before = copy.deepcopy(program.evaluation)
+        metrics_before = copy.deepcopy(program.metrics)
+        proposed = plugin.on_candidate_evaluated(program, current)
+        if (
+            program.fitness != fitness_before
+            or program.evaluation != evaluation_before
+            or program.metrics != metrics_before
+        ):
+            raise RuntimeError(
+                f"plugin {index} on_candidate_evaluated changed the evaluator result"
+            )
+        record = {**plugin_identity_record(plugin, index), "before": current}
+        if (
+            isinstance(proposed, bool)
+            or not isinstance(proposed, (int, float))
+            or not math.isfinite(float(proposed))
+        ):
+            record.update(after=current, accepted=False, error="invalid_plugin_score")
+        else:
+            current = float(proposed)
+            record.update(after=current, accepted=True, error=None)
+        records.append(record)
+    return current, {
+        "schema": PLUGIN_SCORE_COMPOSITION_SCHEMA,
+        "policy": "plugin_score_feeds_prompt_reward_only",
+        "evaluator_fitness": float(score),
+        "final_score": current,
+        "plugins": records,
+    }
+
+
+def _plugin_runtime_record(plugins: Sequence[PluginBase]) -> dict:
+    return {
+        "schema": PLUGIN_RUNTIME_SCHEMA,
+        "hook_policy": "main_thread_fatal_run_abort",
+        "provenance": plugin_provenance(list(plugins)),
+        "prompt_context": [
+            _strict_json_safe(plugin.prompt_context_metadata()) for plugin in plugins
+        ],
+        "run_artifacts": [
+            _strict_json_safe(plugin.run_artifacts_metadata()) for plugin in plugins
+        ],
+    }
+
+
+def _strict_json_safe(value: object) -> object:
+    """Round-trip ``value`` through strict JSON so the manifest stays valid."""
+    return json.loads(strict_json_dumps(value))
+
+
+def _evaluation_reservation_exhausted(
+    budget: RunBudget, window: AsyncEvaluationWindow
+) -> bool:
+    """True when in-flight work could use the rest of ``max_evaluations``."""
+    if budget.max_evaluations is None:
+        return False
+    pending = window.pending_evaluation_count
+    return pending > 0 and budget.evaluations + pending >= budget.max_evaluations
 
 
 def _log_prompt_leak_failure(
@@ -1440,6 +1808,7 @@ def _log_prompt_leak_failure(
     prompt_program_id: str,
     mutation_mode: str,
     budget: RunBudget,
+    proposal_batch_policy: str = _PROPOSAL_BATCH_SEQUENTIAL,
 ) -> dict:
     """Record a blocked prompt without retaining any of its text."""
     guard_record = leak.to_record()
@@ -1472,7 +1841,7 @@ def _log_prompt_leak_failure(
             "candidate_status": "prompt_guard_blocked",
             "loop_generation_index": loop_generation_index,
             "proposal_batch": {
-                "policy": "sequential",
+                "policy": proposal_batch_policy,
                 "proposal_index": proposal_index,
                 "proposal_number": proposal_index + 1,
                 "proposals_per_generation": proposal_count,
@@ -1850,6 +2219,7 @@ def _write_completed_runtime(
     rng_resume_status: str,
     llm_scheduler_resume_status: str,
     controller_telemetry: dict | None = None,
+    orchestration: Mapping[str, object] | None = None,
 ) -> None:
     runtime = budget.finish(best_found=best is not None)
     runtime["status"] = "completed"
@@ -1883,6 +2253,7 @@ def _write_completed_runtime(
         llm_scheduler_resume_status=llm_scheduler_resume_status,
     )
     _attach_controller_telemetry(runtime, controller_telemetry)
+    _attach_orchestration_runtime(runtime, orchestration)
     db.update_manifest_runtime(runtime)
 
 
@@ -1900,6 +2271,7 @@ def _write_aborted_runtime(
     rng_resume_status: str,
     llm_scheduler_resume_status: str,
     controller_telemetry: dict | None = None,
+    orchestration: Mapping[str, object] | None = None,
 ) -> None:
     budget.stop_reason = "aborted"
     abort = {
@@ -1972,6 +2344,7 @@ def _write_aborted_runtime(
         runtime.update(status="aborted", stop_reason="aborted", abort=abort)
         attach_best_artifact_export(runtime, best_export)
         _attach_controller_telemetry(runtime, controller_telemetry)
+        _attach_orchestration_runtime(runtime, orchestration)
         db.update_manifest_runtime(runtime)
     except BaseException as finalize_exc:
         _note_abort_finalization_failure(exc, finalize_exc)

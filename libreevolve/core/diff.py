@@ -24,6 +24,9 @@ PROPOSAL_BLOCK_CLOSE_PATTERN = re.compile(
 )
 _MAX_PROPOSAL_FIELD_CHARS = 2000
 _MAX_EXPLANATORY_PREAMBLE_CHARS = 2000
+SKELETON_VIOLATION = "skeleton_violation"
+"""Error-code prefix for mutations that touch text outside EVOLVE-BLOCK spans."""
+
 _MUTATION_PAYLOAD_MARKERS = (
     "<<<SEARCH",
     "<<<<<<< SEARCH",
@@ -83,6 +86,41 @@ def validate_diff_payload_shape(diff_text: str) -> str | None:
     if not parse_diff_blocks(diff_text):
         return "no_diff_blocks"
     return _validate_consumed_diff_text(diff_text)
+
+
+def find_search_spans(code: str, search: str) -> list[tuple[int, int]]:
+    """Return every ``(start, end)`` span of ``search`` in ``code``.
+
+    Matching is line-ending tolerant like :func:`apply_diff`, and the spans are
+    offsets into the original ``code`` (not the normalized text), so callers can
+    compare them with marker-delimited regions. Overlapping matches are
+    reported so a match that straddles an edit boundary is never hidden behind
+    an earlier non-overlapping one.
+    """
+    if not search:
+        return []
+    normalized_code, starts, ends = _normalize_line_endings_with_offsets(code)
+    normalized_search = _normalize_line_endings(search)
+    spans: list[tuple[int, int]] = []
+    index = normalized_code.find(normalized_search)
+    while index >= 0:
+        end = index + len(normalized_search)
+        spans.append((starts[index], ends[end - 1]))
+        index = normalized_code.find(normalized_search, index + 1)
+    return spans
+
+
+def span_within_regions(
+    span: tuple[int, int], regions: list[tuple[int, int]]
+) -> bool:
+    """Return True when ``span`` lies entirely inside one ``(start, end)`` region."""
+    start, end = span
+    return any(region_start <= start and end <= region_end for region_start, region_end in regions)
+
+
+def skeleton_violation(detail: str) -> str:
+    """Build the explicit error code for an edit outside EVOLVE-BLOCK spans."""
+    return f"{SKELETON_VIOLATION}:{detail}"
 
 
 def _line_ending_tolerant_matches(code: str, search: str) -> int:

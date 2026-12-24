@@ -73,7 +73,22 @@ from libreevolve.core.evaluation_operation import (
 )
 from libreevolve.core.jsonl import strict_json_dumps
 from libreevolve.core.redaction import redact_sensitive_text
-from libreevolve.core.sandbox_oci import OciCandidateRunner, OciRunResult
+from libreevolve.core.oci_command_policy import (
+    OCI_FORBIDDEN_RUN_OPTIONS,
+    OciCommandPolicyError,
+    _check_mount_option,
+    enforce_oci_run_policy,
+)
+from libreevolve.core.sandbox_oci import (
+    CONTAINER_WORKSPACE_PATH,
+    OciCandidateRunner,
+    OciRunResult,
+    OciRuntime,
+    OciRuntimeUnavailableError,
+    OciSandboxConfig,
+    build_oci_run_command,
+    required_isolation_options,
+)
 from libreevolve.population.program import (
     validate_program_metadata,
     validate_program_metrics,
@@ -1171,6 +1186,367 @@ _PREFLIGHT_RUNNER = (
 )
 
 
+# Untrusted evaluator boundary (#317).
+#
+# ``host`` is the default local-subprocess boundary described by
+# ``_validator_boundary_metadata``: it is not a security sandbox. A caller
+# that declares candidate code untrusted selects ``strict_untrusted``; in that
+# mode the evaluator refuses every host-subprocess launch and never falls back
+# to the host when the isolated (OCI) runtime is missing. Refusals carry one
+# typed reason from ``UNTRUSTED_BOUNDARY_REASONS``. The isolation itself is
+# requested from the container runtime; LibreEvolve checks the launch argv but
+# does not verify what the runtime or kernel enforces.
+UNTRUSTED_EVALUATOR_BOUNDARY_SCHEMA = "libreevolve.untrusted_evaluator_boundary.v1"
+UNTRUSTED_BOUNDARY_ERROR = "untrusted_boundary_refused"
+EXECUTION_BOUNDARY_HOST = "host"
+EXECUTION_BOUNDARY_STRICT_UNTRUSTED = "strict_untrusted"
+EXECUTION_BOUNDARY_MODES: tuple[str, ...] = (
+    EXECUTION_BOUNDARY_HOST,
+    EXECUTION_BOUNDARY_STRICT_UNTRUSTED,
+)
+UNTRUSTED_BOUNDARY_REASONS = frozenset(
+    {
+        "isolated_runner_missing",
+        "isolated_runtime_unavailable",
+        "host_execution_refused",
+        "host_network_requested",
+        "network_access_requested",
+        "unauthorized_mount",
+        "writable_workspace_mount",
+        "unpinned_image",
+        "rootless_not_required",
+        "isolation_option_missing",
+        "isolation_weakening_option",
+        "malformed_launch",
+    }
+)
+_UNTRUSTED_BOUNDARY_PENALTY = -0.2
+# Options that attach host paths, devices or volumes to the container. They
+# are reported as ``unauthorized_mount`` rather than the generic
+# ``isolation_weakening_option``.
+_UNAUTHORIZED_MOUNT_OPTIONS: tuple[str, ...] = (
+    "--volume",
+    "-v",
+    "--volumes-from",
+    "--device",
+    "--tmpfs",
+    "--mount",
+)
+
+
+class UntrustedBoundaryError(RuntimeError):
+    """Raised when strict untrusted execution would be weakened or skipped."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        if reason not in UNTRUSTED_BOUNDARY_REASONS:
+            raise ValueError(f"unknown untrusted boundary reason {reason!r}")
+        super().__init__(message)
+        self.reason = reason
+
+
+def _option_matches(option: str, name: str) -> bool:
+    return option == name or option.startswith(name + "=")
+
+
+def _classify_oci_launch_option(
+    option: str,
+    *,
+    allowed_tmpfs: frozenset[str],
+    allowed_mounts: dict[str, bool],
+) -> tuple[str, str] | None:
+    if option in ("--network", "--net"):
+        return "network_access_requested", "network option must be '--network=none'"
+    if _option_matches(option, "--network") or _option_matches(option, "--net"):
+        if option.split("=", 1)[1] != "none":
+            return "network_access_requested", f"OCI option {option!r} enables networking"
+        return None
+    if any(_option_matches(option, name) for name in ("--add-host", "--dns", "--publish", "-p", "--publish-all", "-P")):
+        return "network_access_requested", f"OCI option {option!r} exposes the network"
+    if _option_matches(option, "--tmpfs"):
+        if option in allowed_tmpfs:
+            return None
+        return "unauthorized_mount", f"tmpfs option {option!r} is not the configured scratch mount"
+    if _option_matches(option, "--mount"):
+        try:
+            _check_mount_option(option, allowed_mounts)
+        except OciCommandPolicyError as exc:
+            if "read-only" in str(exc):
+                return "writable_workspace_mount", str(exc)
+            return "unauthorized_mount", str(exc)
+        return None
+    if any(_option_matches(option, name) for name in _UNAUTHORIZED_MOUNT_OPTIONS):
+        return "unauthorized_mount", f"OCI option {option!r} attaches host storage"
+    if any(_option_matches(option, name) for name in OCI_FORBIDDEN_RUN_OPTIONS):
+        return "isolation_weakening_option", f"OCI option {option!r} weakens isolation"
+    return None
+
+
+def check_untrusted_oci_launch(argv: list[str] | tuple[str, ...], config: OciSandboxConfig) -> tuple[str, ...]:
+    """Check a built ``<runtime> run`` argv against the strict boundary.
+
+    Returns the argv as a tuple, or raises :class:`UntrustedBoundaryError`
+    with a typed reason: ``network_access_requested`` for any networking
+    other than ``--network=none``, ``unauthorized_mount`` for a bind, volume,
+    device or tmpfs mount other than the read-only ``/workspace`` and the
+    configured scratch tmpfs, ``writable_workspace_mount`` for a writable
+    workspace bind, ``isolation_option_missing`` when a required isolation
+    flag is absent and ``isolation_weakening_option`` for other forbidden
+    flags. The final check is the shared OCI launch policy.
+    """
+    if not isinstance(config, OciSandboxConfig):
+        raise TypeError("config must be an OciSandboxConfig")
+    if isinstance(argv, (str, bytes)) or not all(isinstance(arg, str) for arg in argv):
+        raise UntrustedBoundaryError("malformed_launch", "argv must be a sequence of strings")
+    args = tuple(argv)
+    if len(args) < 3 or args[1] != "run":
+        raise UntrustedBoundaryError("malformed_launch", "OCI argv must start with '<runtime> run'")
+    try:
+        image_index = args.index(config.image, 2)
+    except ValueError:
+        raise UntrustedBoundaryError(
+            "malformed_launch", "OCI argv does not contain the configured image"
+        ) from None
+    required = required_isolation_options(config)
+    allowed_tmpfs = frozenset(opt for opt in required if opt.startswith("--tmpfs="))
+    # The strict boundary only admits a read-only workspace mount.
+    allowed_mounts = {CONTAINER_WORKSPACE_PATH: True}
+    for option in args[2:image_index]:
+        if not option.startswith("-"):
+            raise UntrustedBoundaryError(
+                "malformed_launch", f"unexpected positional argument {option!r} before the image"
+            )
+        verdict = _classify_oci_launch_option(
+            option, allowed_tmpfs=allowed_tmpfs, allowed_mounts=allowed_mounts
+        )
+        if verdict is not None:
+            raise UntrustedBoundaryError(*verdict)
+    options = args[2:image_index]
+    missing = [opt for opt in required if opt not in options]
+    if missing:
+        reason = (
+            "network_access_requested"
+            if "--network=none" in missing
+            else "isolation_option_missing"
+        )
+        raise UntrustedBoundaryError(
+            reason, f"OCI argv is missing required isolation options: {missing}"
+        )
+    try:
+        enforce_oci_run_policy(
+            args,
+            image=config.image,
+            required_options=required,
+            allowed_mounts=allowed_mounts,
+        )
+    except OciCommandPolicyError as exc:
+        raise UntrustedBoundaryError("isolation_weakening_option", str(exc)) from exc
+    return args
+
+
+@dataclass(frozen=True)
+class UntrustedEvaluatorBoundary:
+    """Which execution boundary an evaluator may use for candidate code.
+
+    ``mode="host"`` keeps the default local-subprocess boundary (not a
+    security sandbox). ``mode="strict_untrusted"`` requires an
+    :class:`OciCandidateRunner` whose config keeps the workspace read-only,
+    pins the image by digest and requires a rootless runtime; any other
+    configuration raises :class:`UntrustedBoundaryError` at construction.
+    The runtime is probed lazily, so constructing a strict boundary does not
+    start a subprocess.
+    """
+
+    mode: str = EXECUTION_BOUNDARY_HOST
+    runner: OciCandidateRunner | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, str) or self.mode not in EXECUTION_BOUNDARY_MODES:
+            raise ValueError(f"mode must be one of {list(EXECUTION_BOUNDARY_MODES)}")
+        if self.runner is not None and not isinstance(self.runner, OciCandidateRunner):
+            raise TypeError("runner must be an OciCandidateRunner or None")
+        if not self.strict:
+            return
+        if self.runner is None:
+            raise UntrustedBoundaryError(
+                "isolated_runner_missing",
+                "strict_untrusted mode requires an OCI candidate runner; "
+                "refusing to fall back to host execution",
+            )
+        config = self.runner.config
+        if config.workspace_writable:
+            raise UntrustedBoundaryError(
+                "writable_workspace_mount",
+                "strict_untrusted mode requires a read-only /workspace mount",
+            )
+        if not config.strict_image_digest:
+            raise UntrustedBoundaryError(
+                "unpinned_image",
+                "strict_untrusted mode requires strict_image_digest=True",
+            )
+        if not config.require_rootless:
+            raise UntrustedBoundaryError(
+                "rootless_not_required",
+                "strict_untrusted mode requires require_rootless=True",
+            )
+
+    @property
+    def strict(self) -> bool:
+        return self.mode == EXECUTION_BOUNDARY_STRICT_UNTRUSTED
+
+    def require_isolated_runtime(self) -> OciRuntime:
+        """Return the detected runtime, or fail closed with a typed reason."""
+        if not self.strict or self.runner is None:
+            raise UntrustedBoundaryError(
+                "isolated_runner_missing",
+                "no isolated runner is configured for this evaluator",
+            )
+        try:
+            return self.runner.runtime()
+        except OciRuntimeUnavailableError as exc:
+            raise UntrustedBoundaryError(
+                "isolated_runtime_unavailable",
+                f"isolated runtime unavailable; refusing host fallback: {exc}",
+            ) from exc
+
+    def refuse_host_execution(self, purpose: str) -> None:
+        """Raise when strict mode would launch ``purpose`` as a host subprocess."""
+        if self.strict:
+            raise UntrustedBoundaryError(
+                "host_execution_refused",
+                f"strict_untrusted mode refuses host subprocess for {purpose}",
+            )
+
+    def run_isolated(
+        self,
+        workspace: CandidateWorkspace,
+        command: list[str],
+        *,
+        timeout_sec: float,
+        stdin_text: str | None = None,
+        output_max_chars: int = _DEFAULT_EVALUATOR_OUTPUT_MAX_CHARS,
+    ) -> OciRunResult:
+        """Run ``command`` for ``workspace`` inside the isolated runner only.
+
+        The runtime is checked before candidate files are written, and the
+        argv the runner will launch is checked with
+        :func:`check_untrusted_oci_launch`; a missing runtime or a weakened
+        launch raises :class:`UntrustedBoundaryError` without running
+        anything on the host.
+        """
+        runtime = self.require_isolated_runtime()
+        assert self.runner is not None
+        config = self.runner.config
+        check_untrusted_oci_launch(
+            build_oci_run_command(
+                config,
+                runtime,
+                workspace_dir=Path(tempfile.gettempdir()),
+                command=list(command),
+                container_name="libreevolve-boundary-check",
+                interactive=stdin_text is not None,
+            ),
+            config,
+        )
+        try:
+            result = run_candidate_workspace_in_oci(
+                workspace,
+                list(command),
+                self.runner,
+                timeout_sec=timeout_sec,
+                stdin_text=stdin_text,
+                output_max_chars=output_max_chars,
+            )
+        except OciRuntimeUnavailableError as exc:
+            raise UntrustedBoundaryError(
+                "isolated_runtime_unavailable",
+                f"isolated runtime unavailable; refusing host fallback: {exc}",
+            ) from exc
+        except OciCommandPolicyError as exc:
+            raise UntrustedBoundaryError("isolation_weakening_option", str(exc)) from exc
+        result.boundary = dict(result.boundary)
+        result.boundary["untrusted_boundary"] = self.to_record(decision="isolated")
+        return result
+
+    def to_record(self, *, decision: str, reason: str | None = None) -> dict:
+        record: dict = {
+            "schema": UNTRUSTED_EVALUATOR_BOUNDARY_SCHEMA,
+            "mode": self.mode,
+            "decision": decision,
+            "reason": reason,
+            "host_fallback": "never" if self.strict else "host_is_the_boundary",
+            "isolated_runner": None,
+        }
+        if self.runner is not None:
+            config = self.runner.config
+            record["isolated_runner"] = {
+                "kind": "oci_container",
+                "image": config.image,
+                "image_digest_pinned": config.image_digest_pinned,
+                "require_rootless": config.require_rootless,
+                "network": "none",
+                "workspace_mount": {
+                    "path": CONTAINER_WORKSPACE_PATH,
+                    "writable": config.workspace_writable,
+                },
+                "enforcement": "container_runtime_and_kernel_not_verified_by_libreevolve",
+            }
+        return record
+
+    def identity(self) -> dict:
+        """Path-free record for the evaluator contract hash."""
+        return self.to_record(decision="configured")
+
+
+def _coerce_execution_boundary(
+    value: UntrustedEvaluatorBoundary | str | None,
+) -> UntrustedEvaluatorBoundary:
+    if value is None:
+        return UntrustedEvaluatorBoundary()
+    if isinstance(value, UntrustedEvaluatorBoundary):
+        return value
+    if isinstance(value, str):
+        return UntrustedEvaluatorBoundary(mode=value)
+    raise TypeError("execution_boundary must be an UntrustedEvaluatorBoundary, a mode string or None")
+
+
+def _untrusted_boundary_refused_result(
+    workspace: CandidateWorkspace,
+    problem: Problem,
+    boundary: UntrustedEvaluatorBoundary,
+    error: UntrustedBoundaryError,
+    prior_stages: list["EvaluationStageResult"],
+) -> "EvaluationResult":
+    record = boundary.to_record(decision="refused", reason=error.reason)
+    record["message"] = _bounded_redacted_text(str(error), _DIFF_ERROR_DETAIL_MAX_CHARS)
+    record["host_subprocess_spawned"] = False
+    metrics = _synthetic_failure_metrics(problem, _UNTRUSTED_BOUNDARY_PENALTY)
+    return EvaluationResult(
+        fitness=_UNTRUSTED_BOUNDARY_PENALTY,
+        metrics=metrics,
+        is_valid=False,
+        stages=[
+            *prior_stages,
+            EvaluationStageResult(
+                name="untrusted_boundary",
+                passed=False,
+                score=_UNTRUSTED_BOUNDARY_PENALTY,
+                metrics=metrics,
+                error=UNTRUSTED_BOUNDARY_ERROR,
+                metadata={"untrusted_boundary": record},
+            ),
+        ],
+        error=UNTRUSTED_BOUNDARY_ERROR,
+        metadata={
+            "primary_file": workspace.primary_file,
+            "files": sorted(workspace.files),
+            "untrusted_boundary": record,
+            "synthetic_metrics": _synthetic_failure_metric_metadata(
+                problem, _UNTRUSTED_BOUNDARY_PENALTY
+            ),
+        },
+    )
+
+
 class CascadeEvaluator:
     """Local staged evaluator with a default diff/syntax/subprocess cascade.
 
@@ -1204,8 +1580,16 @@ class CascadeEvaluator:
         checkpoint_callback: OperationCheckpointCallback | None = None,
         descriptor_space: DescriptorSpace | dict | list | None = None,
         resource_budget: EvaluatorResourceBudget | None = None,
+        execution_boundary: UntrustedEvaluatorBoundary | str | None = None,
     ):
         stage_specs = copy.deepcopy(stages or [])
+        boundary = _coerce_execution_boundary(execution_boundary)
+        if boundary.strict and validator_network_policy != "deny":
+            raise UntrustedBoundaryError(
+                "host_network_requested",
+                "strict_untrusted mode requires validator_network_policy='deny'; "
+                "host-inherited network access is refused",
+            )
         if resource_budget is not None and not isinstance(
             resource_budget, EvaluatorResourceBudget
         ):
@@ -1267,6 +1651,11 @@ class CascadeEvaluator:
         self._preflight_validated = False
         self._anti_cheat = coerce_anti_cheat_policy(anti_cheat, Path(problem.problem_dir))
         self._resource_budget = resource_budget
+        self._execution_boundary = boundary
+
+    @property
+    def execution_boundary(self) -> UntrustedEvaluatorBoundary:
+        return self._execution_boundary
 
     def evaluate(
         self,
@@ -1407,6 +1796,18 @@ class CascadeEvaluator:
                 },
             )
         syntax_stage = EvaluationStageResult(name="syntax", passed=True)
+        if self._execution_boundary.strict:
+            # Fail closed before preflight or any validator subprocess: a
+            # missing isolated runtime is reported, never replaced by a host
+            # launch. With a runtime present the local validator cascade still
+            # only runs as a host subprocess, so it is refused as well.
+            try:
+                self._execution_boundary.require_isolated_runtime()
+                self._execution_boundary.refuse_host_execution("validator cascade")
+            except UntrustedBoundaryError as exc:
+                return _untrusted_boundary_refused_result(
+                    workspace, self._problem, self._execution_boundary, exc, [syntax_stage]
+                )
         self._preflight_contracts_once()
         if self._anti_cheat is None:
             return self._evaluate_stages(workspace, syntax_stage)
@@ -1660,6 +2061,7 @@ class CascadeEvaluator:
     def _preflight_contracts_once(self) -> None:
         if self._preflight_validated:
             return
+        self._execution_boundary.refuse_host_execution("evaluator preflight")
         preflight_evaluator_contracts(
             self._problem,
             self._stages,
@@ -2115,6 +2517,7 @@ class CascadeEvaluator:
         materialized_workspace_root: Path | None = None,
         materialized_primary_path: Path | None = None,
     ) -> "EvaluationResult":
+        self._execution_boundary.refuse_host_execution(f"stage {stage_name!r}")
         if (materialized_workspace_root is None) != (
             materialized_primary_path is None
         ):
@@ -2466,6 +2869,7 @@ class CascadeEvaluator:
         stage_context: dict | None = None,
         artifact_policy: dict | None = None,
     ) -> "EvaluationResult":
+        self._execution_boundary.refuse_host_execution(f"stage {stage_name!r}")
         stage_context = stage_context or {"name": stage_name, "mode": "embedded_evaluate"}
         artifact_policy = artifact_policy or self._artifact_policy({})
         stage_context = _stage_context_with_rng_seed(stage_context)

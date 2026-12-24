@@ -47,8 +47,35 @@ An approved inspectable example viewer is not included in this branch. The
 seed-only flow in the quickstart is an onboarding check, not an optimization
 result or live-model demonstration.
 
-Research features, additional providers, plugins, papers and experimental tools
-are out of scope for this checkout; they are not capabilities of this public engineering preview.
+Additional providers, plugins, other benchmarks and experimental tools are
+not capabilities of this public engineering preview until they land in this
+repository with offline tests. Public, source-based
+[research dossiers](docs/README.md#research) are documentation and do not imply an implementation or scientific reproduction.
+
+## Where the project is going
+
+LibreEvolve is being expanded toward an open-source implementation of the
+architecture described in the AlphaEvolve paper
+([arXiv:2506.13131](docs/research/2506.13131/source.md)). The direction is
+organized into ten epics. The table separates what is **available today** on
+`main` from **planned architecture** that is not yet a capability; the
+[roadmap](docs/roadmap.md) holds the details.
+
+| Epic | Available today | Planned architecture (not yet available) |
+| --- | --- | --- |
+| Core Loop & Async Distributed | Serial, bounded propose–evaluate–admit loop with local call/runtime limits, cancellation and run-local seeded randomness. | Asynchronous pipeline and distributed controller/worker evaluation. |
+| LLM Ensemble | Ensemble scheduler (UCB1 or throughput/depth) and call ledger; the only built-in backend is Codex OAuth. Offline envelope contracts exist for other response formats but are not provider adapters. | Additional provider adapters and fast/strong model mixes. |
+| Mutation Engines | SEARCH/REPLACE diff and full-rewrite modes over `EVOLVE-BLOCK` regions. | Further edit strategies and adaptive selection between them. |
+| Prompt Evolution | Prompt sampler plus a local prompt database that selects prompt variants and records their rewards. | Model-written meta-prompt evolution. |
+| Population/QD | Island model with migration and MAP-Elites retention behind one program database. | Richer descriptors and multi-objective archives. |
+| Evaluation & Sandboxing | Staged local evaluator cascade; fresh-subprocess verification on named training and held-out cases. **Not a security sandbox.** | Container or VM isolation as an option, never assumed. |
+| Math & Systems Benchmarks | One bundled Python bin-packing task. | Mathematical and systems tasks with honest evaluators. |
+| Multi-Language Runners | Python seed programs and Python validators. | Runners for other languages. |
+| Optional Plugins/ThetaEvolve | None. | Optional, separately installed plugins, including ThetaEvolve-style extensions. |
+| Observability & Provenance | Run artifacts, archive and LLM-call logs, git/runtime provenance, HTML report, verified export and sanitized share export. | Dashboards, lineage views and cross-run comparison. |
+
+Planned items carry no schedule, benchmark claim or live-model evidence.
+Offline tests never stand in for a live run.
 
 ## How a run moves
 

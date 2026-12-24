@@ -142,7 +142,7 @@ def test_documentation_index_links_all_authored_guides():
 
 
 def test_all_local_markdown_links_resolve():
-    documents = [ROOT / "README.md", *sorted(DOCS.glob("*.md"))]
+    documents = [ROOT / "README.md", ROOT / "AGENTS.md", *sorted(DOCS.glob("*.md"))]
     missing = []
     for document in documents:
         for target in _local_markdown_links(document.read_text(encoding="utf-8")):
@@ -173,3 +173,18 @@ def test_docs_keep_future_items_and_example_slot_unpublished():
     assert "Planned or proposed work" in roadmap
     assert "not current capabilities" in roadmap
     assert "automatic upload" in roadmap.lower()
+
+
+def test_expanded_architecture_keeps_present_future_separation():
+    readme = " ".join(_read("README.md").split())
+    roadmap = " ".join(_read("docs/roadmap.md").split())
+    assert "Planned architecture (not yet available)" in readme
+    assert readme.index("What is available today") < readme.index("Where the project is going")
+    assert "no schedule, benchmark claim or live-model evidence" in readme
+    assert "Offline tests never stand in for a live run" in readme
+    assert "nothing on this page claims that LibreEvolve reproduces it" in roadmap
+    assert "not current capabilities" in roadmap
+    assert "subscription and API charges may remain unknown" in roadmap
+    for document in ("README.md", "docs/roadmap.md"):
+        lower = _read(document).lower()
+        assert "libreevolve-experimental" not in lower

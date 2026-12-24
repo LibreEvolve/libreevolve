@@ -17,6 +17,14 @@ for clone, install, offline, seed-only and live commands.
 - [Saved artifact contract](run-artifacts.md): persisted files, provenance,
   incomplete state and fail-closed behavior.
 
+## Research
+
+- [EvoTrace source dossier](research/2605-20086/notes.md): trace methods, reported findings and limitations.
+- [DeltaEvolve source dossier](research/2602.02919/README.md): method, reported evaluation and reproduction boundaries.
+- [Intentmaking and sensemaking](research/2605.05921/README.md): public-source
+  study findings, limitations and possible implications.
+- [Ramsey numbers paper dossier](research/2603.09172/README.md): public-source method, evidence and reproduction gaps.
+
 ## Work on the project
 
 - [Contributing](contributing.md): focused changes, offline checks and review

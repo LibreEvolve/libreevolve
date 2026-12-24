@@ -403,7 +403,7 @@ def _is_non_validator_attempt_record(
         stages = evaluation.get("stages")
         error = evaluation.get("error")
         if isinstance(stages, list) and stages and all(
-            isinstance(stage, dict) and stage.get("name") in ("diff", "syntax")
+            isinstance(stage, dict) and stage.get("name") in ("diff", "syntax", "mutation_consistency")
             for stage in stages
         ):
             return True

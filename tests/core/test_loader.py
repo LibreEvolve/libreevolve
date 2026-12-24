@@ -320,6 +320,18 @@ def test_bin_packing_example_loads():
     p = load_problem(examples)
     assert p.name == "bin_packing" and len(p.initial_programs) >= 1
 
+
+def test_circle_packing_example_loads():
+    examples = Path(__file__).parent.parent.parent / "libreevolve/problems/examples/circle_packing"
+    p = load_problem(examples)
+    assert p.name == "circle_packing" and len(p.initial_programs) == 1
+    assert p.primary_metric == "sum_radii"
+    assert p.primary_bounds == (0.0, 3.0)
+    assert "def solve(n: int = 26)" in p.initial_programs[0]
+    assert "26 disjoint circles" in p.task_description
+    assert p.validate_path.name == "validate.py"
+
+
 def test_primary_bounds_default_when_missing():
     with tempfile.TemporaryDirectory() as t:
         d = _make(t)

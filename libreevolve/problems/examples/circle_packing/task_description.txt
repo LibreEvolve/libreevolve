@@ -1,0 +1,22 @@
+Pack exactly 26 disjoint circles inside the unit square [0, 1] x [0, 1] to
+maximize the sum of their radii.
+
+Implement solve(n: int = 26) -> list[tuple[float, float, float]]. The
+evaluator calls solve(26). Return a list (or tuple) of exactly 26 (x, y, r)
+tuples or lists, where (x, y) is the centre and r the radius. Every value must
+be a finite Python float or int (float subclasses such as numpy.float64 are
+accepted; numpy arrays and numpy integers are not, so call .tolist() first).
+
+Constraints, checked exactly in rational arithmetic with an absolute slack of
+2**-40 (about 9.1e-13) on every inequality:
+- every radius is strictly positive;
+- every circle lies inside the square: r <= x <= 1 - r and r <= y <= 1 - r;
+- every pair is disjoint: distance between centres >= r_i + r_j.
+
+The score is the sum of radii, recomputed by the evaluator from the returned
+circles. Any violation, a wrong count, NaN or infinity, malformed output or an
+exception makes the whole result invalid with score zero. Only the returned
+geometry counts: never print or return a score.
+
+The seed places equal circles of radius 0.08 in staggered rows (sum 2.08) and
+is intentionally far from optimal. Improve the arrangement and the radii.

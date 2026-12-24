@@ -32,6 +32,13 @@ from libreevolve.core.evaluator import (
 from libreevolve.core.jsonl import iter_strict_jsonl_objects, strict_json_dumps
 from libreevolve.core.loop_models import _PreparedCandidate
 from libreevolve.core.meta_prompt import PromptDatabase
+from libreevolve.core.prompt_guards import (
+    PROMPT_EXAMPLE_COPY_DIFF_ERROR,
+    PROMPT_HOLDOUT_LEAK_ERROR,
+    ExampleCopyGuard,
+    HoldoutLeakGuard,
+    PromptLeakError,
+)
 from libreevolve.core.prompt import PromptSampler, validate_direct_context_files, validate_direct_task_description, validate_prompt_context_policy
 from libreevolve.core.provenance import git_state, problem_provenance, runtime_environment_provenance, source_provenance
 from libreevolve.core.redaction import redact_sensitive_text
@@ -470,6 +477,12 @@ def evolve(
                 role_backend_indices=config.llm_role_backend_indices,
             )
         )
+        holdout_guard = HoldoutLeakGuard.from_partition(
+            getattr(problem, "held_out", None), config.prompt_holdout_labels
+        )
+        example_copy_guard = ExampleCopyGuard.from_config(
+            config.prompt_example_guard_mode, config.prompt_guard_examples
+        )
         prompt_sampler = PromptSampler(
             config.prompt_variants,
             run_rng,
@@ -485,6 +498,7 @@ def evolve(
             prompt_token_counter_name=(
                 prompt_token_counter_capability.get("counter_name") or "provider"
             ),
+            holdout_guard=holdout_guard if holdout_guard.active else None,
         )
         phase = "initializing_prompt_database"
         prompt_db = PromptDatabase(
@@ -750,15 +764,35 @@ def evolve(
             )
             phase = f"generation:{gen}:context"
             context = ""
-            prompt = prompt_sampler.build(
-                parent, inspirations, problem, context,
-                recent_failures=recent_failures or None,
-                template=prompt_program.template,
-                mutation_mode=mutation_mode,
-                capture_proposal_metadata=proposal_metadata_enabled,
-                context_policy=prompt_program.context_policy,
-                inspiration_selection=inspiration_selection_metadata,
-            )
+            try:
+                prompt = prompt_sampler.build(
+                    parent, inspirations, problem, context,
+                    recent_failures=recent_failures or None,
+                    template=prompt_program.template,
+                    mutation_mode=mutation_mode,
+                    capture_proposal_metadata=proposal_metadata_enabled,
+                    context_policy=prompt_program.context_policy,
+                    inspiration_selection=inspiration_selection_metadata,
+                )
+            except PromptLeakError as leak:
+                # Fail closed: the prompt is never dispatched or retained.
+                phase = f"generation:{gen}:prompt_guard"
+                failure = _log_prompt_leak_failure(
+                    db,
+                    leak,
+                    parent=parent,
+                    candidate_generation=candidate_generation,
+                    loop_generation_index=gen,
+                    proposal_index=proposal_index,
+                    proposal_count=proposal_count,
+                    proposal_loop_index=proposal_loop_index,
+                    prompt_program_id=prompt_program.id,
+                    mutation_mode=mutation_mode,
+                    budget=budget,
+                )
+                recent_failures.append(failure)
+                recent_failures = recent_failures[-_MAX_FAILURES:]
+                continue
             prompt_sampler.last_metadata["prompt_token_counter_capability"] = dict(
                 prompt_token_counter_capability
             )
@@ -912,6 +946,16 @@ def evolve(
                     mutation_mode_selection,
                 )
             _validate_workspace_size_for_config(child_workspace, config)
+            prompt_guard_record = None
+            if diff_error is None:
+                prompt_guard_record = example_copy_guard.check(
+                    parent.workspace().files, child_workspace.files
+                )
+                if (
+                    prompt_guard_record is not None
+                    and prompt_guard_record["action"] == "rejected"
+                ):
+                    diff_error = PROMPT_EXAMPLE_COPY_DIFF_ERROR
             candidate_id = _deterministic_generated_candidate_id(
                 generation=candidate_generation,
                 loop_generation_index=gen,
@@ -1059,6 +1103,8 @@ def evolve(
                 program.metadata[DUPLICATE_WORK_LINEAGE_METADATA_KEY] = (
                     duplicate_work_lineage
                 )
+            if prompt_guard_record is not None:
+                program.metadata["prompt_guard"] = copy.deepcopy(prompt_guard_record)
             _annotate_metric_policy(program, problem)
             phase = f"generation:{gen}:evaluated"
             _annotate_metric_policy(program, problem)
@@ -1158,6 +1204,82 @@ def evolve(
         except BaseException as finalize_exc:
             _note_abort_finalization_failure(exc, finalize_exc)
         raise
+
+
+def _log_prompt_leak_failure(
+    db: ProgramDatabase,
+    leak: PromptLeakError,
+    *,
+    parent: Program,
+    candidate_generation: int,
+    loop_generation_index: int,
+    proposal_index: int,
+    proposal_count: int,
+    proposal_loop_index: int,
+    prompt_program_id: str,
+    mutation_mode: str,
+    budget: RunBudget,
+) -> dict:
+    """Record a blocked prompt without retaining any of its text."""
+    guard_record = leak.to_record()
+    payload = strict_json_dumps(
+        {"error": PROMPT_HOLDOUT_LEAK_ERROR, "reasons": guard_record["reasons"]}
+    )
+    workspace = parent.workspace()
+    candidate_id = _deterministic_generated_candidate_id(
+        generation=candidate_generation,
+        loop_generation_index=loop_generation_index,
+        proposal_index=proposal_index,
+        parent_id=parent.id,
+        prompt_program_id=prompt_program_id,
+        mutation_text=payload,
+        workspace=workspace,
+    )
+    program = Program(
+        code=workspace.code,
+        fitness=0.0,
+        id=candidate_id,
+        files=dict(workspace.files),
+        primary_file=workspace.primary_file,
+        allowed_reserved_paths=workspace.allowed_reserved_paths,
+        static_files=workspace.static_files,
+        parent_id=parent.id,
+        generation=candidate_generation,
+        lineage=parent.lineage + [parent.id],
+        metadata={
+            "candidate_type": "generated",
+            "candidate_status": "prompt_guard_blocked",
+            "loop_generation_index": loop_generation_index,
+            "proposal_batch": {
+                "policy": "sequential",
+                "proposal_index": proposal_index,
+                "proposal_number": proposal_index + 1,
+                "proposals_per_generation": proposal_count,
+                "loop_proposal_index": proposal_loop_index,
+            },
+            "prompt": "",
+            "prompt_retention": {"mode": "withheld", "reason": PROMPT_HOLDOUT_LEAK_ERROR},
+            "diff": payload,
+            "diff_error": PROMPT_HOLDOUT_LEAK_ERROR,
+            "proposal": {},
+            "backend_idx": None,
+            "mutation_mode": mutation_mode,
+            "prompt_program_id": prompt_program_id,
+            "prompt_guard": guard_record,
+            "llm_calls": [],
+            "budget": budget.snapshot(),
+        },
+        metrics={"score": 0.0},
+        evaluation={
+            "fitness": 0.0,
+            "is_valid": False,
+            "error": PROMPT_HOLDOUT_LEAK_ERROR,
+            "stdout": "",
+            "stderr": "",
+            "metadata": {"prompt_guard": guard_record},
+        },
+    )
+    return db.log_failure(program, parent, payload, PROMPT_HOLDOUT_LEAK_ERROR, None)
 
 
 def _select_mutation_mode(config: Config, parent: Program, recent_failures: list[dict]) -> tuple[str, dict]:

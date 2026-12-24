@@ -572,6 +572,8 @@ _PENALTIES = {
     "ambiguous_search_match": -0.3,
     "malformed_proposal_metadata:multiline_continuation": -0.4,
     "malformed_proposal_metadata:unterminated_section": -0.4,
+    # libreevolve.core.prompt_guards: the mutation copied a prompt example.
+    "prompt_example_copy": -0.4,
 }
 _DIFF_ERROR_DETAIL_MAX_CHARS = 500
 _DEFAULT_VALIDATOR_ENV_NAMES = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP")

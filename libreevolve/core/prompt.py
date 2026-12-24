@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from libreevolve.core.candidate import MUTATION_MODES, normalize_candidate_path
+from libreevolve.core.prompt_guards import (
+    ILLUSTRATIVE_MUTATION_EXAMPLE,
+    HoldoutLeakGuard,
+)
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.population.metric_diverse import (
     INSPIRATION_ROLES,
@@ -488,6 +492,8 @@ class PromptSampler:
     prompt_variant_semantic_policy: str = "compatibility"
     prompt_token_counter: Callable[[str], int] | None = None
     prompt_token_counter_name: str = "provider"
+    # Fail-closed held-out leakage preflight run on every assembled prompt.
+    holdout_guard: HoldoutLeakGuard | None = None
     last_metadata: dict = field(default_factory=dict, init=False)
     last_context_text: str = field(default="", init=False)
 
@@ -509,6 +515,10 @@ class PromptSampler:
         self.prompt_token_counter_name = validate_prompt_token_counter_name(
             self.prompt_token_counter_name
         )
+        if self.holdout_guard is not None and not isinstance(
+            self.holdout_guard, HoldoutLeakGuard
+        ):
+            raise ValueError("holdout_guard must be a HoldoutLeakGuard or None")
         self.max_prompt_chars = validate_prompt_max_chars(self.max_prompt_chars)
         self.max_prompt_estimated_tokens = validate_prompt_max_estimated_tokens(
             self.max_prompt_estimated_tokens
@@ -1125,6 +1135,17 @@ class PromptSampler:
         metadata["section_budget"] = section_budget
         if format_metadata["enabled"]:
             metadata["stochastic_formatting"] = format_metadata
+        if self.holdout_guard is not None:
+            # Raises PromptLeakError before the prompt can be returned; the
+            # leaking text is never stored in last_metadata or last_context_text.
+            try:
+                metadata["prompt_guard"] = self.holdout_guard.require_clean(
+                    rendered, source="mutation_prompt"
+                )
+            except Exception:
+                self.last_metadata = {}
+                self.last_context_text = ""
+                raise
         metadata["prompt_sha256"] = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
         metadata["prompt_sha256_scope"] = "rendered_prompt"
         self.last_metadata = metadata
@@ -3144,16 +3165,7 @@ after mutation markers.
 If metadata sections are requested, keep them outside the patch."""
     if not include_example:
         return instructions
-    return instructions + """
-
-Example format (do NOT copy this, use actual code from the program above):
-<<<SEARCH
-def foo():
-    return 1
-===
-def foo():
-    return 2
->>>REPLACE"""
+    return instructions + "\n\n" + ILLUSTRATIVE_MUTATION_EXAMPLE
 
 
 def _render_metrics(

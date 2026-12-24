@@ -121,6 +121,25 @@ a run that reused one evaluation. Candidates evaluated themselves, and
 proposals with a diff error, carry no lineage record. No cache record format
 changes.
 
+## Prompt guard records
+
+A `failure_history.jsonl` row, and the candidate's `metadata` in
+`history.jsonl`, can carry an optional `prompt_guard` object
+(`policy: libreevolve.prompt_guard.v1`):
+
+- `guard: holdout_leak`, `action: blocked`: the assembled prompt would have
+  exposed held-out evidence, so it was not dispatched. The row has
+  `error` and `diff_error` set to `prompt_holdout_leak`, and no prompt text.
+- `guard: example_copy`: the mutation introduced a verbatim or renamed copy
+  of an illustrative prompt example (the built-in SEARCH/REPLACE sample or a
+  `prompt_guard_examples` entry). `prompt_example_guard_mode: warn` (the
+  default) records `action: warned` and keeps evaluating. `reject` records
+  `action: rejected` and fails the candidate with
+  `diff_error: prompt_example_copy`. `off` disables the check.
+
+Findings list a typed `reason`, a `ref` (an example id or a SHA-256 prefix,
+never held-out text) and, for example copies, the candidate file.
+
 ## Inspection and reporting
 
 `libreevolve show RUN` inspects the saved run. Modern runs report manifest

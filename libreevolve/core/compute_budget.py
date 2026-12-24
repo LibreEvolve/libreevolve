@@ -6,6 +6,12 @@ use for reservations, leases, settlement, and resumable snapshots.  The
 existing :class:`~libreevolve.core.budget.RunBudget` remains the synchronous
 fallback; an instance of ``ComputeBudget`` is optional until the integration
 phases add configuration and runtime dispatch.
+
+:class:`EvaluatorResourceBudget` is the evaluator-facing adapter: it performs
+pre-spawn allocation checks for per-attempt elapsed/CPU/memory caps,
+concurrent CPU/memory/GPU reservations, and cumulative compute-, CPU- and
+GPU-hour budgets, and records one accounting evidence record per attempt.
+It still spawns nothing itself; the evaluator applies the returned limits.
 """
 
 from __future__ import annotations
@@ -2168,3 +2174,636 @@ def _optional_number_field(value: object, field: str) -> float | None:
         return _optional_non_negative_number(value, field)
     except ComputeBudgetError as exc:
         raise ComputeBudgetSnapshotError(str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Evaluator attempt resource caps and cumulative budget ledger.
+#
+# ``EvaluatorResourceBudget`` is the evaluator-facing adapter over
+# ``ComputeBudget``.  It decides *before* an evaluator subprocess is spawned
+# whether the attempt fits every configured cap, and it records one accounting
+# evidence record per attempt, including refused attempts.  The enforcement
+# plan states which per-attempt caps the host platform can actually enforce;
+# unenforceable caps are never reported as enforced, and ``strict`` mode
+# refuses allocation instead of running with an unenforced cap.
+# ---------------------------------------------------------------------------
+
+EVALUATOR_RESOURCE_CAPS_SCHEMA = "libreevolve.evaluator_resource_caps.v1"
+EVALUATOR_RESOURCE_PLAN_SCHEMA = "libreevolve.evaluator_resource_enforcement_plan.v1"
+EVALUATOR_RESOURCE_ACCOUNTING_SCHEMA = "libreevolve.evaluator_resource_accounting.v1"
+EVALUATOR_RESOURCE_LEDGER_SCHEMA = "libreevolve.evaluator_resource_ledger.v1"
+RESOURCE_BUDGET_EXHAUSTED_ERROR = "resource_budget_exhausted"
+
+_BYTES_PER_MIB = 1024 * 1024
+_SECONDS_PER_HOUR = 3600.0
+# Leases outlive the attempt's elapsed cap by this slack so a slow cleanup is
+# settled, not expired, while the controller still observes the attempt.
+_EVALUATOR_LEASE_SLACK_SEC = 300.0
+
+
+@dataclass(frozen=True)
+class EvaluatorResourceCaps:
+    """Per-attempt, concurrent, and cumulative evaluator resource caps.
+
+    Per-attempt caps (``max_attempt_*``) bound one evaluator subprocess
+    attempt.  Concurrent caps (``max_concurrent_*``) bound reservations that
+    are in flight at once.  Cumulative caps (``max_cumulative_*`` and
+    ``max_attempts``) bound the total work a budget may allocate; an
+    exhausted cumulative cap refuses new allocations before spawning.
+
+    ``attempt_cpu_cores`` and ``attempt_gpu_count`` are the reservation
+    weights of one attempt: compute-hours are charged as elapsed hours times
+    ``attempt_cpu_cores`` and GPU-hours as elapsed hours times
+    ``attempt_gpu_count``.
+    """
+
+    max_attempt_elapsed_sec: float | None = None
+    max_attempt_cpu_sec: float | None = None
+    max_attempt_memory_mib: int | None = None
+    attempt_cpu_cores: float = 1.0
+    attempt_memory_gib: float = 0.0
+    attempt_gpu_count: float = 0.0
+    max_concurrent_cpu_cores: float | None = None
+    max_concurrent_memory_gib: float | None = None
+    max_concurrent_gpu_count: float | None = None
+    max_cumulative_compute_hours: float | None = None
+    max_cumulative_cpu_hours: float | None = None
+    max_cumulative_gpu_hours: float | None = None
+    max_attempts: int | None = None
+    strict: bool = False
+
+    def __post_init__(self) -> None:
+        if self.max_attempt_elapsed_sec is not None:
+            _positive_number(self.max_attempt_elapsed_sec, "max_attempt_elapsed_sec")
+        if self.max_attempt_cpu_sec is not None:
+            _positive_number(self.max_attempt_cpu_sec, "max_attempt_cpu_sec")
+        if self.max_attempt_memory_mib is not None:
+            _positive_int(self.max_attempt_memory_mib, "max_attempt_memory_mib")
+        _positive_number(self.attempt_cpu_cores, "attempt_cpu_cores")
+        _non_negative_number(self.attempt_memory_gib, "attempt_memory_gib")
+        _non_negative_number(self.attempt_gpu_count, "attempt_gpu_count")
+        for name in (
+            "max_concurrent_cpu_cores",
+            "max_concurrent_memory_gib",
+            "max_concurrent_gpu_count",
+            "max_cumulative_compute_hours",
+            "max_cumulative_cpu_hours",
+            "max_cumulative_gpu_hours",
+        ):
+            _optional_non_negative_number(getattr(self, name), name)
+        _optional_non_negative_int(self.max_attempts, "max_attempts")
+        if not isinstance(self.strict, bool):
+            raise ComputeBudgetError("strict must be a boolean")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": EVALUATOR_RESOURCE_CAPS_SCHEMA,
+            "max_attempt_elapsed_sec": _optional_float(self.max_attempt_elapsed_sec),
+            "max_attempt_cpu_sec": _optional_float(self.max_attempt_cpu_sec),
+            "max_attempt_memory_mib": self.max_attempt_memory_mib,
+            "attempt_cpu_cores": float(self.attempt_cpu_cores),
+            "attempt_memory_gib": float(self.attempt_memory_gib),
+            "attempt_gpu_count": float(self.attempt_gpu_count),
+            "max_concurrent_cpu_cores": _optional_float(self.max_concurrent_cpu_cores),
+            "max_concurrent_memory_gib": _optional_float(self.max_concurrent_memory_gib),
+            "max_concurrent_gpu_count": _optional_float(self.max_concurrent_gpu_count),
+            "max_cumulative_compute_hours": _optional_float(
+                self.max_cumulative_compute_hours
+            ),
+            "max_cumulative_cpu_hours": _optional_float(self.max_cumulative_cpu_hours),
+            "max_cumulative_gpu_hours": _optional_float(self.max_cumulative_gpu_hours),
+            "max_attempts": self.max_attempts,
+            "strict": self.strict,
+        }
+
+    @classmethod
+    def from_dict(cls, value: object) -> "EvaluatorResourceCaps":
+        data = _mapping(value, "evaluator_resource_caps")
+        allowed = set(cls().to_dict())
+        unknown = sorted(set(data) - allowed)
+        if unknown:
+            raise ComputeBudgetError(
+                f"evaluator_resource_caps has unknown field(s): {unknown}"
+            )
+        schema = data.get("schema", EVALUATOR_RESOURCE_CAPS_SCHEMA)
+        if schema != EVALUATOR_RESOURCE_CAPS_SCHEMA:
+            raise ComputeBudgetError("evaluator_resource_caps.schema is unsupported")
+        kwargs = {key: item for key, item in data.items() if key != "schema"}
+        return cls(**kwargs)
+
+    def compute_budget_limits(self) -> ComputeBudgetLimits:
+        return ComputeBudgetLimits(
+            max_compute_hours=self.max_cumulative_compute_hours,
+            max_cpu_cores=self.max_concurrent_cpu_cores,
+            max_memory_gib=self.max_concurrent_memory_gib,
+            max_gpu_count=self.max_concurrent_gpu_count,
+        )
+
+
+def _optional_float(value: float | int | None) -> float | None:
+    return None if value is None else float(value)
+
+
+def resource_enforcement_plan(
+    caps: EvaluatorResourceCaps,
+    *,
+    os_name: str | None = None,
+    system: str | None = None,
+    has_posix_resource: bool | None = None,
+) -> dict[str, Any]:
+    """Describe how each requested per-attempt cap is enforced on a platform.
+
+    The plan never claims enforcement the platform cannot provide.  On POSIX
+    hosts CPU time uses ``RLIMIT_CPU`` (per process, inherited by children
+    individually) and memory uses ``RLIMIT_AS`` on Linux only; macOS and
+    other POSIX kernels do not reliably enforce address-space limits, so the
+    memory cap is reported as unenforced there.  On Windows the evaluator's
+    kill-on-close Job Object carries ``JOB_OBJECT_LIMIT_JOB_TIME`` (user-mode
+    CPU time for the whole job) and ``JOB_OBJECT_LIMIT_JOB_MEMORY``.  GPU
+    reservations are accounted but never isolated.  Local subprocess limits
+    are resource bounds, not a security sandbox.
+    """
+
+    os_name = os.name if os_name is None else os_name
+    system = platform.system() if system is None else system
+    if has_posix_resource is None:
+        has_posix_resource = _posix_resource_available()
+    posix = os_name == "posix" and has_posix_resource
+    windows = os_name == "nt"
+    linux = posix and system == "Linux"
+    caps_plan: dict[str, dict[str, Any]] = {
+        "elapsed": {
+            "requested": _optional_float(caps.max_attempt_elapsed_sec),
+            "enforced": True,
+            "mechanism": "subprocess_timeout_process_tree_kill",
+            "scope": "attempt",
+        }
+    }
+    if caps.max_attempt_cpu_sec is None:
+        caps_plan["cpu_time"] = _unrequested_cap()
+    elif posix:
+        caps_plan["cpu_time"] = {
+            "requested": float(caps.max_attempt_cpu_sec),
+            "enforced": True,
+            "mechanism": "posix_setrlimit_RLIMIT_CPU",
+            "scope": "per_process_inherited",
+        }
+    elif windows:
+        caps_plan["cpu_time"] = {
+            "requested": float(caps.max_attempt_cpu_sec),
+            "enforced": True,
+            "mechanism": "windows_job_object_per_job_user_time",
+            "scope": "job_user_mode_time",
+        }
+    else:
+        caps_plan["cpu_time"] = _unenforced_cap(
+            float(caps.max_attempt_cpu_sec), "no_cpu_time_limit_mechanism"
+        )
+    if caps.max_attempt_memory_mib is None:
+        caps_plan["memory"] = _unrequested_cap()
+    elif linux:
+        caps_plan["memory"] = {
+            "requested": caps.max_attempt_memory_mib,
+            "enforced": True,
+            "mechanism": "posix_setrlimit_RLIMIT_AS",
+            "scope": "per_process_inherited_address_space",
+        }
+    elif windows:
+        caps_plan["memory"] = {
+            "requested": caps.max_attempt_memory_mib,
+            "enforced": True,
+            "mechanism": "windows_job_object_job_memory",
+            "scope": "job_committed_memory",
+        }
+    else:
+        caps_plan["memory"] = _unenforced_cap(
+            caps.max_attempt_memory_mib,
+            "address_space_limit_not_reliable_on_platform",
+        )
+    if caps.attempt_gpu_count > 0.0:
+        caps_plan["gpu"] = _unenforced_cap(
+            float(caps.attempt_gpu_count),
+            "accounting_only_no_device_isolation",
+        )
+    else:
+        caps_plan["gpu"] = _unrequested_cap()
+    unenforced = sorted(
+        name
+        for name, record in caps_plan.items()
+        if record["requested"] is not None and not record["enforced"]
+    )
+    return {
+        "schema": EVALUATOR_RESOURCE_PLAN_SCHEMA,
+        "platform": {"os_name": os_name, "system": system},
+        "caps": caps_plan,
+        "unenforced_caps": unenforced,
+        "strict": caps.strict,
+        "allocatable": not (caps.strict and unenforced),
+        "security_sandbox": "unsupported",
+    }
+
+
+def _unrequested_cap() -> dict[str, Any]:
+    return {"requested": None, "enforced": False, "mechanism": "not_requested"}
+
+
+def _unenforced_cap(requested: float | int, reason: str) -> dict[str, Any]:
+    return {
+        "requested": requested,
+        "enforced": False,
+        "mechanism": "unenforced",
+        "reason": reason,
+    }
+
+
+def _posix_resource_available() -> bool:
+    if os.name != "posix":
+        return False
+    try:
+        import resource  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class EvaluatorResourceAllocation:
+    """The outcome of one pre-spawn allocation check."""
+
+    allocation_id: str
+    stage_name: str
+    granted: bool
+    refusal_reason: str | None
+    requested_elapsed_sec: float
+    elapsed_limit_sec: float | None
+    cpu_limit_sec: float | None
+    memory_limit_bytes: int | None
+    lease_id: str | None
+    plan: Mapping[str, Any]
+
+    def process_limits(self) -> dict[str, Any]:
+        """Return only the limits the platform plan says it enforces."""
+        caps = self.plan["caps"]
+        return {
+            "cpu_time_sec": self.cpu_limit_sec if caps["cpu_time"]["enforced"] else None,
+            "memory_bytes": self.memory_limit_bytes if caps["memory"]["enforced"] else None,
+        }
+
+
+@dataclass
+class EvaluatorResourceUsage:
+    """Measured usage of one attempt; ``None`` fields were not measured."""
+
+    elapsed_sec: float
+    cpu_user_sec: float | None = None
+    cpu_system_sec: float | None = None
+    peak_memory_bytes: int | None = None
+    measurement: str = "wall_clock_only"
+    limit_signals: list[str] = field(default_factory=list)
+
+    @property
+    def cpu_sec(self) -> float | None:
+        if self.cpu_user_sec is None and self.cpu_system_sec is None:
+            return None
+        return float(self.cpu_user_sec or 0.0) + float(self.cpu_system_sec or 0.0)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "elapsed_sec": float(self.elapsed_sec),
+            "cpu_user_sec": _optional_float(self.cpu_user_sec),
+            "cpu_system_sec": _optional_float(self.cpu_system_sec),
+            "cpu_sec": self.cpu_sec,
+            "peak_memory_bytes": self.peak_memory_bytes,
+            "measurement": self.measurement,
+            "limit_signals": sorted(set(self.limit_signals)),
+        }
+
+
+class EvaluatorResourceBudget:
+    """Thread-safe pre-allocation gate and accounting ledger for attempts.
+
+    ``allocate`` runs before an evaluator subprocess is spawned and refuses
+    the attempt when any cumulative, concurrent, or strict-mode cap would be
+    violated.  ``settle`` records the measured usage of a granted attempt.
+    Both append one accounting evidence record to :attr:`ledger`; a refused
+    attempt never reaches a subprocess.
+    """
+
+    def __init__(
+        self,
+        caps: EvaluatorResourceCaps,
+        *,
+        budget_id: str = "evaluator",
+        clock: Callable[[], float] | None = None,
+        plan: Mapping[str, Any] | None = None,
+    ) -> None:
+        import threading
+
+        if not isinstance(caps, EvaluatorResourceCaps):
+            raise TypeError("caps must be an EvaluatorResourceCaps instance")
+        self.caps = caps
+        self.budget_id = _safe_label(budget_id, "budget_id")
+        self._clock = clock or time.monotonic
+        self.plan = deepcopy(dict(plan)) if plan is not None else resource_enforcement_plan(caps)
+        self._compute = ComputeBudget(
+            caps.compute_budget_limits(),
+            budget_id=self.budget_id,
+            clock=self._clock,
+        )
+        self._lock = threading.Lock()
+        self._sequence = 0
+        self._attempts_allocated = 0
+        self._attempts_refused = 0
+        self._consumed_cpu_sec = 0.0
+        self._consumed_gpu_hours = 0.0
+        self._reserved_gpu_hours: dict[str, float] = {}
+        self._open: dict[str, EvaluatorResourceAllocation] = {}
+        self._ledger: list[dict[str, Any]] = []
+
+    @property
+    def ledger(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return deepcopy(self._ledger)
+
+    @property
+    def compute_budget(self) -> ComputeBudget:
+        return self._compute
+
+    def evidence_for(self, allocation_id: str) -> dict[str, Any]:
+        """Return the latest accounting record for one allocation."""
+        with self._lock:
+            for record in reversed(self._ledger):
+                if record["allocation_id"] == allocation_id:
+                    return deepcopy(record)
+        raise ComputeBudgetStateError(f"allocation {allocation_id!r} has no evidence")
+
+    def exhausted_reason(self) -> str | None:
+        """Return the cumulative cap that already blocks every new attempt."""
+        with self._lock:
+            return self._cumulative_exhaustion()
+
+    def allocate(
+        self,
+        *,
+        stage_name: str,
+        requested_elapsed_sec: float,
+    ) -> EvaluatorResourceAllocation:
+        requested = _positive_number(requested_elapsed_sec, "requested_elapsed_sec")
+        with self._lock:
+            self._sequence += 1
+            allocation_id = f"{self.budget_id}-attempt-{self._sequence}"
+            elapsed_limit = requested
+            if self.caps.max_attempt_elapsed_sec is not None:
+                elapsed_limit = min(elapsed_limit, float(self.caps.max_attempt_elapsed_sec))
+            reason = self._refusal_reason(elapsed_limit)
+            lease_id = None
+            if reason is None:
+                try:
+                    lease_id = self._compute.reserve(
+                        allocation_id,
+                        elapsed_limit / _SECONDS_PER_HOUR * self.caps.attempt_cpu_cores,
+                        resources=ResourceRequest(
+                            cpu_cores=self.caps.attempt_cpu_cores,
+                            memory_gib=self.caps.attempt_memory_gib,
+                            gpu_count=self.caps.attempt_gpu_count,
+                        ),
+                        lease_seconds=elapsed_limit + _EVALUATOR_LEASE_SLACK_SEC,
+                        lease_id=allocation_id,
+                    )
+                    self._compute.start(lease_id)
+                except ComputeBudgetLimitExceeded as exc:
+                    reason = _compute_limit_reason(str(exc))
+                    lease_id = None
+            allocation = EvaluatorResourceAllocation(
+                allocation_id=allocation_id,
+                stage_name=str(stage_name),
+                granted=reason is None,
+                refusal_reason=reason,
+                requested_elapsed_sec=requested,
+                elapsed_limit_sec=elapsed_limit if reason is None else None,
+                cpu_limit_sec=self._cpu_limit_sec() if reason is None else None,
+                memory_limit_bytes=(
+                    None
+                    if reason is not None or self.caps.max_attempt_memory_mib is None
+                    else int(self.caps.max_attempt_memory_mib) * _BYTES_PER_MIB
+                ),
+                lease_id=lease_id,
+                plan=self.plan,
+            )
+            if reason is None:
+                self._attempts_allocated += 1
+                self._reserved_gpu_hours[allocation_id] = (
+                    elapsed_limit / _SECONDS_PER_HOUR * self.caps.attempt_gpu_count
+                )
+                self._open[allocation_id] = allocation
+            else:
+                self._attempts_refused += 1
+                self._ledger.append(self._record(allocation, None, "refused"))
+            return allocation
+
+    def settle(
+        self,
+        allocation: EvaluatorResourceAllocation,
+        usage: EvaluatorResourceUsage,
+        *,
+        status: str = "completed",
+    ) -> dict[str, Any]:
+        """Account one granted attempt and return its evidence record."""
+        if status not in TERMINAL_SETTLEMENT_STATES:
+            raise ComputeBudgetError(
+                f"settlement status must be one of {sorted(TERMINAL_SETTLEMENT_STATES)}"
+            )
+        if not isinstance(usage, EvaluatorResourceUsage):
+            raise TypeError("usage must be an EvaluatorResourceUsage instance")
+        elapsed = _non_negative_number(usage.elapsed_sec, "usage.elapsed_sec")
+        with self._lock:
+            if self._open.pop(allocation.allocation_id, None) is None:
+                raise ComputeBudgetStateError(
+                    f"allocation {allocation.allocation_id!r} is not open"
+                )
+            self._reserved_gpu_hours.pop(allocation.allocation_id, None)
+            elapsed_hours = elapsed / _SECONDS_PER_HOUR
+            assert allocation.lease_id is not None
+            self._compute.settle(
+                allocation.lease_id,
+                status=status,
+                compute_hours=elapsed_hours * self.caps.attempt_cpu_cores,
+            )
+            if usage.cpu_sec is not None:
+                self._consumed_cpu_sec += max(0.0, usage.cpu_sec)
+            self._consumed_gpu_hours += elapsed_hours * self.caps.attempt_gpu_count
+            record = self._record(allocation, usage, status)
+            self._ledger.append(record)
+            return deepcopy(record)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "schema": EVALUATOR_RESOURCE_LEDGER_SCHEMA,
+                "budget_id": self.budget_id,
+                "caps": self.caps.to_dict(),
+                "plan": deepcopy(self.plan),
+                "totals": self._totals(),
+                "exhausted_reason": self._cumulative_exhaustion(),
+                "attempts": deepcopy(self._ledger),
+            }
+
+    # -- internals (lock held) ---------------------------------------------
+
+    def _refusal_reason(self, elapsed_limit: float) -> str | None:
+        if not self.plan.get("allocatable", True):
+            unenforced = ",".join(self.plan.get("unenforced_caps", []))
+            return f"strict_unenforceable_cap:{unenforced}"
+        exhausted = self._cumulative_exhaustion()
+        if exhausted is not None:
+            return exhausted
+        gpu_limit = self.caps.max_cumulative_gpu_hours
+        if gpu_limit is not None:
+            reserved = sum(self._reserved_gpu_hours.values())
+            needed = elapsed_limit / _SECONDS_PER_HOUR * self.caps.attempt_gpu_count
+            if self._consumed_gpu_hours + reserved + needed > gpu_limit + 1e-12:
+                return "max_cumulative_gpu_hours"
+        return None
+
+    def _cumulative_exhaustion(self) -> str | None:
+        caps = self.caps
+        if (
+            caps.max_attempts is not None
+            and self._attempts_allocated >= caps.max_attempts
+        ):
+            return "max_attempts"
+        if (
+            caps.max_cumulative_cpu_hours is not None
+            and self._consumed_cpu_sec
+            >= caps.max_cumulative_cpu_hours * _SECONDS_PER_HOUR - 1e-9
+        ):
+            return "max_cumulative_cpu_hours"
+        if (
+            caps.max_cumulative_compute_hours is not None
+            and self._compute.consumed_compute_hours
+            >= caps.max_cumulative_compute_hours - 1e-12
+        ):
+            return "max_cumulative_compute_hours"
+        if (
+            caps.max_cumulative_gpu_hours is not None
+            and caps.attempt_gpu_count > 0.0
+            and self._consumed_gpu_hours >= caps.max_cumulative_gpu_hours - 1e-12
+        ):
+            return "max_cumulative_gpu_hours"
+        return None
+
+    def _cpu_limit_sec(self) -> float | None:
+        limits = []
+        if self.caps.max_attempt_cpu_sec is not None:
+            limits.append(float(self.caps.max_attempt_cpu_sec))
+        if self.caps.max_cumulative_cpu_hours is not None:
+            remaining = (
+                self.caps.max_cumulative_cpu_hours * _SECONDS_PER_HOUR
+                - self._consumed_cpu_sec
+            )
+            limits.append(max(1.0, remaining))
+        return min(limits) if limits else None
+
+    def _totals(self) -> dict[str, Any]:
+        return {
+            "attempts_allocated": self._attempts_allocated,
+            "attempts_refused": self._attempts_refused,
+            "attempts_open": len(self._open),
+            "compute_hours": self._compute.consumed_compute_hours,
+            "cpu_hours": self._consumed_cpu_sec / _SECONDS_PER_HOUR,
+            "gpu_hours": self._consumed_gpu_hours,
+        }
+
+    def _record(
+        self,
+        allocation: EvaluatorResourceAllocation,
+        usage: EvaluatorResourceUsage | None,
+        status: str,
+    ) -> dict[str, Any]:
+        limit_hits: list[str] = []
+        if usage is not None:
+            limit_hits.extend(usage.limit_signals)
+            if (
+                allocation.elapsed_limit_sec is not None
+                and usage.elapsed_sec >= allocation.elapsed_limit_sec
+            ):
+                limit_hits.append("elapsed")
+        return {
+            "schema": EVALUATOR_RESOURCE_ACCOUNTING_SCHEMA,
+            "budget_id": self.budget_id,
+            "allocation_id": allocation.allocation_id,
+            "stage_name": allocation.stage_name,
+            "status": status,
+            "granted": allocation.granted,
+            "refusal_reason": allocation.refusal_reason,
+            "allocation": {
+                "requested_elapsed_sec": allocation.requested_elapsed_sec,
+                "elapsed_limit_sec": allocation.elapsed_limit_sec,
+                "cpu_limit_sec": allocation.cpu_limit_sec,
+                "memory_limit_bytes": allocation.memory_limit_bytes,
+                "cpu_cores": float(self.caps.attempt_cpu_cores),
+                "memory_gib": float(self.caps.attempt_memory_gib),
+                "gpu_count": float(self.caps.attempt_gpu_count),
+                "enforced_process_limits": (
+                    allocation.process_limits() if allocation.granted else None
+                ),
+            },
+            "usage": None if usage is None else usage.to_dict(),
+            "limit_hits": sorted(set(limit_hits)),
+            "unenforced_caps": list(self.plan.get("unenforced_caps", [])),
+            "totals_after": self._totals(),
+        }
+
+
+def _compute_limit_reason(limit_name: str) -> str:
+    mapping = {
+        "max_compute_hours": "max_cumulative_compute_hours",
+        "max_cpu_cores": "max_concurrent_cpu_cores",
+        "max_memory_gib": "max_concurrent_memory_gib",
+        "max_gpu_count": "max_concurrent_gpu_count",
+    }
+    return mapping.get(limit_name, limit_name)
+
+
+# POSIX launch bootstrap: lower rlimits in a fresh interpreter, then exec the
+# real command.  Unlike ``preexec_fn`` this is safe in threaded parents.  The
+# limits only ever tighten an existing hard limit.
+POSIX_RLIMIT_BOOTSTRAP = (
+    "import json,os,resource,sys\n"
+    "_limits=json.loads(sys.argv[1])\n"
+    "for _name,_value in _limits.items():\n"
+    "    _which=getattr(resource,_name)\n"
+    "    _soft,_hard=resource.getrlimit(_which)\n"
+    "    _v=int(_value)\n"
+    "    if _hard!=resource.RLIM_INFINITY and _hard<_v: _v=_hard\n"
+    "    _h=_v+1 if _name=='RLIMIT_CPU' else _v\n"
+    "    if _hard!=resource.RLIM_INFINITY and _hard<_h: _h=_hard\n"
+    "    resource.setrlimit(_which,(_v,_h))\n"
+    "os.execvp(sys.argv[2],sys.argv[2:])\n"
+)
+
+
+def posix_rlimit_launch_args(
+    args: list[str],
+    *,
+    cpu_time_sec: float | None,
+    memory_bytes: int | None,
+    python_executable: str,
+) -> list[str]:
+    """Wrap ``args`` so the child applies POSIX rlimits before exec."""
+    limits: dict[str, int] = {}
+    if cpu_time_sec is not None:
+        limits["RLIMIT_CPU"] = max(1, math.ceil(float(cpu_time_sec)))
+    if memory_bytes is not None:
+        limits["RLIMIT_AS"] = int(memory_bytes)
+    if not limits:
+        return list(args)
+    import json
+
+    return [
+        python_executable,
+        "-c",
+        POSIX_RLIMIT_BOOTSTRAP,
+        json.dumps(limits, sort_keys=True),
+        *args,
+    ]

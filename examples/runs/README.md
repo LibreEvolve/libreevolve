@@ -51,8 +51,17 @@ as the seed is valid with score `0.0`. Re-scoring this trace would change the
 `-0.1` rows. The test suite re-scores each row's code with the current
 validator offline but leaves the archived numbers as recorded.
 
+## `sorting_ttt_rl/`
+
+A legacy history-only trace of the `sorting` problem from the private
+experimental repository: 56 records of neutral drift between equally correct
+implementations. Its producing model is unverified. Provenance, sanitization
+(ids renamed `sort-legacy-00` to `sort-legacy-55`) and the legacy fitness
+values are documented in [its README](sorting_ttt_rl/README.md).
+
 ## How to inspect
 
 ```bash
 py -3.12 -m libreevolve show examples/runs/hello_world_ensemble
+py -3.12 -m libreevolve show examples/runs/sorting_ttt_rl
 ```

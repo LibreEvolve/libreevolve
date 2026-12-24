@@ -1,0 +1,25 @@
+Return a 8-input sorting network as a list of comparators, using as few
+comparators as possible and, among those, as little depth as possible.
+
+Implement network(n: int = 8) -> list[tuple[int, int]]. The evaluator calls
+network(8). Each comparator (i, j) is a pair of distinct plain Python ints in
+0..7. A comparator puts the smaller value on wire min(i, j) and the larger
+on wire max(i, j); the order inside the pair does not matter.
+
+Limits: at most 64 comparators, and depth (the number of parallel layers when
+each comparator goes in the earliest layer after every earlier comparator on
+one of its wires) at most 28.
+
+The evaluator checks all 2**8 = 256 binary inputs (the 0-1 principle). A
+network that leaves any binary input unsorted is invalid, as is any
+out-of-range, repeated-wire or malformed comparator, a list over the limits, or
+an exception. Invalid networks score zero.
+
+A valid network with c comparators and depth d scores
+1 - (c * 29 + d) / (65 * 29): fewer comparators always
+score higher, and depth breaks ties. The evaluator recomputes the score,
+comparator count and depth from the returned comparators: never print or
+return a score.
+
+The seed is bubble sort as a network (28 comparators, depth 13). It is valid
+and far from the best known networks.

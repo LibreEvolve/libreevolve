@@ -1,0 +1,48 @@
+{
+  "schema": "libreevolve.examples.sorting_network_9_run_contract.v1",
+  "problem_id": "sorting_network_9",
+  "status": "runnable_contract_not_certified",
+  "problem_path": "libreevolve/problems/examples/sorting_network_9",
+  "config_path": "libreevolve/problems/examples/sorting_network_9/config.yaml",
+  "seed_path": "libreevolve/problems/examples/sorting_network_9/initial_programs/seed.py",
+  "validator_path": "libreevolve/problems/examples/sorting_network_9/validate.py",
+  "goal_prompt_path": "libreevolve/problems/examples/sorting_network_9/benchmark_goal_prompt.json",
+  "command": [
+    "python",
+    "-m",
+    "libreevolve",
+    "run",
+    "libreevolve/problems/examples/sorting_network_9",
+    "--run-name",
+    "sorting_network_9_example",
+    "--max-generations",
+    "20"
+  ],
+  "auth_setup": {
+    "backend": "engine_default_lane",
+    "account": "operator_supplied",
+    "requires_explicit_operator_authorization": true,
+    "commit_policy": "do_not_commit_sign_in_material_transcripts_or_runs"
+  },
+  "validator_budget": {
+    "wire_count": 9,
+    "binary_inputs_checked": 512,
+    "seed_comparators": 36,
+    "seed_depth": 15,
+    "max_comparators": 81,
+    "max_depth": 36,
+    "primary_metric": "network_score"
+  },
+  "expected_run_dir": "runs/sorting_network_9_example",
+  "manifest_assertions": [
+    "problem.name is sorting_network_9",
+    "problem.primary_metric is network_score"
+  ],
+  "skip_or_failure_modes": [
+    "no operator authorization for model requests",
+    "backend unavailable or not signed in",
+    "provider quota, policy or network failure",
+    "no valid candidate improves the 36-comparator seed within the budget"
+  ],
+  "claim_boundary": "This contract records a clean-checkout command, limits and post-run checks. It does not certify any result, repeated-seed rate or rediscovery of a known minimum network."
+}

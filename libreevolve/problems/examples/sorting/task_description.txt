@@ -1,0 +1,16 @@
+Implement sort_list(lst: list) -> list that returns a new list holding the
+integers of lst in ascending order.
+
+The evaluator calls sort_list once per fixed test case with a fresh copy of the
+case. Cases cover the empty list, a single element, duplicates, negative
+numbers, already-sorted and reverse-sorted input, and longer deterministic
+pseudo-random lists (up to 200 integers).
+
+A candidate is valid when it defines sort_list and every call returns a plain
+list (not a subclass, tuple or generator) without raising. The score,
+accuracy, is the fraction of cases whose result equals sorted(case) exactly,
+element by element; bools are not accepted as integers. The evaluator
+recomputes the score from the returned lists: never print or return a score.
+
+The seed is a correct bubble sort, so it already scores 1.0. The task is a
+quickstart for the evolution loop, not a hard benchmark.

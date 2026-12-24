@@ -1,0 +1,9 @@
+# Run settings for the sorting_network_9 example. No backends are listed, so
+# the engine's default engineering-preview lane applies and nothing here names
+# a provider account, key, host or path. Loading this file, running the
+# offline tests or validating a network makes no model request.
+initial_program_validity_policy: alphaevolve_strict
+max_generations: 20
+proposals_per_generation: 1
+max_evaluations: 21
+eval_timeout_sec: 10.0

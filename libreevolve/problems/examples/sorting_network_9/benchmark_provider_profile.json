@@ -1,0 +1,45 @@
+{
+  "schema": "libreevolve.examples.benchmark_provider_profile.v1",
+  "profile_id": "sorting_network_9_engine_default",
+  "problem_id": "sorting_network_9",
+  "support_status": "protocol_input_not_benchmark_evidence",
+  "config_path": "libreevolve/problems/examples/sorting_network_9/config.yaml",
+  "run_contract_path": "libreevolve/problems/examples/sorting_network_9/run_contract.json",
+  "benchmark_goal_prompt_path": "libreevolve/problems/examples/sorting_network_9/benchmark_goal_prompt.json",
+  "provider_lane": {
+    "backend": "engine_default_lane",
+    "account": "operator_supplied",
+    "credentials_in_repository": false,
+    "supported_in_ci": false,
+    "requires_explicit_operator_authorization": true,
+    "model_requests_from_offline_tests": 0
+  },
+  "budget": {
+    "max_generations": 20,
+    "proposals_per_generation": 1,
+    "max_evaluations": 21,
+    "eval_timeout_sec": 10.0
+  },
+  "transcript_policy": {
+    "raw_transcripts_committed": false,
+    "redaction_policy": "no_secrets_in_prompt_or_committed_outputs"
+  },
+  "artifact_expectations": {
+    "run_name": "sorting_network_9_example",
+    "expected_run_dir": "runs/sorting_network_9_example",
+    "expected_artifacts": [
+      "manifest.json",
+      "history.jsonl",
+      "llm_calls.jsonl",
+      "best.py",
+      "best_workspace"
+    ]
+  },
+  "result_linkage": {
+    "prompt_id": "sorting_network_9_example_goal_v1",
+    "primary_metric": "network_score",
+    "validated_run_artifacts_committed": false,
+    "certification_status": "not_certified"
+  },
+  "claim_boundary": "This profile records run expectations with neutral placeholders. It names no provider account, key, host or private path, is not benchmark evidence, and makes no claim about charges or that any model is available to an operator."
+}

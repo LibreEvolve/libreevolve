@@ -1,7 +1,7 @@
 """Immutable value records used by the core evolution loop."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.meta_prompt import PromptProgram
@@ -32,3 +32,5 @@ class _PreparedCandidate:
     mutation_mode_selection: dict
     mutation_llm_call: dict | None
     proposal_llm_calls: list[dict]
+    # Digest records of plugin prompt context; empty without plugins.
+    plugin_context: list[dict] = field(default_factory=list)

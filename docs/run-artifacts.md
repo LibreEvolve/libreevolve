@@ -58,6 +58,39 @@ archive are not always in `history.jsonl`, so their rejection reason is
 re-derived only when a snapshot exists. Replay cannot start from a database
 that was restored from an archive state snapshot.
 
+## Async evaluation window and plugin hooks
+
+With `async_candidate_evaluation: true` and `async_generation_window: 1`, each
+generation's evaluator calls run on `async_evaluator_workers` local threads
+while later proposals are prepared. Everything that changes shared run state
+stays on the main thread in submission order: evaluation and budget records,
+cache entries, archive admission, failure logs and rewards. A candidate
+identical to one still being evaluated waits and is then served from the
+evaluation cache, as it would be in a serial run. Later proposals of a
+generation pick their parents before that generation's earlier candidates are
+admitted. Work in flight never overshoots `max_evaluations`. Detailed evaluator
+budgets (evaluator seconds, subprocess attempts and the like) cannot be
+reserved before an evaluation runs, so with any of them set the loop stays
+serial and records `enabled: false` with the reason. Candidates record
+`metadata.proposal_batch.policy = "async_evaluation_window"`, and the manifest
+adds `runtime.async_evaluation_window` (`libreevolve.async_evaluation_window.v1`)
+with the coordinator's completion and admission order. Archive event replay
+verifies these runs like serial ones. A larger `async_generation_window` uses
+cross-generation lookahead instead (`runtime.controller_telemetry`). LLM calls
+stay serial, and `async_llm_sampling` is not used by the loop yet. The workers
+are local threads, not a sandbox.
+
+Python callers can pass `evolve(problem, config, plugins=[...])` with
+`PluginBase` instances. Hooks run on the main thread. `on_prompt_build` text
+fills the prompt's extra-context slot and is recorded per candidate as
+`metadata.plugin_context` (digests, not text). The score that
+`on_candidate_evaluated` returns feeds only the prompt reward
+(`metadata.plugin_scores`). Archive admission always uses the evaluator's
+fitness, and a hook that changes the fitness, metrics or evaluation aborts the
+run. `runtime.plugins` records plugin provenance and the plugins'
+`run_artifacts_metadata()`. Runs without these options write none of these
+fields.
+
 ## Optional duplicate-work cache
 
 Python callers can pass `evolve(problem, config, duplicate_cache=...)` with a

@@ -55,7 +55,11 @@ from libreevolve.llm.budget_report import (
 )
 from libreevolve.llm.tokenization import discover_prompt_token_counter
 from libreevolve.population.dedup_cache import DuplicateWorkCache, DuplicateWorkHit, workspace_fingerprint
-from libreevolve.population.program import Program
+from libreevolve.population.program import (
+    Program,
+    format_generated_candidate_id,
+    format_seed_candidate_id,
+)
 from libreevolve.problems.loader import (
     Problem,
     SeedPin,
@@ -3862,8 +3866,7 @@ def _seed_workspace_entries(problem: Problem) -> list[tuple[CandidateWorkspace, 
 
 
 def _deterministic_seed_candidate_id(index: int, workspace: CandidateWorkspace) -> str:
-    digest = _workspace_sha256(workspace)[:16]
-    return f"candidate-seed-{index}-{digest}"
+    return format_seed_candidate_id(index, _workspace_sha256(workspace))
 
 
 def _deterministic_generated_candidate_id(
@@ -3890,8 +3893,13 @@ def _deterministic_generated_candidate_id(
     }
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()[:16]
-    return f"candidate-gen-{generation}-{loop_generation_index}-p{proposal_index}-{digest}"
+    ).hexdigest()
+    return format_generated_candidate_id(
+        generation=generation,
+        loop_generation_index=loop_generation_index,
+        proposal_index=proposal_index,
+        payload_sha256=digest,
+    )
 
 
 def _candidate_id_mutation_text(value: object) -> str:

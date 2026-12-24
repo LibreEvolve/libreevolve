@@ -12,6 +12,24 @@ from libreevolve.core.redaction import redact_sensitive_text
 _METRIC_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,7}")
 _UNEVALUATED_FITNESS = object()
 
+# Program identifier schemes. Seeded runs give every candidate a
+# content-addressed id, so identical inputs replay to identical ids. ``Program``
+# still defaults to a random UUID4 hex id for ad hoc construction, and saved
+# runs written before content addressing keep their UUID4 ids readable.
+PROGRAM_ID_SCHEME_SEED = "candidate_seed_sha256_v1"
+PROGRAM_ID_SCHEME_GENERATED = "candidate_generated_sha256_v1"
+PROGRAM_ID_SCHEME_LEGACY_UUID4 = "legacy_uuid4_hex"
+PROGRAM_ID_SCHEME_OPAQUE = "opaque"
+CONTENT_ADDRESSED_PROGRAM_ID_SCHEMES = frozenset(
+    {PROGRAM_ID_SCHEME_SEED, PROGRAM_ID_SCHEME_GENERATED}
+)
+ID_DIGEST_HEX_CHARS = 16
+_SEED_CANDIDATE_ID_RE = re.compile(r"candidate-seed-(0|[1-9][0-9]*)-[0-9a-f]{16}")
+_GENERATED_CANDIDATE_ID_RE = re.compile(
+    r"candidate-gen-(0|[1-9][0-9]*)-(0|[1-9][0-9]*)-p(0|[1-9][0-9]*)-[0-9a-f]{16}"
+)
+LEGACY_UUID4_HEX_RE = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
+
 @dataclass
 class Program:
     id:         str           = field(default_factory=lambda: uuid4().hex)
@@ -213,6 +231,56 @@ def validate_program_identity(
         seen.add(item)
     if parent_id is not None and lineage and lineage[-1] != parent_id:
         raise ValueError("Program lineage tail must match parent_id")
+
+
+def _id_digest(digest: str) -> str:
+    if (
+        not isinstance(digest, str)
+        or len(digest) < ID_DIGEST_HEX_CHARS
+        or re.fullmatch(r"[0-9a-f]+", digest) is None
+    ):
+        raise ValueError("Program id digest must be lowercase SHA-256 hex")
+    return digest[:ID_DIGEST_HEX_CHARS]
+
+
+def _id_index(value: object, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"Program id {label} must be a non-negative integer")
+    return value
+
+
+def format_seed_candidate_id(index: int, workspace_sha256: str) -> str:
+    """Content-addressed id of seed ``index`` with the given workspace digest."""
+    return f"candidate-seed-{_id_index(index, 'seed index')}-{_id_digest(workspace_sha256)}"
+
+
+def format_generated_candidate_id(
+    *,
+    generation: int,
+    loop_generation_index: int,
+    proposal_index: int,
+    payload_sha256: str,
+) -> str:
+    """Content-addressed id of a generated candidate from its identity payload."""
+    return (
+        f"candidate-gen-{_id_index(generation, 'generation')}"
+        f"-{_id_index(loop_generation_index, 'loop generation index')}"
+        f"-p{_id_index(proposal_index, 'proposal index')}"
+        f"-{_id_digest(payload_sha256)}"
+    )
+
+
+def program_id_scheme(program_id: object) -> str:
+    """Classify a program id: content-addressed, legacy UUID4 hex, or opaque."""
+    if not isinstance(program_id, str):
+        return PROGRAM_ID_SCHEME_OPAQUE
+    if _SEED_CANDIDATE_ID_RE.fullmatch(program_id):
+        return PROGRAM_ID_SCHEME_SEED
+    if _GENERATED_CANDIDATE_ID_RE.fullmatch(program_id):
+        return PROGRAM_ID_SCHEME_GENERATED
+    if LEGACY_UUID4_HEX_RE.fullmatch(program_id):
+        return PROGRAM_ID_SCHEME_LEGACY_UUID4
+    return PROGRAM_ID_SCHEME_OPAQUE
 
 
 def _validate_program_id(label: str, value: object) -> None:

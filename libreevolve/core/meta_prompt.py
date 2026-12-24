@@ -26,6 +26,11 @@ from libreevolve.core.prompt import DEFAULT_TEMPLATE, PromptTemplateError, promp
 from libreevolve.core.redaction import redact_sensitive_text
 
 _PROMPT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+PROMPT_ID_SCHEME_SEED = "prompt_seed_sha256_v1"
+PROMPT_ID_SCHEME_LEGACY_UUID4 = "legacy_uuid4_hex"
+PROMPT_ID_SCHEME_OPAQUE = "opaque"
+_SEED_PROMPT_ID_RE = re.compile(r"prompt-seed-(0|[1-9][0-9]*)-[0-9a-f]{16}")
+_LEGACY_UUID4_HEX_RE = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 _PROMPT_REWARD_MODES = {"absolute", "improvement"}
 _PROMPT_METADATA_KEY_CHARS = 160
 _PROMPT_METADATA_STRING_CHARS = 1000
@@ -701,3 +706,19 @@ def _template_sha256(template: str) -> str:
 def _deterministic_seed_prompt_id(index: int, template: str) -> str:
     digest = _template_sha256(template)[:16]
     return f"prompt-seed-{index}-{digest}"
+
+
+def prompt_id_scheme(prompt_id: object) -> str:
+    """Classify a prompt id: content-addressed seed, legacy UUID4 hex, or opaque.
+
+    Seed prompts get ids derived from their index and template digest, so the
+    same templates replay to the same ids. Prompt histories saved with random
+    UUID4 hex ids still restore; they classify as ``legacy_uuid4_hex``.
+    """
+    if not isinstance(prompt_id, str):
+        return PROMPT_ID_SCHEME_OPAQUE
+    if _SEED_PROMPT_ID_RE.fullmatch(prompt_id):
+        return PROMPT_ID_SCHEME_SEED
+    if _LEGACY_UUID4_HEX_RE.fullmatch(prompt_id):
+        return PROMPT_ID_SCHEME_LEGACY_UUID4
+    return PROMPT_ID_SCHEME_OPAQUE

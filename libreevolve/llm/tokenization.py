@@ -123,6 +123,30 @@ def _backend_prompt_token_counter(
         "status": "unavailable",
         "source": None,
         "counter_name": None,
-        "reason": "no_local_tokenizer_registered",
+        "reason": provider_token_counter_unavailable_reason(backend_type),
     }
     return None, record
+
+
+# Why no local prompt token counter is enabled for each backend type.  Remote
+# counting endpoints (Anthropic and Gemini ``count_tokens``) are deliberately
+# not used: they are network calls, and prompt budgeting must stay local.
+# Downloadable tokenizers (e.g. ``tiktoken`` encodings) can fetch files on
+# first use, so they are not enabled implicitly either.
+PROVIDER_TOKEN_COUNTER_UNAVAILABLE_REASONS = {
+    "codex": "no_local_tokenizer_registered",
+    "anthropic": "provider_counter_requires_remote_call",
+    "gemini": "provider_counter_requires_remote_call",
+    "openai": "local_tokenizer_not_enabled_may_download_encodings",
+    "ollama": "server_side_tokenizer_not_exposed_locally",
+    "custom": "custom_backend_counter_not_supported",
+}
+
+
+def provider_token_counter_unavailable_reason(backend_type: object) -> str:
+    """Return the recorded reason a backend type has no local token counter."""
+    if isinstance(backend_type, str):
+        reason = PROVIDER_TOKEN_COUNTER_UNAVAILABLE_REASONS.get(backend_type)
+        if reason is not None:
+            return reason
+    return "no_local_tokenizer_registered"

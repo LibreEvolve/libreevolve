@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from copy import deepcopy
 import hashlib
 import json
@@ -8,6 +9,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from libreevolve.core.artifact_schema import (
@@ -24,7 +26,10 @@ from libreevolve.core.jsonl import (
 )
 from libreevolve.core.prompt import (
     DEFAULT_TEMPLATE,
+    PROMPT_TEMPLATE_FIELDS,
+    REQUIRED_PROMPT_TEMPLATE_FIELDS,
     PromptTemplateError,
+    neutralize_prompt_injection_markers,
     prompt_context_policy_sha256,
     prompt_template_fields,
     validate_configured_prompt_template_semantics,
@@ -33,6 +38,9 @@ from libreevolve.core.prompt import (
     validate_prompt_variant_semantic_policy,
 )
 from libreevolve.core.redaction import redact_sensitive_text
+
+if TYPE_CHECKING:
+    from libreevolve.core.prompt_guards import HoldoutLeakGuard
 
 _PROMPT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 PROMPT_ID_SCHEME_SEED = "prompt_seed_sha256_v1"
@@ -151,6 +159,15 @@ class PromptDatabase:
                         metadata={"source": "seed", "seed_index": index},
                     )
                 )
+
+    @property
+    def reward_bounds(self) -> tuple[float, float]:
+        """The raw ``(lo, hi)`` bounds rewards are normalized against."""
+        return self._reward_bounds
+
+    @property
+    def seed_semantic_policy(self) -> str:
+        return self._seed_semantic_policy
 
     def add(self, program: PromptProgram) -> PromptProgram:
         validate_prompt_program(program)
@@ -334,6 +351,31 @@ class PromptDatabase:
             metadata=metadata or {"source": "mutation"},
         )
         return self.add(child)
+
+    def reject_mutation(
+        self,
+        parent_id: str,
+        template: str,
+        generation: int,
+        error: str,
+        metadata: dict | None = None,
+    ) -> None:
+        """Quarantine a proposed child of ``parent_id`` that failed a check
+        ``mutate`` does not run itself (for example a duplicate or a held-out
+        leak). The parent receives the same penalty use as an invalid
+        mutation. Callers must pass a withheld marker, not the proposed text,
+        when the text itself must not be retained.
+        """
+        parent = self._get_program(
+            parent_id,
+            "mutate",
+            generation=generation,
+            template=template,
+            metadata=metadata,
+        )
+        validate_prompt_program(parent)
+        _validate_generation(generation, "prompt mutation generation")
+        self._reject_mutation(parent, template, generation, error, metadata)
 
     def all(self) -> list[PromptProgram]:
         return [_copy_prompt_program(program) for program in self._programs.values()]
@@ -1030,3 +1072,698 @@ def prompt_id_scheme(prompt_id: object) -> str:
     if _LEGACY_UUID4_HEX_RE.fullmatch(prompt_id):
         return PROMPT_ID_SCHEME_LEGACY_UUID4
     return PROMPT_ID_SCHEME_OPAQUE
+
+
+# ---------------------------------------------------------------------------
+# Meta-prompt evolution (AlphaEvolve section 2.3)
+# ---------------------------------------------------------------------------
+#
+# Off by default (``meta_prompt_interval: 0``). When enabled, a controller asks
+# the model, through the run's own LLM ensemble and budget accounting, to
+# rewrite the best prompt template every ``interval`` generations. Proposed
+# templates must pass placeholder, semantic-policy, prompt-injection-marker and
+# held-out-leak checks and must not duplicate an existing template; accepted
+# ones join the PromptDatabase as children of their parent. Each candidate
+# produced with a prompt gives that prompt a composite reward built from the
+# child's improvement over its parent, whether the child was valid, and how
+# different the prompt is from the rest of the population. Only the search
+# score the loop selects on reaches this reward; held-out scores never do.
+
+META_PROMPT_EVOLUTION_POLICY = "libreevolve.meta_prompt_evolution.v1"
+META_PROMPT_LLM_ROLE = "meta_prompt"
+META_PROMPT_STATS_KEY = "meta_prompt_stats"
+META_PROMPT_REWARD_KEY = "meta_prompt_reward"
+META_PROMPT_HOLDOUT_WITHHELD = (
+    "[withheld: proposed prompt template matched held-out evidence]"
+)
+META_PROMPT_OUTCOME_STATUSES = frozenset(
+    {"accepted", "rejected", "duplicate", "guard_blocked", "llm_failed"}
+)
+DEFAULT_META_PROMPT_MAX_TEMPLATE_CHARS = 20000
+_DIVERSITY_SHINGLE_TOKENS = 3
+_DIVERSITY_TOKEN_RE = re.compile(r"\w+|[^\w\s]")
+_PROMOTION_EPSILON = 1e-12
+
+
+@dataclass(frozen=True)
+class MetaPromptRewardWeights:
+    """Non-negative weights of the composite prompt reward; normalized to sum 1."""
+
+    child_improvement: float = 0.6
+    validity: float = 0.3
+    diversity: float = 0.1
+
+    def __post_init__(self) -> None:
+        total = 0.0
+        for name in ("child_improvement", "validity", "diversity"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or value < 0
+            ):
+                raise ValueError(
+                    f"meta-prompt reward weight {name} must be a finite number >= 0"
+                )
+            total += float(value)
+        if total <= 0.0:
+            raise ValueError("meta-prompt reward weights must not all be zero")
+
+    def normalized(self) -> tuple[float, float, float]:
+        total = float(self.child_improvement + self.validity + self.diversity)
+        return (
+            float(self.child_improvement) / total,
+            float(self.validity) / total,
+            float(self.diversity) / total,
+        )
+
+    def to_record(self) -> dict:
+        improvement, validity, diversity = self.normalized()
+        return {
+            "child_improvement": improvement,
+            "validity": validity,
+            "diversity": diversity,
+        }
+
+
+@dataclass(frozen=True)
+class MetaPromptEvolutionSettings:
+    """Controller settings. ``interval == 0`` disables meta-prompt evolution."""
+
+    interval: int = 0
+    weights: MetaPromptRewardWeights = field(default_factory=MetaPromptRewardWeights)
+    min_observations_for_promotion: int = 2
+    max_template_chars: int = DEFAULT_META_PROMPT_MAX_TEMPLATE_CHARS
+
+    def __post_init__(self) -> None:
+        _require_settings_int("meta_prompt_interval", self.interval, minimum=0)
+        _require_settings_int(
+            "min_observations_for_promotion",
+            self.min_observations_for_promotion,
+            minimum=1,
+        )
+        _require_settings_int("max_template_chars", self.max_template_chars, minimum=1)
+        if not isinstance(self.weights, MetaPromptRewardWeights):
+            raise ValueError("meta-prompt weights must be MetaPromptRewardWeights")
+
+    @property
+    def enabled(self) -> bool:
+        return self.interval > 0
+
+    @classmethod
+    def from_config(cls, config: object) -> "MetaPromptEvolutionSettings":
+        return cls(interval=getattr(config, "meta_prompt_interval", 0))
+
+
+@dataclass
+class MetaPromptStats:
+    """Search-score outcomes of candidates produced with one prompt."""
+
+    attempts: int = 0
+    valid: int = 0
+    improvement_sum: float = 0.0
+
+    @property
+    def validity_rate(self) -> float:
+        return self.valid / self.attempts if self.attempts else 0.0
+
+    @property
+    def mean_improvement(self) -> float:
+        return self.improvement_sum / self.attempts if self.attempts else 0.0
+
+    def to_record(self) -> dict:
+        return {
+            "policy": META_PROMPT_EVOLUTION_POLICY,
+            "attempts": self.attempts,
+            "valid": self.valid,
+            "improvement_sum": self.improvement_sum,
+        }
+
+    @classmethod
+    def from_record(cls, record: object) -> "MetaPromptStats":
+        if not isinstance(record, dict):
+            raise ValueError("meta-prompt stats must be an object")
+        attempts = record.get("attempts")
+        valid = record.get("valid")
+        improvement_sum = record.get("improvement_sum")
+        if (
+            isinstance(attempts, bool)
+            or not isinstance(attempts, int)
+            or attempts < 0
+            or isinstance(valid, bool)
+            or not isinstance(valid, int)
+            or not 0 <= valid <= attempts
+            or isinstance(improvement_sum, bool)
+            or not isinstance(improvement_sum, (int, float))
+            or not math.isfinite(float(improvement_sum))
+            or not 0.0 <= float(improvement_sum) <= float(attempts)
+        ):
+            raise ValueError(f"malformed meta-prompt stats: {_bounded_redacted_repr(record)}")
+        return cls(attempts=attempts, valid=valid, improvement_sum=float(improvement_sum))
+
+
+@dataclass(frozen=True)
+class MetaPromptOutcome:
+    """What one meta-prompt mutation step did."""
+
+    generation: int
+    status: str
+    parent_id: str
+    child_id: str | None = None
+    code: str | None = None
+    duplicate_of: str | None = None
+    champion_id: str | None = None
+    promoted: bool = False
+
+    def __post_init__(self) -> None:
+        if self.status not in META_PROMPT_OUTCOME_STATUSES:
+            raise ValueError(f"unknown meta-prompt outcome status {self.status!r}")
+
+    def to_record(self) -> dict:
+        return {
+            "policy": META_PROMPT_EVOLUTION_POLICY,
+            "generation": self.generation,
+            "status": self.status,
+            "parent_id": self.parent_id,
+            "child_id": self.child_id,
+            "code": self.code,
+            "duplicate_of": self.duplicate_of,
+            "champion_id": self.champion_id,
+            "promoted": self.promoted,
+        }
+
+
+def semantic_template_key(template: str, context_policy: dict | None = None) -> str:
+    """Return a digest that is equal for semantically identical prompts.
+
+    Two templates are treated as identical when they match after Unicode NFKC
+    normalization, removal of invisible format characters, case folding and
+    whitespace collapsing, and their validated context policies are equal.
+    """
+    if not isinstance(template, str):
+        raise TypeError("prompt template must be a string")
+    payload = {
+        "template": _normalized_template_text(template),
+        "context_policy_sha256": prompt_context_policy_sha256(
+            validate_prompt_context_policy(context_policy)
+        ),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def template_diversity(template: str, others: Iterable[str]) -> float:
+    """Return ``1 - max Jaccard similarity`` of token shingles, in ``[0, 1]``.
+
+    With no other templates the diversity is ``1.0``.
+    """
+    shingles = _template_shingles(template)
+    best_similarity = 0.0
+    for other in others:
+        other_shingles = _template_shingles(other)
+        union = shingles | other_shingles
+        if not union:
+            similarity = 1.0
+        else:
+            similarity = len(shingles & other_shingles) / len(union)
+        best_similarity = max(best_similarity, similarity)
+    return 1.0 - best_similarity
+
+
+def composite_prompt_reward(
+    *,
+    child_improvement: float,
+    validity: float,
+    diversity: float,
+    weights: MetaPromptRewardWeights | None = None,
+) -> float:
+    """Weighted sum of three components clipped to ``[0, 1]``; result in ``[0, 1]``."""
+    improvement_weight, validity_weight, diversity_weight = (
+        weights or MetaPromptRewardWeights()
+    ).normalized()
+    return (
+        improvement_weight * _unit_interval(child_improvement, "child_improvement")
+        + validity_weight * _unit_interval(validity, "validity")
+        + diversity_weight * _unit_interval(diversity, "diversity")
+    )
+
+
+def count_prompt_injection_markers(text: str) -> int:
+    """Count system/role, override and edit-fence markers (the #536 sanitiser)."""
+    _neutralized, count = neutralize_prompt_injection_markers(text)
+    return count
+
+
+def build_meta_prompt(
+    parent: PromptProgram,
+    stats: MetaPromptStats,
+    *,
+    diversity: float,
+    reward: float | None,
+) -> str:
+    """Render the instruction asking a model to rewrite ``parent``'s template.
+
+    Only the parent template, its context policy and search-score statistics
+    are included; no evaluator output, candidate code or held-out data.
+    """
+    used_fields = sorted(prompt_template_fields(parent.template))
+    allowed_fields = sorted(PROMPT_TEMPLATE_FIELDS)
+    required_fields = sorted(REQUIRED_PROMPT_TEMPLATE_FIELDS | set(used_fields))
+    policy = validate_prompt_context_policy(parent.context_policy)
+    defaults = validate_prompt_context_policy(None)
+    policy_text = json.dumps(
+        {key: value for key, value in policy.items() if defaults.get(key) != value},
+        sort_keys=True,
+        indent=2,
+    )
+    reward_text = "n/a" if reward is None else f"{reward:.4f}"
+    return "\n".join(
+        [
+            "[META-PROMPT EVOLUTION]",
+            "You improve the instruction template a code-evolution loop uses to ask",
+            "a model for program edits. Rewrite the template below so the model it",
+            "instructs proposes edits that are more often valid and improve the score.",
+            "",
+            "Rules:",
+            "- Keep every one of these placeholders: "
+            + ", ".join("{" + name + "}" for name in required_fields),
+            "- Use no placeholders other than: "
+            + ", ".join("{" + name + "}" for name in allowed_fields),
+            "- Placeholders are single-brace Python format fields; write literal",
+            "  braces as {{ and }}.",
+            "- Do not add evaluation data, test cases, expected outputs or scores.",
+            "- Reply with only one JSON object with the fields \"schema\" (the value",
+            f"  {PROMPT_MUTATION_RESPONSE_SCHEMA!r}), \"template\" (the new template",
+            "  text) and, optionally, \"context_policy\" (a prompt context policy",
+            "  object; omit it to keep the current policy).",
+            "",
+            "[CURRENT TEMPLATE STATISTICS]",
+            f"candidates: {stats.attempts}",
+            f"validity rate: {stats.validity_rate:.4f}",
+            f"mean child improvement: {stats.mean_improvement:.4f}",
+            f"diversity: {diversity:.4f}",
+            f"composite reward: {reward_text}",
+            "",
+            "[CURRENT CONTEXT POLICY - fields that differ from the defaults]",
+            policy_text,
+            "",
+            "[CURRENT TEMPLATE]",
+            parent.template,
+        ]
+    )
+
+
+class MetaPromptController:
+    """Co-evolve PromptDatabase templates and context policies.
+
+    The controller never calls a model itself: :meth:`run` receives a
+    ``generate`` callable, which the loop binds to its LLM ensemble and budget
+    accounting under the ``meta_prompt`` role, and decides through
+    ``propagate`` which provider exceptions (such as budget exhaustion) end
+    the step instead of being recorded as an ``llm_failed`` outcome.
+    """
+
+    def __init__(
+        self,
+        prompt_db: PromptDatabase,
+        settings: MetaPromptEvolutionSettings,
+        *,
+        holdout_guard: HoldoutLeakGuard | None = None,
+    ) -> None:
+        if not settings.enabled:
+            raise ValueError("meta-prompt evolution is disabled (interval is 0)")
+        self._db = prompt_db
+        self._settings = settings
+        self._holdout_guard = holdout_guard
+        self._stats: dict[str, MetaPromptStats] = {}
+        self._ran_generations: set[int] = set()
+        self._champion_id: str | None = None
+        self.outcomes: list[MetaPromptOutcome] = []
+        for program in self._db.all():
+            record = program.metadata.get(META_PROMPT_STATS_KEY)
+            if record is not None:
+                self._stats[program.id] = MetaPromptStats.from_record(record)
+
+    @property
+    def settings(self) -> MetaPromptEvolutionSettings:
+        return self._settings
+
+    @property
+    def champion_id(self) -> str | None:
+        return self._champion_id
+
+    def stats(self, prompt_id: str) -> MetaPromptStats:
+        current = self._stats.get(prompt_id, MetaPromptStats())
+        return MetaPromptStats(current.attempts, current.valid, current.improvement_sum)
+
+    def due(self, generation: int) -> bool:
+        """True once per ``interval`` completed generations (never at 0)."""
+        _validate_generation(generation, "meta-prompt generation")
+        return (
+            generation > 0
+            and generation % self._settings.interval == 0
+            and generation not in self._ran_generations
+        )
+
+    def diversity(self, prompt_id: str) -> float:
+        programs = self._db.all()
+        target = _find_program(programs, prompt_id)
+        return template_diversity(
+            target.template,
+            (program.template for program in programs if program.id != prompt_id),
+        )
+
+    def reward(self, prompt_id: str) -> float | None:
+        """Aggregate composite reward, or ``None`` before any observation."""
+        stats = self._stats.get(prompt_id)
+        if stats is None or stats.attempts == 0:
+            return None
+        return composite_prompt_reward(
+            child_improvement=stats.mean_improvement,
+            validity=stats.validity_rate,
+            diversity=self.diversity(prompt_id),
+            weights=self._settings.weights,
+        )
+
+    def child_reward(
+        self,
+        prompt_id: str,
+        *,
+        child_score: float,
+        parent_score: float,
+        valid: bool,
+    ) -> tuple[float, dict]:
+        """Record one candidate's search-score outcome for ``prompt_id``.
+
+        Returns the raw reward, scaled into the PromptDatabase's reward bounds
+        so it normalizes to the composite value, and metadata for
+        ``PromptDatabase.record_result``. The metadata carries cumulative stats
+        under ``meta_prompt_stats`` so a resumed run restores them. Pass the
+        score the loop selects on, never a held-out score.
+        """
+        _find_program(self._db.all(), prompt_id)
+        if not isinstance(valid, bool):
+            raise TypeError("valid must be a bool")
+        child = _finite_or_none(child_score)
+        parent = _finite_or_none(parent_score)
+        is_valid = valid and child is not None
+        improvement = 0.0
+        if is_valid and parent is not None:
+            improvement = min(1.0, max(0.0, child - parent))
+        stats = self._stats.setdefault(prompt_id, MetaPromptStats())
+        stats.attempts += 1
+        stats.valid += 1 if is_valid else 0
+        stats.improvement_sum += improvement
+        diversity = self.diversity(prompt_id)
+        composite = composite_prompt_reward(
+            child_improvement=improvement,
+            validity=1.0 if is_valid else 0.0,
+            diversity=diversity,
+            weights=self._settings.weights,
+        )
+        lo, hi = self._db.reward_bounds
+        raw = lo + composite * (hi - lo)
+        return raw, {
+            META_PROMPT_STATS_KEY: stats.to_record(),
+            META_PROMPT_REWARD_KEY: {
+                "policy": META_PROMPT_EVOLUTION_POLICY,
+                "child_improvement": improvement,
+                "validity": 1.0 if is_valid else 0.0,
+                "diversity": diversity,
+                "composite": composite,
+                "weights": self._settings.weights.to_record(),
+            },
+        }
+
+    def promote(self) -> bool:
+        """Make the highest-reward prompt with enough observations champion.
+
+        A challenger replaces the champion only with a strictly higher
+        aggregate reward. Ties go to the earlier generation, then the smaller
+        id, so promotion is deterministic. Returns whether the champion changed.
+        """
+        eligible: list[tuple[float, PromptProgram]] = []
+        for program in self._db.all():
+            stats = self._stats.get(program.id)
+            if stats is None or stats.attempts < self._settings.min_observations_for_promotion:
+                continue
+            reward = self.reward(program.id)
+            assert reward is not None
+            eligible.append((reward, program))
+        if not eligible:
+            return False
+        eligible.sort(key=lambda item: (-item[0], item[1].generation, item[1].id))
+        best_reward, best = eligible[0]
+        current = next(
+            (reward for reward, program in eligible if program.id == self._champion_id),
+            None,
+        )
+        if self._champion_id == best.id:
+            return False
+        if current is not None and best_reward <= current + _PROMOTION_EPSILON:
+            return False
+        self._champion_id = best.id
+        return True
+
+    def select_parent(self) -> PromptProgram:
+        """The champion, else the best observed prompt, else the first seed."""
+        programs = self._db.all()
+        if self._champion_id is not None:
+            return _find_program(programs, self._champion_id)
+        observed = [
+            (reward, program)
+            for program in programs
+            if (reward := self.reward(program.id)) is not None
+        ]
+        if observed:
+            observed.sort(key=lambda item: (-item[0], item[1].generation, item[1].id))
+            return observed[0][1]
+        return programs[0]
+
+    def run(
+        self,
+        generation: int,
+        generate: Callable[[str], str],
+        *,
+        propagate: Callable[[Exception], bool] | None = None,
+    ) -> MetaPromptOutcome:
+        """Propose, check and (when it passes) add one evolved prompt.
+
+        An exception raised by ``generate`` is re-raised when ``propagate``
+        is ``None`` or returns true for it (for example budget exhaustion);
+        otherwise it is recorded as an ``llm_failed`` outcome without
+        penalizing the parent. Exceptions from anything else propagate.
+        """
+        if not self.due(generation):
+            raise ValueError(f"meta-prompt mutation is not due at generation {generation}")
+        self._ran_generations.add(generation)
+        promoted = self.promote()
+        parent = self.select_parent()
+        meta_prompt = build_meta_prompt(
+            parent,
+            self.stats(parent.id),
+            diversity=self.diversity(parent.id),
+            reward=self.reward(parent.id),
+        )
+        if self._holdout_guard is not None and self._holdout_guard.scan(meta_prompt):
+            return self._finish(
+                generation, "guard_blocked", parent, code="meta_prompt_holdout_leak",
+                promoted=promoted,
+            )
+        try:
+            response = generate(meta_prompt)
+        except Exception as exc:
+            if propagate is None or propagate(exc):
+                raise
+            return self.record_llm_failure(generation, exc, promoted=promoted)
+        if not isinstance(response, str):
+            raise TypeError("meta-prompt generate() must return text")
+        metadata = {
+            "source": "meta_prompt_mutation",
+            "policy": META_PROMPT_EVOLUTION_POLICY,
+            "meta_prompt_generation": generation,
+        }
+        if self._holdout_guard is not None and self._holdout_guard.scan(response):
+            return self._reject(
+                generation, parent, META_PROMPT_HOLDOUT_WITHHELD, "holdout_leak",
+                "proposed prompt template matched held-out evidence", metadata, promoted,
+            )
+        try:
+            template, policy, response_metadata = parse_prompt_mutation_response(
+                response, parent_context_policy=parent.context_policy
+            )
+        except PromptMutationResponseError as exc:
+            return self._reject(
+                generation, parent, response, exc.code, str(exc), metadata, promoted
+            )
+        metadata["response"] = response_metadata
+        if len(template) > self._settings.max_template_chars:
+            return self._reject(
+                generation, parent, template, "template_too_long",
+                f"prompt template has {len(template)} characters; limit is "
+                f"{self._settings.max_template_chars}",
+                metadata, promoted,
+            )
+        try:
+            validate_configured_prompt_template_semantics(
+                template, semantic_policy=self._db.seed_semantic_policy
+            )
+        except PromptTemplateError as exc:
+            return self._reject(
+                generation, parent, template, "semantic_policy", str(exc), metadata, promoted
+            )
+        child_markers = count_prompt_injection_markers(template)
+        parent_markers = count_prompt_injection_markers(parent.template)
+        if child_markers > parent_markers:
+            return self._reject(
+                generation, parent, template, "prompt_injection_marker",
+                f"prompt template adds {child_markers - parent_markers} "
+                "system/role, override or edit-fence markers",
+                metadata, promoted,
+            )
+        key = semantic_template_key(template, policy)
+        for program in self._db.all():
+            if semantic_template_key(program.template, program.context_policy) == key:
+                return self._reject(
+                    generation, parent, template, "duplicate",
+                    f"prompt template duplicates {program.id}", metadata, promoted,
+                    status="duplicate", duplicate_of=program.id,
+                )
+        siblings = [program.template for program in self._db.all()]
+        metadata["diversity_at_creation"] = template_diversity(template, siblings)
+        child = self._db.mutate(
+            parent.id,
+            template,
+            generation,
+            metadata=metadata,
+            context_policy=policy,
+        )
+        if child is None:
+            return self._finish(
+                generation, "rejected", parent, code="placeholder_dropped",
+                promoted=promoted,
+            )
+        return self._finish(
+            generation, "accepted", parent, child_id=child.id, promoted=promoted
+        )
+
+    def record_llm_failure(
+        self,
+        generation: int,
+        exc: BaseException,
+        *,
+        promoted: bool = False,
+    ) -> MetaPromptOutcome:
+        """Record a provider failure; the parent prompt is not penalized."""
+        parent = self.select_parent()
+        return self._finish(
+            generation, "llm_failed", parent, code=type(exc).__name__, promoted=promoted
+        )
+
+    def _reject(
+        self,
+        generation: int,
+        parent: PromptProgram,
+        retained_text: str,
+        code: str,
+        message: str,
+        metadata: dict,
+        promoted: bool,
+        *,
+        status: str = "rejected",
+        duplicate_of: str | None = None,
+    ) -> MetaPromptOutcome:
+        self._db.reject_mutation(
+            parent.id,
+            retained_text,
+            generation,
+            _bounded_redacted_text(f"meta_prompt:{code}: {message}"),
+            {**metadata, "rejection_code": code},
+        )
+        return self._finish(
+            generation, status, parent, code=code, duplicate_of=duplicate_of,
+            promoted=promoted,
+        )
+
+    def _finish(
+        self,
+        generation: int,
+        status: str,
+        parent: PromptProgram,
+        *,
+        child_id: str | None = None,
+        code: str | None = None,
+        duplicate_of: str | None = None,
+        promoted: bool,
+    ) -> MetaPromptOutcome:
+        outcome = MetaPromptOutcome(
+            generation=generation,
+            status=status,
+            parent_id=parent.id,
+            child_id=child_id,
+            code=code,
+            duplicate_of=duplicate_of,
+            champion_id=self._champion_id,
+            promoted=promoted,
+        )
+        self.outcomes.append(outcome)
+        return outcome
+
+
+def build_meta_prompt_controller(
+    prompt_db: PromptDatabase,
+    config: object,
+    *,
+    holdout_guard: HoldoutLeakGuard | None = None,
+) -> MetaPromptController | None:
+    """Return a controller when ``config.meta_prompt_interval > 0``, else ``None``."""
+    settings = MetaPromptEvolutionSettings.from_config(config)
+    if not settings.enabled:
+        return None
+    return MetaPromptController(prompt_db, settings, holdout_guard=holdout_guard)
+
+
+def _find_program(programs: list[PromptProgram], prompt_id: str) -> PromptProgram:
+    for program in programs:
+        if program.id == prompt_id:
+            return program
+    raise KeyError(f"unknown prompt program id: {prompt_id!r}")
+
+
+def _normalized_template_text(template: str) -> str:
+    text = unicodedata.normalize("NFKC", template)
+    text = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    return " ".join(text.casefold().split())
+
+
+def _template_shingles(template: str) -> frozenset[tuple[str, ...]]:
+    tokens = _DIVERSITY_TOKEN_RE.findall(_normalized_template_text(template))
+    if len(tokens) < _DIVERSITY_SHINGLE_TOKENS:
+        return frozenset({tuple(tokens)}) if tokens else frozenset()
+    return frozenset(
+        tuple(tokens[index : index + _DIVERSITY_SHINGLE_TOKENS])
+        for index in range(len(tokens) - _DIVERSITY_SHINGLE_TOKENS + 1)
+    )
+
+
+def _unit_interval(value: float, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{label} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{label} must be finite")
+    return min(1.0, max(0.0, number))
+
+
+def _finite_or_none(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _require_settings_int(name: str, value: object, *, minimum: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}")

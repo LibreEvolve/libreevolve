@@ -151,6 +151,10 @@ class Config:
     prompt_reward_mode:     str   = "absolute"
     prompt_reward_bounds:   list[float] = field(default_factory=lambda: [0.0, 1.0])
     prompt_explore_coeff:   float = 1.0
+    # Meta-prompt evolution (core/meta_prompt.py): every N generations the
+    # model rewrites the best prompt template under the ``meta_prompt`` LLM
+    # role. 0 (the default) disables it.
+    meta_prompt_interval:   int   = 0
     capture_proposal_metadata: bool = False
     # Prompt guards (libreevolve.core.prompt_guards): example-copy enforcement
     # ("off", "warn" or "reject"), extra illustrative examples to guard, and
@@ -369,6 +373,7 @@ class Config:
         _require_enum("prompt_reward_mode", self.prompt_reward_mode, {"absolute", "improvement"})
         _validate_prompt_reward_bounds(self.prompt_reward_bounds)
         _require_nonnegative_number("prompt_explore_coeff", self.prompt_explore_coeff)
+        _require_int("meta_prompt_interval", self.meta_prompt_interval, minimum=0)
         _require_int("n_islands", self.n_islands, minimum=1)
         _require_int("migration_interval", self.migration_interval, minimum=0)
         _require_probability("migration_ratio", self.migration_ratio)

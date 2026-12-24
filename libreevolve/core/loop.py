@@ -38,7 +38,7 @@ from libreevolve.core.lookahead import (
     barrier_fallback_telemetry,
     effective_generation_window,
 )
-from libreevolve.core.meta_prompt import PromptDatabase
+from libreevolve.core.meta_prompt import PromptDatabase, build_meta_prompt_controller
 from libreevolve.core.prompt_guards import (
     PROMPT_EXAMPLE_COPY_DIFF_ERROR,
     PROMPT_HOLDOUT_LEAK_ERROR,
@@ -539,6 +539,11 @@ def evolve(
             seed_semantic_policy=config.prompt_variant_semantic_policy,
             quarantine_snapshot_retention_mode=config.quarantine_snapshot_retention_mode,
         )
+        meta_prompt_controller = build_meta_prompt_controller(
+            prompt_db,
+            config,
+            holdout_guard=holdout_guard if holdout_guard.active else None,
+        )
 
         recent_failures: list[dict] = []
         _MAX_FAILURES = MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT
@@ -806,6 +811,19 @@ def evolve(
                 "last_candidate_score": score,
                 "last_parent_score": parent.fitness,
             }
+            if meta_prompt_controller is not None:
+                prompt_reward, meta_prompt_reward_metadata = (
+                    meta_prompt_controller.child_reward(
+                        prompt_program.id,
+                        child_score=score,
+                        parent_score=parent.fitness,
+                        valid=bool(
+                            program.fitness >= VALID_THRESHOLD
+                            and _evaluation_is_valid(program)
+                        ),
+                    )
+                )
+                prompt_reward_metadata.update(meta_prompt_reward_metadata)
             if duplicate_penalty:
                 # Lazy: the penalty lands on this repeat's reward only.
                 prompt_reward -= duplicate_penalty
@@ -904,6 +922,28 @@ def evolve(
                 budget.record_generation_start()
                 db.log_controller_budget_event({"kind": "generation_started"})
                 phase = f"generation:{gen}:generation_start"
+                if meta_prompt_controller is not None and meta_prompt_controller.due(gen):
+                    phase = f"generation:{gen}:llm_meta_prompt"
+                    if llm is None:
+                        llm = build_llm(config)
+                        _attach_llm_call_logger(llm, db)
+                    meta_llm = llm
+                    try:
+                        meta_prompt_controller.run(
+                            gen,
+                            lambda text: _generate_with_budget(
+                                meta_llm,
+                                budget,
+                                text,
+                                role="meta_prompt",
+                                budget_event_sink=db.log_controller_budget_event,
+                            )[0],
+                            propagate=_is_llm_budget_exhaustion,
+                        )
+                    except RuntimeError as exc:
+                        if _is_llm_budget_exhaustion(exc):
+                            break
+                        raise
 
             prompt_program = prompt_db.select()
             prompt_context_policy = validate_prompt_context_policy(

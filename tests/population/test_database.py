@@ -2752,3 +2752,145 @@ def test_maybe_migrate_triggers_on_interval():
     assert record["migration_sequence"] == events[0]["migration_sequence"]
     assert record["source_island"] == events[0]["source_island"]
     assert record["target_island"] == events[0]["target_island"]
+
+
+# --- Objective history snapshots and resurfacing queries (#247) -------------
+
+from libreevolve.population.objective_history import (  # noqa: E402
+    validate_objective_history_summary,
+)
+
+
+def _two_metric_db(tmp_path):
+    return _ProgramDatabase(
+        Config(log_dir=str(tmp_path / "runs"), problem_name="t", n_islands=1),
+        objective_schema={
+            "metrics": [
+                {"name": "speed", "direction": "maximize", "primary": True, "bounds": [0.0, 1.0]},
+                {"name": "accuracy", "direction": "maximize", "primary": False, "bounds": [0.0, 1.0]},
+            ],
+            "primary_metric": "speed",
+            "primary_bounds": [0.0, 1.0],
+            "metric_count": 2,
+        },
+        rng=random.Random(7),
+    )
+
+
+def _resurfacing_program(program_id, speed, accuracy, *, fitness=None, lineage=None, feedback=None, is_valid=True):
+    evaluation = {"is_valid": is_valid}
+    if feedback is not None:
+        evaluation["metadata"] = {"llm_feedback": feedback}
+    lineage = list(lineage or [])
+    return Program(
+        id=program_id,
+        code="x = " + repr(program_id) + "\n" + "#" * len(program_id) * 7,
+        fitness=(speed + accuracy) / 2 if fitness is None else fitness,
+        generation=len(lineage),
+        parent_id=lineage[-1] if lineage else None,
+        lineage=lineage,
+        metrics={"speed": speed, "accuracy": accuracy},
+        metadata={
+            "normalized_metrics": {"speed": speed, "accuracy": accuracy},
+            "selection_score": (speed + accuracy) / 2,
+        },
+        evaluation=evaluation,
+    )
+
+
+def _populated_resurfacing_db(tmp_path):
+    db = _two_metric_db(tmp_path)
+    rows = [
+        ("root", 0.5, 0.5, [], [{"name": "style", "normalized_score": 0.3}]),
+        ("fast", 0.9, 0.2, ["root"], [{"name": "style", "normalized_score": 0.8}]),
+        ("accurate", 0.2, 0.9, ["root"], None),
+        ("weak", 0.1, 0.1, ["root", "fast"], [{"name": "style", "normalized_score": 0.9}]),
+        ("solo", 0.4, 0.7, [], None),
+    ]
+    for program_id, speed, accuracy, lineage, feedback in rows:
+        program = _resurfacing_program(program_id, speed, accuracy, lineage=lineage, feedback=feedback)
+        db.admit(program)
+        db.log(program)
+    root = db.logged_program("root")
+    # Invalid evaluation: rejected at the gate and logged as a failure.
+    invalid = _resurfacing_program(
+        "invalid", 1.0, 1.0, lineage=["root"], is_valid=False,
+        feedback=[{"name": "style", "normalized_score": 1.0}],
+    )
+    admission = db.admit(invalid)
+    db.log_failure(invalid, root, "mutation", None, admission)
+    db.log(invalid)
+    # Valid but below the admission threshold.
+    below = _resurfacing_program("below", 1.0, 1.0, fitness=-0.5, lineage=["root"])
+    admission = db.admit(below)
+    db.log_failure(below, root, "mutation", None, admission)
+    db.log(below)
+    return db
+
+
+def test_objective_frontier_snapshot_excludes_rejected_programs(tmp_path):
+    db = _populated_resurfacing_db(tmp_path)
+    frontier = db.objective_frontier_snapshot()
+    ids = [record["program_id"] for record in frontier["programs"]]
+    assert set(ids) == {"fast", "accurate", "solo", "root"}
+    assert "invalid" not in ids and "below" not in ids
+    assert frontier["metric_order"] == ["speed", "accuracy"]
+    history = db.objective_history_snapshot()
+    result = validate_objective_history_summary(history)
+    assert result.ok, result.issues
+    assert result.frontier_program_count == 4
+
+
+def test_database_resurfacing_queries_are_ranked_and_filtered(tmp_path):
+    db = _populated_resurfacing_db(tmp_path)
+    ids = lambda programs: [program.id for program in programs]
+    assert ids(db.resurface_by_metric("speed", 2)) == ["fast", "root"]
+    assert ids(db.resurface_by_metric("accuracy", 5, exclude_ids={"accurate"})) == [
+        "solo", "root", "fast", "weak",
+    ]
+    assert ids(db.resurface_by_lineage("root", 10)) == ["accurate", "fast", "root", "weak"]
+    assert ids(db.resurface_by_feedback("style", 10)) == ["weak", "fast", "root"]
+    novelty = db.resurface_by_novelty(10)
+    assert set(ids(novelty)) <= {"root", "fast", "accurate", "weak", "solo"}
+    assert ids(novelty) == ids(db.resurface_by_descriptor("diversity", 10))
+    with pytest.raises(ValueError):
+        db.resurface_by_metric("latency", 1)
+
+
+def test_database_resurfacing_returns_snapshots_and_is_read_only(tmp_path):
+    db = _populated_resurfacing_db(tmp_path)
+    run_dir = tmp_path / "runs" / "t"
+    before_files = {
+        path.name: path.read_bytes() for path in run_dir.iterdir() if path.is_file()
+    }
+    before_archive = db.archive_state_snapshot()
+    before_commitment = db.admission_stream_commitment()
+    surfaced = db.resurface_by_metric("speed", 1)
+    surfaced[0].metadata["tampered"] = True
+    surfaced[0].lineage.append("x")
+    db.resurface_by_lineage("root", 3)
+    db.resurface_by_feedback("style", 3)
+    db.resurface_by_novelty(3)
+    db.objective_frontier_snapshot()
+    db.failure_records_snapshot()
+    assert "tampered" not in db.resurface_by_metric("speed", 1)[0].metadata
+    assert db.archive_state_snapshot() == before_archive
+    assert db.admission_stream_commitment() == before_commitment
+    after_files = {
+        path.name: path.read_bytes() for path in run_dir.iterdir() if path.is_file()
+    }
+    assert after_files == before_files
+
+
+def test_failure_records_snapshot_is_bounded_copy(tmp_path):
+    db = _populated_resurfacing_db(tmp_path)
+    records = db.failure_records_snapshot()
+    assert [record["program_id"] for record in records] == ["invalid", "below"]
+    records[0]["program_id"] = "changed"
+    assert db.failure_records_snapshot()[0]["program_id"] == "invalid"
+    assert [r["program_id"] for r in db.failure_records_snapshot(limit=1)] == ["below"]
+    assert db.failure_records_snapshot(limit=0) == []
+    with pytest.raises(ValueError, match="at most"):
+        db.failure_records_snapshot(limit=10_000)
+    with pytest.raises(ValueError, match="non-negative"):
+        db.failure_records_snapshot(limit=-1)

@@ -1086,7 +1086,7 @@ def prompt_id_scheme(prompt_id: object) -> str:
 # ones join the PromptDatabase as children of their parent. Each candidate
 # produced with a prompt gives that prompt a composite reward built from the
 # child's improvement over its parent, whether the child was valid, and how
-# different the prompt is from the rest of the population. Only the search
+# different the prompt was from the population when it was created. Only the search
 # score the loop selects on reaches this reward; held-out scores never do.
 
 META_PROMPT_EVOLUTION_POLICY = "libreevolve.meta_prompt_evolution.v1"
@@ -1398,6 +1398,7 @@ class MetaPromptController:
         self._settings = settings
         self._holdout_guard = holdout_guard
         self._stats: dict[str, MetaPromptStats] = {}
+        self._diversity: dict[str, float] = {}
         self._ran_generations: set[int] = set()
         self._champion_id: str | None = None
         self.outcomes: list[MetaPromptOutcome] = []
@@ -1428,12 +1429,44 @@ class MetaPromptController:
         )
 
     def diversity(self, prompt_id: str) -> float:
+        """The prompt's diversity bonus, fixed when the prompt was created.
+
+        An evolved prompt keeps the ``diversity_at_creation`` measured against
+        the population it joined. A seed is measured against the other seeds,
+        and any other prompt against the prompts added before it. The value
+        never changes afterwards, so a candidate's reward does not depend on
+        when it is admitted (serial and lookahead runs agree).
+        """
+        cached = self._diversity.get(prompt_id)
+        if cached is not None:
+            return cached
         programs = self._db.all()
         target = _find_program(programs, prompt_id)
-        return template_diversity(
-            target.template,
-            (program.template for program in programs if program.id != prompt_id),
-        )
+        recorded = target.metadata.get("diversity_at_creation")
+        if (
+            isinstance(recorded, (int, float))
+            and not isinstance(recorded, bool)
+            and math.isfinite(float(recorded))
+            and 0.0 <= float(recorded) <= 1.0
+        ):
+            value = float(recorded)
+        elif target.metadata.get("source") == "seed":
+            value = template_diversity(
+                target.template,
+                (
+                    program.template
+                    for program in programs
+                    if program.id != prompt_id
+                    and program.metadata.get("source") == "seed"
+                ),
+            )
+        else:
+            index = next(i for i, program in enumerate(programs) if program.id == prompt_id)
+            value = template_diversity(
+                target.template, (program.template for program in programs[:index])
+            )
+        self._diversity[prompt_id] = value
+        return value
 
     def reward(self, prompt_id: str) -> float | None:
         """Aggregate composite reward, or ``None`` before any observation."""

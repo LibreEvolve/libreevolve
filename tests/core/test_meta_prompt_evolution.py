@@ -581,23 +581,81 @@ def test_evolve_with_default_config_makes_no_meta_prompt_calls(tmp_path):
         assert META_PROMPT_REWARD_KEY not in row["program"]["metadata"]
 
 
-def test_lookahead_admission_path_records_composite_reward(tmp_path):
-    llm, run_dir = _run(
-        tmp_path,
-        "meta_lookahead",
-        meta_prompt_interval=1,
-        async_generation_window=2,
-        async_candidate_evaluation=True,
+def _score_rows_by_candidate(run_dir: Path) -> dict[str, dict]:
+    rows = {}
+    for row in _rows(run_dir, "prompt_history.jsonl"):
+        if row["event"] != "score":
+            continue
+        metadata = row["program"]["metadata"]
+        rows[metadata["last_program_id"]] = {
+            "prompt_id": row["program"]["id"],
+            "reward": metadata[META_PROMPT_REWARD_KEY],
+            "normalized": metadata["last_prompt_reward"]["normalized"],
+        }
+    return rows
+
+
+def _assert_rewards_follow_formula(run_dir: Path) -> None:
+    history = {row["id"]: row for row in _rows(run_dir, "history.jsonl")}
+    added = {
+        row["program"]["id"]: row["program"]
+        for row in _rows(run_dir, "prompt_history.jsonl")
+        if row["event"] == "add"
+    }
+    for candidate_id, row in _score_rows_by_candidate(run_dir).items():
+        child = history[candidate_id]
+        parent = history[child["parent_id"]]
+        valid = bool(child["evaluation"]["is_valid"]) and child["fitness"] >= 0.0
+        improvement = min(1.0, max(0.0, child["fitness"] - parent["fitness"])) if valid else 0.0
+        prompt = added[row["prompt_id"]]
+        diversity = prompt["metadata"].get("diversity_at_creation", 1.0)  # lone seed: 1.0
+        expected = composite_prompt_reward(
+            child_improvement=improvement,
+            validity=1.0 if valid else 0.0,
+            diversity=diversity,
+        )
+        assert row["reward"]["diversity"] == pytest.approx(diversity)
+        assert row["reward"]["composite"] == pytest.approx(expected)
+        assert row["normalized"] == pytest.approx(expected)
+
+
+def test_serial_and_lookahead_admission_give_identical_rewards(tmp_path):
+    common = {
+        "meta_prompt_interval": 1,
+        "async_candidate_evaluation": True,
+        "seed": 7,
+    }
+    _llm, serial = _run(tmp_path / "serial", "serial", **common)
+    _llm, lookahead = _run(
+        tmp_path / "lookahead", "lookahead", async_generation_window=2, **common
     )
-    runtime = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))[
+    _llm, lookahead_again = _run(
+        tmp_path / "again", "again", async_generation_window=2, **common
+    )
+
+    serial_runtime = json.loads((serial / "manifest.json").read_text(encoding="utf-8"))[
         "runtime"
     ]
-    assert runtime["status"] == "completed"
-    assert "meta_prompt" in {call["role"] for call in llm.call_history}
-    scores = [
-        row for row in _rows(run_dir, "prompt_history.jsonl") if row["event"] == "score"
+    runtime = json.loads((lookahead / "manifest.json").read_text(encoding="utf-8"))[
+        "runtime"
     ]
-    assert len(scores) == 3
-    for row in scores:
-        assert META_PROMPT_REWARD_KEY in row["program"]["metadata"]
-        assert META_PROMPT_STATS_KEY in row["program"]["metadata"]
+    assert "controller_telemetry" not in serial_runtime
+    telemetry = runtime["controller_telemetry"]["cross_generation_lookahead"]
+    assert telemetry["effective_window"] == 2
+    assert telemetry["admitted_candidates"] == 3
+
+    serial_rows = _score_rows_by_candidate(serial)
+    lookahead_rows = _score_rows_by_candidate(lookahead)
+    assert len(serial_rows) == len(lookahead_rows) == 3
+    # Both admission paths apply the composite reward with the same formula.
+    _assert_rewards_follow_formula(serial)
+    _assert_rewards_follow_formula(lookahead)
+    # Lookahead samples later generations before earlier admissions land, so
+    # it may pick different parents; every candidate both runs produced gets
+    # an identical reward.
+    shared = sorted(set(serial_rows) & set(lookahead_rows))
+    assert shared, "serial and lookahead runs share no candidate"
+    for candidate_id in shared:
+        assert serial_rows[candidate_id] == lookahead_rows[candidate_id]
+    # The same deterministic lookahead run reproduces its rewards exactly.
+    assert _score_rows_by_candidate(lookahead_again) == lookahead_rows

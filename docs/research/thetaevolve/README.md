@@ -35,3 +35,5 @@ Before any reproduction or implementation claim:
 2. Trace parser, duplicate detection, sequential insertion and verifier contracts against the pinned source, including invalid-output and timeout cases. Establish whether its code exactly matches the reported experiments.
 3. Independently validate the task evaluators and the strict circle-packing conversion; distinguish corrected and uncorrected autocorrelation objectives. Compare individual seed results with Appendix E, preserving optimization direction and tolerances.
 4. Run paired, budget-matched experiments only with authorized compute and retain seeds, prompts, checkpoints, source revision and raw measurements. Independently check the statistical and mathematical conclusions. No such run is claimed here.
+
+The pre-implementation [model-update contract](../../model-update-contract.md) for [#217](https://github.com/LibreEvolve/libreevolve/issues/217) defines the fields a future adapter proposal must declare. It is a validator, not an adapter or experiment.

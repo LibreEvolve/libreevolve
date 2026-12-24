@@ -113,7 +113,11 @@ offline tests and the "Available today" lists are updated.
 
 ### 9. Optional Plugins/ThetaEvolve
 
-- Available today: none.
+- Available today: no plugin or adapter. A declaration-only
+  [model-update contract](model-update-contract.md) validator
+  (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
+  inputs, identities, resource bounds, failure handling and review records; it
+  authorizes and performs no training or live evaluation.
 - Planned: an optional, separately installed plugin interface, including
   ThetaEvolve-style extensions. Plugins will not be part of the default install
   or the offline CI lane.

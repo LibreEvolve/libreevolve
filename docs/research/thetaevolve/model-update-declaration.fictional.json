@@ -1,0 +1,78 @@
+{
+  "schema": "libreevolve.model_update_contract.v1",
+  "adapter_id": "fictional-update-adapter",
+  "source": {
+    "paper_id": "2511.23473",
+    "version": "v1",
+    "pdf_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "upstream_repository": "https://example.invalid/fictional-upstream",
+    "upstream_commit": "2222222222222222222222222222222222222222"
+  },
+  "task": {
+    "task_id": "fictional-task",
+    "version": "1",
+    "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "evaluator": {
+    "evaluator_id": "fictional-evaluator",
+    "version": "1",
+    "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+    "direction": "maximize",
+    "tolerance": 0
+  },
+  "base_model": {
+    "model_id": "fictional-model",
+    "revision": "fictional-revision-1",
+    "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+  },
+  "rollouts": {
+    "schema": "libreevolve.model_update_rollouts.v1",
+    "parents_per_batch": 2,
+    "responses_per_parent": 3,
+    "max_response_tokens": 64,
+    "temperature": 0.5,
+    "seed": 7
+  },
+  "reward": {
+    "mode": "normalized_clipped",
+    "preserve_negative_penalties": true,
+    "clip_min": 0,
+    "clip_max": 1
+  },
+  "optimizer": {
+    "algorithm": "grpo",
+    "clip_low": 0.1,
+    "clip_high": 0.15,
+    "learning_rate": 0.001
+  },
+  "resources": {
+    "max_update_steps": 1,
+    "max_wall_seconds": 60,
+    "max_accelerator_hours": 0.5,
+    "max_concurrent_verifiers": 1,
+    "max_checkpoint_bytes": 1024,
+    "network": "none",
+    "held_out_cases_in_rollouts": false
+  },
+  "failure_handling": {
+    "evaluator_error": "quarantine_sample",
+    "evaluator_timeout": "quarantine_sample",
+    "missing_metric": "abort",
+    "nonfinite_reward": "abort",
+    "checkpoint_write_failure": "abort",
+    "resource_limit": "abort",
+    "cancellation": "abort"
+  },
+  "review": {
+    "status": "pending",
+    "author": "fictional-author",
+    "reviewer": null,
+    "reviewed_commit": null
+  },
+  "authorization": {
+    "training": false,
+    "live_evaluation": false,
+    "model_download": false,
+    "reference": null
+  }
+}

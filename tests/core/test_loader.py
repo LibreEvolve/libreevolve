@@ -2254,3 +2254,169 @@ def test_loader_multi_file_workspace_with_seed_policy(tmp_path):
     assert set(seed.files) == {"main.py", "pkg/util.py"}
     assert loaded.initial_programs == ["from pkg import util\n"]
     assert loaded.initial_workspace_policy
+
+
+# Problem-level ``mode: candidate_runner`` stages (#594)
+# ---------------------------------------------------------------------------
+
+_PY_RUNNER = {
+    "language": "Python_Text",
+    "file_patterns": ["solution.py"],
+    "runner_command": ["{python}", "-I", "-B", "{primary}"],
+    "execution_status": "executable_local_subprocess",
+}
+_PY_RUNNER_STAGE = {
+    "name": "run_python",
+    "mode": "candidate_runner",
+    "language_runner": "PYTHON_TEXT",
+    "timeout_sec": 30,
+}
+_RUNNER_SCORER = (
+    "def evaluate(code, workspace, stage):\n"
+    "    record = stage.get('candidate_runner') or {}\n"
+    "    runner = record.get('runner') or {}\n"
+    "    if record.get('status') != 'completed' or runner.get('returncode') != 0:\n"
+    "        return {'score': 0.0, 'is_valid': False}\n"
+    "    value = float(str(runner.get('stdout', '')).strip())\n"
+    "    return {'score': 1.0 / (1.0 + abs(value - 42.0)), 'is_valid': True}\n"
+)
+
+
+def _write_runner_stage_problem(tmp_path: Path, **config) -> Path:
+    problem = _make(tmp_path)
+    seeds = problem / "initial_programs"
+    (seeds / "seed.py").unlink()
+    (seeds / "solution.py").write_text("print(6 * 7)\n", encoding="utf-8")
+    (problem / "validate.py").write_text(_RUNNER_SCORER, encoding="utf-8")
+    raw = {
+        "candidate_language_runners": [dict(_PY_RUNNER)],
+        "eval_stages": [dict(_PY_RUNNER_STAGE)],
+    }
+    raw.update(config)
+    (problem / "config.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return problem
+
+
+def test_loader_accepts_problem_level_candidate_runner_stage(tmp_path):
+    from libreevolve.problems.problem_spec import StageMode
+
+    problem = _write_runner_stage_problem(tmp_path)
+    before = _problem_tree_snapshot(problem)
+    loaded = load_problem(problem)
+    assert loaded.spec is not None
+    (stage,) = loaded.spec.stages
+    assert stage.mode is StageMode.CANDIDATE_RUNNER
+    assert (stage.name, stage.language_runner, stage.build_system) == (
+        "run_python", "python_text", None,
+    )
+    assert loaded.spec.candidate_runner_stages == (stage,)
+    assert [item["language"] for item in loaded.candidate_language_runners] == [
+        "python_text"
+    ]
+    # Bindings are checked on a copy: config.yaml and the tree stay as written.
+    assert _problem_tree_snapshot(problem) == before
+
+
+@pytest.mark.parametrize(("stage", "config", "exc", "fragment"), [
+    ({"language_runner": "cobol"}, {}, CandidateRunnerConfigError,
+     "references unknown candidate language runner 'cobol'"),
+    ({"build_system": "make"}, {}, CandidateRunnerConfigError,
+     "references unknown candidate build system 'make'"),
+    ({"language_runner": None}, {}, ValueError,
+     r"eval_stages\[0\]\.language_runner is required"),
+    ({}, {"candidate_language_runners": None}, CandidateRunnerConfigError,
+     "references unknown candidate language runner"),
+    ({}, {"candidate_language_runners": [
+        {**_PY_RUNNER, "execution_status": "declared_metadata_only"}]},
+     CandidateRunnerConfigError, "must reference an 'executable_local_subprocess'"),
+    ({}, {"validator_network_policy": "deny"}, CandidateRunnerConfigError,
+     "requires validator_network_policy='host'"),
+    ({"eval_inputs": {"x": 1}}, {}, ValueError, "requires mode='embedded_evaluate'"),
+])
+def test_loader_rejects_invalid_problem_level_runner_stage(
+    tmp_path, stage, config, exc, fragment
+):
+    merged = {**_PY_RUNNER_STAGE, **stage}
+    merged = {key: value for key, value in merged.items() if value is not None}
+    problem = _write_runner_stage_problem(tmp_path, eval_stages=[merged], **config)
+    before = _problem_tree_snapshot(problem)
+    with pytest.raises(exc, match=fragment):
+        load_problem(problem)
+    assert _problem_tree_snapshot(problem) == before
+
+
+def test_loader_rejects_oci_runner_build_without_digest_pin(tmp_path):
+    build = {
+        "name": "oci_python",
+        "build_files": ["solution.py"],
+        "build_command": ["python3", "-c", "pass"],
+        "execution_environment": {
+            "type": "oci_container_v1",
+            "image": "docker.io/library/python:3.12",
+        },
+        "execution_status": "executable_local_subprocess",
+    }
+    runner = {**_PY_RUNNER, "runner_command": ["python3", "{primary}"]}
+    problem = _write_runner_stage_problem(
+        tmp_path,
+        candidate_language_runners=[runner],
+        candidate_build_systems=[build],
+        eval_stages=[{**_PY_RUNNER_STAGE, "build_system": "oci_python"}],
+    )
+    with pytest.raises(CandidateRunnerConfigError, match="pinned with") as info:
+        load_problem(problem)
+    assert "config.yaml" in str(info.value)
+
+
+def test_loader_runner_stage_without_validate_py_fails_closed(tmp_path):
+    problem = _write_runner_stage_problem(tmp_path)
+    (problem / "validate.py").unlink()
+    with pytest.raises(FileNotFoundError, match="validate.py"):
+        load_problem(problem)
+
+
+def test_problem_rejects_spec_runner_stage_without_declaration(tmp_path):
+    loaded = load_problem(_write_runner_stage_problem(tmp_path))
+    fields = {
+        "name": loaded.name,
+        "task_description": loaded.task_description,
+        "metrics": [dict(metric) for metric in loaded.metrics],
+        "primary_metric": loaded.primary_metric,
+        "primary_bounds": loaded.primary_bounds,
+        "validate_path": loaded.validate_path,
+        "initial_programs": loaded.initial_programs,
+        "problem_dir": loaded.problem_dir,
+        "spec": loaded.spec,
+    }
+    with pytest.raises(ValueError, match="not a declared candidate language runner"):
+        Problem(**fields)
+    rebuilt = Problem(
+        **fields, candidate_language_runners=loaded.candidate_language_runners
+    )
+    assert rebuilt.spec is loaded.spec
+
+
+def test_loaded_runner_stage_problem_evaluates_offline(tmp_path):
+    """A host_subprocess_v1 Python runner stage loads and the evaluator runs it."""
+    from libreevolve import cli
+    from libreevolve.core.evaluator import CascadeEvaluator
+
+    problem = load_problem(_write_runner_stage_problem(tmp_path))
+    config = cli._build_config(problem)
+    evaluator = CascadeEvaluator(
+        problem,
+        stages=config.eval_stages,
+        candidate_language_runners=config.candidate_language_runners,
+        candidate_build_systems=config.candidate_build_systems,
+        external_command_policy=config.external_command_policy,
+    )
+    workspace = problem.initial_workspaces[0]
+    assert workspace.primary_file == "solution.py"
+    result = evaluator.evaluate(workspace, None)
+    assert result.is_valid is True, result.error
+    assert result.fitness == 1.0
+    record = result.metadata["candidate_runner"]
+    assert record["execution_environment"]["type"] == "host_subprocess_v1"
+    assert record["status"] == "completed"
+    assert record["build"] is None
+    assert record["runner"]["stdout"].strip() == "42"

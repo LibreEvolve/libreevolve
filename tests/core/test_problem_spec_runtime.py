@@ -108,7 +108,25 @@ def test_stage_spec_from_mapping_defaults_to_external_validator():
     [
         ("not a mapping", "must be a mapping"),
         ({1: "x"}, "keys must be strings"),
-        ({"mode": "candidate_runner"}, "mode must be one of"),
+        ({"mode": "candidate_runner"}, "language_runner is required"),
+        ({"mode": "candidate_runner", "language_runner": ""}, "language_runner is required"),
+        ({"mode": "candidate_runner", "language_runner": 7}, "language_runner is required"),
+        ({"mode": "candidate_runner", "language_runner": "bad id"}, "manifest-safe identifier"),
+        (
+            {"mode": "candidate_runner", "language_runner": "py", "build_system": ""},
+            "build_system must be a non-empty identifier",
+        ),
+        (
+            {"mode": "candidate_runner", "language_runner": "py", "build_system": "a/b"},
+            "manifest-safe identifier",
+        ),
+        (
+            {"mode": "candidate_runner", "language_runner": "py", "eval_inputs": {}},
+            "requires mode='embedded_evaluate'",
+        ),
+        ({"language_runner": "py"}, "require mode='candidate_runner'"),
+        ({"mode": "embedded_evaluate", "build_system": "make"}, "require mode='candidate_runner'"),
+        ({"mode": "oci_runner"}, "mode must be one of"),
         ({"mode": None}, "mode must be one of"),
         ({"name": "validate"}, "reserved"),
         ({"name": "bad name"}, "manifest-safe"),
@@ -120,6 +138,40 @@ def test_stage_spec_from_mapping_defaults_to_external_validator():
 def test_invalid_stage_definition_is_rejected(record, match):
     with pytest.raises(ValueError, match=match):
         StageSpec.from_mapping(0, record)
+
+
+def test_stage_spec_from_mapping_accepts_candidate_runner_stage():
+    stage = StageSpec.from_mapping(
+        2,
+        {
+            "name": "run_c",
+            "mode": "candidate_runner",
+            "language_runner": "Expression",
+            "build_system": "C_Compiler",
+            "timeout_sec": 30,
+        },
+    )
+    assert stage.mode is StageMode.CANDIDATE_RUNNER
+    assert StageMode("candidate_runner") is StageMode.CANDIDATE_RUNNER
+    # Ids are lower-cased like the normalized runner/build declarations.
+    assert (stage.language_runner, stage.build_system) == ("expression", "c_compiler")
+    # The built candidate is scored by the problem's validate.py.
+    assert stage.needs_validate_script
+    host_only = StageSpec.from_mapping(0, {"mode": "candidate_runner", "language_runner": "py"})
+    assert host_only.build_system is None
+    with pytest.raises(FrozenInstanceError):
+        stage.language_runner = "other"  # type: ignore[misc]
+
+
+def test_stage_spec_constructor_validates_runner_fields():
+    with pytest.raises(ValueError, match="language_runner is required"):
+        StageSpec(0, StageMode.CANDIDATE_RUNNER)
+    with pytest.raises(ValueError, match="require mode='candidate_runner'"):
+        StageSpec(0, StageMode.EXTERNAL_VALIDATOR, language_runner="py")
+    with pytest.raises(ValueError, match="manifest-safe identifier"):
+        StageSpec(0, StageMode.CANDIDATE_RUNNER, language_runner=["py"])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="manifest-safe identifier"):
+        StageSpec(0, StageMode.CANDIDATE_RUNNER, language_runner="py", build_system="x y")
 
 
 def test_stage_spec_rejects_untyped_mode_and_negative_index():
@@ -171,6 +223,18 @@ def test_embedded_only_problem_spec_requires_all_embedded_stages():
         ProblemSpec(
             "task", (_objective(),), "score", embedded,
             (StageSpec(0, StageMode.EMBEDDED_EVALUATE), StageSpec(1)),
+        )
+
+
+def test_problem_spec_lists_candidate_runner_stages_and_refuses_embedded_only():
+    runner = StageSpec(1, StageMode.CANDIDATE_RUNNER, name="run", language_runner="py")
+    spec = ProblemSpec("task", (_objective(),), "score", stages=(StageSpec(0), runner))
+    assert spec.candidate_runner_stages == (runner,)
+    embedded = EvaluatorSpec(EvaluatorKind.EMBEDDED_ONLY, None)
+    with pytest.raises(ValueError, match=r"eval_stages\[1\] uses candidate_runner"):
+        ProblemSpec(
+            "task", (_objective(),), "score", embedded,
+            (StageSpec(0, StageMode.EMBEDDED_EVALUATE), runner),
         )
 
 
@@ -239,7 +303,9 @@ def test_load_problem_requires_evaluator(tmp_path):
 @pytest.mark.parametrize(
     "stages,match",
     [
-        ([{"mode": "candidate_runner"}], r"eval_stages\[0\]\.mode must be one of"),
+        ([{"mode": "candidate_runner"}], r"eval_stages\[0\]\.language_runner is required"),
+        ([{"mode": "remote_runner"}], r"eval_stages\[0\]\.mode must be one of"),
+        ([{"name": "gate", "build_system": "make"}], "require mode='candidate_runner'"),
         ([{"name": "syntax"}], "reserved"),
         ([{"name": "a"}, {"name": "a"}], "stage names must be unique"),
         ([{"eval_inputs": {"x": 1}}], "requires mode='embedded_evaluate'"),

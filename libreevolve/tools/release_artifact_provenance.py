@@ -3,7 +3,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
+
+from libreevolve.tools.git_identity_capture import (
+    GitIdentityCaptureError, _capture, capture_git_identity,
+)
 from pathlib import Path
 from typing import Any
 
@@ -39,15 +44,11 @@ def collect_release_artifact_provenance(
         for path in source_files
         if (project_root / path).is_file()
     }
-    git_commit = _git_output(project_root, "rev-parse", "HEAD") or None
-    tracked_status = _git_output(
-        project_root,
-        "status",
-        "--porcelain",
-        "--untracked-files=no",
-    )
-    if git_commit is not None and tracked_status is None:
-        raise ValueError("Unable to determine tracked source status with Git")
+    try:
+        git_commit = capture_git_identity(project_root)
+    except GitIdentityCaptureError as exc:
+        raise ValueError(f"Unable to determine Git identity: {exc}") from None
+    tracked_status = _tracked_status(project_root)
 
     return {
         "schema": RELEASE_ARTIFACT_PROVENANCE_SCHEMA,
@@ -163,21 +164,20 @@ def _file_hash(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _git_output(root: Path, *args: str) -> str | None:
+def _tracked_status(root: Path) -> bytes:
+    """Capture the fixed tracked-status command completely, without exposing paths."""
     try:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=root,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=5.0,
+        process = subprocess.Popen(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, start_new_session=(os.name == "posix"),
         )
-    except subprocess.TimeoutExpired:
-        raise ValueError(f"Git {args[0]} timed out while collecting release provenance") from None
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    return result.stdout.strip()
+    except OSError:
+        raise ValueError("Unable to start Git status") from None
+    try:
+        return _capture(process, limit=1_000_000, timeout=5.0)
+    except GitIdentityCaptureError as exc:
+        raise ValueError("Unable to determine tracked source status with Git: " + str(exc)) from None
 
 
 def _relative_or_absolute(path: Path, root: Path) -> str:

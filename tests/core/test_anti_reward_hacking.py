@@ -578,13 +578,14 @@ SPOOFING_CANDIDATE = textwrap.dedent(
 )
 
 
-def test_result_spoofing_succeeds_without_guards(problem_dir: Path) -> None:
-    """Baseline: the spoof works on an unguarded local evaluator."""
+def test_result_spoofing_fails_without_anti_cheat_guards(problem_dir: Path) -> None:
+    """The runner's result file is private (#312): the old spoof target is ignored."""
     result = CascadeEvaluator(_problem(problem_dir), timeout_sec=30).evaluate(
         SPOOFING_CANDIDATE, None
     )
-    assert result.is_valid is True
-    assert result.fitness == pytest.approx(1.0)
+    assert result.is_valid is False
+    assert result.error == "runner_tamper"
+    assert result.metadata["runner_tamper"]["unexpected_entries"] == ["evaluator_result.json"]
 
 
 def test_result_spoofing_is_caught_statically(problem_dir: Path) -> None:

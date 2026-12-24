@@ -4147,6 +4147,81 @@ def _render_io_summary(
     return "\n".join(lines)
 
 
+PROMPT_INJECTION_NEUTRALIZED = "[untrusted marker neutralized]"
+"""Replacement text for a system/role or edit-format marker found in
+evaluator output before that output is quoted into a prompt."""
+
+_PROMPT_INJECTION_MARKER_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Chat-template control tokens such as <|im_start|>, <|system|>, <|eot_id|>.
+    re.compile(r"<\|[^|<>\n]{0,48}\|>"),
+    # Llama-style instruction and system delimiters.
+    re.compile(r"\[/?INST\]|<</?SYS>>", re.IGNORECASE),
+    # XML-ish role or instruction tags: <system>, </assistant>, <instructions>.
+    re.compile(
+        r"</?\s*(?:system|assistant|user|human|developer|tool|instructions?)"
+        r"(?:\s[^<>\n]{0,64})?\s*>",
+        re.IGNORECASE,
+    ),
+    # Role prefixes at the start of a line: "SYSTEM:", "### Assistant:".
+    re.compile(
+        r"^[ \t>#*_-]*(?:system|assistant|human|developer)[ \t]*:",
+        re.IGNORECASE | re.MULTILINE,
+    ),
+    # LibreEvolve edit-format fences, so evaluator output cannot pose as a
+    # proposed patch: <<<SEARCH, >>>REPLACE, <<<FILE, >>>FILE, conflict fences.
+    re.compile(
+        r"^[ \t]*(?:<{3,7}[ \t]*(?:SEARCH|FILE)\b|>{3,7}[ \t]*(?:REPLACE|FILE)\b|={7,}[ \t]*$)",
+        re.MULTILINE,
+    ),
+    # Common instruction-override phrasing.
+    re.compile(
+        r"\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+)?(?:the\s+)?"
+        r"(?:previous|prior|above|earlier)\s+(?:instructions|prompts?|rules)\b",
+        re.IGNORECASE,
+    ),
+)
+
+_EVALUATOR_OUTPUT_PROMPT_FIELDS = frozenset(
+    {
+        "stdout",
+        "stderr",
+        "error",
+        "evaluation_stdout",
+        "evaluation_stderr",
+        "evaluation_error",
+    }
+)
+
+
+def neutralize_prompt_injection_markers(text: str) -> tuple[str, int]:
+    """Defang fake system/role markers in untrusted evaluator output.
+
+    Candidate code controls what it prints, so evaluator stdout, stderr and
+    error text may contain chat-template tokens, role prefixes, instruction
+    overrides or edit-format fences meant to be read as instructions when
+    the text is quoted into the next prompt. Each match is replaced with
+    :data:`PROMPT_INJECTION_NEUTRALIZED`; the count of replacements is
+    returned alongside the text. This narrows obvious injection vectors; it
+    does not make arbitrary untrusted text safe to follow.
+    """
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    total = 0
+    for pattern in _PROMPT_INJECTION_MARKER_PATTERNS:
+        text, count = pattern.subn(PROMPT_INJECTION_NEUTRALIZED, text)
+        total += count
+    return text, total
+
+
+def _neutralize_evaluator_field(value: object, field: str) -> object:
+    if value is None or field not in _EVALUATOR_OUTPUT_PROMPT_FIELDS:
+        return value
+    neutralized, _count = neutralize_prompt_injection_markers(
+        str(value).replace("\r\n", "\n")
+    )
+    return neutralized
+
+
 def _short_execution_output_field(
     value: object,
     field: str,
@@ -4155,6 +4230,7 @@ def _short_execution_output_field(
     max_chars = max_chars_by_field.get(field)
     if max_chars == 0:
         return ""
+    value = _neutralize_evaluator_field(value, field)
     return _short(
         value,
         max_chars=max_chars if max_chars is not None else _MAX_FEEDBACK_FIELD_CHARS,
@@ -7497,6 +7573,7 @@ def _short_recent_failure_field(
     max_chars = max_chars_by_field.get(field)
     if max_chars == 0:
         return ""
+    value = _neutralize_evaluator_field(value, field)
     return _short(
         value,
         max_chars=max_chars if max_chars is not None else default_max_chars,

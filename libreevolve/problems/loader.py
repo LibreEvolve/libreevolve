@@ -20,6 +20,7 @@ from libreevolve.core.candidate import (
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
 from libreevolve.core.yaml_utils import redacted_yaml_error, safe_load_unique
+from libreevolve.problems.problem_spec import ProblemSpec
 
 _SEED_POLICY_MANIFEST_NAMES = ("seed_policy.yaml", "seed_policy.yml")
 _CONTEXT_MANIFEST_NAMES = ("context.yaml", "context.yml")
@@ -46,6 +47,7 @@ class Problem:
     config_source:    dict = field(
         default_factory=lambda: {"path": "config.yaml", "status": "not_loaded"}
     )
+    spec:             ProblemSpec | None = None
 
     def __post_init__(self) -> None:
         configured_primary_bounds = self.primary_bounds
@@ -60,6 +62,8 @@ class Problem:
         self.primary_bounds = primary_bounds
         self.validate_path = Path(self.validate_path)
         self.problem_dir = Path(self.problem_dir)
+        if self.spec is not None:
+            _validate_spec_matches_problem(self.spec, self)
 
     def metric(self, name: str) -> Mapping[str, object]:
         for metric in self.metrics:
@@ -150,10 +154,22 @@ def load_problem(problem_dir: str | Path) -> Problem:
         raise ValueError(f"metrics.yaml in {d}: 'metrics' must be a non-empty list")
     metrics, primary_metric, primary_bounds = _normalize_metric_schema(metrics, d)
     validate_path = d / "validate.py"
-    if _problem_file_exists_or_is_invalid(validate_path):
+    eval_stages = _problem_config_eval_stages(d)
+    validate_script_present = _problem_file_exists_or_is_invalid(validate_path)
+    if validate_script_present:
         _require_problem_file(validate_path, "validate.py")
-    elif not _problem_config_declares_embedded_only_evaluation(d):
+    elif not _eval_stages_are_embedded_only(eval_stages):
         _require_problem_file(validate_path, "validate.py")
+    # Fail closed on the typed task/evaluator/stage/objective schema while the
+    # problem is loaded: no configuration is built and no model is called first.
+    spec = _build_problem_spec(
+        d,
+        task=task,
+        metrics=metrics,
+        primary_metric=primary_metric,
+        validate_script_present=validate_script_present,
+        eval_stages=eval_stages,
+    )
     seed_dir = d / "initial_programs"
     workspaces, seed_sources, seed_skipped, seed_policy = _load_initial_workspaces(seed_dir)
     seeds = [workspace.code for workspace in workspaces]
@@ -175,7 +191,66 @@ def load_problem(problem_dir: str | Path) -> Problem:
                    initial_workspace_sources=seed_sources,
                    initial_workspace_skipped=seed_skipped,
                    initial_workspace_policy=seed_policy,
+                   spec=spec,
                    )
+
+
+def _build_problem_spec(
+    problem_dir: Path,
+    *,
+    task: str,
+    metrics: list[dict],
+    primary_metric: str,
+    validate_script_present: bool,
+    eval_stages: object,
+) -> ProblemSpec:
+    if eval_stages is not None and not isinstance(eval_stages, list):
+        raise ValueError(
+            f"{problem_dir / 'config.yaml'}: eval_stages must be a list of mappings"
+        )
+    try:
+        return ProblemSpec.from_records(
+            task=task,
+            metrics=metrics,
+            primary_metric=primary_metric,
+            validate_script_present=validate_script_present,
+            eval_stages=eval_stages,
+        )
+    except ValueError as exc:
+        raise ValueError(
+            f"{problem_dir}: invalid problem spec: {redact_sensitive_text(str(exc))}"
+        ) from exc
+
+
+def _validate_spec_matches_problem(spec: object, problem: Problem) -> None:
+    if not isinstance(spec, ProblemSpec):
+        raise ValueError("spec must be a ProblemSpec")
+    if spec.primary_objective != problem.primary_metric:
+        raise ValueError("spec primary objective must match the problem primary metric")
+    expected = [
+        (
+            str(metric["name"]),
+            str(metric["direction"]),
+            tuple(float(bound) for bound in metric["bounds"]),  # type: ignore[union-attr]
+            str(metric["source"]),
+            float(metric["weight"]),  # type: ignore[arg-type]
+        )
+        for metric in problem.metrics
+    ]
+    actual = [
+        (
+            objective.name,
+            objective.direction,
+            objective.bounds,
+            objective.source,
+            objective.weight,
+        )
+        for objective in spec.objectives
+    ]
+    if actual != expected:
+        raise ValueError("spec objectives must match the problem metric schema")
+    if spec.task != problem.task_description:
+        raise ValueError("spec task must match the problem task description")
 
 
 def _normalize_metric_schema(
@@ -391,23 +466,31 @@ def _problem_file_exists_or_is_invalid(path: Path) -> bool:
         return True
 
 
-def _problem_config_declares_embedded_only_evaluation(problem_dir: Path) -> bool:
+def _problem_config_eval_stages(problem_dir: Path) -> object:
+    """Return raw ``eval_stages`` from a readable problem config.yaml, else None.
+
+    An unreadable or unparsable config.yaml is reported by the configuration
+    loader; here it simply declares no stages, so validate.py stays required.
+    """
     path = problem_dir / "config.yaml"
     if _is_link(path):
-        return False
+        return None
     try:
         if not path.exists() or not path.is_file():
-            return False
+            return None
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return False
+        return None
     try:
         raw = safe_load_unique(text) if text.strip() else {}
     except yaml.YAMLError:
-        return False
+        return None
     if not isinstance(raw, dict) or not all(isinstance(key, str) for key in raw):
-        return False
-    stages = raw.get("eval_stages")
+        return None
+    return raw.get("eval_stages")
+
+
+def _eval_stages_are_embedded_only(stages: object) -> bool:
     if not isinstance(stages, list) or not stages:
         return False
     for stage in stages:

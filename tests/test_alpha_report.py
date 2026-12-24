@@ -414,9 +414,106 @@ def _child_running(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
+    if sys.platform == "darwin":
+        return _darwin_child_running(pid)
     from pathlib import Path
     stat = Path(f"/proc/{pid}/stat")
     return not (stat.exists() and stat.read_text().split(") ", 1)[1].startswith("Z"))
+
+
+DARWIN_PS_POLL_ATTEMPTS = 40
+DARWIN_PS_POLL_INTERVAL_SECONDS = 0.05
+
+
+def _darwin_ps_state(pid):
+    """Return the ``ps`` state code for ``pid``, or "" when it no longer exists."""
+    result = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        capture_output=True, text=True, check=False,
+    )
+    return result.stdout.strip()
+
+
+def _darwin_child_running(pid):
+    """macOS has no /proc: ask ``ps``, polling briefly while teardown finishes.
+
+    Empty output (gone) or a state starting with ``Z`` (zombie awaiting reaping)
+    means not running. Polling is bounded by a fixed attempt count.
+    """
+    for attempt in range(DARWIN_PS_POLL_ATTEMPTS):
+        state = _darwin_ps_state(pid)
+        if not state or state.startswith("Z"):
+            return False
+        if attempt + 1 < DARWIN_PS_POLL_ATTEMPTS:
+            time.sleep(DARWIN_PS_POLL_INTERVAL_SECONDS)
+    return True
+
+
+class _FakePs:
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+        self.calls = []
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append(argv)
+        stdout = self.outputs.pop(0) if len(self.outputs) > 1 else self.outputs[0]
+        return subprocess.CompletedProcess(argv, 0 if stdout else 1, stdout=stdout, stderr="")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows uses its own process handle check")
+@pytest.mark.parametrize("outputs,expected,calls", [
+    ([""], False, 1),
+    (["Z+\n"], False, 1),
+    (["Z\n"], False, 1),
+    (["S+\n", "S+\n", ""], False, 3),
+    (["R+\n", "Z\n"], False, 2),
+    (["S\n"], True, 40),
+    (["R+\n"], True, 40),
+])
+def test_child_running_darwin_uses_ps(monkeypatch, outputs, expected, calls):
+    fake = _FakePs(outputs)
+    sleeps = []
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    assert _child_running(4242) is expected
+    assert fake.calls == [["ps", "-o", "stat=", "-p", "4242"]] * calls
+    assert sleeps == [DARWIN_PS_POLL_INTERVAL_SECONDS] * (calls - 1)
+
+
+@pytest.mark.skipif(os.name == "nt" or not __import__("shutil").which("ps"),
+                    reason="needs a POSIX ps")
+def test_darwin_ps_state_reads_live_zombie_and_reaped_children():
+    child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+    try:
+        state = _darwin_ps_state(child.pid)
+        assert state and not state.startswith("Z"), state
+        child.kill()
+        for _ in range(100):  # bounded wait for the kernel to mark it defunct
+            state = _darwin_ps_state(child.pid)
+            if state.startswith("Z"):
+                break
+            time.sleep(0.02)
+        assert state.startswith("Z"), state
+    finally:
+        child.kill()
+        child.wait()
+    assert _darwin_ps_state(child.pid) == ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows uses its own process handle check")
+def test_child_running_darwin_missing_pid_skips_ps(monkeypatch):
+    def gone(pid, sig):
+        raise ProcessLookupError(pid)
+
+    def no_ps(*args, **kwargs):
+        raise AssertionError("ps must not run for a missing pid")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "kill", gone)
+    monkeypatch.setattr(subprocess, "run", no_ps)
+    assert _child_running(4242) is False
 
 
 @pytest.mark.parametrize("ending,status", [

@@ -15,6 +15,9 @@ import unicodedata
 
 from libreevolve.core.diff import (
     apply_diff,
+    find_search_spans,
+    skeleton_violation,
+    span_within_regions,
     parse_diff_blocks,
     _line_ending_tolerant_matches,
     _replace_line_ending_tolerant,
@@ -966,6 +969,23 @@ class EvolveBlock:
     content_end: int
     end: int
     content: str
+    end_marker_start: int
+    """Offset of the ``# EVOLVE-BLOCK-END`` line; ``content_start`` to here is editable."""
+
+
+@dataclass(frozen=True)
+class EvolveSkeleton:
+    """Immutable part of a candidate file with EVOLVE-BLOCK regions.
+
+    ``fixed_segments`` holds every byte outside the editable interiors, including
+    the marker lines themselves: the text before the first region, each START and
+    END marker line, and the text between and after regions. ``block_names``
+    records the ordered region identity (explicit names or ``block_<index>``).
+    Two versions of a file preserve the skeleton exactly when both are equal.
+    """
+
+    block_names: tuple[str, ...]
+    fixed_segments: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -989,6 +1009,67 @@ def has_evolve_blocks(code: str) -> bool:
     return bool(extract_evolve_blocks(code))
 
 
+def extract_evolve_skeleton(code: str) -> EvolveSkeleton | None:
+    """Return the fixed skeleton of ``code``, or None when it has no regions.
+
+    Raises ValueError when EVOLVE-BLOCK markers are malformed, so callers can
+    never mistake an unparsable file for one without a fixed skeleton.
+    """
+    blocks, error = _parse_evolve_blocks(code)
+    if error is not None:
+        raise ValueError(f"malformed_evolve_blocks:{error}")
+    if not blocks:
+        return None
+    segments: list[str] = []
+    cursor = 0
+    for block in blocks:
+        segments.append(code[cursor : block.content_start])
+        cursor = block.end_marker_start
+    segments.append(code[cursor:])
+    return EvolveSkeleton(
+        block_names=tuple(block.name for block in blocks),
+        fixed_segments=tuple(segments),
+    )
+
+
+def editable_evolve_spans(code: str) -> list[tuple[int, int]]:
+    """Return the ``(start, end)`` offsets of each editable region interior."""
+    return [
+        (block.content_start, block.end_marker_start)
+        for block in extract_evolve_blocks(code)
+    ]
+
+
+def validate_skeleton_preserved(original: str, candidate: str) -> str | None:
+    """Return an explicit ``skeleton_violation:*`` code if the skeleton changed.
+
+    Only the interiors of the original file's EVOLVE-BLOCK regions may differ.
+    A file without regions has no fixed skeleton and always passes. Added,
+    removed, renamed or reordered regions and any change to text outside the
+    interiors (marker lines included) fail closed, independent of how the edit
+    was expressed or whether its diff syntax parsed.
+    """
+    try:
+        before = extract_evolve_skeleton(original)
+    except ValueError as exc:
+        return str(exc)
+    if before is None:
+        return None
+    try:
+        after = extract_evolve_skeleton(candidate)
+    except ValueError:
+        return skeleton_violation("evolve_markers_broken")
+    if after is None:
+        return skeleton_violation("evolve_blocks_removed")
+    if len(after.block_names) != len(before.block_names):
+        return skeleton_violation("block_count_changed")
+    if after.block_names != before.block_names:
+        return skeleton_violation("block_names_changed")
+    if after.fixed_segments != before.fixed_segments:
+        return skeleton_violation("fixed_text_changed")
+    return None
+
+
 def apply_candidate_mutation(
     code: str,
     mutation_text: object,
@@ -1000,7 +1081,13 @@ def apply_candidate_mutation(
 
     `diff` mode applies SEARCH/REPLACE blocks. When EVOLVE-BLOCK markers are
     present, matches are restricted to marked regions so the skeleton is
-    preserved.
+    preserved; a SEARCH that only matches skeleton text, or straddles a region
+    boundary, fails with an explicit ``skeleton_violation:*`` code.
+
+    In every mode, a file that had EVOLVE-BLOCK regions must keep the same
+    ordered region names and byte-identical text outside region interiors
+    (see :func:`validate_skeleton_preserved`); otherwise the mutation is
+    rejected and the original code is returned unchanged.
 
     `full` mode replaces the whole candidate when no evolve blocks are present.
     With one evolve block, it replaces only that block's content. With multiple
@@ -1027,9 +1114,14 @@ def apply_candidate_mutation(
         result, err = _apply_full_replacement(code, mutation_text)
     else:
         return code, "unknown_mutation_mode"
-    if err is None and _candidate_text_utf8_error(result) is not None:
+    if err is not None:
+        return code, err
+    if _candidate_text_utf8_error(result) is not None:
         return code, "non_utf8_content"
-    return result, err
+    skeleton_error = validate_skeleton_preserved(code, result)
+    if skeleton_error is not None:
+        return code, skeleton_error
+    return result, None
 
 
 def apply_workspace_mutation(
@@ -1181,6 +1273,10 @@ def apply_workspace_mutation(
         if op == "delete":
             if rel_path not in files:
                 return workspace, f"{rel_path}:missing_source"
+            if has_evolve_blocks(files[rel_path]):
+                return workspace, (
+                    f"{rel_path}:{skeleton_violation('fixed_skeleton_file_deleted')}"
+                )
             if len(files) == 1:
                 return workspace, f"{rel_path}:cannot_delete_last_file"
             del files[rel_path]
@@ -1195,6 +1291,10 @@ def apply_workspace_mutation(
                 return workspace, f"{rel_path}:missing_source"
             if target_path in files:
                 return workspace, f"{target_path}:target_exists"
+            if has_evolve_blocks(files[rel_path]):
+                return workspace, (
+                    f"{rel_path}:{skeleton_violation('fixed_skeleton_file_moved')}"
+                )
             files[target_path] = files.pop(rel_path)
             if primary_file == rel_path:
                 primary_file = target_path
@@ -1633,7 +1733,8 @@ def _parse_evolve_blocks(code: str) -> tuple[list[EvolveBlock], str | None]:
             if open_block is None:
                 return blocks, "orphan_end"
             name, start, content_start = open_block
-            content_end = marker.line_start
+            end_marker_start = marker.line_start
+            content_end = end_marker_start
             if content_end > content_start and code[content_end - 1] == "\n":
                 content_end -= 1
             end = marker.line_end
@@ -1645,6 +1746,7 @@ def _parse_evolve_blocks(code: str) -> tuple[list[EvolveBlock], str | None]:
                     content_end=content_end,
                     end=end,
                     content=code[content_start:content_end],
+                    end_marker_start=end_marker_start,
                 )
             )
             seen_names.add(name)
@@ -1721,6 +1823,9 @@ def _apply_diff_to_candidate(code: str, diff_text: str) -> tuple[str, str | None
             if count == 1:
                 matches.append(block)
         if not matches:
+            skeleton_error = _search_skeleton_violation(result, search)
+            if skeleton_error is not None:
+                return code, skeleton_error
             return code, "search_not_found"
         if len(matches) > 1:
             return code, "ambiguous_search_match"
@@ -1740,6 +1845,24 @@ def _apply_diff_to_candidate(code: str, diff_text: str) -> tuple[str, str | None
     if result == code:
         return code, "no_valid_changes"
     return result, None
+
+
+def _search_skeleton_violation(code: str, search: str) -> str | None:
+    """Explain a SEARCH that matches the file but no single region interior."""
+    spans = find_search_spans(code, search)
+    if not spans:
+        return None
+    regions = editable_evolve_spans(code)
+    outside = [span for span in spans if not span_within_regions(span, regions)]
+    if not outside:
+        return None
+    if any(
+        start < region_end and region_start < end
+        for start, end in outside
+        for region_start, region_end in regions
+    ):
+        return skeleton_violation("search_crosses_evolve_block_boundary")
+    return skeleton_violation("search_outside_evolve_blocks")
 
 
 def _parse_diff_blocks(diff_text: str) -> list[tuple[str, str]]:

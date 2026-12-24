@@ -203,46 +203,40 @@ class CandidateWorkspace:
         return record
 
     def materialize(self, root: Path) -> Path:
+        """Write the workspace to ``root`` as one all-or-nothing swap.
+
+        Every file is written to a fresh sibling directory first; only when all
+        writes succeed is that directory swapped into place, and an existing
+        ``root`` is restored if the swap fails. A failure therefore never
+        leaves ``root`` partially materialized.
+        """
+        return self._materialize(root, verify=False)
+
+    def _materialize(self, root: Path, *, verify: bool) -> Path:
         files, primary_file, static_files = self._validated_state()
         root = _prepare_materialization_root(Path(root))
-        targets: dict[str, str] = {}
-        for rel in files:
-            safe_candidate_path(
-                root,
-                rel,
-                allowed_reserved_paths=self.allowed_reserved_paths,
-            )
-            key = _candidate_path_collision_key(rel)
-            if key in targets:
-                raise CandidateMaterializationError(
-                    "Candidate paths collide when materialized: "
-                    f"{targets[key]!r} and {rel!r}",
-                    reason="candidate_path_collision",
-                    paths=(targets[key], rel),
-                )
-            targets[key] = rel
         materialized_static_files = [
             item
             for item in static_files
             if isinstance(item.get("content_b64"), str)
             or isinstance(item.get("source_copy_path"), str)
         ]
-        for item in materialized_static_files:
-            rel = str(item["path"])
+        planned_paths = [*files, *(str(item["path"]) for item in materialized_static_files)]
+        for rel in planned_paths:
             safe_candidate_path(
                 root,
                 rel,
                 allowed_reserved_paths=self.allowed_reserved_paths,
             )
-            key = _candidate_path_collision_key(rel)
-            if key in targets:
-                raise CandidateMaterializationError(
-                    "Candidate paths collide when materialized: "
-                    f"{targets[key]!r} and {rel!r}",
-                    reason="candidate_path_collision",
-                    paths=(targets[key], rel),
-                )
-            targets[key] = rel
+        collision = find_candidate_path_collision(planned_paths)
+        if collision is not None:
+            existing, colliding, _kind = collision
+            raise CandidateMaterializationError(
+                "Candidate paths collide when materialized: "
+                f"{existing!r} and {colliding!r}",
+                reason="candidate_path_collision",
+                paths=(existing, colliding),
+            )
         temp_root = _make_materialization_sibling(root, "tmp")
         backup_root: Path | None = None
         root_moved_to_backup = False
@@ -288,6 +282,19 @@ class CandidateWorkspace:
             except BaseException:
                 _remove_materialization_tree(temp_root, root.parent)
                 raise
+        if verify:
+            try:
+                mismatch = verify_materialized_workspace(self, temp_root)
+            except BaseException:
+                _remove_materialization_tree(temp_root, root.parent)
+                raise
+            if mismatch is not None:
+                _remove_materialization_tree(temp_root, root.parent)
+                raise CandidateMaterializationError(
+                    f"Staged candidate workspace does not match its record: {mismatch}",
+                    reason="materialized_tree_mismatch",
+                    paths=(mismatch.split(":", 1)[0],),
+                )
         try:
             if root.exists():
                 backup_root = _make_materialization_sibling(root, "backup")
@@ -1366,6 +1373,10 @@ def _apply_workspace_mutation_unchecked(
         <<<FILE PRIMARY path/to/main.py
         >>>FILE
 
+        <<<FILE CREATE path/to/new.py
+        full content of a new text file (any mutation mode)
+        >>>FILE
+
         <<<FILE STATIC fixture.bin
         base64-encoded bytes for a generated static member, or replacement
         bytes for an existing llm_editable static member
@@ -1494,33 +1505,25 @@ def _apply_workspace_mutation_unchecked(
             continue
 
         if op == "delete":
-            if rel_path not in files:
-                return workspace, f"{rel_path}:missing_source"
-            if has_evolve_blocks(files[rel_path]):
-                return workspace, (
-                    f"{rel_path}:{skeleton_violation('fixed_skeleton_file_deleted')}"
-                )
-            if len(files) == 1:
-                return workspace, f"{rel_path}:cannot_delete_last_file"
-            del files[rel_path]
-            if primary_file == rel_path:
-                primary_file = None
+            primary_file, err = _stage_topology_delete(files, primary_file, rel_path)
+            if err is not None:
+                return workspace, err
             changed = True
             continue
 
         if op == "move":
-            target_path = spec["target"]
-            if rel_path not in files:
-                return workspace, f"{rel_path}:missing_source"
-            if target_path in files:
-                return workspace, f"{target_path}:target_exists"
-            if has_evolve_blocks(files[rel_path]):
-                return workspace, (
-                    f"{rel_path}:{skeleton_violation('fixed_skeleton_file_moved')}"
-                )
-            files[target_path] = files.pop(rel_path)
-            if primary_file == rel_path:
-                primary_file = target_path
+            primary_file, err = _stage_topology_rename(
+                files, primary_file, rel_path, spec["target"]
+            )
+            if err is not None:
+                return workspace, err
+            changed = True
+            continue
+
+        if op == "create":
+            err = _stage_topology_create(files, rel_path, body)
+            if err is not None:
+                return workspace, err
             changed = True
             continue
 
@@ -1570,6 +1573,239 @@ def _apply_workspace_mutation_unchecked(
         return workspace, f"candidate_workspace_error:{exc}"
 
 
+def _stage_topology_delete(
+    files: dict[str, str], primary_file: str | None, rel_path: str
+) -> tuple[str | None, str | None]:
+    """Delete ``rel_path`` from a staged file map; return (primary, error)."""
+    if rel_path not in files:
+        return primary_file, f"{rel_path}:missing_source"
+    if has_evolve_blocks(files[rel_path]):
+        return primary_file, (
+            f"{rel_path}:{skeleton_violation('fixed_skeleton_file_deleted')}"
+        )
+    if len(files) == 1:
+        return primary_file, f"{rel_path}:cannot_delete_last_file"
+    del files[rel_path]
+    return (None if primary_file == rel_path else primary_file), None
+
+
+def _stage_topology_rename(
+    files: dict[str, str], primary_file: str | None, rel_path: str, target_path: str
+) -> tuple[str | None, str | None]:
+    """Rename ``rel_path`` in a staged file map; return (primary, error)."""
+    if rel_path not in files:
+        return primary_file, f"{rel_path}:missing_source"
+    if target_path in files:
+        return primary_file, f"{target_path}:target_exists"
+    if has_evolve_blocks(files[rel_path]):
+        return primary_file, (
+            f"{rel_path}:{skeleton_violation('fixed_skeleton_file_moved')}"
+        )
+    files[target_path] = files.pop(rel_path)
+    return (target_path if primary_file == rel_path else primary_file), None
+
+
+def _stage_topology_create(files: dict[str, str], rel_path: str, content: str) -> str | None:
+    """Add a new text file to a staged file map; return an error code or None."""
+    if rel_path in files:
+        return f"{rel_path}:target_exists"
+    if _candidate_text_utf8_error(content) is not None:
+        return f"{rel_path}:non_utf8_content"
+    files[rel_path] = content
+    return None
+
+
+TOPOLOGY_OP_KINDS = frozenset({"create", "delete", "rename", "primary"})
+
+
+@dataclass(frozen=True)
+class WorkspaceTopologyOp:
+    """One step of an ordered, all-or-nothing workspace topology transaction.
+
+    ``create`` adds a text file with ``content``; ``delete`` removes a text
+    file; ``rename`` moves ``path`` to ``target``; ``primary`` makes ``path``
+    the primary file once every other step has been staged. Use the
+    constructors (:meth:`create`, :meth:`delete`, :meth:`rename`,
+    :meth:`primary`) rather than spelling fields by hand.
+    """
+
+    kind: str
+    path: str
+    target: str | None = None
+    content: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in TOPOLOGY_OP_KINDS:
+            raise ValueError(
+                f"Unknown workspace topology op {self.kind!r}; "
+                f"expected one of {sorted(TOPOLOGY_OP_KINDS)}"
+            )
+        if not isinstance(self.path, str):
+            raise ValueError("Workspace topology op path must be a string")
+        if self.kind == "rename":
+            if not isinstance(self.target, str):
+                raise ValueError("Workspace topology rename requires a string target")
+        elif self.target is not None:
+            raise ValueError(f"Workspace topology {self.kind} op takes no target")
+        if self.kind == "create":
+            if not isinstance(self.content, str):
+                raise ValueError("Workspace topology create requires string content")
+        elif self.content is not None:
+            raise ValueError(f"Workspace topology {self.kind} op takes no content")
+
+    @classmethod
+    def create(cls, path: str, content: str) -> "WorkspaceTopologyOp":
+        return cls("create", path, content=content)
+
+    @classmethod
+    def delete(cls, path: str) -> "WorkspaceTopologyOp":
+        return cls("delete", path)
+
+    @classmethod
+    def rename(cls, path: str, target: str) -> "WorkspaceTopologyOp":
+        return cls("rename", path, target=target)
+
+    @classmethod
+    def primary(cls, path: str) -> "WorkspaceTopologyOp":
+        return cls("primary", path)
+
+
+def apply_workspace_topology(
+    workspace: CandidateWorkspace,
+    ops: Collection[WorkspaceTopologyOp],
+) -> tuple[CandidateWorkspace, str | None]:
+    """Apply an ordered topology transaction to ``workspace`` in memory.
+
+    Steps run in order against a staged copy, so a later step sees the result
+    of earlier ones (``rename a -> b`` then ``rename b -> c`` is a chain). The
+    transaction is all-or-nothing: on any failure the original ``workspace``
+    object is returned unchanged with a deterministic ``<path>:<code>``
+    rejection, and nothing is partially applied. Codes match
+    :func:`apply_workspace_mutation`: ``missing_source``, ``target_exists``,
+    ``cannot_delete_last_file``, ``missing_primary``,
+    ``primary_deleted_requires_primary``, ``host_path_collision`` (portable
+    case/normalization or file/directory collision, see
+    :func:`find_candidate_path_collision`), ``skeleton_violation:*`` for files
+    with EVOLVE-BLOCK regions, which cannot be deleted or renamed, and
+    ``no_valid_changes``. Static members are not topology targets
+    (``static_member_topology_not_supported``).
+    """
+    if not isinstance(workspace, CandidateWorkspace):
+        raise ValueError("workspace must be a CandidateWorkspace")
+    if isinstance(ops, (str, bytes)) or not isinstance(ops, Collection):
+        raise ValueError("ops must be a collection of WorkspaceTopologyOp")
+    steps = list(ops)
+    if any(not isinstance(step, WorkspaceTopologyOp) for step in steps):
+        raise ValueError("ops must contain only WorkspaceTopologyOp instances")
+    if not steps:
+        return workspace, "topology:empty_transaction"
+    marker_error = validate_workspace_unsupported_evolve_markers(workspace.files)
+    if marker_error is not None:
+        return workspace, marker_error
+
+    allowed = workspace.allowed_reserved_paths
+    normalized: list[WorkspaceTopologyOp] = []
+    for step in steps:
+        raw_paths = [step.path] if step.target is None else [step.path, step.target]
+        clean: list[str] = []
+        for raw in raw_paths:
+            try:
+                clean.append(normalize_candidate_path(raw, allowed_reserved_paths=allowed))
+            except ValueError as exc:
+                return workspace, _file_section_unsafe_path_error(raw.strip(), exc)
+        if step.kind == "rename":
+            if clean[0] == clean[1]:
+                return workspace, f"{clean[0]}:no_valid_changes"
+            normalized.append(WorkspaceTopologyOp.rename(clean[0], clean[1]))
+        elif step.kind == "create":
+            normalized.append(WorkspaceTopologyOp.create(clean[0], step.content or ""))
+        else:
+            normalized.append(WorkspaceTopologyOp(step.kind, clean[0]))
+
+    if sum(1 for step in normalized if step.kind == "primary") > 1:
+        return workspace, "primary:duplicate_primary_section"
+    static_keys = {
+        candidate_path_collision_key(str(item["path"])): str(item["path"])
+        for item in workspace.static_files
+    }
+    for step in normalized:
+        for rel in (step.path, step.target):
+            if rel is None or step.kind == "primary":
+                continue
+            if candidate_path_collision_key(rel) in static_keys:
+                return workspace, f"{rel}:static_member_topology_not_supported"
+
+    files = dict(workspace.files)
+    primary_file: str | None = workspace.primary_file
+    explicit_primary: str | None = None
+    for step in normalized:
+        err: str | None = None
+        if step.kind == "create":
+            err = _stage_topology_create(files, step.path, step.content or "")
+        elif step.kind == "delete":
+            primary_file, err = _stage_topology_delete(files, primary_file, step.path)
+        elif step.kind == "rename":
+            primary_file, err = _stage_topology_rename(
+                files, primary_file, step.path, step.target or ""
+            )
+        else:
+            explicit_primary = step.path
+        if err is not None:
+            return workspace, err
+    if explicit_primary is not None:
+        if explicit_primary not in files:
+            return workspace, f"{explicit_primary}:missing_primary"
+        primary_file = explicit_primary
+    elif primary_file is None:
+        return workspace, f"{workspace.primary_file}:primary_deleted_requires_primary"
+    if files == workspace.files and primary_file == workspace.primary_file:
+        return workspace, "no_valid_changes"
+    host_collision = _workspace_host_path_collision(files, workspace.static_files)
+    if host_collision is not None:
+        return workspace, f"{host_collision[1]}:host_path_collision"
+    marker_error = validate_workspace_evolve_blocks(files)
+    if marker_error is not None:
+        return workspace, marker_error
+    try:
+        return CandidateWorkspace(
+            files,
+            primary_file,
+            allowed_reserved_paths=allowed,
+            static_files=workspace.static_files,
+        ), None
+    except ValueError as exc:
+        return workspace, f"candidate_workspace_error:{exc}"
+
+
+def commit_workspace_topology(
+    workspace: CandidateWorkspace,
+    ops: Collection[WorkspaceTopologyOp],
+    root: Path,
+) -> tuple[CandidateWorkspace, str | None]:
+    """Apply a topology transaction and materialize it at ``root`` atomically.
+
+    This is a compare-and-swap: when ``root`` exists it must currently hold
+    exactly the bytes ``workspace`` materializes (checked with
+    :func:`verify_materialized_workspace`), so concurrent or stale edits are
+    never overwritten. A rejected transaction or a stale ``root`` returns
+    ``(workspace, error)`` without touching the filesystem. Otherwise the new
+    tree is staged in a sibling directory, verified byte for byte against the
+    new workspace, and only then swapped into place; any filesystem failure
+    raises :class:`CandidateMaterializationError` after ``root`` has been
+    restored, so callers never observe a partially materialized topology.
+    """
+    child, error = apply_workspace_topology(workspace, ops)
+    if error is not None:
+        return workspace, error
+    root = Path(root)
+    if root.exists() or is_path_link(root):
+        stale = verify_materialized_workspace(workspace, root)
+        if stale is not None:
+            return workspace, f"stale_root:{stale}"
+    child._materialize(root, verify=True)
+    return child, None
+
+
 def _validate_static_member_mutation_policy(
     sections: list[tuple[dict, str]],
     static_files: tuple[dict[str, str | int], ...],
@@ -1604,19 +1840,75 @@ def _workspace_host_path_collision(
     """Detect collisions under the cross-platform materialization policy."""
     paths = list(files)
     paths.extend(_materializable_static_file_paths(static_files))
-    seen: dict[str, str] = {}
-    for rel_path in paths:
-        key = _candidate_path_collision_key(rel_path)
-        existing = seen.get(key)
-        if existing is not None and existing != rel_path:
-            return existing, rel_path
-        seen[key] = rel_path
-    return None
+    collision = find_candidate_path_collision(paths)
+    if collision is None:
+        return None
+    existing, colliding, _kind = collision
+    return existing, colliding
+
+
+def candidate_path_collision_key(rel_path: str) -> str:
+    """Return the portable collision key for a candidate path.
+
+    The key applies Unicode canonical caseless matching (NFD, full case
+    folding, NFD again) and is then NFC-composed, so two paths share a key
+    exactly when a case-insensitive or normalization-insensitive filesystem
+    (default macOS APFS/HFS+, Windows NTFS) could resolve them to the same
+    entry. It is independent of the host the check runs on.
+    """
+    if not isinstance(rel_path, str):
+        raise ValueError("candidate path must be a string")
+    folded = unicodedata.normalize("NFD", unicodedata.normalize("NFD", rel_path).casefold())
+    return unicodedata.normalize("NFC", folded)
 
 
 def _candidate_path_collision_key(rel_path: str) -> str:
     """Return a deterministic key for filesystem-compatible path collisions."""
-    return unicodedata.normalize("NFC", rel_path).casefold()
+    return candidate_path_collision_key(rel_path)
+
+
+def find_candidate_path_collision(
+    paths: Collection[str],
+) -> tuple[str, str, str] | None:
+    """Return the first portable collision among materialized ``paths``.
+
+    The result is ``(existing, colliding, kind)`` or ``None``. ``kind`` is
+    ``"case_or_normalization"`` when two distinct paths, or two spellings of
+    the same parent directory (``"Src/a.py"`` and ``"src/b.py"``), share a
+    :func:`candidate_path_collision_key`, and ``"file_directory"`` when one
+    path names a file that another path would need as a parent directory
+    (``"a"`` and ``"A/b.py"``). Paths are examined in the given order, so the
+    same input always reports the same pair. Exact duplicates are not
+    collisions.
+    """
+    if isinstance(paths, (str, bytes)) or not isinstance(paths, Collection):
+        raise ValueError("paths must be a collection of path strings")
+    file_keys: dict[str, str] = {}
+    directory_keys: dict[str, tuple[str, str]] = {}
+    for rel_path in paths:
+        key = candidate_path_collision_key(rel_path)
+        existing = file_keys.get(key)
+        if existing is not None:
+            if existing != rel_path:
+                return existing, rel_path, "case_or_normalization"
+            continue
+        directory_entry = directory_keys.get(key)
+        if directory_entry is not None:
+            return directory_entry[1], rel_path, "file_directory"
+        parts = rel_path.split("/")
+        for depth in range(1, len(parts)):
+            parent = "/".join(parts[:depth])
+            parent_key = candidate_path_collision_key(parent)
+            file_owner = file_keys.get(parent_key)
+            if file_owner is not None:
+                return file_owner, rel_path, "file_directory"
+            seen = directory_keys.get(parent_key)
+            if seen is None:
+                directory_keys[parent_key] = (parent, rel_path)
+            elif seen[0] != parent:
+                return seen[1], rel_path, "case_or_normalization"
+        file_keys[key] = rel_path
+    return None
 
 
 def _materializable_static_file_paths(
@@ -1714,6 +2006,12 @@ def _parse_file_section_header(
         )
     if command_upper in {"MOVE", "RENAME"}:
         return _parse_move_op(remainder, allowed_reserved_paths=allowed_reserved_paths)
+    if command_upper == "CREATE":
+        return _parse_single_path_op(
+            "create",
+            remainder,
+            allowed_reserved_paths=allowed_reserved_paths,
+        )
     if command_upper == "PRIMARY":
         return _parse_single_path_op(
             "primary",
@@ -1755,7 +2053,7 @@ def _find_section_path_conflict(sections: list[tuple[dict, str]]) -> str | None:
             if primary_count > 1:
                 return "primary:duplicate_primary_section"
             continue
-        if op in {"edit", "static"}:
+        if op in {"edit", "static", "create"}:
             if path in edit_seen:
                 return f"{path}:duplicate_file_section"
             edit_seen.add(path)

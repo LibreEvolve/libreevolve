@@ -23,6 +23,9 @@ import tomllib
 from packaging.requirements import InvalidRequirement, Requirement
 
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.tools.git_identity_capture import (
+    GitIdentityCaptureError, capture_git_identity, capture_git_root, capture_git_status,
+)
 
 _COMMON_EXCLUDED_DIRS = {".git", "__pycache__", ".pytest_cache", ".mypy_cache"}
 _SOURCE_EXCLUDED_DIRS = _COMMON_EXCLUDED_DIRS | {"runs"}
@@ -1853,12 +1856,19 @@ def _safe_identity_char(char: str) -> str:
 
 def git_state(cwd: Path | None = None) -> dict:
     cwd = cwd or Path.cwd()
-    root = _git(["rev-parse", "--show-toplevel"], cwd)
-    if root is None:
+    try:
+        root = capture_git_root(cwd)
+    except GitIdentityCaptureError:
         return {"available": False}
-    head = _git(["rev-parse", "HEAD"], Path(root))
-    status = _git(["status", "--porcelain"], Path(root))
-    status_entries = [] if not status else status.splitlines()
+    try:
+        head = capture_git_identity(Path(root))
+    except GitIdentityCaptureError:
+        head = None
+    try:
+        status = capture_git_status(root)
+    except GitIdentityCaptureError:
+        status = None
+    status_entries = [] if status is None else status.splitlines()
     safe_status_entries = []
     status_entries_unsafe_chars_redacted = False
     for entry in status_entries:
@@ -1870,12 +1880,12 @@ def git_state(cwd: Path | None = None) -> dict:
         "available": True,
         **_root_record(Path(root), "git"),
         "head": head,
-        "dirty": bool(status),
-        "status_entry_count": len(status_entries),
-        "status_entries": safe_status_entries,
-        "status_entry_hashes": [_hash_text(entry) for entry in status_entries],
-        "status_entries_redacted": safe_status_entries != status_entries,
-        "status_entries_unsafe_chars_redacted": status_entries_unsafe_chars_redacted,
+        "dirty": None if status is None else bool(status),
+        "status_entry_count": None if status is None else len(status_entries),
+        "status_entries": None if status is None else safe_status_entries,
+        "status_entry_hashes": None if status is None else [_hash_text(entry) for entry in status_entries],
+        "status_entries_redacted": None if status is None else safe_status_entries != status_entries,
+        "status_entries_unsafe_chars_redacted": None if status is None else status_entries_unsafe_chars_redacted,
     }
 
 
@@ -2198,19 +2208,3 @@ def _hash_records(records: list[dict]) -> str:
 
 def _hash_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _git(args: list[str], cwd: Path) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    return result.stdout.strip()

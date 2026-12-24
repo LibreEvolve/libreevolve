@@ -5,9 +5,34 @@
 This branch supports installation, bin-packing initialization and preflight,
 bounded Codex OAuth Luna/high optimization, progress and cancellation,
 saved-result inspection, HTML reporting, and independently validated export.
-Research features and their history belong in the private
-[experimental repository](https://github.com/LibreEvolve/libreevolve-experimental).
 Keep the product labeled **engineering preview**.
+
+The project is being expanded toward the full open-source AlphaEvolve
+architecture (arXiv:2506.13131). The [roadmap](docs/roadmap.md) is the source
+of truth for which parts of each epic are **available today** and which are
+**planned**. A planned subsystem is not a capability until it lands here with
+real, typed code and offline tests and the roadmap's "Available today" lists
+are updated in the same change. Some research prototypes are developed outside
+this public repository; do not describe them, or copy their internals, here
+until they are contributed with tests.
+
+## Architecture map
+
+| Epic | Owns today | Where planned work lands |
+| --- | --- | --- |
+| Core Loop & Async Distributed | `core/loop.py`, `core/budget.py` (serial, bounded) | Async pipeline and distributed workers under `core/` |
+| LLM Ensemble | `llm/ensemble.py`, `llm/codex_cli.py` (only built-in backend) | Optional provider adapters under `llm/` |
+| Mutation Engines | `core/diff.py`, `core/string_edit_parser.py`, `core/candidate.py` | Further edit strategies under `core/` |
+| Prompt Evolution | `core/prompt.py`, `core/meta_prompt.py` | Meta-prompt evolution under `core/` |
+| Population/QD | `core/database.py`, `population/` | Descriptors and multi-objective archives under `population/` |
+| Evaluation & Sandboxing | `core/evaluator.py`, `alpha_verify_worker.py` | Optional isolation runners |
+| Math & Systems Benchmarks | `problems/examples/bin_packing/` | New tasks under `problems/examples/` |
+| Multi-Language Runners | Python seeds and validators via `problems/loader.py` | Language runners behind the evaluator contract |
+| Optional Plugins/ThetaEvolve | none | Separately installed, optional plugins |
+| Observability & Provenance | `core/provenance.py`, `alpha_report.py`, run artifacts | Lineage and comparison views over the same artifacts |
+
+New providers, benchmarks and runners must be optional, keep provider SDKs out
+of the core dependencies, and be testable offline with fixtures.
 
 ## Development
 

@@ -45,6 +45,8 @@ import sys
 module_path, policy_path, telemetry_path, body_path, result_path = sys.argv[1:6]
 spec = importlib.util.spec_from_file_location("_libreevolve_policy", module_path)
 module = importlib.util.module_from_spec(spec)
+# Register before exec so decorators that resolve the module (dataclasses) work.
+sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 with open(policy_path, encoding="utf-8") as handle:
     policy = json.load(handle)
@@ -434,6 +436,8 @@ import sys
 module_path, telemetry_path = sys.argv[1:3]
 spec = importlib.util.spec_from_file_location("external_policy", module_path)
 module = importlib.util.module_from_spec(spec)
+# Register before exec so decorators that resolve the module (dataclasses) work.
+sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 module.install_external_command_policy(
     {"mode": "allow", "command_allowlist": ["python*"]}, telemetry_path

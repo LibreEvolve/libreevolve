@@ -110,7 +110,14 @@ class _JobObjectExtendedLimitInformation(ctypes.Structure):
 
 
 class ExternalCommandPolicyError(ValueError):
-    """Raised when an external-command policy is malformed."""
+    """Raised when an external-command policy or a checked command is invalid.
+
+    This is the module's single validation error type: it covers malformed
+    runtime policies here and any argv-level launch checks that share this
+    module.  Launches refused at runtime raise :class:`ExternalCommandBlocked`
+    (a ``PermissionError``) instead, so validators can catch denial without
+    masking configuration errors.
+    """
 
 
 class ExternalCommandBlocked(PermissionError):

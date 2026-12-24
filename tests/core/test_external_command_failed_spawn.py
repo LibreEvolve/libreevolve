@@ -16,7 +16,7 @@ def test_failed_posix_spawn_launch_reaps_unreturned_pid(monkeypatch, api, failur
     def observe(which, selected, flags):
         flags_seen.append(flags)
         return SimpleNamespace(si_pid=pid, si_status=9)
-    monkeypatch.setattr(os, 'waitid', observe)
+    monkeypatch.setattr(os, 'waitid', raising=False, value=observe)
     reaped = []
     monkeypatch.setattr(os, 'waitpid', lambda p, flags: reaped.append(p) or (p, 9))
     def fail_start(*a, **k):
@@ -28,7 +28,9 @@ def test_failed_posix_spawn_launch_reaps_unreturned_pid(monkeypatch, api, failur
     with pytest.raises(RuntimeError, match='synthetic watcher'):
         runtime._os_launch(api, ('tool', ['tool'], {}), {})
     assert runtime.telemetry()['accounting']['active_children'] == 0
-    assert reaped == [pid] or any(not flags & os.WNOWAIT for flags in flags_seen), (
+    assert reaped == [pid] or (
+        hasattr(os, 'WNOWAIT') and any(not flags & os.WNOWAIT for flags in flags_seen)
+    ), (
         'PID never returned; failure cleanup discarded ownership without consuming exit status', flags_seen, reaped)
 
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX ownership')
@@ -37,7 +39,7 @@ def test_successful_posix_spawn_keeps_caller_wait_ownership(monkeypatch):
     pid = 123456789
     runtime._originals[(os, 'posix_spawn')] = lambda *a, **k: pid
     monkeypatch.setattr(runtime, '_start_process_watcher', lambda *a: None)
-    monkeypatch.setattr(os, 'waitid', lambda *a: SimpleNamespace(si_pid=pid, si_status=0))
+    monkeypatch.setattr(os, 'waitid', raising=False, value=lambda *a: SimpleNamespace(si_pid=pid, si_status=0))
     reaped = []
     monkeypatch.setattr(os, 'waitpid', lambda p, flags: reaped.append(p) or (p, 0))
     assert runtime._os_launch('posix_spawn', ('tool', ['tool'], {}), {}) == pid
@@ -58,7 +60,7 @@ def test_failed_spawn_reap_error_is_reported(monkeypatch):
     pid = 123456789
     runtime._originals[(os, 'posix_spawn')] = lambda *a, **k: pid
     monkeypatch.setattr(runtime, '_kill_tree', lambda p: {'attempted': True})
-    monkeypatch.setattr(os, 'waitid', lambda *a: SimpleNamespace(si_pid=pid, si_status=9))
+    monkeypatch.setattr(os, 'waitid', raising=False, value=lambda *a: SimpleNamespace(si_pid=pid, si_status=9))
     def failed_wait(*a):
         raise OSError('synthetic reap failure')
     def failed_start(*a):

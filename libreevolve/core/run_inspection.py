@@ -6,12 +6,16 @@ terminal formatting, and translation of RunInspectionError into Click errors.
 
 from __future__ import annotations
 
+from collections import OrderedDict, deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
 import math
 from pathlib import Path
 import re
+import time
+from typing import Callable, Iterator
 
 from libreevolve.core.artifact_schema import validate_non_jsonl_artifact_policy_manifest, validate_quarantine_artifact_policy_manifest, validate_run_artifact_bundle_report
 from libreevolve.core.candidate import CandidateWorkspace
@@ -53,6 +57,7 @@ class InspectionResult:
     non_jsonl_artifact_summary: str | None
     metrics: dict | None
     workspace: tuple[str, dict[str, str]] | None
+    observability_summary: str | None = None
 
 
 def inspect_run(run_dir: str | Path) -> InspectionResult:
@@ -139,6 +144,9 @@ def inspect_run(run_dir: str | Path) -> InspectionResult:
         non_jsonl_artifact_summary=_non_jsonl_artifact_policy_summary(run_path),
         metrics=best.get("metrics"),
         workspace=workspace,
+        observability_summary=render_observability_summary(
+            build_run_observability_metrics(run_path)
+        ),
     )
 
 
@@ -1333,3 +1341,739 @@ def _show_source_text(
         "full_source=history.jsonl"
     )
     return rendered[:display_limit] + notice
+
+
+# ---------------------------------------------------------------------------
+# Observability: per-stage latency, throughput, error taxonomy and budget.
+#
+# Two entry points share one bounded aggregation model:
+#
+# * ``RunMetricsCollector`` observes live work through an injected clock.
+# * ``build_run_observability_metrics`` replays a saved run directory and joins
+#   proposal (history/failure), LLM call, evaluation and archive records into
+#   per-program traces.
+#
+# Both are bounded in memory: latency percentiles use a fixed window of the
+# most recent samples (count/total/min/max stay exact), error taxonomies cap
+# their distinct labels, and traces are evicted oldest-first.  Error labels are
+# coarse categories that never carry raw error text, prompts, keys or host
+# paths.  Bounded, redacted excerpts appear only with ``include_sensitive=True``.
+# ---------------------------------------------------------------------------
+
+OBSERVABILITY_METRICS_SCHEMA = "libreevolve.run_observability_metrics.v1"
+STAGE_PROPOSAL = "proposal"
+STAGE_LLM_CALL = "llm_call"
+STAGE_EVALUATION = "evaluation"
+STAGE_ARCHIVE = "archive"
+OBSERVABILITY_STAGES = (STAGE_PROPOSAL, STAGE_LLM_CALL, STAGE_EVALUATION, STAGE_ARCHIVE)
+DEFAULT_LATENCY_WINDOW = 256
+DEFAULT_MAX_ERROR_LABELS = 16
+DEFAULT_MAX_TRACES = 256
+DEFAULT_MAX_EVALUATOR_STAGES = 16
+_MAX_CALLS_PER_TRACE = 16
+_MAX_TRACE_ERRORS = 8
+_SENSITIVE_EXCERPT_LIMIT = 200
+_OTHER_LABEL = "<other>"
+_UNLABELED = "<unlabeled>"
+_METRIC_LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}")
+_EXCEPTION_NAME_RE = re.compile(r"\b([A-Z][A-Za-z0-9]{0,62}(?:Error|Exception|Timeout|Exit))\b")
+_HOST_PATH_RE = re.compile(
+    r"(?:(?<![\w.])[A-Za-z]:[\\/]|\\\\|~[\\/]|(?<![\w.])/)(?:[^\s\"'<>|:;,]+[\\/])*[^\s\"'<>|:;,]*"
+)
+
+
+def _metrics_label(value: object, *, default: str = _UNLABELED) -> str:
+    """Return a manifest-safe metric label, or ``default`` for unsafe values."""
+    if not isinstance(value, str):
+        return default
+    candidate = value.strip()
+    if _METRIC_LABEL_RE.fullmatch(candidate) is None:
+        return default
+    if redact_sensitive_text(candidate) != candidate:
+        return default
+    return candidate
+
+
+def _trace_label(value: object) -> str:
+    label = _metrics_label(value, default="")
+    if label:
+        return label
+    digest = hashlib.sha256(repr(value).encode("utf-8")).hexdigest()[:16]
+    return f"trace-{digest}"
+
+
+def classify_error_text(text: object) -> str:
+    """Map raw error text to a coarse, leak-free taxonomy label."""
+    if not isinstance(text, str) or not text.strip():
+        return "unknown_error"
+    lowered = text.lower()
+    if "timed out" in lowered or "timeout" in lowered or "deadline" in lowered:
+        return "timeout"
+    if "memoryerror" in lowered or "out of memory" in lowered:
+        return "memory"
+    if "cancel" in lowered or "keyboardinterrupt" in lowered:
+        return "cancelled"
+    if "syntaxerror" in lowered or "indentationerror" in lowered:
+        return "syntax_error"
+    match = _EXCEPTION_NAME_RE.search(text)
+    if match is not None:
+        return _metrics_label(match.group(1), default="exception")
+    if "diff" in lowered or "patch" in lowered or "search/replace" in lowered:
+        return "edit_apply_error"
+    if "rate limit" in lowered or "429" in lowered:
+        return "rate_limited"
+    return "unclassified_error"
+
+
+def _sensitive_excerpt(text: object) -> str | None:
+    """Bounded excerpt for explicit opt-in; secrets and host paths stay scrubbed."""
+    if not isinstance(text, str) or not text:
+        return None
+    scrubbed = _HOST_PATH_RE.sub("<path>", redact_sensitive_text(text))
+    if len(scrubbed) > _SENSITIVE_EXCERPT_LIMIT:
+        scrubbed = scrubbed[:_SENSITIVE_EXCERPT_LIMIT] + "...[truncated]"
+    return scrubbed
+
+
+def _finite_nonnegative(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
+
+
+def _nonnegative_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+class LatencyWindow:
+    """Exact count/total/min/max with percentiles over a bounded recent window."""
+
+    def __init__(self, capacity: int = DEFAULT_LATENCY_WINDOW) -> None:
+        if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
+            raise ValueError("latency window capacity must be a positive integer")
+        self.capacity = capacity
+        self._samples: deque[float] = deque(maxlen=capacity)
+        self.count = 0
+        self.total = 0.0
+        self.minimum: float | None = None
+        self.maximum: float | None = None
+
+    def add(self, seconds: float) -> None:
+        value = _finite_nonnegative(seconds)
+        if value is None:
+            raise ValueError("latency samples must be finite non-negative seconds")
+        self._samples.append(value)
+        self.count += 1
+        self.total += value
+        self.minimum = value if self.minimum is None else min(self.minimum, value)
+        self.maximum = value if self.maximum is None else max(self.maximum, value)
+
+    def percentile(self, fraction: float) -> float | None:
+        if not self._samples:
+            return None
+        ordered = sorted(self._samples)
+        rank = max(1, math.ceil(fraction * len(ordered)))
+        return ordered[min(rank, len(ordered)) - 1]
+
+    def to_dict(self) -> dict | None:
+        if self.count == 0:
+            return None
+        return {
+            "count": self.count,
+            "total_sec": self.total,
+            "mean_sec": self.total / self.count,
+            "min_sec": self.minimum,
+            "max_sec": self.maximum,
+            "p50_sec": self.percentile(0.50),
+            "p95_sec": self.percentile(0.95),
+            "percentile_window": len(self._samples),
+            "percentile_window_capacity": self.capacity,
+        }
+
+
+class ErrorTaxonomy:
+    """Counts error categories with a cap on distinct labels."""
+
+    def __init__(self, max_labels: int = DEFAULT_MAX_ERROR_LABELS) -> None:
+        if isinstance(max_labels, bool) or not isinstance(max_labels, int) or max_labels < 1:
+            raise ValueError("max_labels must be a positive integer")
+        self.max_labels = max_labels
+        self._counts: dict[str, int] = {}
+
+    def add(self, category: object, count: int = 1) -> None:
+        label = _metrics_label(category)
+        if label not in self._counts and len(self._counts) >= self.max_labels:
+            label = _OTHER_LABEL
+        self._counts[label] = self._counts.get(label, 0) + count
+
+    @property
+    def total(self) -> int:
+        return sum(self._counts.values())
+
+    def to_dict(self) -> dict[str, int]:
+        return dict(sorted(self._counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+class StageMetrics:
+    """Outcome counts, latency and error taxonomy for one pipeline stage."""
+
+    def __init__(
+        self,
+        *,
+        latency_window: int = DEFAULT_LATENCY_WINDOW,
+        max_error_labels: int = DEFAULT_MAX_ERROR_LABELS,
+    ) -> None:
+        self.ok = 0
+        self.errors = ErrorTaxonomy(max_error_labels)
+        self.latency = LatencyWindow(latency_window)
+        self.latency_unknown = 0
+
+    def record(self, *, latency_sec: float | None, error_category: str | None) -> None:
+        if error_category is None:
+            self.ok += 1
+        else:
+            self.errors.add(error_category)
+        if latency_sec is None:
+            self.latency_unknown += 1
+        else:
+            self.latency.add(latency_sec)
+
+    @property
+    def count(self) -> int:
+        return self.ok + self.errors.total
+
+    def to_dict(self, *, wall_seconds: float | None) -> dict:
+        count = self.count
+        busy = self.latency.total if self.latency.count else None
+        return {
+            "count": count,
+            "ok": self.ok,
+            "error": self.errors.total,
+            "error_rate": (self.errors.total / count) if count else None,
+            "errors": self.errors.to_dict(),
+            "latency": self.latency.to_dict(),
+            "latency_unknown": self.latency_unknown,
+            "throughput": {
+                "per_wall_second": (
+                    count / wall_seconds if wall_seconds and wall_seconds > 0 else None
+                ),
+                "per_busy_second": (
+                    self.latency.count / busy if busy and busy > 0 else None
+                ),
+            },
+        }
+
+
+class _TraceTable:
+    """Insertion-ordered traces with oldest-first eviction."""
+
+    def __init__(self, max_traces: int) -> None:
+        if isinstance(max_traces, bool) or not isinstance(max_traces, int) or max_traces < 1:
+            raise ValueError("max_traces must be a positive integer")
+        self.max_traces = max_traces
+        self.traces: OrderedDict[str, dict] = OrderedDict()
+        self.evicted = 0
+
+    def get_or_create(self, trace_id: str) -> tuple[dict, list[str]]:
+        """Return the trace and the ids evicted to make room for it."""
+        evicted: list[str] = []
+        trace = self.traces.get(trace_id)
+        if trace is None:
+            while len(self.traces) >= self.max_traces:
+                old_id, _ = self.traces.popitem(last=False)
+                evicted.append(old_id)
+                self.evicted += 1
+            trace = {"trace_id": trace_id, "stages": {}, "errors": []}
+            self.traces[trace_id] = trace
+        return trace, evicted
+
+    def get(self, trace_id: str) -> dict | None:
+        return self.traces.get(trace_id)
+
+
+def _trace_stage(trace: dict, stage: str, *, latency_sec: float | None, error: str | None) -> None:
+    entry = trace["stages"].setdefault(stage, {"count": 0, "error": 0, "latency_sec": None})
+    entry["count"] += 1
+    if error is not None:
+        entry["error"] += 1
+        if len(trace["errors"]) < _MAX_TRACE_ERRORS:
+            trace["errors"].append({"stage": stage, "category": _metrics_label(error)})
+    if latency_sec is not None:
+        entry["latency_sec"] = (entry["latency_sec"] or 0.0) + latency_sec
+
+
+class RunMetricsCollector:
+    """Live, bounded per-stage metrics driven by an injected monotonic clock."""
+
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        latency_window: int = DEFAULT_LATENCY_WINDOW,
+        max_error_labels: int = DEFAULT_MAX_ERROR_LABELS,
+        max_traces: int = DEFAULT_MAX_TRACES,
+    ) -> None:
+        self._clock = clock
+        self._started = clock()
+        self._latency_window = latency_window
+        self._max_error_labels = max_error_labels
+        self._stages: dict[str, StageMetrics] = {
+            stage: StageMetrics(
+                latency_window=latency_window, max_error_labels=max_error_labels
+            )
+            for stage in OBSERVABILITY_STAGES
+        }
+        self._traces = _TraceTable(max_traces)
+
+    def _stage(self, stage: str) -> StageMetrics:
+        label = _metrics_label(stage, default="")
+        if not label:
+            raise ValueError("stage must be a manifest-safe label")
+        metrics = self._stages.get(label)
+        if metrics is None:
+            metrics = StageMetrics(
+                latency_window=self._latency_window,
+                max_error_labels=self._max_error_labels,
+            )
+            self._stages[label] = metrics
+        return metrics
+
+    def record(
+        self,
+        stage: str,
+        trace_id: object,
+        *,
+        latency_sec: float | None,
+        error_category: str | None = None,
+    ) -> None:
+        """Record one completed stage occurrence for ``trace_id``."""
+        metrics = self._stage(stage)
+        if latency_sec is not None and _finite_nonnegative(latency_sec) is None:
+            raise ValueError("latency_sec must be finite and non-negative")
+        error = None if error_category is None else _metrics_label(error_category)
+        metrics.record(latency_sec=latency_sec, error_category=error)
+        trace, _ = self._traces.get_or_create(_trace_label(trace_id))
+        _trace_stage(trace, _metrics_label(stage), latency_sec=latency_sec, error=error)
+
+    @contextmanager
+    def observe(self, stage: str, trace_id: object) -> Iterator[None]:
+        """Time a block with the injected clock; exceptions are re-raised unchanged."""
+        self._stage(stage)
+        started = self._clock()
+        try:
+            yield
+        except BaseException as exc:
+            elapsed = max(0.0, self._clock() - started)
+            self.record(
+                stage,
+                trace_id,
+                latency_sec=elapsed,
+                error_category=_metrics_label(type(exc).__name__, default="exception"),
+            )
+            raise
+        elapsed = max(0.0, self._clock() - started)
+        self.record(stage, trace_id, latency_sec=elapsed)
+
+    def snapshot(self) -> dict:
+        wall = max(0.0, self._clock() - self._started)
+        return {
+            "schema": OBSERVABILITY_METRICS_SCHEMA,
+            "source": "live_collector",
+            "wall_seconds": wall,
+            "stages": {
+                name: metrics.to_dict(wall_seconds=wall)
+                for name, metrics in self._stages.items()
+            },
+            "traces": {
+                "retained": len(self._traces.traces),
+                "evicted": self._traces.evicted,
+                "max_traces": self._traces.max_traces,
+                "items": [_trace_copy(trace) for trace in self._traces.traces.values()],
+            },
+        }
+
+
+def _trace_copy(trace: dict) -> dict:
+    copied = {
+        "trace_id": trace["trace_id"],
+        "stages": {name: dict(entry) for name, entry in trace["stages"].items()},
+        "errors": [dict(item) for item in trace["errors"]],
+    }
+    for key in ("generation", "parent_id", "archive", "llm_call_count", "excerpts"):
+        if key in trace:
+            value = trace[key]
+            copied[key] = (
+                [dict(item) for item in value]
+                if isinstance(value, list)
+                else dict(value) if isinstance(value, dict) else value
+            )
+    return copied
+
+
+def _iter_jsonl_objects(path: Path, counters: dict[str, int]) -> Iterator[dict]:
+    """Stream JSON objects from a JSONL file, counting malformed lines."""
+    if not path.is_file():
+        return
+    name = path.name
+    try:
+        handle = path.open("rb")
+    except OSError:
+        counters[name] = counters.get(name, 0) + 1
+        return
+    with handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                value = json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                counters[name] = counters.get(name, 0) + 1
+                continue
+            if not isinstance(value, dict):
+                counters[name] = counters.get(name, 0) + 1
+                continue
+            yield value
+
+
+def _llm_call_error_category(record: dict) -> str | None:
+    status = record.get("status")
+    if status == "ok":
+        return None
+    category = _metrics_label(record.get("provider_failure_category"), default="")
+    if category:
+        return category
+    error_type = _metrics_label(record.get("error_type"), default="")
+    if error_type:
+        return error_type
+    return classify_error_text(record.get("error")) if status == "error" else _metrics_label(
+        status, default="unknown_status"
+    )
+
+
+def _evaluation_error_category(evaluation: dict) -> str | None:
+    error = evaluation.get("error")
+    if isinstance(error, str) and error.strip():
+        return classify_error_text(error)
+    if evaluation.get("is_valid") is False:
+        return "invalid_result"
+    return None
+
+
+def _program_call_ids(record: dict) -> list[str]:
+    calls: object = None
+    metadata = record.get("metadata")
+    if isinstance(metadata, dict):
+        calls = metadata.get("llm_calls")
+    if calls is None:
+        llm = record.get("llm")
+        if isinstance(llm, dict):
+            calls = llm.get("calls")
+    ids: list[str] = []
+    if isinstance(calls, list):
+        for call in calls[:_MAX_CALLS_PER_TRACE]:
+            if isinstance(call, dict):
+                call_id = call.get("id", call.get("call_id"))
+                if isinstance(call_id, str) and call_id:
+                    ids.append(call_id)
+    return ids
+
+
+def _read_manifest_budget(run_dir: Path) -> dict | None:
+    path = run_dir / "manifest.json"
+    if not path.is_file():
+        return None
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    runtime = manifest.get("runtime") if isinstance(manifest, dict) else None
+    if not isinstance(runtime, dict):
+        return None
+    limits = runtime.get("limits")
+    consumed = runtime.get("consumed")
+    if not isinstance(consumed, dict):
+        return None
+    limits = limits if isinstance(limits, dict) else {}
+    pairs = (
+        ("evaluations", "max_evaluations"),
+        ("evaluator_seconds", "max_evaluator_seconds"),
+        ("llm_calls", "max_llm_calls"),
+        ("llm_provider_attempts", "max_llm_provider_attempts"),
+        ("llm_tokens", "max_llm_tokens"),
+        ("llm_cost_microusd", "max_llm_cost_microusd"),
+        ("llm_seconds", "max_llm_seconds"),
+        ("runtime_seconds", "max_runtime_seconds"),
+        ("generations_completed", "max_generations"),
+    )
+    dimensions: dict[str, dict] = {}
+    for consumed_key, limit_key in pairs:
+        used = _finite_nonnegative(consumed.get(consumed_key))
+        if used is None:
+            continue
+        limit = _finite_nonnegative(limits.get(limit_key))
+        dimensions[consumed_key] = {
+            "consumed": used,
+            "limit": limit,
+            "utilization": (used / limit) if limit else None,
+        }
+    stop_reason = runtime.get("stop_reason")
+    return {
+        "source": "manifest.runtime",
+        "stop_reason": stop_reason if _is_manifest_runtime_label(stop_reason) else None,
+        "dimensions": dimensions,
+        "runtime_seconds": _finite_nonnegative(consumed.get("runtime_seconds")),
+    }
+
+
+def build_run_observability_metrics(
+    run_dir: str | Path,
+    *,
+    include_sensitive: bool = False,
+    latency_window: int = DEFAULT_LATENCY_WINDOW,
+    max_error_labels: int = DEFAULT_MAX_ERROR_LABELS,
+    max_traces: int = DEFAULT_MAX_TRACES,
+    max_evaluator_stages: int = DEFAULT_MAX_EVALUATOR_STAGES,
+) -> dict:
+    """Replay saved run streams into bounded, joined observability metrics.
+
+    Proposal records come from ``history.jsonl`` and pre-admission failures in
+    ``failure_history.jsonl``; LLM calls from ``llm_calls.jsonl`` (joined by
+    call id); evaluation latency from history ``evaluation.elapsed_sec`` and
+    its evaluator stages; archive outcomes from ``archive_events.jsonl``
+    (joined by program id).  Malformed lines are counted, never trusted.
+    Saved records carry no per-event timestamps, so wall throughput uses the
+    manifest's ``consumed.runtime_seconds`` when present and is ``None``
+    otherwise.  Missing usage stays unknown and is never reported as zero.
+    """
+    if include_sensitive is not True and include_sensitive is not False:
+        raise ValueError("include_sensitive must be a boolean")
+    run_path = Path(run_dir)
+    if not run_path.is_dir():
+        raise RunInspectionError("run directory does not exist")
+    stage_kwargs = {"latency_window": latency_window, "max_error_labels": max_error_labels}
+    stages = {stage: StageMetrics(**stage_kwargs) for stage in OBSERVABILITY_STAGES}
+    evaluator_stages: dict[str, StageMetrics] = {}
+    evaluator_stage_overflow = 0
+    traces = _TraceTable(max_traces)
+    call_to_trace: dict[str, str] = {}
+    malformed: dict[str, int] = {}
+    archive_reasons = ErrorTaxonomy(max_error_labels)
+    archive_counts = {"admitted": 0, "rejected": 0, "migration": 0, "other": 0}
+
+    def open_trace(trace_id: str) -> dict:
+        trace, evicted = traces.get_or_create(trace_id)
+        for old in evicted:
+            for call_id in [cid for cid, tid in call_to_trace.items() if tid == old]:
+                del call_to_trace[call_id]
+        return trace
+
+    def link_calls(trace: dict, record: dict) -> None:
+        for call_id in _program_call_ids(record):
+            call_to_trace[call_id] = trace["trace_id"]
+
+    def add_excerpt(trace: dict, kind: str, text: object) -> None:
+        if not include_sensitive:
+            return
+        excerpt = _sensitive_excerpt(text)
+        if excerpt is None:
+            return
+        excerpts = trace.setdefault("excerpts", [])
+        if len(excerpts) < _MAX_TRACE_ERRORS:
+            excerpts.append({"kind": kind, "text": excerpt})
+
+    for record in _iter_jsonl_objects(run_path / "history.jsonl", malformed):
+        trace = open_trace(_trace_label(record.get("id")))
+        generation = _nonnegative_int(record.get("generation"))
+        if generation is not None:
+            trace["generation"] = generation
+        parent_id = record.get("parent_id")
+        if isinstance(parent_id, str):
+            trace["parent_id"] = _trace_label(parent_id)
+        stages[STAGE_PROPOSAL].record(latency_sec=None, error_category=None)
+        _trace_stage(trace, STAGE_PROPOSAL, latency_sec=None, error=None)
+        link_calls(trace, record)
+        evaluation = record.get("evaluation")
+        if not isinstance(evaluation, dict):
+            continue
+        latency = _finite_nonnegative(evaluation.get("elapsed_sec"))
+        error = _evaluation_error_category(evaluation)
+        stages[STAGE_EVALUATION].record(latency_sec=latency, error_category=error)
+        _trace_stage(trace, STAGE_EVALUATION, latency_sec=latency, error=error)
+        if error is not None:
+            add_excerpt(trace, "evaluation_error", evaluation.get("error"))
+        raw_stages = evaluation.get("stages")
+        if not isinstance(raw_stages, list):
+            continue
+        for raw_stage in raw_stages:
+            if not isinstance(raw_stage, dict):
+                continue
+            name = _metrics_label(raw_stage.get("name"))
+            if name not in evaluator_stages and len(evaluator_stages) >= max_evaluator_stages:
+                evaluator_stage_overflow += 1
+                name = _OTHER_LABEL
+            metrics = evaluator_stages.get(name)
+            if metrics is None:
+                metrics = StageMetrics(**stage_kwargs)
+                evaluator_stages[name] = metrics
+            stage_error = raw_stage.get("error")
+            if isinstance(stage_error, str) and stage_error.strip():
+                stage_category: str | None = classify_error_text(stage_error)
+            elif raw_stage.get("passed") is False:
+                stage_category = "stage_failed"
+            else:
+                stage_category = None
+            metrics.record(
+                latency_sec=_finite_nonnegative(raw_stage.get("elapsed_sec")),
+                error_category=stage_category,
+            )
+
+    for record in _iter_jsonl_objects(run_path / "failure_history.jsonl", malformed):
+        if isinstance(record.get("archive_admission"), dict):
+            # Admission rejections are counted from archive_events.jsonl.
+            continue
+        trace = open_trace(_trace_label(record.get("program_id")))
+        generation = _nonnegative_int(record.get("generation"))
+        if generation is not None:
+            trace["generation"] = generation
+        link_calls(trace, record)
+        diff_error = record.get("diff_error")
+        if isinstance(diff_error, str) and diff_error.strip():
+            stages[STAGE_PROPOSAL].record(latency_sec=None, error_category="edit_apply_error")
+            _trace_stage(trace, STAGE_PROPOSAL, latency_sec=None, error="edit_apply_error")
+            add_excerpt(trace, "diff_error", diff_error)
+            continue
+        stages[STAGE_PROPOSAL].record(latency_sec=None, error_category=None)
+        _trace_stage(trace, STAGE_PROPOSAL, latency_sec=None, error=None)
+        evaluation = record.get("evaluation")
+        if isinstance(evaluation, dict):
+            error = _evaluation_error_category(evaluation)
+            if error is None and record.get("is_valid") is False:
+                error = "invalid_result"
+            stages[STAGE_EVALUATION].record(latency_sec=None, error_category=error)
+            _trace_stage(trace, STAGE_EVALUATION, latency_sec=None, error=error)
+            if error is not None:
+                add_excerpt(trace, "evaluation_error", evaluation.get("error"))
+
+    tokens_known = 0
+    tokens_unknown = 0
+    cost_known = 0
+    cost_unknown = 0
+    reward_records = 0
+    for record in _iter_jsonl_objects(run_path / "llm_calls.jsonl", malformed):
+        if record.get("record_type", "call") != "call":
+            reward_records += 1
+            continue
+        latency = _finite_nonnegative(record.get("latency_sec"))
+        error = _llm_call_error_category(record)
+        stages[STAGE_LLM_CALL].record(latency_sec=latency, error_category=error)
+        usage = record.get("usage")
+        tokens = _nonnegative_int(usage.get("total_tokens")) if isinstance(usage, dict) else None
+        if tokens is None:
+            tokens_unknown += 1
+        else:
+            tokens_known += tokens
+        estimate = record.get("cost_estimate")
+        cost = (
+            _nonnegative_int(estimate.get("cost_microusd"))
+            if isinstance(estimate, dict)
+            else None
+        )
+        if cost is None:
+            cost_unknown += 1
+        else:
+            cost_known += cost
+        call_id = record.get("id")
+        trace_id = call_to_trace.get(call_id) if isinstance(call_id, str) else None
+        trace = traces.get(trace_id) if trace_id is not None else None
+        if trace is not None:
+            _trace_stage(trace, STAGE_LLM_CALL, latency_sec=latency, error=error)
+            trace["llm_call_count"] = trace.get("llm_call_count", 0) + 1
+            if error is not None:
+                add_excerpt(trace, "llm_error", record.get("error"))
+            if include_sensitive:
+                add_excerpt(trace, "llm_prompt", record.get("prompt"))
+
+    for record in _iter_jsonl_objects(run_path / "archive_events.jsonl", malformed):
+        event_type = record.get("event_type")
+        if event_type == "migration":
+            archive_counts["migration"] += 1
+            continue
+        if event_type != "admission":
+            archive_counts["other"] += 1
+            continue
+        admitted = record.get("admitted")
+        reason = record.get("reason")
+        error = None if admitted is True else _metrics_label(reason, default="rejected")
+        archive_counts["admitted" if admitted is True else "rejected"] += 1
+        archive_reasons.add(reason if isinstance(reason, str) else "<none>")
+        stages[STAGE_ARCHIVE].record(latency_sec=None, error_category=error)
+        trace = traces.get(_trace_label(record.get("program_id")))
+        if trace is not None:
+            _trace_stage(trace, STAGE_ARCHIVE, latency_sec=None, error=error)
+            trace["archive"] = {
+                "admitted": admitted is True,
+                "reason": _metrics_label(reason, default="<none>"),
+                "sampling_eligible": record.get("sampling_eligible") is True,
+            }
+
+    budget = _read_manifest_budget(run_path)
+    wall_seconds = budget.get("runtime_seconds") if budget else None
+    budget_section = {
+        "llm_tokens_reported": tokens_known,
+        "llm_calls_without_token_usage": tokens_unknown,
+        "llm_cost_microusd_estimated": cost_known,
+        "llm_calls_without_cost_estimate": cost_unknown,
+        "cost_note": "estimates from reported usage only; unknown usage is not zero cost",
+        "manifest": budget,
+    }
+    return {
+        "schema": OBSERVABILITY_METRICS_SCHEMA,
+        "source": "saved_run",
+        "include_sensitive": include_sensitive,
+        "wall_seconds": wall_seconds,
+        "stages": {
+            name: metrics.to_dict(wall_seconds=wall_seconds)
+            for name, metrics in stages.items()
+        },
+        "evaluator_stages": {
+            name: metrics.to_dict(wall_seconds=wall_seconds)
+            for name, metrics in evaluator_stages.items()
+        },
+        "evaluator_stage_overflow": evaluator_stage_overflow,
+        "archive": {**archive_counts, "reasons": archive_reasons.to_dict()},
+        "llm_reward_records": reward_records,
+        "budget": budget_section,
+        "malformed_records": dict(sorted(malformed.items())),
+        "traces": {
+            "retained": len(traces.traces),
+            "evicted": traces.evicted,
+            "max_traces": traces.max_traces,
+            "items": [_trace_copy(trace) for trace in traces.traces.values()],
+        },
+    }
+
+
+def render_observability_summary(metrics: dict) -> str | None:
+    """One-line ``show`` summary built only from taxonomy labels and numbers."""
+    stage_metrics = metrics.get("stages")
+    if not isinstance(stage_metrics, dict):
+        return None
+    parts: list[str] = []
+    for name in OBSERVABILITY_STAGES:
+        entry = stage_metrics.get(name)
+        if not isinstance(entry, dict) or not entry.get("count"):
+            continue
+        part = f"{name} n={entry['count']} err={entry['error']}"
+        latency = entry.get("latency")
+        if isinstance(latency, dict):
+            part += f" p50={latency['p50_sec']:.3g}s p95={latency['p95_sec']:.3g}s"
+        parts.append(part)
+    if not parts:
+        return None
+    return f"Observability: {'; '.join(parts)}"

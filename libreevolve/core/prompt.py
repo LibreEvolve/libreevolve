@@ -32,6 +32,12 @@ from libreevolve.population.metric_diverse import (
     distinct_metric_niches,
 )
 from libreevolve.population.program import Program, validate_program_metrics
+from libreevolve.problems.context_retrieval import (
+    ContextRetrievalPolicy,
+    documents_from_context_files,
+    program_error_trace,
+    retrieve_context,
+)
 from libreevolve.problems.loader import Problem
 from libreevolve.core.prompt_context_policy import *  # noqa: F401,F403
 from libreevolve.core.prompt_context_policy import (
@@ -515,6 +521,9 @@ class PromptSampler:
     semantic_delta_history: SemanticDeltaHistory | None = None
     semantic_delta_limit: int = 4
     semantic_delta_max_estimated_tokens: int = 1200
+    # Opt-in chunked BM25/TF-IDF context retrieval (#295). ``None`` keeps the
+    # default per-source rendering byte-identical.
+    context_retrieval: ContextRetrievalPolicy | None = None
     last_metadata: dict = field(default_factory=dict, init=False)
     last_context_text: str = field(default="", init=False)
 
@@ -543,6 +552,12 @@ class PromptSampler:
         self.protected_notices = validate_prompt_protected_notices(
             self.protected_notices
         )
+        if self.context_retrieval is not None and not isinstance(
+            self.context_retrieval, ContextRetrievalPolicy
+        ):
+            raise ValueError(
+                "context_retrieval must be a ContextRetrievalPolicy or None"
+            )
         self.max_prompt_chars = validate_prompt_max_chars(self.max_prompt_chars)
         self.max_prompt_estimated_tokens = validate_prompt_max_estimated_tokens(
             self.max_prompt_estimated_tokens
@@ -713,6 +728,20 @@ class PromptSampler:
             truncation=prompt_context_policy["context_source_truncation"],
             order_policy=prompt_context_policy["context_source_order_policy"],
         )
+        if self.context_retrieval is not None and problem.context_files:
+            retrieval = retrieve_context(
+                documents_from_context_files(
+                    problem.context_files,
+                    context_metadata["context_order"],
+                    getattr(problem, "context_sources", None),
+                ),
+                task=task,
+                error_trace=program_error_trace(parent.evaluation, parent.metadata),
+                policy=self.context_retrieval,
+                holdout_guard=self.holdout_guard,
+            )
+            context = retrieval.text
+            context_metadata["context_retrieval"] = retrieval.manifest
         extra_context, extra_context_policy_metadata = _apply_extra_context_policy(
             extra_context,
             prompt_context_policy["extra_context_max_chars"],

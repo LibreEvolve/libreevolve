@@ -37,6 +37,31 @@ for clone, install, offline, seed-only and live commands.
 - [Optional model-update contract](model-update-contract.md): pre-implementation
   declaration validator for a ThetaEvolve-style adapter; no training or live evaluation.
 
+## Legacy and inert modules
+
+Some engineering-preview modules validate fictional, caller-supplied data.
+They execute no candidate, evaluator or model call, and their results are not
+evidence that anything ran.
+
+| Module | Status | What it does | Real executable replacement |
+|---|---|---|---|
+| `libreevolve.fictional_batch` | Deprecated; warns on import | Groups caller-supplied fictional records | Frozen candidate and history records ([cross-tier contracts](adr/alphaevolve_data_contracts.md)) and the archive events `libreevolve.core.database` writes |
+| `libreevolve.fictional_outcomes` | Deprecated; warns on import | Maps caller-supplied flags to an outcome label | `libreevolve.core.evaluator` results and `libreevolve.core.reference_verifier` receipts |
+| `libreevolve.stage_receipts` | Legacy; imports `fictional_outcomes` | Checks the order of fictional precomputed stage receipts | The evaluator's `configured_stage_results` ([evaluation cascade](evaluation-cascade.md)) |
+
+The deprecated modules remain importable for backward compatibility, and their
+schema tests still run. `tests/test_no_inert_runtime_stubs.py` checks two
+things. First, it builds a static AST import graph and imports the modules in
+a fresh interpreter to show that the loop, database, evaluator, CLI and every
+module under `core`, `llm` and `population` load no `fictional_*` module,
+directly or transitively. Second, it fails any module under `core`, `llm`,
+`population` or `problems/benchmarks` that has no non-trivial function or
+method, meaning it holds only constants, plain dataclasses or empty stubs.
+The exception is a module on its reviewed pure-schema allowlist, which today
+holds `core/loop_models.py` and `llm/base.py`. The checks cover the
+structure of imports and code only. They do not show that any module is
+correct.
+
 ## Work on the project
 
 - [Contributing](contributing.md): focused changes, offline checks and review

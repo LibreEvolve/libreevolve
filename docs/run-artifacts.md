@@ -47,6 +47,22 @@ the backend reward (floored at zero) and the prompt reward of a repeat only.
 Replay assumes a deterministic evaluator. It is not fresh evidence, and export
 still evaluates candidates again.
 
+## Failure memory index
+
+`libreevolve.population.failure_memory.FailureMemory` rebuilds a bounded index
+from `failure_history.jsonl` (`FailureMemory.from_failure_history`) and is kept
+current by `ProgramDatabase.failure_memory`. Entries cluster by error category
+(`diff`, `compile`, `timeout`, `invariant`, `runtime`, `invalid`, `other`), a
+normalized exception signature and the changed files. `query()` returns
+deduplicated top-k reminders ranked by deterministic lexical overlap with the
+parent workspace, or by an injected embedder; LibreEvolve does not call an
+embedding model itself. `PromptSampler.build(..., failure_memory=...)` appends
+the reminders to the recent-failures section. `export_state()` and
+`import_state()` carry `libreevolve.failure_memory.v1` snapshots across runs;
+text is redacted and prompt-injection markers are neutralised on add, export
+and import, and the entry bound is enforced after every merge. The optimization
+loop does not pass a failure memory to the prompt yet.
+
 ## Inspection and reporting
 
 `libreevolve show RUN` inspects the saved run. Modern runs report manifest

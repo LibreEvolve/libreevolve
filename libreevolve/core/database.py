@@ -22,6 +22,7 @@ from libreevolve.core.candidate import (
 from libreevolve.core.jsonl import StrictJsonlError, append_quarantine_record, append_strict_jsonl, iter_strict_jsonl_objects, strict_json_dump, strict_json_text_for_path
 from libreevolve.core.redaction import redact_sensitive_text, redaction_policy_record
 from libreevolve.offline_profile_lint import run_profile_manifest_record
+from libreevolve.population.failure_memory import FailureMemory
 from libreevolve.population.map_elites import _selection_key, _selection_score
 from libreevolve.population.islands import (
     ISLAND_ARCHIVE_CONTENTS_RESTORE_STATUS,
@@ -213,6 +214,7 @@ class ProgramDatabase:
         self._ids: set[str] = set()
         self._failed_program_ids: set[str] = set()
         self._failure_records: list[dict] = []
+        self._failure_memory = FailureMemory()
         self._logged_programs_by_id: dict[str, Program] = {}
         self._archive_ids: set[str] = set()
         self._failure_counts: dict[str, int] = {}
@@ -561,6 +563,7 @@ class ProgramDatabase:
         self._failed_program_ids.add(program.id)
         self._failure_counts[key] = repetition_count
         self._failure_records.append(copy.deepcopy(record))
+        self._failure_memory.add_record(record)
         program.metadata = validate_program_metadata(program.metadata)
         program.metadata["failure_record"] = record
         return record
@@ -641,6 +644,7 @@ class ProgramDatabase:
         self._failed_program_ids.add(program.id)
         self._failure_counts[key] = repetition_count
         self._failure_records.append(copy.deepcopy(record))
+        self._failure_memory.add_record(record)
         program.metadata = validate_program_metadata(program.metadata)
         program.metadata["failure_record"] = record
         return record
@@ -1006,6 +1010,11 @@ class ProgramDatabase:
     def all_programs(self) -> list[Program]:
         return [_program_snapshot(program) for program in self._all]
 
+
+    @property
+    def failure_memory(self) -> FailureMemory:
+        """Bounded, queryable failure memory for this run's failure records."""
+        return self._failure_memory
 
     def failure_index_snapshot(self) -> dict:
         return _failure_index_snapshot(

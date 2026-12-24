@@ -10,6 +10,7 @@ import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from libreevolve.core.candidate import MUTATION_MODES, normalize_candidate_path
 from libreevolve.core.redaction import redact_sensitive_text
@@ -21,6 +22,9 @@ from libreevolve.core.prompt_context_policy import (
     _unsafe_direct_context_label_char,
     _validate_direct_context_label,
 )
+
+if TYPE_CHECKING:
+    from libreevolve.population.failure_memory import FailureMemory
 
 
 PROMPT_TEMPLATE_FIELDS = {
@@ -527,8 +531,13 @@ class PromptSampler:
         mutation_mode: str = "diff",
         capture_proposal_metadata: bool = False,
         context_policy: Mapping[str, object] | None = None,
+        failure_memory: FailureMemory | None = None,
+        failure_memory_top_k: int = 5,
     ) -> str:
         parent = validate_prompt_parent(parent)
+        failure_memory_section, failure_memory_metadata = _render_failure_memory(
+            failure_memory, parent, failure_memory_top_k
+        )
         inspirations = validate_prompt_inspirations(inspirations)
         self.prompt_format_options = validate_prompt_format_options(
             self.prompt_format_options
@@ -1024,6 +1033,10 @@ class PromptSampler:
                 ],
             ),
         }
+        if failure_memory_section:
+            render_values["recent_failures"] = (
+                f"{render_values['recent_failures']}{failure_memory_section}"
+            )
         render_values, context_policy_metadata = apply_prompt_context_policy(
             render_values,
             prompt_context_policy,
@@ -1066,6 +1079,8 @@ class PromptSampler:
             metadata["provider_token_counter"] = self.prompt_token_counter_name
         metadata.update(context_metadata)
         metadata["prompt_context_policy"] = context_policy_metadata
+        if failure_memory_metadata is not None:
+            metadata["failure_memory_retrieval"] = failure_memory_metadata
         metadata["failure_memory_policy"] = _failure_memory_policy_metadata(
             recent_failures,
             prompt_context_policy["recent_failure_limit"],
@@ -6672,6 +6687,47 @@ def _inspiration_policy_metadata(
             else "first_n_selected_inspirations"
         ),
     }
+
+
+def _render_failure_memory(
+    failure_memory: object,
+    parent: Program,
+    top_k: object,
+) -> tuple[str, dict | None]:
+    """Retrieve and render failure-memory reminders for the sampled parent.
+
+    Returns the prompt section (already redacted and injection-neutralised by
+    the failure memory renderer) and retrieval metadata, or ``("", None)``
+    when no memory is supplied.
+    """
+    if failure_memory is None:
+        return "", None
+    from libreevolve.population.failure_memory import (
+        MAX_TOP_K,
+        FailureMemory,
+        render_failure_memory_reminders,
+    )
+
+    if not isinstance(failure_memory, FailureMemory):
+        raise TypeError("failure_memory must be a FailureMemory instance")
+    if (
+        isinstance(top_k, bool)
+        or not isinstance(top_k, int)
+        or not 1 <= top_k <= MAX_TOP_K
+    ):
+        raise ValueError(f"failure_memory_top_k must be an integer in [1, {MAX_TOP_K}]")
+    reminders = failure_memory.query(parent.workspace(), k=top_k)
+    metadata = {
+        **failure_memory.snapshot_metadata(),
+        "top_k": top_k,
+        "retrieved_count": len(reminders),
+        "reminders": [reminder.to_record() for reminder in reminders],
+        "sanitization": [
+            "redact_sensitive_text",
+            "neutralize_prompt_injection_markers",
+        ],
+    }
+    return render_failure_memory_reminders(reminders), metadata
 
 
 def _render_failures(

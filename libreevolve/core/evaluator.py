@@ -16,6 +16,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import fnmatch
 from uuid import uuid4
+from libreevolve.core.anti_cheat import (
+    RESULT_NONCE_ENV,
+    AntiCheatPolicy,
+    AntiCheatViolation,
+    IntegritySnapshot,
+    anti_cheat_report,
+    coerce_anti_cheat_policy,
+    new_result_nonce,
+    scan_workspace,
+    verify_holdout_isolation,
+    verify_result_nonce,
+)
 from libreevolve.core.candidate import (
     CandidateMaterializationError,
     CandidateWorkspace,
@@ -108,6 +120,7 @@ _PENALTIES = {
 _DIFF_ERROR_DETAIL_MAX_CHARS = 500
 _DEFAULT_VALIDATOR_ENV_NAMES = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP")
 _PREFLIGHT_TIMEOUT_SEC = 5.0
+_ANTI_CHEAT_PENALTY = -0.2
 _DEFAULT_EVALUATOR_OUTPUT_MAX_CHARS = 20_000
 _EVALUATION_RESULT_TEXT_MAX_CHARS = 1_000_000
 _TIMEOUT_CLEANUP_OUTPUT_MAX_CHARS = 2_000
@@ -183,6 +196,10 @@ _RUNNER = (
     "    _socket.gethostbyaddr=_deny\n"
     "    _socket.getnameinfo=_deny\n"
     "_install_network_policy()\n"
+    "_result_nonce=os.environ.pop('LIBREEVOLVE_RESULT_NONCE',None)\n"
+    "def _envelope(value):\n"
+    "    if _result_nonce is not None: value['nonce']=_result_nonce\n"
+    "    return value\n"
     "def _canonical_path(path):\n"
     "    absolute=os.path.abspath(path)\n"
     "    return os.path.normcase(os.path.realpath(absolute))\n"
@@ -316,9 +333,9 @@ _RUNNER = (
     "            active.remove(obj_id)\n"
     "try:\n"
     "    _validate_json_value(result)\n"
-    "    payload=json.dumps({'ok':True,'result':result},allow_nan=False)\n"
+    "    payload=json.dumps(_envelope({'ok':True,'result':result}),allow_nan=False)\n"
     "except (TypeError,ValueError) as exc:\n"
-    "    payload=json.dumps({'ok':False,'error':'result_not_json_serializable','message':str(exc)})\n"
+    "    payload=json.dumps(_envelope({'ok':False,'error':'result_not_json_serializable','message':str(exc)}))\n"
     "with open(result_path,'w',encoding='utf-8') as handle:\n"
     "    handle.write(payload)\n"
 )
@@ -653,6 +670,7 @@ class CascadeEvaluator:
         stdin_text: str | None = None,
         stdin_file: str | Path | None = None,
         validator_network_policy: str = "host",
+        anti_cheat: AntiCheatPolicy | dict | None = None,
     ):
         stage_specs = copy.deepcopy(stages or [])
         _validate_eval_stages(stage_specs)
@@ -694,6 +712,7 @@ class CascadeEvaluator:
         self._stdin_file = None if stdin_file is None else str(stdin_file)
         self._held_out = _problem_held_out_partition(problem)
         self._preflight_validated = False
+        self._anti_cheat = coerce_anti_cheat_policy(anti_cheat, Path(problem.problem_dir))
 
     def evaluate(
         self, code: str | CandidateWorkspace, diff_error: object | None
@@ -752,11 +771,107 @@ class CascadeEvaluator:
             )
         syntax_stage = EvaluationStageResult(name="syntax", passed=True)
         self._preflight_contracts_once()
+        if self._anti_cheat is None:
+            return self._evaluate_stages(workspace, syntax_stage)
+        static_violations = scan_workspace(
+            workspace.files,
+            self._anti_cheat,
+            validator_sources=self._validator_sources(),
+        )
+        if static_violations:
+            return self._anti_cheat_failure(
+                workspace, "anti_cheat_static", static_violations, [syntax_stage]
+            )
+        snapshot = IntegritySnapshot.capture(self._protected_paths())
+        result = self._evaluate_stages(workspace, syntax_stage)
+        integrity_violations = snapshot.verify()
+        if integrity_violations:
+            return self._anti_cheat_failure(
+                workspace, "anti_cheat_integrity", integrity_violations, result.stages
+            )
+        # Runtime failures inside a stage already carry their own report.
+        result.metadata.setdefault(
+            "anti_cheat", anti_cheat_report(self._anti_cheat, "completed", [])
+        )
+        return result
+
+    def _evaluate_stages(
+        self, workspace: CandidateWorkspace, syntax_stage: "EvaluationStageResult"
+    ) -> "EvaluationResult":
         if self._stages:
             return self._run_configured_stages(workspace, syntax_stage)
         result = self._run_subprocess(workspace, stage_name="validate", timeout_sec=self._timeout)
         result.stages.insert(0, syntax_stage)
         return result
+
+    def _validator_paths(self) -> list[Path]:
+        paths = [self._resolve_validate_path(None)]
+        for stage in self._stages:
+            if stage.get("validate_path") is not None:
+                paths.append(self._resolve_validate_path(stage.get("validate_path")))
+        return list(dict.fromkeys(paths))
+
+    def _validator_sources(self) -> list[str]:
+        sources = []
+        for path in self._validator_paths():
+            try:
+                sources.append(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                continue
+        return sources
+
+    def _protected_paths(self) -> list[Path]:
+        assert self._anti_cheat is not None
+        return [
+            *self._validator_paths(),
+            *self._anti_cheat.holdout_paths,
+            *self._anti_cheat.protected_paths,
+        ]
+
+    def _anti_cheat_runtime_violations(self, cand_root: Path) -> list[AntiCheatViolation]:
+        if self._anti_cheat is None:
+            return []
+        return verify_holdout_isolation(cand_root, self._anti_cheat.holdout_paths)
+
+    def _anti_cheat_failure(
+        self,
+        workspace: CandidateWorkspace,
+        phase: str,
+        violations: list[AntiCheatViolation],
+        prior_stages: list["EvaluationStageResult"],
+        stage_name: str = "anti_cheat",
+        elapsed_sec: float = 0.0,
+    ) -> "EvaluationResult":
+        assert self._anti_cheat is not None
+        metrics = _synthetic_failure_metrics(self._problem, _ANTI_CHEAT_PENALTY)
+        report = anti_cheat_report(self._anti_cheat, phase, violations)
+        summary = ", ".join(report["violation_codes"])
+        return EvaluationResult(
+            fitness=_ANTI_CHEAT_PENALTY,
+            metrics=metrics,
+            is_valid=False,
+            stages=[
+                *prior_stages,
+                EvaluationStageResult(
+                    name=stage_name,
+                    passed=False,
+                    score=_ANTI_CHEAT_PENALTY,
+                    metrics=metrics,
+                    error=f"{phase}: {summary}",
+                    elapsed_sec=elapsed_sec,
+                ),
+            ],
+            error=f"{phase}_violation",
+            elapsed_sec=elapsed_sec,
+            metadata={
+                "primary_file": workspace.primary_file,
+                "files": sorted(workspace.files),
+                "anti_cheat": report,
+                "synthetic_metrics": _synthetic_failure_metric_metadata(
+                    self._problem, _ANTI_CHEAT_PENALTY
+                ),
+            },
+        )
 
     def _preflight_contracts_once(self) -> None:
         if self._preflight_validated:
@@ -1280,12 +1395,22 @@ class CascadeEvaluator:
             )
             if isolation_failure is not None:
                 return isolation_failure
+            isolation_violations = self._anti_cheat_runtime_violations(cand_root)
+            if isolation_violations:
+                return self._anti_cheat_failure(
+                    workspace, "anti_cheat_holdout", isolation_violations, [],
+                    stage_name=stage_name,
+                )
             validator_env = _validator_env(self._validator_env_allowlist)
             if stage_context.get("rng_seed") is not None:
                 validator_env["PYTHONHASHSEED"] = str(stage_context["rng_seed"])
             validator_env_meta = _validator_env_metadata(
                 validator_env, self._validator_env_allowlist
             )
+            result_nonce = None
+            if self._anti_cheat is not None and self._anti_cheat.verify_result_nonce:
+                result_nonce = new_result_nonce()
+                validator_env[RESULT_NONCE_ENV] = result_nonce
             allowed_dependency_paths = _evaluator_allowed_dependency_paths(
                 validate_path,
                 self._problem.problem_dir,
@@ -1400,6 +1525,13 @@ class CascadeEvaluator:
                     elapsed_sec=elapsed,
                     metadata=metadata,
                 )
+            if result_nonce is not None:
+                spoof_violations = verify_result_nonce(result_path, result_nonce)
+                if spoof_violations:
+                    return self._anti_cheat_failure(
+                        workspace, "anti_cheat_result", spoof_violations, [],
+                        stage_name=stage_name, elapsed_sec=elapsed,
+                    )
             try:
                 raw_result = _read_evaluator_result(result_path)
                 raw_metrics, program_outputs = _split_evaluator_result(raw_result)
@@ -1559,6 +1691,12 @@ class CascadeEvaluator:
             )
             if isolation_failure is not None:
                 return isolation_failure
+            isolation_violations = self._anti_cheat_runtime_violations(cand_root)
+            if isolation_violations:
+                return self._anti_cheat_failure(
+                    workspace, "anti_cheat_holdout", isolation_violations, [],
+                    stage_name=stage_name,
+                )
             validator_env = _validator_env(self._validator_env_allowlist)
             if stage_context.get("rng_seed") is not None:
                 validator_env["PYTHONHASHSEED"] = str(stage_context["rng_seed"])

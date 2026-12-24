@@ -28,6 +28,19 @@ The report command reevaluates candidate Python before writing its local HTML.
 The pure HTML renderer escapes assembled values and has no active content, but
 that rendering property does not make candidate execution safe.
 
+`CascadeEvaluator(..., anti_cheat=...)` accepts an optional per-problem
+anti-reward-hacking policy (`libreevolve/core/anti_cheat.py`). A static AST
+scan rejects forbidden delegation modules (for example `numpy.linalg`),
+`exec`/`eval`, `ctypes`, process spawning, `sys.modules` and frame
+introspection, monkeypatching of imported modules or evaluator hooks, module
+shadowing, and literal references to held-out or evaluator result files.
+Runtime checks reject held-out files reachable from the candidate working
+directory, evaluator or held-out files changed during a run, and result
+envelopes not written by the trusted runner. AST denylisting is defense in
+depth, not a sandbox: computed names and other dynamic Python evade static
+analysis, and a candidate that passes these checks still runs with host
+access. Keep held-out cases outside the editable workspace and prompts.
+
 ## Credentials and subscription use
 
 The public lane uses a local Codex CLI with a ChatGPT/OAuth login. API-key

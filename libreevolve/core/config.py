@@ -30,6 +30,12 @@ from libreevolve.core.prompt_guards import (
     validate_prompt_holdout_labels,
 )
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.core.seed_policy import (
+    ADMISSION_ROUND_ROBIN,
+    INITIAL_PROGRAM_VALIDITY_POLICIES,
+    SEED_ISLAND_ASSIGNMENTS,
+    validate_seed_idea_origins,
+)
 from libreevolve.llm.request_params import REQUEST_PARAMETER_FIELDS
 from libreevolve.llm.prompt_roles import validate_prompt_role_policy
 from libreevolve.population.pareto import (
@@ -129,6 +135,9 @@ class Config:
     adaptive_mutation_task_preference: str = "auto"
     adaptive_mutation_failure_switch_count: int = 2
     initial_program_validity_policy: str = "permissive_baseline"
+    # Seed matrix (#309): per-seed origin labels and island placement.
+    seed_idea_origins: list[str] = field(default_factory=list)
+    seed_island_assignment: str = ADMISSION_ROUND_ROBIN
     max_candidate_workspace_files: int = DEFAULT_MAX_CANDIDATE_WORKSPACE_FILES
     max_candidate_file_chars: int = DEFAULT_MAX_CANDIDATE_FILE_CHARS
     max_candidate_total_chars: int = DEFAULT_MAX_CANDIDATE_TOTAL_CHARS
@@ -358,7 +367,16 @@ class Config:
         _require_enum(
             "initial_program_validity_policy",
             self.initial_program_validity_policy,
-            {"permissive_baseline", "alphaevolve_strict"},
+            set(INITIAL_PROGRAM_VALIDITY_POLICIES),
+        )
+        try:
+            self.seed_idea_origins = validate_seed_idea_origins(self.seed_idea_origins)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        _require_enum(
+            "seed_island_assignment",
+            self.seed_island_assignment,
+            set(SEED_ISLAND_ASSIGNMENTS),
         )
         _require_int(
             "max_candidate_workspace_files",

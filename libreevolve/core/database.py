@@ -124,7 +124,9 @@ _SEED_IDEA_ORIGINS = {
     "unknown",
     "simple_baseline",
     "random_baseline",
+    "random_construction",
     "researcher_idea",
+    "researcher_hint",
     "prior_art_derived",
     "collaboration_enhanced",
 }

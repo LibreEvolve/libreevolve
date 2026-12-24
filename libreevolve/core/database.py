@@ -71,6 +71,8 @@ from libreevolve.population.sampling import (
     validate_exclude_ids,
     validate_sample_count,
 )
+from libreevolve.population import objective_history as _objective_history
+from libreevolve.population import resurfacing as _resurfacing
 from libreevolve.problems.loader import _normalize_metric_schema
 
 _MAX_CONTEXT_PROVENANCE_STRING_CHARS = 4096
@@ -80,6 +82,7 @@ _MAX_CONTEXT_PROVENANCE_JSON_CHARS = 200_000
 _MAX_SEED_SOURCE_STRING_CHARS = 1024
 _MAX_FAILURE_INDEX_FINGERPRINTS = 50
 _MAX_FAILURE_INDEX_RECORDS_PER_FINGERPRINT = 5
+_MAX_FAILURE_RECORDS_SNAPSHOT = 500
 CANDIDATE_LANGUAGE_POLICY_SCHEMA = "libreevolve.candidate_language_policy.v1"
 SAMPLING_DECISION_SCHEMA = "libreevolve.sampling_decision.v1"
 DUPLICATE_WORK_LINEAGE_SCHEMA = "libreevolve.duplicate_work_lineage.v1"
@@ -1458,6 +1461,115 @@ class ProgramDatabase:
                 continue
             attempts.append(program.id)
         return attempts
+
+    def objective_frontier_snapshot(self) -> dict:
+        """Bounded Pareto frontier over eligible programs' declared metrics."""
+        return _objective_history.objective_frontier_snapshot(
+            self._all,
+            self._objective_metric_order,
+            failed_program_ids=self._failed_program_ids,
+        )
+
+    def objective_history_snapshot(self) -> dict:
+        """Frontier, metric leaders and metric archives in one validatable record."""
+        return _objective_history.objective_history_snapshot(
+            self._all,
+            self._objective_metric_order,
+            failed_program_ids=self._failed_program_ids,
+        )
+
+    def resurface_by_metric(
+        self, metric: str, k: int, exclude_ids: set[str] | None = None
+    ) -> list[Program]:
+        """Top eligible programs for one declared normalized metric."""
+        return self._resurfaced(
+            _resurfacing.resurface_by_metric(
+                self._all,
+                metric,
+                metric_order=self._objective_metric_order,
+                k=k,
+                exclude_ids=exclude_ids,
+                failed_program_ids=self._failed_program_ids,
+            )
+        )
+
+    def resurface_by_lineage(
+        self, lineage_root_id: str, k: int, exclude_ids: set[str] | None = None
+    ) -> list[Program]:
+        """Best eligible programs whose lineage starts at ``lineage_root_id``."""
+        return self._resurfaced(
+            _resurfacing.resurface_by_lineage(
+                self._all,
+                lineage_root_id,
+                k=k,
+                exclude_ids=exclude_ids,
+                failed_program_ids=self._failed_program_ids,
+            )
+        )
+
+    def resurface_by_descriptor(
+        self, descriptor: str, k: int, exclude_ids: set[str] | None = None
+    ) -> list[Program]:
+        """Eligible programs highest on one archive admission descriptor."""
+        return self._resurfaced(
+            _resurfacing.resurface_by_descriptor(
+                self._all,
+                descriptor,
+                k=k,
+                exclude_ids=exclude_ids,
+                failed_program_ids=self._failed_program_ids,
+            )
+        )
+
+    def resurface_by_novelty(
+        self,
+        k: int,
+        exclude_ids: set[str] | None = None,
+        *,
+        descriptor: str = _resurfacing.DEFAULT_NOVELTY_DESCRIPTOR,
+    ) -> list[Program]:
+        """Eligible programs ranked by a novelty descriptor (default ``diversity``)."""
+        return self._resurfaced(
+            _resurfacing.resurface_by_novelty(
+                self._all,
+                k=k,
+                exclude_ids=exclude_ids,
+                descriptor=descriptor,
+                failed_program_ids=self._failed_program_ids,
+            )
+        )
+
+    def resurface_by_feedback(
+        self, feedback_name: str, k: int, exclude_ids: set[str] | None = None
+    ) -> list[Program]:
+        """Eligible programs the named LLM feedback grader scored highest."""
+        return self._resurfaced(
+            _resurfacing.resurface_by_feedback(
+                self._all,
+                feedback_name,
+                k=k,
+                exclude_ids=exclude_ids,
+                failed_program_ids=self._failed_program_ids,
+            )
+        )
+
+    def failure_records_snapshot(
+        self, limit: int = _MAX_FAILURE_RECORDS_SNAPSHOT
+    ) -> list[dict]:
+        """Copies of the most recent ``limit`` failure records, oldest first."""
+        limit = validate_sample_count(limit, "failure records snapshot limit")
+        if limit > _MAX_FAILURE_RECORDS_SNAPSHOT:
+            raise ValueError(
+                "failure records snapshot limit must be at most "
+                f"{_MAX_FAILURE_RECORDS_SNAPSHOT}"
+            )
+        if limit == 0:
+            return []
+        return copy.deepcopy(self._failure_records[-limit:])
+
+    @staticmethod
+    def _resurfaced(programs: list[Program]) -> list[Program]:
+        return [_program_snapshot(program) for program in programs]
 
     def failure_index_snapshot(self) -> dict:
         return _failure_index_snapshot(

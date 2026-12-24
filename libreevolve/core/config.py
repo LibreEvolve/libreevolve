@@ -56,6 +56,12 @@ MAX_ASYNC_GENERATION_WINDOW = 64
 ISLAND_MIGRATION_TOPOLOGIES = ("ring", "star", "hypercube", "all_to_all")
 
 
+# Config-level prompt context modes (#595); loop.py maps "default" to
+# PromptSampler's "full_code". The entry cap matches the delta history window.
+PROMPT_CONTEXT_MODES = ("default", "semantic_delta")
+MAX_SEMANTIC_DELTA_MAX_ENTRIES = 64
+
+
 class ConfigError(ValueError):
     """Raised when a run configuration is invalid."""
 
@@ -136,6 +142,11 @@ class Config:
     prompt_variants:        list[str] = field(default_factory=list)
     prompt_variant_semantic_policy: str = "alphaevolve"
     prompt_format_options:  dict = field(default_factory=dict)
+    # Prompt context (#595): "default" renders full inspiration code;
+    # "semantic_delta" packs up to semantic_delta_max_entries recent admitted
+    # parent-to-child deltas instead (core/semantic_delta.py).
+    prompt_context_mode:    str   = "default"
+    semantic_delta_max_entries: int = 4
     prompt_max_chars:       int | None = None
     prompt_max_estimated_tokens: int | None = None
     prompt_artifact_content_mode: str = "excerpt"
@@ -502,6 +513,12 @@ class Config:
         self.prompt_format_options = _validate_prompt_format_options(
             self.prompt_format_options
         )
+        _require_enum("prompt_context_mode", self.prompt_context_mode, set(PROMPT_CONTEXT_MODES))
+        _require_int("semantic_delta_max_entries", self.semantic_delta_max_entries, minimum=1)
+        if self.semantic_delta_max_entries > MAX_SEMANTIC_DELTA_MAX_ENTRIES:
+            raise ConfigError(
+                f"semantic_delta_max_entries must be at most {MAX_SEMANTIC_DELTA_MAX_ENTRIES}"
+            )
         _validate_prompt_variants(
             self.prompt_variants,
             self.prompt_format_options,

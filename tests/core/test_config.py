@@ -468,3 +468,23 @@ def test_oci_candidate_build_config_is_digest_pinned():
     assert environment["image"] == image
     assert environment["pull_policy"] == "never" and environment["network"] == "none"
     assert environment["tmpfs_exec"] is True
+
+
+def test_prompt_context_mode_defaults_to_default_and_accepts_semantic_delta():
+    assert Config().prompt_context_mode == "default"
+    assert Config().semantic_delta_max_entries == 4
+    config = Config(prompt_context_mode="semantic_delta", semantic_delta_max_entries=64)
+    assert config.prompt_context_mode == "semantic_delta"
+    assert config.semantic_delta_max_entries == 64
+
+
+@pytest.mark.parametrize("mode", ["full_code", "Semantic_Delta", "", None, 1])
+def test_prompt_context_mode_rejects_unknown_modes(mode):
+    with pytest.raises(ConfigError, match="prompt_context_mode"):
+        Config(prompt_context_mode=mode)
+
+
+@pytest.mark.parametrize("value", [0, -1, 65, True, 2.0, "4", None])
+def test_semantic_delta_max_entries_is_a_bounded_integer(value):
+    with pytest.raises(ConfigError, match="semantic_delta_max_entries"):
+        Config(semantic_delta_max_entries=value)

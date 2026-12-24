@@ -62,6 +62,7 @@ from libreevolve.core.prompt_guards import (
 )
 from libreevolve.core.mutation_mode_selection import select_mutation_mode
 from libreevolve.core.prompt import PromptSampler, validate_direct_context_files, validate_direct_task_description, validate_prompt_context_policy
+from libreevolve.core.semantic_delta import CONTEXT_MODE_FULL_CODE, CONTEXT_MODE_SEMANTIC_DELTA
 from libreevolve.core.provenance import git_state, plugin_identity_record, plugin_provenance, problem_provenance, runtime_environment_provenance, source_provenance
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.validator_policy import validate_run_artifact_validator_boundary_consistency
@@ -604,6 +605,12 @@ def evolve(
                 prompt_token_counter_capability.get("counter_name") or "provider"
             ),
             holdout_guard=holdout_guard if holdout_guard.active else None,
+            context_mode=(
+                CONTEXT_MODE_SEMANTIC_DELTA
+                if config.prompt_context_mode == "semantic_delta"
+                else CONTEXT_MODE_FULL_CODE
+            ),
+            semantic_delta_limit=config.semantic_delta_max_entries,
         )
         phase = "initializing_prompt_database"
         prompt_db = PromptDatabase(

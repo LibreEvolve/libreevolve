@@ -16,6 +16,8 @@ for clone, install, offline, seed-only and live commands.
   artifacts, holdout boundaries and subscription-use limits.
 - [Saved artifact contract](run-artifacts.md): persisted files, provenance,
   incomplete state and fail-closed behavior.
+- [Multi-objective scoring](multi-objective-scoring.md): metrics.yaml
+  constraints and weighted, Chebyshev or lexicographic fitness aggregation.
 - [Candidate build inputs](language-build-metadata.md): language, toolchain
   and `toolchain.lock` validation and verification; not a build runner.
 

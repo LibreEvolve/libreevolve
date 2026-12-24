@@ -43,10 +43,16 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from libreevolve.core.candidate import CandidateWorkspace
-from libreevolve.core.evaluator import EvaluationResult, EvaluationStageResult
+from libreevolve.core.evaluator import (
+    CASCADE_EXIT_INVALID,
+    EvaluationResult,
+    EvaluationStageResult,
+    _cascade_exit_record,
+)
 
 __all__ = [
     "CONSISTENCY_REJECTION_PENALTY",
+    "MUTATION_CONSISTENCY_EXIT_CODE",
     "MUTATION_CONSISTENCY_SCHEMA",
     "ConsistencyCheckPolicy",
     "ConsistencyDiagnostic",
@@ -59,6 +65,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 MUTATION_CONSISTENCY_SCHEMA = "libreevolve.mutation_consistency.v1"
+MUTATION_CONSISTENCY_EXIT_CODE = "mutation_consistency_rejected"
 # Same penalty the evaluator assigns to an in-process syntax failure, so the
 # prefilter does not change scores, only when the rejection happens.
 CONSISTENCY_REJECTION_PENALTY = -0.2
@@ -881,7 +888,7 @@ def consistency_rejection_result(
     metrics["is_valid"] = False
     record = report.to_record()
     summary = report.error_summary()
-    return EvaluationResult(
+    result = EvaluationResult(
         fitness=penalty,
         metrics=metrics,
         is_valid=False,
@@ -910,3 +917,14 @@ def consistency_rejection_result(
             },
         },
     )
+    # The evaluator records a cascade exit for every evaluation. Build this one
+    # with the evaluator's own helper so its fields stay in step, then name the
+    # static rejection: it exits before any configured stage runs.
+    exit_record = _cascade_exit_record(result, None)
+    exit_record.update(
+        category=CASCADE_EXIT_INVALID,
+        code=MUTATION_CONSISTENCY_EXIT_CODE,
+        stage="mutation_consistency",
+    )
+    result.metadata["cascade_exit"] = exit_record
+    return result

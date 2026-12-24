@@ -85,7 +85,12 @@ after scoring. The verifier's `reference_cases` and `reference_score` run in
 their own `python -I` processes. The candidate runs in a third process with
 its own workspace copy, and it gets only the case inputs. A tampered bundle
 is detected before the verifier runs again, so tampered verifier bytes are
-never executed. Every refusal is a `rejected` result with exactly one of
+never executed. A completed result's `libreevolve.reference_verification.v2`
+receipt binds the bundle and candidate digests to the primary file, the
+entrypoint, the verifier path and hash, and the case count, and only a
+valid, execution-bound result with at least one case is usable for
+acceptance or export (`libreevolve.core.reference_verifier:read_reference_verification_record`).
+Every refusal is a `rejected` result with exactly one of
 these reasons (`libreevolve.core.reference_verifier:REFERENCE_VERIFIER_REASONS`):
 
 | Reason | Raised when |
@@ -98,6 +103,7 @@ these reasons (`libreevolve.core.reference_verifier:REFERENCE_VERIFIER_REASONS`)
 | `reference_fixture_copied` | A candidate file holds the exact bytes of a held-out fixture. |
 | `reference_verifier_tampered` | The verifier file changed, or the bundle disappeared, during the run (original or staged copy). |
 | `reference_fixture_tampered` | A fixture file changed, appeared or disappeared during the run (original or staged copy). |
+| `reference_cases_empty` | `reference_cases` returned no cases. Zero observations are never verification, acceptance or export evidence. |
 | `candidate_workspace_invalid` | The workspace is not a `CandidateWorkspace`, lacks its primary file, or cannot be materialized. |
 | `candidate_failed` | The candidate process raised, exited without a reply, or returned non-JSON or non-finite values. |
 | `candidate_timeout` | The candidate process exceeded its timeout and its process tree was killed. |

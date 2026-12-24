@@ -20,6 +20,7 @@ from libreevolve.core.reference_verifier import (
     ReferencePin,
     ReferenceVerificationResult,
     pin_reference_bundle,
+    read_reference_verification_record,
     run_reference_verification,
 )
 from libreevolve.problems.loader import Problem
@@ -76,7 +77,7 @@ def test_honest_candidate_is_scored_by_the_reference_verifier(bundle: Path):
     assert ("after_score", "original") in phases
     assert all(check["status"] == "intact" for check in result.integrity_checks)
     record = result.to_dict()
-    assert record["schema"] == "libreevolve.reference_verification.v1"
+    assert record["schema"] == "libreevolve.reference_verification.v2"
     assert record["boundary"] == "local_host_subprocesses_not_a_security_sandbox"
     json.dumps(record, allow_nan=False)
 
@@ -384,16 +385,136 @@ def test_bytecode_written_into_the_bundle_still_counts_as_tampering(bundle: Path
     assert "__pycache__/verify.cpython-312.pyc" in result.integrity_checks[-1]["changed"]
 
 
-def test_empty_case_list_is_scored_without_calling_the_candidate(bundle: Path):
-    (bundle / "verify.py").write_bytes(MULTI_MODULE_VERIFIER.encode("utf-8"))
-    (bundle / "quality_metric.py").write_bytes(QUALITY_METRIC.encode("utf-8"))
-    (bundle / "fixtures" / "cases.json").write_bytes(b'{"inputs": [], "expected": []}')
-    result = _verify(
-        _workspace("def solve(x):\n    raise AssertionError('must not be called')\n"),
-        pin_reference_bundle(bundle),
+ECHO_VERIFIER = """\
+def reference_cases(root):
+    return []
+
+def reference_score(root, cases, outputs):
+    # Vacuously true for zero cases: exactly the scorer that must not pass.
+    return {"is_valid": outputs == cases, "score": 1.0}
+"""
+
+
+def test_zero_case_scorer_returning_true_is_rejected(bundle: Path, tmp_path: Path):
+    """Replaces the old test that awarded 1.0 for zero cases: an empty case
+    list is not evidence, whatever the scorer would have returned."""
+    (bundle / "verify.py").write_bytes(ECHO_VERIFIER.encode("utf-8"))
+    sentinel = tmp_path / "candidate_ran"
+    source = (
+        "import pathlib\n"
+        f"pathlib.Path({str(sentinel)!r}).write_text('ran', encoding='utf-8')\n"
+        + HONEST
     )
-    assert result.status == STATUS_COMPLETED, (result.reason, result.detail)
-    assert result.passed and result.score == 1.0
+    result = _verify(_workspace(source), pin_reference_bundle(bundle))
+    assert result.status == STATUS_REJECTED
+    assert result.reason == "reference_cases_empty"
+    assert result.case_count == 0
+    assert result.score is None and result.is_valid is None
+    assert not result.passed and not result.execution_bound
+    record = result.to_dict()
+    assert record["acceptance_usable"] is False
+    assert record["execution"]["case_count"] == 0
+    assert not sentinel.exists(), "the candidate must not run for zero cases"
+    assert read_reference_verification_record(record)["acceptance_usable"] is False
+
+
+def test_completed_result_without_cases_cannot_be_constructed():
+    identity = {
+        "reference_digest": "a" * 64, "candidate_digest": "b" * 64,
+        "primary_file": "main.py", "entrypoint": "solve",
+        "verifier_path": "verify.py", "verifier_sha256": "c" * 64,
+    }
+    with pytest.raises(ValueError):
+        ReferenceVerificationResult(
+            status=STATUS_COMPLETED, is_valid=True, score=1.0, case_count=0, **identity
+        )
+    with pytest.raises(ValueError):
+        ReferenceVerificationResult(status=STATUS_COMPLETED, is_valid=True, score=1.0)
+    ok = ReferenceVerificationResult(
+        status=STATUS_COMPLETED, is_valid=True, score=1.0, case_count=1, **identity
+    )
+    assert ok.passed and ok.execution_bound
+
+
+def test_non_empty_positive_control_passes_with_a_stable_receipt(bundle: Path):
+    pin = pin_reference_bundle(bundle)
+    first = _verify(_workspace(HONEST), pin)
+    second = _verify(_workspace(HONEST), pin)
+    assert first.passed and first.case_count == len(FIXTURE["inputs"])
+    assert first.to_dict() == second.to_dict()
+    assert first.receipt_digest == second.receipt_digest
+    record = first.to_dict()
+    assert record["schema"] == "libreevolve.reference_verification.v2"
+    assert record["acceptance_usable"] is True
+    assert record["execution"] == {
+        "primary_file": "main.py",
+        "entrypoint": "solve",
+        "verifier_path": "verify.py",
+        "verifier_sha256": pin.file_map()["verify.py"],
+        "case_count": 4,
+    }
+    read = read_reference_verification_record(json.loads(json.dumps(record)))
+    assert read == {
+        "schema": "libreevolve.reference_verification.v2",
+        "status": STATUS_COMPLETED,
+        "receipt_digest": first.receipt_digest,
+        "acceptance_usable": True,
+    }
+
+
+def test_receipt_binds_entrypoint_primary_file_and_verifier(bundle: Path):
+    """Identical bytes and outputs, different execution choice: different receipt."""
+    two_entrypoints = HONEST + "\nsolve_again = solve\n"
+    pin = pin_reference_bundle(bundle)
+    base = _verify(_workspace(two_entrypoints), pin)
+    other_entry = _verify(_workspace(two_entrypoints), pin, entrypoint="solve_again")
+    assert base.passed and other_entry.passed
+    assert base.candidate_digest == other_entry.candidate_digest
+    assert base.reference_digest == other_entry.reference_digest
+    assert base.receipt_digest != other_entry.receipt_digest
+    assert base.to_dict() != other_entry.to_dict()
+
+    files = {"a.py": HONEST, "b.py": HONEST}
+    primary_a = _verify(CandidateWorkspace(files=dict(files), primary_file="a.py"), pin)
+    primary_b = _verify(CandidateWorkspace(files=dict(files), primary_file="b.py"), pin)
+    assert primary_a.passed and primary_b.passed
+    assert primary_a.candidate_digest == primary_b.candidate_digest
+    assert primary_a.receipt_digest != primary_b.receipt_digest
+
+    (bundle / "verify_copy.py").write_bytes((bundle / "verify.py").read_bytes())
+    pin_one = pin_reference_bundle(bundle, verifier="verify.py")
+    pin_two = pin_reference_bundle(bundle, verifier="verify_copy.py")
+    via_one = _verify(_workspace(HONEST), pin_one)
+    via_two = _verify(_workspace(HONEST), pin_two)
+    assert via_one.passed and via_two.passed
+    assert via_one.reference_digest == via_two.reference_digest
+    assert via_one.verifier_sha256 == via_two.verifier_sha256
+    assert via_one.receipt_digest != via_two.receipt_digest
+
+
+def test_saved_records_are_read_by_version(bundle: Path):
+    record = _verify(_workspace(HONEST), pin_reference_bundle(bundle)).to_dict()
+    edited = json.loads(json.dumps(record))
+    edited["execution"]["entrypoint"] = "something_else"
+    assert read_reference_verification_record(edited) == {
+        "schema": "libreevolve.reference_verification.v2",
+        "status": STATUS_COMPLETED,
+        "receipt_digest": read_reference_verification_record(edited)["receipt_digest"],
+        "acceptance_usable": False,
+        "unusable_reason": "receipt_digest_mismatch",
+    }
+    legacy = {
+        key: value for key, value in record.items()
+        if key not in ("execution", "receipt_digest", "acceptance_usable")
+    }
+    legacy["schema"] = "libreevolve.reference_verification.v1"
+    read = read_reference_verification_record(legacy)
+    assert read["acceptance_usable"] is False
+    assert read["unusable_reason"] == "legacy_receipt_without_execution_identity"
+    with pytest.raises(ValueError):
+        read_reference_verification_record({**record, "schema": "libreevolve.reference_verification.v9"})
+    with pytest.raises(ValueError):
+        read_reference_verification_record([record])
 
 
 @pytest.mark.parametrize(

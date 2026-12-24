@@ -3,6 +3,7 @@ recursive-include libreevolve/problems/examples/scheduling_vector_bp *.md *.txt 
 recursive-include libreevolve/problems/examples/circle_packing *.md *.txt *.yaml
 recursive-include libreevolve/problems/examples/hello_world *.md *.txt *.yaml
 recursive-include libreevolve/problems/examples/embedded_evaluate_math *.md *.txt *.yaml
+recursive-include libreevolve/problems/examples/workspace_math *.md *.txt *.yaml *.py *.json *.bin
 recursive-include examples *.md *.py *.jsonl
 recursive-include libreevolve/problems/examples/matrix_multiplication *.md *.txt *.yaml *.json
 recursive-include libreevolve/problems/benchmarks/tcs_hardness *.md

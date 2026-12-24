@@ -1,0 +1,37 @@
+# Provenance record for the workspace_math smoke fixture. Every path is
+# relative to this directory and every sha256 covers the file's exact bytes;
+# tests/core/test_workspace_math_example.py recomputes all of them.
+# This is a small local fixture, not a third-party upstream project and not
+# evidence of AlphaEvolve-scale codebase integration.
+original_codebase_id: workspace_math_fixture_lib_v1
+upstream_release_artifact:
+  id: workspace_math_fixture_lib_v1_manifest
+  version: "1.0.0"
+  source: local_fixture_source_setup
+  path: source_setup/fixture_lib_v1/MANIFEST.md
+  sha256: 0532456fcaa9b5b15c42bd21d73829fce8afe90a5e016c56bf4168a32b3b0eff  # pragma: allowlist secret
+pre_marker_source_sha256:
+  - path: main.py
+    sha256: fc633d1cdcb0d4f79af0c1a5d79878b9fa7cf82d794425611543d1cb87b8034a  # pragma: allowlist secret
+  - path: pkg/helpers.py
+    sha256: 63756f950ac73b717827490454d76aa04303f14da03a12fe4720d6b43a1800e3  # pragma: allowlist secret
+marker_added_setup_diff:
+  summary: Added canonical Python evolve-block marker pairs around solve and base_value without changing executable statements.
+  files_changed: 2
+  markers_added: 4
+  non_marker_lines_changed: 0
+evaluator_call_path:
+  - validate.py
+  - main.py:solve
+  - pkg/helpers.py:base_value
+copied_static_asset_source_identity:
+  - path: data/config.json
+    source_root: source_setup/fixture_lib_v1
+    sha256: d7769017a5802d6943d4c8d82e3a24264de8199b561c6701e25916013a8e4645  # pragma: allowlist secret
+  - path: assets/offset.bin
+    source_root: initial_programs/baseline
+    sha256: c3afce6b353535458babb7126b512b57309862bae6c8fe361e20854270e6c5b7  # pragma: allowlist secret
+codebase_scale_fixture:
+  status: smoke_source_setup_fixture
+  file_count: 5
+  component_count: 2

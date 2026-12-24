@@ -5,3 +5,5 @@ libreevolve/problems/benchmarks/artifacts/matrix_cascade_fixture/** text eol=lf
 libreevolve/problems/benchmarks/artifacts/matrix_evolution_fixture/** text eol=lf
 libreevolve/problems/examples/matrix_multiplication/benchmark_candidates/** text eol=lf
 libreevolve/problems/examples/matrix_multiplication/fixtures/** text eol=lf
+libreevolve/problems/examples/workspace_math/** text eol=lf
+libreevolve/problems/examples/workspace_math/**/*.bin binary -eol

@@ -146,6 +146,9 @@ class Config:
     run_id:                 str   = field(default_factory=lambda: uuid4().hex)
     run_collision_policy:   str   = "fail"
     seed:                   int   = 42
+    # Explicit deployment profile (see libreevolve.offline_profile_lint);
+    # None means no profile was declared and none is enforced.
+    run_profile:            str | None = None
 
     def __post_init__(self) -> None:
         self.validate()
@@ -428,6 +431,15 @@ class Config:
         _require_integer("seed", self.seed)
         self.run_id = _require_safe_identifier("run_id", self.run_id)
         _require_enum("run_collision_policy", self.run_collision_policy, {"fail", "overwrite"})
+        if self.run_profile is not None:
+            # Imported lazily: the lint module depends on ConfigError here.
+            from libreevolve.offline_profile_lint import (
+                enforce_run_profile,
+                resolve_run_profile,
+            )
+
+            resolve_run_profile(self.run_profile)
+            enforce_run_profile(self)
 
 
 def _require_integer(name: str, value: object) -> None:

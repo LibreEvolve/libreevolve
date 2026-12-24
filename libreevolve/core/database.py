@@ -21,6 +21,7 @@ from libreevolve.core.candidate import (
 )
 from libreevolve.core.jsonl import StrictJsonlError, append_quarantine_record, append_strict_jsonl, iter_strict_jsonl_objects, strict_json_dump, strict_json_text_for_path
 from libreevolve.core.redaction import redact_sensitive_text, redaction_policy_record
+from libreevolve.offline_profile_lint import run_profile_manifest_record
 from libreevolve.population.map_elites import _selection_key, _selection_score
 from libreevolve.population.islands import (
     ISLAND_ARCHIVE_CONTENTS_RESTORE_STATUS,
@@ -3087,6 +3088,7 @@ def _startup_manifest_payload(
             "run_id": config.run_id,
             "run_collision_policy": config.run_collision_policy,
             "seed": config.seed,
+            "run_profile": config.run_profile,
         },
         "problem": {
             "objective_schema": objective_schema,
@@ -3099,6 +3101,7 @@ def _startup_manifest_payload(
         },
         "policies": {
             "redaction": redaction_policy_record(),
+            "run_profile_lint": run_profile_manifest_record(config),
             "provider_capability_lookup": _provider_capability_lookup_policy(
                 config.backends
             ),

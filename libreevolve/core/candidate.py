@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 import hashlib
 import io
+import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -30,6 +32,7 @@ from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
 
 EVOLVE_BLOCK_START = "# EVOLVE-BLOCK-START"
 EVOLVE_BLOCK_END = "# EVOLVE-BLOCK-END"
+UNTOUCHED_FILE_VIOLATION = "untouched_file_violation"
 MUTATION_MODES = {"diff", "full"}
 _BLOCK_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 _NON_PYTHON_EVOLVE_MARKER_PREFIXES = ("#", "//", "/*", "*", "<!--")
@@ -1070,6 +1073,194 @@ def validate_skeleton_preserved(original: str, candidate: str) -> str | None:
     return None
 
 
+def untouched_file_violation(kind: str) -> str:
+    """Return the ``untouched_file_violation:<kind>`` rejection code."""
+    return f"{UNTOUCHED_FILE_VIOLATION}:{kind}"
+
+
+def workspace_file_digests(workspace: CandidateWorkspace) -> dict[str, str]:
+    """Return the SHA-256 of the exact bytes ``materialize`` writes, per path.
+
+    Text members hash their UTF-8 encoding byte for byte (line endings are
+    preserved, never normalized). Materializable static members use their
+    recorded ``sha256``, which normalization already checked against inline
+    ``content_b64`` and materialization checks against ``source_copy_path``.
+    Metadata-only static records are not written and are not listed. The
+    result is ordered by path.
+    """
+    if not isinstance(workspace, CandidateWorkspace):
+        raise ValueError("workspace must be a CandidateWorkspace")
+    files, _primary_file, static_files = workspace._validated_state()
+    digests = {
+        rel: hashlib.sha256(content.encode("utf-8")).hexdigest()
+        for rel, content in files.items()
+    }
+    for item in static_files:
+        if isinstance(item.get("content_b64"), str) or isinstance(
+            item.get("source_copy_path"), str
+        ):
+            digests[str(item["path"])] = str(item["sha256"])
+    return dict(sorted(digests.items()))
+
+
+def tree_sha256_from_digests(digests: Mapping[str, str]) -> str:
+    """Return the canonical SHA-256 of a ``{relative_path: sha256}`` file tree.
+
+    The encoding is compact JSON of ``[[path, sha256], ...]`` sorted by path,
+    so the digest is independent of mapping order and of the host platform.
+    """
+    if not isinstance(digests, Mapping):
+        raise ValueError("digests must be a mapping")
+    pairs: list[list[str]] = []
+    for path in sorted(digests):
+        digest = digests[path]
+        if not isinstance(path, str) or not isinstance(digest, str):
+            raise ValueError("digest paths and values must be strings")
+        if _SHA256_HEX_RE.fullmatch(digest) is None:
+            raise ValueError(f"digest for {path!r} must be 64 lowercase hex characters")
+        pairs.append([path, digest])
+    encoded = json.dumps(pairs, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def workspace_tree_sha256(workspace: CandidateWorkspace) -> str:
+    """Return the exact SHA-256 of the file tree ``workspace`` materializes.
+
+    Unlike the record digest the optimization loop stores, this covers only
+    materialized bytes and their relative paths, so it equals
+    ``tree_sha256_from_digests(materialized_tree_digests(root))`` after
+    ``workspace.materialize(root)``.
+    """
+    return tree_sha256_from_digests(workspace_file_digests(workspace))
+
+
+def materialized_tree_digests(root: Path) -> dict[str, str]:
+    """Return ``{posix_relative_path: sha256}`` for every file under ``root``.
+
+    Links anywhere in the tree, and the root itself being a link, raise
+    :class:`CandidateMaterializationError` rather than being followed.
+    """
+    root = Path(root)
+    if is_path_link(root):
+        raise CandidateMaterializationError(
+            f"Materialized tree root is a link: {root}",
+            reason="materialized_tree_link",
+            paths=(str(root),),
+        )
+    if not root.is_dir():
+        raise CandidateMaterializationError(
+            f"Materialized tree root is not a directory: {root}",
+            reason="materialized_tree_missing",
+            paths=(str(root),),
+        )
+    digests: dict[str, str] = {}
+    for current, dirnames, filenames in os.walk(root):
+        current_path = Path(current)
+        for name in sorted(dirnames + filenames):
+            path = current_path / name
+            if is_path_link(path):
+                rel = path.relative_to(root).as_posix()
+                raise CandidateMaterializationError(
+                    f"Materialized tree contains a link: {rel}",
+                    reason="materialized_tree_link",
+                    paths=(rel,),
+                )
+        dirnames.sort()
+        for name in sorted(filenames):
+            path = current_path / name
+            rel = path.relative_to(root).as_posix()
+            digests[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return dict(sorted(digests.items()))
+
+
+def verify_materialized_workspace(
+    workspace: CandidateWorkspace, root: Path
+) -> str | None:
+    """Return the first byte-level mismatch between ``workspace`` and ``root``.
+
+    The result is ``None`` when the tree under ``root`` holds exactly the
+    files ``workspace`` materializes with identical bytes, otherwise
+    ``<path>:materialized_tree_mismatch:<missing|unexpected|modified>`` for
+    the lexicographically first differing path.
+    """
+    expected = workspace_file_digests(workspace)
+    actual = materialized_tree_digests(root)
+    for path in sorted(set(expected) | set(actual)):
+        if path not in actual:
+            return f"{path}:materialized_tree_mismatch:missing"
+        if path not in expected:
+            return f"{path}:materialized_tree_mismatch:unexpected"
+        if expected[path] != actual[path]:
+            return f"{path}:materialized_tree_mismatch:modified"
+    return None
+
+
+def normalize_editable_paths(
+    editable_paths: Collection[str],
+    *,
+    allowed_reserved_paths: Collection[str] = (),
+) -> frozenset[str]:
+    """Normalize the set of workspace paths a mutation may touch."""
+    if isinstance(editable_paths, (str, bytes)) or not isinstance(
+        editable_paths, Collection
+    ):
+        raise ValueError("editable_paths must be a collection of path strings")
+    normalized: set[str] = set()
+    for path in editable_paths:
+        if not isinstance(path, str):
+            raise ValueError("editable_paths entries must be strings")
+        normalized.add(
+            normalize_candidate_path(path, allowed_reserved_paths=allowed_reserved_paths)
+        )
+    return frozenset(normalized)
+
+
+def validate_untouched_files(
+    original: CandidateWorkspace,
+    candidate: CandidateWorkspace,
+    editable_paths: Collection[str],
+) -> str | None:
+    """Return a deterministic rejection code if non-editable bytes changed.
+
+    Every materialized path of ``original`` outside ``editable_paths`` must
+    exist in ``candidate`` with a byte-identical SHA-256, and ``candidate``
+    may not add materialized paths outside ``editable_paths``. Editable text
+    files that carry EVOLVE-BLOCK regions must keep their fixed skeleton and
+    may not be deleted. Paths are checked in sorted order, so the same pair of
+    workspaces always yields the same code:
+    ``<path>:untouched_file_violation:<modified|deleted|added>`` or
+    ``<path>:skeleton_violation:<kind>``.
+    """
+    if not isinstance(original, CandidateWorkspace) or not isinstance(
+        candidate, CandidateWorkspace
+    ):
+        raise ValueError("original and candidate must be CandidateWorkspace instances")
+    editable = normalize_editable_paths(
+        editable_paths, allowed_reserved_paths=original.allowed_reserved_paths
+    )
+    before = workspace_file_digests(original)
+    after = workspace_file_digests(candidate)
+    for path in sorted(set(before) | set(after)):
+        if path in editable:
+            original_text = original.files.get(path)
+            if original_text is None or not has_evolve_blocks(original_text):
+                continue
+            candidate_text = candidate.files.get(path)
+            if candidate_text is None:
+                return f"{path}:{skeleton_violation('fixed_skeleton_file_deleted')}"
+            skeleton_error = validate_skeleton_preserved(original_text, candidate_text)
+            if skeleton_error is not None:
+                return f"{path}:{skeleton_error}"
+            continue
+        if path not in after:
+            return f"{path}:{untouched_file_violation('deleted')}"
+        if path not in before:
+            return f"{path}:{untouched_file_violation('added')}"
+        if before[path] != after[path]:
+            return f"{path}:{untouched_file_violation('modified')}"
+    return None
+
+
 def apply_candidate_mutation(
     code: str,
     mutation_text: object,
@@ -1125,6 +1316,38 @@ def apply_candidate_mutation(
 
 
 def apply_workspace_mutation(
+    workspace: CandidateWorkspace,
+    mutation_text: object,
+    mutation_mode: str = "diff",
+    *,
+    editable_paths: Collection[str] | None = None,
+) -> tuple[CandidateWorkspace, str | None]:
+    """Apply a mutation and optionally enforce untouched-file invariants.
+
+    With ``editable_paths`` given, a mutated workspace is accepted only if
+    :func:`validate_untouched_files` passes; otherwise the original workspace
+    is returned with that deterministic rejection code. ``None`` (the
+    default) keeps the unrestricted behavior described in
+    :func:`_apply_workspace_mutation_unchecked`.
+    """
+    editable: frozenset[str] | None = None
+    if editable_paths is not None:
+        editable = normalize_editable_paths(
+            editable_paths,
+            allowed_reserved_paths=workspace.allowed_reserved_paths,
+        )
+    child, error = _apply_workspace_mutation_unchecked(
+        workspace, mutation_text, mutation_mode
+    )
+    if error is not None or editable is None:
+        return child, error
+    violation = validate_untouched_files(workspace, child, editable)
+    if violation is not None:
+        return workspace, violation
+    return child, None
+
+
+def _apply_workspace_mutation_unchecked(
     workspace: CandidateWorkspace, mutation_text: object, mutation_mode: str = "diff"
 ) -> tuple[CandidateWorkspace, str | None]:
     """Apply a mutation to one or more files in a workspace candidate.

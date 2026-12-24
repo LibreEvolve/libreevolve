@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Mapping
 
+from libreevolve.core.path_utils import is_path_link
+
 ANTI_CHEAT_POLICY_SCHEMA = "libreevolve.anti_cheat_policy.v1"
 ANTI_CHEAT_REPORT_SCHEMA = "libreevolve.anti_cheat_report.v1"
 ANTI_CHEAT_BOUNDARY = (
@@ -673,17 +675,17 @@ def verify_holdout_isolation(
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         # Never descend through links; Windows junctions are not symlinks.
         dirnames[:] = [
-            name for name in dirnames if not _is_link(Path(dirpath) / name)
+            name for name in dirnames if not is_path_link(Path(dirpath) / name)
         ]
         linked_dirs = sorted(
             name for name in os.listdir(dirpath)
             if name not in dirnames and name not in filenames
-            and _is_link(Path(dirpath) / name)
+            and is_path_link(Path(dirpath) / name)
         )
         for entry in [*dirnames, *linked_dirs, *filenames]:
             entry_path = Path(dirpath) / entry
             rel = entry_path.relative_to(root).as_posix()
-            if _is_link(entry_path):
+            if is_path_link(entry_path):
                 target = _canonical(entry_path)
                 if any(_within(target, holdout) for holdout in holdouts):
                     violations.append(
@@ -720,13 +722,6 @@ def verify_holdout_isolation(
                         )
                     )
     return violations
-
-
-def _is_link(path: Path) -> bool:
-    if path.is_symlink():
-        return True
-    isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+, Windows
-    return bool(isjunction is not None and isjunction(path))
 
 
 def _iter_holdout_files(holdouts: Iterable[Path]):

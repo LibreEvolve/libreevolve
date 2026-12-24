@@ -161,3 +161,123 @@ def test_ci_trigger_contract_keeps_hosted_workflows_automatic_without_paid_dispa
     for text in (tests_text, installed_text):
         assert "run_live_integration" not in text
         assert "paper_manifest" not in text
+
+
+THREAT_MODEL = Path("docs/security/alphaevolve_threat_model.md")
+_CONTROL_REF = re.compile(r"`(libreevolve(?:\.[A-Za-z_]\w*)+):([A-Za-z_]\w*)`")
+_FILE_REF = re.compile(r"`((?:libreevolve|tests)/[\w./-]+\.py)`")
+
+
+def _threat_model_text() -> str:
+    return THREAT_MODEL.read_text(encoding="utf-8")
+
+
+def _markdown_section(text: str, heading: str) -> str:
+    start = text.index(f"\n## {heading}\n")
+    end = text.find("\n## ", start + 1)
+    return text[start : end if end != -1 else len(text)]
+
+
+def _table_rows(section: str) -> list[list[str]]:
+    rows = []
+    for line in section.splitlines():
+        if not line.startswith("|") or set(line) <= set("|- "):
+            continue
+        rows.append([cell.strip() for cell in line.strip("|").split("|")])
+    return rows[1:]  # drop the header row
+
+
+def test_threat_model_keeps_preview_and_sandbox_honesty_boundaries():
+    text = " ".join(_threat_model_text().split())
+    lower = text.lower()
+    assert "engineering preview" in lower
+    assert "not a security sandbox" in lower
+    assert "## Open gaps" in _threat_model_text()
+    for claim in ("secure sandbox", "fully isolated", "guarantees isolation", "hostile-code safe"):
+        assert claim not in lower, claim
+    # OSS hygiene: no private paths, runners, addresses or key-shaped strings.
+    for private in ("/home/", "C:\\Users", "Documents", "duet-", "@gmail", "sk-", "ghp_"):
+        assert private not in text, private
+
+
+def test_threat_model_controls_and_files_exist_in_the_code():
+    import importlib
+
+    text = _threat_model_text()
+    refs = _CONTROL_REF.findall(text)
+    assert len(refs) >= 20
+    for module_name, symbol in refs:
+        module = importlib.import_module(module_name)
+        assert hasattr(module, symbol), f"{module_name}:{symbol}"
+    for rel in _FILE_REF.findall(text):
+        assert Path(rel).is_file(), rel
+    safety = Path("docs/safety.md").read_text(encoding="utf-8")
+    assert "security/alphaevolve_threat_model.md" in safety
+    for target in re.findall(r"\]\(([^)]+)\)", text):
+        if "://" not in target and not target.startswith("#"):
+            assert (THREAT_MODEL.parent / target.split("#", 1)[0]).exists(), target
+
+
+def test_threat_model_reason_codes_match_strict_untrusted_boundary():
+    from libreevolve.core.evaluator import (
+        EXECUTION_BOUNDARY_HOST,
+        UNTRUSTED_BOUNDARY_ERROR,
+        UNTRUSTED_BOUNDARY_REASONS,
+        CascadeEvaluator,
+    )
+    import inspect
+
+    text = _threat_model_text()
+    section = _markdown_section(text, "Strict untrusted boundary reason codes")
+    documented = {row[0].strip("`") for row in _table_rows(section)}
+    assert documented == set(UNTRUSTED_BOUNDARY_REASONS)
+    assert f"`{UNTRUSTED_BOUNDARY_ERROR}`" in section
+    # The doc says host is the default boundary; keep that true.
+    default = inspect.signature(CascadeEvaluator).parameters["execution_boundary"].default
+    assert default is None and EXECUTION_BOUNDARY_HOST == "host"
+    # G2: strict mode is API-only; revisit the doc once a config key selects it.
+    assert "execution_boundary" not in Path("libreevolve/core/config.py").read_text(
+        encoding="utf-8"
+    )
+    assert "No config key or CLI flag" in text
+
+
+def test_threat_model_maps_every_threat_to_a_control_or_open_gap():
+    text = _threat_model_text()
+    gaps_section = _markdown_section(text, "Open gaps")
+    gaps = set(re.findall(r"\*\*(G\d+):", gaps_section))
+    assert gaps, "open gaps must be enumerated"
+    attackers = {row[0] for row in _table_rows(_markdown_section(text, "Attackers and capabilities"))}
+    assert {"A1", "A2", "A3", "A4", "A5"} <= attackers
+    threats = _table_rows(_markdown_section(text, "Threats and mitigations"))
+    assert len(threats) >= 10
+    referenced_gaps: set[str] = set()
+    for threat_id, _threat, attacker, controls, open_gaps in threats:
+        assert re.fullmatch(r"T\d+", threat_id), threat_id
+        assert set(re.findall(r"A\d+", attacker)) <= attackers, threat_id
+        row_gaps = set(re.findall(r"G\d+", open_gaps))
+        assert row_gaps <= gaps, (threat_id, row_gaps - gaps)
+        referenced_gaps |= row_gaps
+        has_control = bool(_CONTROL_REF.search(controls))
+        assert has_control or row_gaps, f"{threat_id} has neither a control nor a gap"
+    # Every gap is attached to at least one threat.
+    assert gaps <= referenced_gaps, gaps - referenced_gaps
+
+
+def test_threat_model_agent_and_verifier_claims_match_the_code():
+    import inspect
+
+    from libreevolve.llm.codex_cli import CodexCLIBackend
+    from libreevolve.offline_profile_lint import _FULL_ACCESS_SANDBOXES
+    from libreevolve.core.prompt import PROMPT_INJECTION_NEUTRALIZED
+
+    text = _threat_model_text()
+    assert inspect.signature(CodexCLIBackend).parameters["sandbox"].default == "read-only"
+    assert "danger-full-access" in _FULL_ACCESS_SANDBOXES and "`danger-full-access`" in text
+    assert f"`{PROMPT_INJECTION_NEUTRALIZED}`" in text
+    report = Path("libreevolve/alpha_report.py").read_text(encoding="utf-8")
+    assert '"-I"' in report and "alpha_verify_worker.py" in report
+    assert "container_runtime_and_kernel_not_verified_by_libreevolve" in text
+    assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
+        "libreevolve/core/evaluator.py"
+    ).read_text(encoding="utf-8")

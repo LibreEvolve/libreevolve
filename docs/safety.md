@@ -28,6 +28,11 @@ The report command reevaluates candidate Python before writing its local HTML.
 The pure HTML renderer escapes assembled values and has no active content, but
 that rendering property does not make candidate execution safe.
 
+The [AlphaEvolve threat model](security/alphaevolve_threat_model.md) maps
+untrusted candidate code, model-chosen paths, evaluator-output prompt
+injection, the coding agent and the verifier to the controls on `main`, and
+lists the open gaps.
+
 `CascadeEvaluator(..., anti_cheat=...)` accepts an optional per-problem
 anti-reward-hacking policy (`libreevolve/core/anti_cheat.py`). A static AST
 scan rejects forbidden delegation modules (for example `numpy.linalg`),

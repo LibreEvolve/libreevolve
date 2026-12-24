@@ -31,15 +31,89 @@ def test_local_documentation_links_resolve():
             assert (path.parent / relative).exists(), (str(path), target)
 
 
-def test_package_has_only_preview_provider_and_example():
-    assert set(builtin_backend_registry()) == {"codex"}
+EPICS = (
+    "Core Loop & Async Distributed",
+    "LLM Ensemble",
+    "Mutation Engines",
+    "Prompt Evolution",
+    "Population/QD",
+    "Evaluation & Sandboxing",
+    "Math & Systems Benchmarks",
+    "Multi-Language Runners",
+    "Optional Plugins/ThetaEvolve",
+    "Observability & Provenance",
+)
+PROVIDER_SDKS = ("anthropic", "openai", "google-genai", "ollama", "pypdf", "dotenv")
+
+
+def _available_today_section(text: str) -> str:
+    start = text.index("## Available today")
+    end = text.index("\n## ", start + 1)
+    return text[start:end]
+
+
+def _bundled_examples() -> set[str]:
     examples = Path("libreevolve/problems/examples")
-    assert {p.name for p in examples.iterdir() if p.is_dir() and p.name != "__pycache__"
-            and any(f.is_file() and "__pycache__" not in f.parts for f in p.rglob("*"))} == {"bin_packing"}
+    return {
+        p.name
+        for p in examples.iterdir()
+        if p.is_dir()
+        and p.name != "__pycache__"
+        and any(f.is_file() and "__pycache__" not in f.parts for f in p.rglob("*"))
+    }
+
+
+def test_validated_lane_stays_available_and_core_dependencies_stay_offline():
+    registry = builtin_backend_registry()
+    assert "codex" in registry
+    assert "bin_packing" in _bundled_examples()
     project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
     dependencies = " ".join(project["dependencies"]).lower()
-    for removed in ("anthropic", "openai", "google-genai", "ollama", "pypdf", "dotenv"):
-        assert removed not in dependencies
+    for sdk in PROVIDER_SDKS:
+        assert sdk not in dependencies, f"{sdk} must stay an optional extra"
+
+
+def test_every_shipped_backend_and_example_is_listed_as_available_today():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    for name in (*builtin_backend_registry(), *_bundled_examples()):
+        assert f"`{name}`" in available, name
+
+
+def test_charter_docs_cover_every_epic_with_available_and_planned_split():
+    for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
+        text = Path(path).read_text(encoding="utf-8")
+        assert "arXiv:2506.13131" in text, path
+        for epic in EPICS:
+            assert epic in text, (path, epic)
+        lower = text.lower()
+        assert "available today" in lower, path
+        assert "planned" in lower, path
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert roadmap.index("## Available today") < roadmap.index("## Planned or proposed work")
+    for epic in EPICS:
+        section = roadmap[roadmap.index(epic):]
+        section = section[: section.find("\n### ", 1) if "\n### " in section else len(section)]
+        assert "Available today:" in section, epic
+        assert "Planned:" in section, epic
+
+
+def test_charter_docs_keep_honest_boundaries_and_avoid_win_claims():
+    for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
+        text = " ".join(Path(path).read_text(encoding="utf-8").split())
+        lower = text.lower()
+        assert "not a security sandbox" in lower, path
+        assert "held-out" in lower, path
+        assert "unknown" in lower, path
+        assert "offline test" in lower, path
+        for claim in (
+            "state-of-the-art",
+            "outperforms",
+            "beats alphaevolve",
+            "reproduces alphaevolve",
+            "secure sandbox",
+        ):
+            assert claim not in lower, (path, claim)
+        assert "libreevolve-experimental" not in text, path
 
 
 def test_ci_trigger_contract_keeps_hosted_workflows_automatic_without_paid_dispatch():

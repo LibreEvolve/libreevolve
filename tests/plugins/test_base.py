@@ -199,10 +199,9 @@ def test_lifecycle_new_hook_names_can_be_overridden_directly():
 # --- Registry: defaults and spec parsing -------------------------------------
 
 
-def test_framework_ships_no_builtin_plugins_and_loads_nothing_by_default():
-    assert builtin_plugin_registry() == {}
-    assert plugin_class_registry() == {}
-    assert available_plugin_names() == ["entry_point"]
+def test_framework_loads_nothing_by_default():
+    assert sorted(builtin_plugin_registry()) == ["causal", "modular"]
+    assert available_plugin_names() == ["causal", "modular", "entry_point"]
     assert load_plugins([]) == []
     assert validate_plugin_specs([]) == []
 

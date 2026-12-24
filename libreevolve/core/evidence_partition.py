@@ -1,0 +1,337 @@
+"""Public vs held-out evidence partitions and their isolation checks.
+
+A problem directory may hold held-out evidence in ``<problem>/held_out/``.
+Files there are labeled :attr:`EvidencePartition.HELD_OUT`; everything a
+search-time candidate, validator or prompt sees is :attr:`EvidencePartition.PUBLIC`.
+
+The loader and the evaluator enforce the split with the checks below:
+
+* the held-out tree may not contain links, and seed workspaces, the task
+  description and context files may not embed held-out bytes
+  (:func:`verify_prompt_material`, :func:`verify_seed_workspaces`);
+* search-time evaluator data and companion modules may not resolve into the
+  held-out tree (:func:`require_public_paths`), so the evaluator runner's
+  problem-scope ``open`` hook keeps refusing those reads;
+* a materialized candidate workspace may not nest with the held-out tree, link
+  into it, or carry a byte-identical copy of a held-out file
+  (:func:`verify_workspace_isolation`).
+
+These are fail-closed checks on paths, links and bytes. Local subprocess
+execution is still not a security sandbox: code that bypasses Python's
+``open`` (for example ``os.open`` or native code) is not stopped by them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from enum import Enum
+import hashlib
+import os
+from pathlib import Path
+
+from libreevolve.core.path_utils import is_path_link
+
+HELD_OUT_DIRNAME = "held_out"
+# Held-out text shorter than this (after stripping) is too generic to treat a
+# substring match in prompt material as a leak.
+MIN_PROMPT_LEAK_CHARS = 16
+MAX_HELD_OUT_FILES = 10_000
+
+
+class EvidencePartition(str, Enum):
+    PUBLIC = "public"
+    HELD_OUT = "held_out"
+
+
+@dataclass(frozen=True)
+class EvidenceMetadata:
+    """An opaque record identifier and its declared partition."""
+
+    record_id: str
+    partition: EvidencePartition
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.record_id, str) or not self.record_id.strip():
+            raise ValueError("record_id must be a non-empty string")
+        if not isinstance(self.partition, EvidencePartition):
+            raise ValueError("partition must be an EvidencePartition")
+
+
+def require_matching_metadata(expected: EvidenceMetadata, actual: EvidenceMetadata) -> None:
+    """Reject a record identity or partition mismatch; do not infer trust from labels."""
+    if not isinstance(expected, EvidenceMetadata) or not isinstance(actual, EvidenceMetadata):
+        raise ValueError("both values must be EvidenceMetadata")
+    if expected != actual:
+        raise ValueError("evidence metadata mismatch")
+
+
+class HeldOutIsolationError(ValueError):
+    """Held-out evidence would become readable by search-time code or prompts."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class HeldOutRecord:
+    metadata: EvidenceMetadata
+    sha256: str
+    normalized_sha256: str
+    size: int
+
+
+@dataclass(frozen=True)
+class HeldOutPartition:
+    """The held-out tree of one problem, hashed once at load time."""
+
+    root: Path
+    records: tuple[HeldOutRecord, ...]
+    prompt_fragments: tuple[tuple[str, str], ...]
+
+    @property
+    def canonical_root(self) -> Path:
+        return _canonical(self.root)
+
+    def digests(self) -> dict[str, str]:
+        """Map each raw and newline-normalized SHA-256 to its record id."""
+        found: dict[str, str] = {}
+        for record in self.records:
+            if record.size == 0:
+                continue
+            found.setdefault(record.sha256, record.metadata.record_id)
+            found.setdefault(record.normalized_sha256, record.metadata.record_id)
+        return found
+
+    def contains(self, path: str | os.PathLike[str]) -> bool:
+        return _within(_canonical(Path(path)), self.canonical_root)
+
+    def summary(self) -> dict:
+        return {
+            "root": HELD_OUT_DIRNAME,
+            "partition": EvidencePartition.HELD_OUT.value,
+            "file_count": len(self.records),
+            "records": [record.metadata.record_id for record in self.records],
+        }
+
+
+def discover_held_out_partition(problem_dir: str | os.PathLike[str]) -> HeldOutPartition | None:
+    """Hash ``<problem_dir>/held_out`` or return ``None`` when it is absent.
+
+    Links anywhere in the tree are rejected rather than followed, so a
+    held-out label can never point at public data or the other way round.
+    """
+    root = Path(problem_dir) / HELD_OUT_DIRNAME
+    if is_path_link(root):
+        raise HeldOutIsolationError(
+            "held_out_link", f"held-out directory must not be a link: {root}"
+        )
+    if not root.exists():
+        return None
+    if not root.is_dir():
+        raise HeldOutIsolationError(
+            "held_out_not_directory", f"held-out path must be a directory: {root}"
+        )
+    records: list[HeldOutRecord] = []
+    fragments: list[tuple[str, str]] = []
+    for path in _walk_files(root):
+        if len(records) >= MAX_HELD_OUT_FILES:
+            raise HeldOutIsolationError(
+                "held_out_too_many_files",
+                f"held-out directory holds more than {MAX_HELD_OUT_FILES} files",
+            )
+        rel = path.relative_to(root).as_posix()
+        raw = path.read_bytes()
+        normalized = _normalize_newlines(raw)
+        records.append(
+            HeldOutRecord(
+                metadata=EvidenceMetadata(rel, EvidencePartition.HELD_OUT),
+                sha256=hashlib.sha256(raw).hexdigest(),
+                normalized_sha256=hashlib.sha256(normalized).hexdigest(),
+                size=len(raw),
+            )
+        )
+        try:
+            text = normalized.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            continue
+        if len(text) >= MIN_PROMPT_LEAK_CHARS:
+            fragments.append((rel, text))
+    return HeldOutPartition(
+        root=root.absolute(),
+        records=tuple(records),
+        prompt_fragments=tuple(fragments),
+    )
+
+
+def verify_prompt_material(
+    partition: HeldOutPartition | None, material: Mapping[str, object]
+) -> None:
+    """Reject prompt text (task description, seeds, context) that embeds held-out text."""
+    if partition is None:
+        return
+    for label, text in material.items():
+        if isinstance(text, (bytes, bytearray)):
+            try:
+                text = bytes(text).decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+        if not isinstance(text, str):
+            continue
+        haystack = text.replace("\r\n", "\n")
+        for record_id, fragment in partition.prompt_fragments:
+            if fragment in haystack:
+                raise HeldOutIsolationError(
+                    "held_out_prompt_leak",
+                    f"{label} embeds held-out evidence {record_id!r}; held-out "
+                    "data must stay out of prompts",
+                )
+
+
+def verify_seed_workspaces(
+    partition: HeldOutPartition | None,
+    seed_dir: Path,
+    workspaces: Iterable[object],
+) -> None:
+    """Reject seed directories that nest with held-out data or copy its files."""
+    if partition is None:
+        return
+    seed_canonical = _canonical(seed_dir)
+    held_root = partition.canonical_root
+    if _within(seed_canonical, held_root) or _within(held_root, seed_canonical):
+        raise HeldOutIsolationError(
+            "held_out_seed_overlap",
+            "initial_programs and held_out must be disjoint directories",
+        )
+    digests = partition.digests()
+    for index, workspace in enumerate(workspaces):
+        files = getattr(workspace, "files", {})
+        for rel, content in files.items():
+            match = _content_digest_match(content, digests)
+            if match is not None:
+                raise HeldOutIsolationError(
+                    "held_out_seed_copy",
+                    f"seed workspace {index} file {rel!r} is a copy of held-out "
+                    f"evidence {match!r}",
+                )
+        for item in getattr(workspace, "static_files", ()):
+            digest = str(item.get("sha256", ""))
+            if digest in digests:
+                raise HeldOutIsolationError(
+                    "held_out_seed_copy",
+                    f"seed workspace {index} static file {item.get('path')!r} is a "
+                    f"copy of held-out evidence {digests[digest]!r}",
+                )
+
+
+def held_out_root(problem_dir: str | os.PathLike[str]) -> Path:
+    """The canonical held-out root of a problem, whether or not it exists."""
+    return _canonical(Path(problem_dir) / HELD_OUT_DIRNAME)
+
+
+def require_public_paths(
+    problem_dir: str | os.PathLike[str],
+    paths: Iterable[str | os.PathLike[str]],
+    *,
+    label: str,
+) -> None:
+    """Fail closed when a search-time dependency resolves into held-out data.
+
+    The check is on canonical paths, so it holds whether or not the held-out
+    directory exists yet and needs no hashing per evaluation.
+    """
+    root = held_out_root(problem_dir)
+    for path in paths:
+        if _within(_canonical(Path(path)), root):
+            raise HeldOutIsolationError(
+                "held_out_dependency",
+                f"{label} must not resolve into the held-out partition: "
+                f"{Path(path).name}",
+            )
+
+
+def verify_workspace_isolation(
+    partition: HeldOutPartition | None, workspace_root: str | os.PathLike[str]
+) -> None:
+    """Check a materialized candidate workspace cannot reach held-out bytes."""
+    if partition is None:
+        return
+    root = Path(workspace_root)
+    ws = _canonical(root)
+    held_root = partition.canonical_root
+    if _within(ws, held_root) or _within(held_root, ws):
+        raise HeldOutIsolationError(
+            "held_out_workspace_overlap",
+            "candidate workspace and held-out partition must be disjoint",
+        )
+    digests = partition.digests()
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in [*dirnames, *filenames]:
+            path = Path(current) / name
+            if is_path_link(path) and partition.contains(path):
+                raise HeldOutIsolationError(
+                    "held_out_workspace_link",
+                    f"candidate workspace entry {path.relative_to(root).as_posix()!r} "
+                    "links into the held-out partition",
+                )
+        for name in filenames:
+            path = Path(current) / name
+            if is_path_link(path) or not path.is_file():
+                continue
+            match = _content_digest_match(path.read_bytes(), digests)
+            if match is not None:
+                raise HeldOutIsolationError(
+                    "held_out_workspace_copy",
+                    f"candidate workspace file {path.relative_to(root).as_posix()!r} "
+                    f"is a copy of held-out evidence {match!r}",
+                )
+        dirnames[:] = [name for name in dirnames if not is_path_link(Path(current) / name)]
+
+
+def _walk_files(root: Path) -> list[Path]:
+    found: list[Path] = []
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in [*dirnames, *filenames]:
+            path = Path(current) / name
+            if is_path_link(path):
+                raise HeldOutIsolationError(
+                    "held_out_link",
+                    f"held-out directory must not contain links: "
+                    f"{path.relative_to(root).as_posix()}",
+                )
+        dirnames.sort()
+        for name in sorted(filenames):
+            found.append(Path(current) / name)
+    return found
+
+
+def _content_digest_match(content: object, digests: Mapping[str, str]) -> str | None:
+    if not digests:
+        return None
+    if isinstance(content, str):
+        raw = content.encode("utf-8")
+    elif isinstance(content, (bytes, bytearray)):
+        raw = bytes(content)
+    else:
+        return None
+    for candidate in (raw, _normalize_newlines(raw)):
+        match = digests.get(hashlib.sha256(candidate).hexdigest())
+        if match is not None:
+            return match
+    return None
+
+
+def _normalize_newlines(raw: bytes) -> bytes:
+    return raw.replace(b"\r\n", b"\n")
+
+
+def _canonical(path: Path) -> Path:
+    return Path(os.path.normcase(os.path.realpath(os.path.abspath(path))))
+
+
+def _within(path: Path, root: Path) -> bool:
+    try:
+        return os.path.commonpath([str(path), str(root)]) == str(root)
+    except ValueError:
+        return False

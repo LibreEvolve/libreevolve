@@ -54,6 +54,16 @@ results out of prompts, tuning and stopping decisions. The bundled holdout is a
 reporting split, not a secret challenge set. Do not use it to claim general
 performance or to build an unapproved leaderboard.
 
+A problem can keep held-out files in `<problem>/held_out/`. Loading fails if
+that tree contains links, or if the task description, context files or seed
+workspaces copy or embed its text. During search-time evaluation, `held_out/`
+is never an implicit validator companion and cannot be declared as evaluator
+data. The validator runner and the embedded `evaluate(eval_inputs)` runner
+refuse Python `open` calls under it. A candidate workspace that holds a copy
+of, or a link to, a held-out file is rejected before any validator runs. These
+checks cover paths, links and bytes. They are not a sandbox: code that
+bypasses Python's `open` (for example `os.open` or native code) is not stopped.
+
 ## Cancellation and recovery
 
 Ctrl+C attempts to preserve an aborted manifest and best-so-far artifacts. Local

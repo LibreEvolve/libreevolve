@@ -1,0 +1,3 @@
+Evolve the arithmetic rule inside the marked block so evaluate(eval_inputs)
+scores the candidate-owned implementation against the configured cases.
+Change only the arithmetic_rule EVOLVE-BLOCK; keep evaluate unchanged.

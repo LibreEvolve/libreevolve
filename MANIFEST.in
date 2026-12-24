@@ -1,6 +1,9 @@
 recursive-include libreevolve/problems/examples/bin_packing *.md *.txt *.yaml
 recursive-include libreevolve/problems/examples/scheduling_vector_bp *.md *.txt *.yaml
 recursive-include libreevolve/problems/examples/circle_packing *.md *.txt *.yaml
+recursive-include libreevolve/problems/examples/hello_world *.md *.txt *.yaml
+recursive-include libreevolve/problems/examples/embedded_evaluate_math *.md *.txt *.yaml
+recursive-include examples *.md *.py *.jsonl
 recursive-include libreevolve/problems/benchmarks/tcs_hardness *.md
 recursive-include docs *.md
 recursive-include brand *.md *.json *.py

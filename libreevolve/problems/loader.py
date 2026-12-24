@@ -1,13 +1,14 @@
 from __future__ import annotations
 import base64
 from dataclasses import dataclass, field
+from enum import Enum
 from types import MappingProxyType
 from collections.abc import Mapping
 import fnmatch
 import hashlib
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import unicodedata
 import yaml
@@ -26,9 +27,34 @@ from libreevolve.core.evidence_partition import (
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
 from libreevolve.core.yaml_utils import redacted_yaml_error, safe_load_unique
+from libreevolve.problems.abstractions import ArtifactIdentity, ConstructorRole
 from libreevolve.problems.problem_spec import ProblemSpec
 
 _SEED_POLICY_MANIFEST_NAMES = ("seed_policy.yaml", "seed_policy.yml")
+_SEED_POLICY_FIELDS = frozenset(
+    {"include", "exclude", "primary_file", "seed_digests", "require_seed_digests"}
+)
+
+
+class SeedDigestFailure(str, Enum):
+    """Typed reasons a declared seed digest check fails."""
+
+    MISMATCH = "seed_digest_mismatch"
+    UNDECLARED = "seed_digest_undeclared"
+    SEED_MISSING = "declared_seed_missing"
+
+
+class SeedDigestError(ValueError):
+    """A loaded seed does not match the digests declared in its seed policy.
+
+    ``code`` is a :class:`SeedDigestFailure`; ``seed`` is the top-level
+    ``initial_programs`` entry name the failure concerns.
+    """
+
+    def __init__(self, code: SeedDigestFailure, seed: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.seed = seed
 _CONTEXT_MANIFEST_NAMES = ("context.yaml", "context.yml")
 _METRIC_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,7}")
 
@@ -722,6 +748,7 @@ def _load_initial_workspaces(seed_dir: Path) -> tuple[list[CandidateWorkspace], 
                     source_type=path.suffix.lstrip(".") or "none",
                 )
             )
+    _verify_seed_digests(seed_dir, seed_policy, workspaces, sources)
     return workspaces, sources, skipped, seed_policy
 
 
@@ -752,17 +779,23 @@ def _load_seed_workspace_policy(seed_dir: Path) -> dict:
         raise ValueError(f"{policy_path}: seed policy must be a mapping")
     if not all(isinstance(key, str) for key in raw):
         raise ValueError(f"{policy_path}: seed policy keys must be strings")
-    unsupported = sorted(set(raw) - {"include", "exclude", "primary_file"})
+    unsupported = sorted(set(raw) - _SEED_POLICY_FIELDS)
     if unsupported:
         raise ValueError(f"{policy_path}: unsupported seed policy fields {unsupported}")
     include = _seed_policy_pattern_list(policy_path, raw.get("include", []), "include")
     exclude = _seed_policy_pattern_list(policy_path, raw.get("exclude", []), "exclude")
     primary_file = _seed_policy_primary_file(policy_path, raw.get("primary_file"))
+    seed_digests = _seed_policy_digests(policy_path, raw.get("seed_digests"))
+    require_seed_digests = raw.get("require_seed_digests", False)
+    if type(require_seed_digests) is not bool:
+        raise ValueError(f"{policy_path}: seed policy require_seed_digests must be true or false")
     return _seed_workspace_policy(
         policy_path.name,
         include=include,
         exclude=exclude,
         primary_file=primary_file,
+        seed_digests=seed_digests,
+        require_seed_digests=require_seed_digests,
     )
 
 
@@ -772,6 +805,8 @@ def _seed_workspace_policy(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     primary_file: str | None = None,
+    seed_digests: dict[str, str] | None = None,
+    require_seed_digests: bool = False,
 ) -> dict:
     policy = {
         "policy": "skip_reserved_seed_paths_by_default",
@@ -783,7 +818,103 @@ def _seed_workspace_policy(
     }
     if primary_file is not None:
         policy["primary_file"] = primary_file
+    if seed_digests:
+        policy["seed_digests"] = dict(sorted(seed_digests.items()))
+    if require_seed_digests:
+        policy["require_seed_digests"] = True
     return policy
+
+
+def _seed_policy_digests(path: Path, value: object) -> dict[str, str]:
+    """Validate ``seed_digests``: top-level seed entry name -> workspace SHA-256."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{path}: seed policy seed_digests must be a mapping of seed names to digests")
+    digests: dict[str, str] = {}
+    for index, (name, digest) in enumerate(value.items()):
+        if (
+            not isinstance(name, str)
+            or not name
+            or name in {".", ".."}
+            or "/" in name
+            or "\\" in name
+            or name in _SEED_POLICY_MANIFEST_NAMES
+            or unicodedata.normalize("NFC", name) != name
+            or any(ord(char) < 32 or ord(char) == 127 for char in name)
+            or redact_sensitive_text(name) != name
+        ):
+            raise ValueError(
+                f"{path}: seed policy seed_digests key {index} must be a top-level "
+                "initial_programs entry name"
+            )
+        try:
+            # ArtifactIdentity accepts only 64 lowercase hex characters.
+            ArtifactIdentity(f"seed-{index}", digest, ConstructorRole.RAW)
+        except ValueError as exc:
+            raise ValueError(
+                f"{path}: seed policy seed_digests[{name!r}] must be a lowercase "
+                "SHA-256 hex digest"
+            ) from exc
+        digests[name] = digest
+    return digests
+
+
+def _verify_seed_digests(
+    seed_dir: Path,
+    policy: dict,
+    workspaces: list[CandidateWorkspace],
+    sources: list[dict],
+) -> None:
+    """Check declared seed digests against the seed workspaces just read.
+
+    Each digest is the canonical ``workspace_sha256`` of the seed workspace
+    (see :func:`libreevolve.problems.abstractions.workspace_sha256`). A match
+    says the seed content is unchanged since it was declared; it says nothing
+    about whether the seed is valid for the evaluator.
+    """
+    declared: dict[str, str] = dict(policy.get("seed_digests", {}))
+    required = bool(policy.get("require_seed_digests", False))
+    if not declared and not required:
+        return
+    policy_name = policy.get("source") or "seed policy"
+    seen: set[str] = set()
+    for index, (workspace, source) in enumerate(zip(workspaces, sources)):
+        entry = PurePosixPath(source["seed_source_path"]).relative_to(seed_dir.name).as_posix()
+        identity = ArtifactIdentity.from_workspace(
+            f"seed-{index}", workspace, ConstructorRole.RAW
+        )
+        source["seed_sha256"] = identity.sha256
+        expected = declared.get(entry)
+        if expected is None:
+            if required:
+                raise SeedDigestError(
+                    SeedDigestFailure.UNDECLARED,
+                    entry,
+                    f"{seed_dir}: seed {entry!r} has no declared digest in {policy_name} "
+                    "and require_seed_digests is true",
+                )
+            source["seed_digest_status"] = "undeclared"
+            continue
+        seen.add(entry)
+        try:
+            ArtifactIdentity(identity.name, expected, ConstructorRole.RAW).verify_workspace(workspace)
+        except ValueError as exc:
+            raise SeedDigestError(
+                SeedDigestFailure.MISMATCH,
+                entry,
+                f"{seed_dir}: seed {entry!r} digest {identity.sha256} does not match "
+                f"the digest declared in {policy_name}",
+            ) from exc
+        source["seed_digest_status"] = "verified"
+    missing = sorted(set(declared) - seen)
+    if missing:
+        raise SeedDigestError(
+            SeedDigestFailure.SEED_MISSING,
+            missing[0],
+            f"{seed_dir}: {policy_name} declares digests for seeds that were not "
+            f"loaded: {missing}",
+        )
 
 
 def _seed_policy_primary_file(path: Path, value: object) -> str | None:

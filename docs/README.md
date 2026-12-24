@@ -24,6 +24,8 @@ for clone, install, offline, seed-only and live commands.
 - [Intentmaking and sensemaking](research/2605.05921/README.md): public-source
   study findings, limitations and possible implications.
 - [Ramsey numbers paper dossier](research/2603.09172/README.md): public-source method, evidence and reproduction gaps.
+- [Optional model-update contract](model-update-contract.md): pre-implementation
+  declaration validator for a ThetaEvolve-style adapter; no training or live evaluation.
 
 ## Work on the project
 

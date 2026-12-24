@@ -1,0 +1,7 @@
+schema=libreevolve.oci_toolchain_lock.v1
+image=docker.io/library/python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df
+pull_policy=never
+network=none
+read_only_rootfs=true
+toolchain=python
+external_dependencies=none

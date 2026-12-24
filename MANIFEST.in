@@ -7,6 +7,9 @@ recursive-include libreevolve/problems/examples/workspace_math *.md *.txt *.yaml
 recursive-include libreevolve/problems/examples/sorting *.md *.txt *.yaml
 recursive-include libreevolve/problems/examples/sorting_network_8 *.md *.txt *.yaml
 recursive-include libreevolve/problems/examples/sorting_network_9 *.md *.txt *.yaml *.json
+recursive-include libreevolve/problems/examples/candidate_runner_expression *.md *.txt *.yaml *.py *.expr
+recursive-include libreevolve/problems/examples/candidate_runner_c *.md *.txt *.yaml *.py *.c *.lock
+recursive-include libreevolve/problems/examples/candidate_runner_python_oci *.md *.txt *.yaml *.py *.lock
 recursive-include examples *.md *.py *.jsonl
 recursive-include libreevolve/problems/examples/matrix_multiplication *.md *.txt *.yaml *.json
 recursive-include libreevolve/problems/benchmarks/tcs_hardness *.md

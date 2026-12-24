@@ -273,6 +273,9 @@ class Config:
         _require_optional_positive_number("max_runtime_seconds", self.max_runtime_seconds)
         _require_int("proposals_per_generation", self.proposals_per_generation, minimum=1)
         self._validate_async_settings()
+        _validate_lookahead_capacity(
+            self.async_generation_window, self.proposals_per_generation
+        )
         _require_int("num_inspirations", self.num_inspirations, minimum=0)
         _require_positive_number("eval_timeout_sec", self.eval_timeout_sec)
         self.validator_network_policy = _validate_validator_network_policy(
@@ -659,6 +662,16 @@ def _require_integer(name: str, value: object) -> None:
 def _require_int(name: str, value: object, minimum: int) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
         raise ConfigError(f"{name} must be an integer >= {minimum}")
+
+
+def _validate_lookahead_capacity(window: int, proposals_per_generation: int) -> None:
+    # Cross-generation lookahead (libreevolve.core.lookahead) keeps up to
+    # window * proposals_per_generation candidates pending admission.
+    if window > 1 and window * proposals_per_generation > MAX_ASYNC_EVALUATION_QUEUE_CAPACITY:
+        raise ConfigError(
+            "async_generation_window * proposals_per_generation must be at most "
+            f"{MAX_ASYNC_EVALUATION_QUEUE_CAPACITY}"
+        )
 
 
 def _require_optional_int(name: str, value: object, minimum: int) -> None:

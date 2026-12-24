@@ -20,6 +20,8 @@ import re
 from weakref import WeakKeyDictionary
 
 from libreevolve.plugins.base import PluginBase
+from libreevolve.plugins.causal import CausalPlugin
+from libreevolve.plugins.modular import ModularPlugin
 
 
 class PluginRegistryError(ValueError):
@@ -67,9 +69,22 @@ _CONSTRUCTOR_SCHEMA_TYPES = {
     "string",
 }
 
-# Concrete builtin plugins register here as they are ported; the framework
-# itself ships none, so only ``entry_point`` specs resolve today.
-_BUILTIN_PLUGIN_DEFINITIONS: tuple[PluginDefinition, ...] = ()
+# Concrete builtin plugins register here as they are ported. Registration only
+# makes a label resolvable: a run still loads none unless its config names it.
+_BUILTIN_PLUGIN_DEFINITIONS: tuple[PluginDefinition, ...] = (
+    PluginDefinition(
+        label="causal",
+        plugin_class=CausalPlugin,
+        option_schema={"history_limit": _POSITIVE_INT},
+        paper_inspiration="CausalEvolve",
+    ),
+    PluginDefinition(
+        label="modular",
+        plugin_class=ModularPlugin,
+        option_schema={},
+        paper_inspiration="ImprovEvolve",
+    ),
+)
 
 
 def builtin_plugin_registry() -> dict[str, PluginDefinition]:

@@ -1,11 +1,13 @@
 """Optional plugin framework.
 
 Plugins are off by default: a run loads none unless ``config.plugins`` names
-them. This package ships the lifecycle base class and the validating registry
-only; it adds no runtime dependencies.
+them. This package ships the lifecycle base class, the validating registry and the
+optional ``causal`` and ``modular`` builtins; it adds no runtime dependencies.
 """
 
 from libreevolve.plugins.base import PluginBase
+from libreevolve.plugins.causal import CausalPlugin
+from libreevolve.plugins.modular import ModularPlugin
 from libreevolve.plugins.registry import (
     PluginDefinition,
     PluginRegistryError,
@@ -20,6 +22,8 @@ from libreevolve.plugins.registry import (
 )
 
 __all__ = [
+    "CausalPlugin",
+    "ModularPlugin",
     "PluginBase",
     "PluginDefinition",
     "PluginRegistryError",

@@ -1,8 +1,18 @@
-"""Validate fictional declarations for model-combination comparisons offline."""
+"""Model-comparison helpers.
+
+``validate`` checks fictional declarations for model-combination comparisons
+offline. ``backend_locality``, ``backend_label`` and ``small_model_backends``
+classify and select configured backends for the equal-budget ablation runner
+(``libreevolve.tools.ablation_runner``); they read configuration only and never
+contact a provider.
+"""
 import argparse
+import ipaddress
 import json
 import sys
+from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import urlparse
 
 from libreevolve.tools.comparison_design import unique
 
@@ -35,6 +45,53 @@ def validate(data):
         budgets.append(budget)
     if len(set(budgets)) != 1:
         raise ValueError('budgets must match')
+
+
+LOCALITY_LOCAL_LOOPBACK = 'local_loopback'
+LOCALITY_NON_LOOPBACK = 'non_loopback_host'
+LOCALITY_REMOTE = 'remote_provider'
+LOCALITY_UNKNOWN = 'unknown'
+
+
+def backend_label(backend: object) -> str:
+    """``type:model`` label of a backend mapping, for run records."""
+    if not isinstance(backend, Mapping):
+        return 'invalid:invalid'
+    return f"{backend.get('type', 'unknown')}:{backend.get('model', 'unknown')}"
+
+
+def backend_locality(backend: object, *, environ: Mapping[str, str] | None = None) -> str:
+    """Classify where a backend's requests go, from its configuration alone.
+
+    Only an Ollama backend whose resolved host is a loopback address (or
+    ``localhost``) is ``local_loopback``. Every hosted provider, the Codex
+    OAuth subprocess (its model runs remotely) and any custom backend is
+    ``remote_provider``; an unresolvable host is ``unknown``.
+    """
+    if not isinstance(backend, Mapping):
+        return LOCALITY_UNKNOWN
+    if backend.get('type') != 'ollama':
+        return LOCALITY_REMOTE
+    from libreevolve.llm.ollama import resolve_ollama_host
+    try:
+        url = resolve_ollama_host(backend.get('host'), environ=environ)
+    except ValueError:
+        return LOCALITY_UNKNOWN
+    hostname = urlparse(url).hostname or ''
+    if hostname.lower() == 'localhost':
+        return LOCALITY_LOCAL_LOOPBACK
+    try:
+        return LOCALITY_LOCAL_LOOPBACK if ipaddress.ip_address(hostname).is_loopback \
+            else LOCALITY_NON_LOOPBACK
+    except ValueError:
+        return LOCALITY_NON_LOOPBACK
+
+
+def small_model_backends(backends: object, model: str) -> list:
+    """The backends of an ensemble whose ``model`` is ``model``, in order."""
+    if not isinstance(backends, list) or not isinstance(model, str):
+        return []
+    return [dict(b) for b in backends if isinstance(b, Mapping) and b.get('model') == model]
 
 
 def main(argv=None):

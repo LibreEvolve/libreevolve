@@ -15,6 +15,10 @@ from libreevolve.llm.request_params import (
     validate_backend_request_parameters,
 )
 from libreevolve.llm.prompt_roles import validate_prompt_role_policy
+from libreevolve.population.pareto import (
+    ARCHIVE_REPLACEMENT_POLICIES,
+    validate_pareto_epsilon,
+)
 from libreevolve.population.program import validate_program_metrics
 
 _WINDOWS_RESERVED_NAMES = {
@@ -100,6 +104,12 @@ class Config:
         default_factory=lambda: ["performance", "complexity", "diversity"]
     )
     elite_archive_size:     int   = 50
+    # MAP-Elites cell replacement: "scalar" (selection key), "pareto_front"
+    # (bounded non-dominated set per cell) or "lexicographic" (declared
+    # objective metric order). Non-scalar policies need declared objectives.
+    archive_replacement_policy: str = "scalar"
+    pareto_cell_front_size: int = 8
+    pareto_epsilon:         float = 0.0
     # LLM
     backends:               list[dict] = field(default_factory=lambda: [
                                 {"type": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "high"}
@@ -277,6 +287,16 @@ class Config:
             self.map_elites_descriptor_axes
         )
         _require_int("elite_archive_size", self.elite_archive_size, minimum=1)
+        _require_enum(
+            "archive_replacement_policy",
+            self.archive_replacement_policy,
+            set(ARCHIVE_REPLACEMENT_POLICIES),
+        )
+        _require_int("pareto_cell_front_size", self.pareto_cell_front_size, minimum=1)
+        try:
+            self.pareto_epsilon = validate_pareto_epsilon(self.pareto_epsilon)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
         _require_nonnegative_number("ensemble_explore_coeff", self.ensemble_explore_coeff)
         _require_enum("ensemble_strategy", self.ensemble_strategy, {"ucb1", "throughput_depth"})
         _require_int("llm_max_retries", self.llm_max_retries, minimum=0)

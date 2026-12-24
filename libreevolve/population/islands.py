@@ -69,6 +69,9 @@ class IslandModel:
                 descriptor_axes=config.map_elites_descriptor_axes,
                 metric_order=self._metric_order,
                 rng=self._rng,
+                archive_replacement_policy=config.archive_replacement_policy,
+                pareto_cell_front_size=config.pareto_cell_front_size,
+                pareto_epsilon=config.pareto_epsilon,
             )
             for _ in range(self.n_islands)
         ]
@@ -413,6 +416,7 @@ class IslandModel:
         for island in self.islands:
             for program in (
                 island.occupied_cells()
+                + island.cell_front_archive()
                 + island.elite_archive()
                 + island.pareto_frontier_archive()
                 + island.metric_cell_archive()
@@ -678,6 +682,7 @@ def _is_valid_normalized_metric(value: object) -> bool:
 def _island_program_ids(island: MAPElites) -> set[str]:
     programs = (
         island.occupied_cells()
+        + island.cell_front_archive()
         + island.elite_archive()
         + island.metric_cell_archive()
     )

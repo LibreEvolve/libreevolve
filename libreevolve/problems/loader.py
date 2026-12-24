@@ -60,6 +60,333 @@ class SeedDigestError(ValueError):
         self.code = code
         self.seed = seed
 _CONTEXT_MANIFEST_NAMES = ("context.yaml", "context.yml")
+_METRICS_YAML_ROOT_FIELDS = frozenset({"metrics", "constraints", "fitness_aggregation"})
+
+PRIMARY_FITNESS_METHOD = "primary"
+"""Recorded method when metrics.yaml declares no ``fitness_aggregation``."""
+
+FITNESS_AGGREGATION_METHODS: tuple[str, ...] = (
+    "mean",
+    "weighted",
+    "chebyshev",
+    "lexicographic",
+)
+"""Declarable scalarizations of the normalized objective scores."""
+
+DEFAULT_LEXICOGRAPHIC_RESOLUTION = 1e-3
+# Quantized lexicographic keys are packed into one integer; keeping the key
+# space at or below 2**52 lets distinct keys map to distinct floats in [0, 1].
+LEXICOGRAPHIC_MAX_KEY_SPACE = 2**52
+_FITNESS_AGGREGATION_FIELDS = frozenset({"method", "order", "resolution"})
+_CONSTRAINT_FIELDS = frozenset({"name", "metric", "min", "max"})
+
+
+@dataclass(frozen=True)
+class FitnessAggregation:
+    """An explicit scalarization of normalized ``[0, 1]`` objective scores.
+
+    ``objectives`` lists the metrics that take part, in order: evaluator
+    metrics with a positive weight for ``mean``, ``weighted`` and
+    ``chebyshev``; the priority order for ``lexicographic``. ``weights``
+    aligns with ``objectives``. ``resolution`` is the quantization step of
+    each lexicographic level and is ``None`` for the other methods.
+    """
+
+    method: str
+    objectives: tuple[str, ...]
+    weights: tuple[float, ...]
+    resolution: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.method not in FITNESS_AGGREGATION_METHODS:
+            raise ValueError(
+                "fitness_aggregation method must be one of "
+                f"{list(FITNESS_AGGREGATION_METHODS)}"
+            )
+        if not self.objectives or len(self.objectives) != len(self.weights):
+            raise ValueError("fitness_aggregation needs aligned objectives and weights")
+        if len(set(self.objectives)) != len(self.objectives):
+            raise ValueError("fitness_aggregation objectives must be unique")
+        for weight in self.weights:
+            if (
+                isinstance(weight, bool)
+                or not isinstance(weight, float)
+                or not math.isfinite(weight)
+                or weight <= 0.0
+            ):
+                raise ValueError("fitness_aggregation weights must be finite and positive")
+        if self.method == "lexicographic":
+            levels = lexicographic_levels(self.resolution)
+            if (levels + 1) ** len(self.objectives) > LEXICOGRAPHIC_MAX_KEY_SPACE:
+                raise ValueError(
+                    "lexicographic fitness_aggregation key space exceeds 2**52; "
+                    "use fewer objectives or a coarser resolution"
+                )
+        elif self.resolution is not None:
+            raise ValueError("resolution applies only to lexicographic fitness_aggregation")
+
+    def to_record(self) -> dict:
+        record: dict = {
+            "method": self.method,
+            "objectives": list(self.objectives),
+            "weights": list(self.weights),
+        }
+        if self.resolution is not None:
+            record["resolution"] = self.resolution
+            record["levels"] = lexicographic_levels(self.resolution)
+        return record
+
+
+def lexicographic_levels(resolution: object) -> int:
+    """Number of quantization steps a lexicographic ``resolution`` implies.
+
+    ``resolution`` must be finite, in ``(0, 1]`` and divide 1 into a whole
+    number of steps (``0.001`` gives 1000 steps), so no level is uneven.
+    """
+    if (
+        isinstance(resolution, bool)
+        or not isinstance(resolution, (int, float))
+        or not math.isfinite(float(resolution))
+        or not 0.0 < float(resolution) <= 1.0
+    ):
+        raise ValueError("lexicographic resolution must be a finite number in (0, 1]")
+    steps = 1.0 / float(resolution)
+    levels = int(round(steps))
+    if levels < 1 or abs(steps - levels) > 1e-9 * levels:
+        raise ValueError("lexicographic resolution must divide 1 into whole steps")
+    return levels
+
+
+@dataclass(frozen=True)
+class ConstraintSpec:
+    """A hard feasibility bound on one evaluator metric.
+
+    A candidate is feasible only when ``minimum <= value <= maximum`` for each
+    declared bound. Constraints never change a feasible candidate's score.
+    """
+
+    name: str
+    metric: str
+    minimum: float | None = None
+    maximum: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or _METRIC_NAME_RE.fullmatch(self.name) is None:
+            raise ValueError(f"constraint name {self.name!r} must be a safe name")
+        if not isinstance(self.metric, str) or not self.metric:
+            raise ValueError(f"constraint {self.name!r} needs a metric")
+        if self.minimum is None and self.maximum is None:
+            raise ValueError(f"constraint {self.name!r} needs a min or max bound")
+        for label, bound in (("min", self.minimum), ("max", self.maximum)):
+            if bound is None:
+                continue
+            if (
+                isinstance(bound, bool)
+                or not isinstance(bound, float)
+                or not math.isfinite(bound)
+            ):
+                raise ValueError(f"constraint {self.name!r} {label} must be a finite number")
+        if (
+            self.minimum is not None
+            and self.maximum is not None
+            and self.minimum > self.maximum
+        ):
+            raise ValueError(f"constraint {self.name!r} min must not exceed max")
+
+    def to_record(self) -> dict:
+        record: dict = {"name": self.name, "metric": self.metric}
+        if self.minimum is not None:
+            record["min"] = self.minimum
+        if self.maximum is not None:
+            record["max"] = self.maximum
+        return record
+
+
+def _scoring_policy_raw(value: object, empty: object) -> object:
+    """Turn typed scoring-policy values back into records for revalidation."""
+    if isinstance(value, FitnessAggregation):
+        record = value.to_record()
+        raw: dict = {"method": record["method"]}
+        if value.method == "lexicographic":
+            raw["order"] = record["objectives"]
+            raw["resolution"] = record["resolution"]
+        return raw
+    if isinstance(value, tuple) and all(isinstance(item, ConstraintSpec) for item in value):
+        return [item.to_record() for item in value] if value else empty
+    return value
+
+
+def _metric_records(metrics: object) -> list[Mapping[str, object]]:
+    return [metric for metric in metrics if isinstance(metric, Mapping)]  # type: ignore[union-attr]
+
+
+def _evaluator_metric_names(metrics: object) -> list[str]:
+    return [
+        str(metric["name"])
+        for metric in _metric_records(metrics)
+        if metric.get("source", "evaluator") == "evaluator"
+    ]
+
+
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def parse_constraints(
+    raw: object,
+    metrics: object,
+    problem_dir: Path,
+) -> tuple[ConstraintSpec, ...]:
+    """Validate the optional metrics.yaml ``constraints`` list.
+
+    Each entry is ``{metric, min?, max?, name?}``. ``metric`` must be a
+    declared evaluator metric (``final_fitness`` metrics are not visible to
+    the evaluator); ``name`` defaults to the metric name and must be unique.
+    """
+    if raw is None:
+        return ()
+    where = f"metrics.yaml in {problem_dir}"
+    if not isinstance(raw, list):
+        raise ValueError(f"{where}: 'constraints' must be a list of mappings")
+    evaluator_metrics = set(_evaluator_metric_names(metrics))
+    all_metrics = {str(metric.get("name")) for metric in _metric_records(metrics)}
+    parsed: list[ConstraintSpec] = []
+    names: set[str] = set()
+    for index, entry in enumerate(raw):
+        label = f"constraint #{index + 1}"
+        if not isinstance(entry, dict) or not all(isinstance(key, str) for key in entry):
+            raise ValueError(f"{where}: {label} must be a mapping with string keys")
+        unsupported = sorted(set(entry) - _CONSTRAINT_FIELDS)
+        if unsupported:
+            raise ValueError(f"{where}: {label} has unsupported fields {unsupported}")
+        metric = entry.get("metric")
+        if not isinstance(metric, str) or metric not in all_metrics:
+            raise ValueError(f"{where}: {label} metric must reference a declared metric")
+        if metric not in evaluator_metrics:
+            raise ValueError(
+                f"{where}: {label} metric {metric!r} must use source 'evaluator'"
+            )
+        name = entry.get("name", metric)
+        if not isinstance(name, str) or _METRIC_NAME_RE.fullmatch(name) is None:
+            raise ValueError(f"{where}: {label} name must be a safe name")
+        if name in names:
+            raise ValueError(f"{where}: duplicate constraint name {name!r}")
+        names.add(name)
+        bounds: dict[str, float | None] = {}
+        for key in ("min", "max"):
+            if key not in entry:
+                bounds[key] = None
+                continue
+            number = _finite_number(entry[key])
+            if number is None:
+                raise ValueError(f"{where}: constraint {name!r} {key} must be a finite number")
+            bounds[key] = number
+        try:
+            parsed.append(
+                ConstraintSpec(
+                    name=name,
+                    metric=metric,
+                    minimum=bounds["min"],
+                    maximum=bounds["max"],
+                )
+            )
+        except ValueError as exc:
+            raise ValueError(f"{where}: {exc}") from exc
+    return tuple(parsed)
+
+
+def parse_fitness_aggregation(
+    raw: object,
+    metrics: object,
+    primary_metric: str,
+    problem_dir: Path,
+) -> FitnessAggregation | None:
+    """Validate the optional metrics.yaml ``fitness_aggregation`` field.
+
+    It is a method name or ``{method, order?, resolution?}``. ``None`` keeps
+    the primary-metric fitness every existing problem uses. A metric with
+    ``weight: 0`` takes no part in ``mean``, ``weighted`` or ``chebyshev``,
+    which lets a metric serve as a constraint or diagnostic only.
+    """
+    if raw is None:
+        return None
+    where = f"metrics.yaml in {problem_dir}"
+    if isinstance(raw, str):
+        record: dict = {"method": raw}
+    elif isinstance(raw, dict) and all(isinstance(key, str) for key in raw):
+        record = dict(raw)
+    else:
+        raise ValueError(
+            f"{where}: 'fitness_aggregation' must be a method name or a mapping"
+        )
+    unsupported = sorted(set(record) - _FITNESS_AGGREGATION_FIELDS)
+    if unsupported:
+        raise ValueError(
+            f"{where}: fitness_aggregation has unsupported fields {unsupported}"
+        )
+    method = record.get("method")
+    if method not in FITNESS_AGGREGATION_METHODS:
+        raise ValueError(
+            f"{where}: fitness_aggregation method must be one of "
+            f"{list(FITNESS_AGGREGATION_METHODS)}"
+        )
+    evaluator_metrics = _evaluator_metric_names(metrics)
+    weights_by_name = {
+        str(metric["name"]): float(metric.get("weight", 1.0))  # type: ignore[arg-type]
+        for metric in _metric_records(metrics)
+    }
+    if method != "lexicographic":
+        for key in ("order", "resolution"):
+            if key in record:
+                raise ValueError(
+                    f"{where}: fitness_aggregation {key} applies only to 'lexicographic'"
+                )
+        objectives = tuple(name for name in evaluator_metrics if weights_by_name[name] > 0.0)
+        if not objectives:
+            raise ValueError(
+                f"{where}: fitness_aggregation {method!r} needs at least one "
+                "evaluator metric with a positive weight"
+            )
+        weights = tuple(weights_by_name[name] for name in objectives)
+        if method == "mean":
+            weights = tuple(1.0 for _ in objectives)
+        return FitnessAggregation(method=method, objectives=objectives, weights=weights)
+    order = record.get("order")
+    if order is None:
+        order = [primary_metric] + [
+            name
+            for name in evaluator_metrics
+            if name != primary_metric and weights_by_name[name] > 0.0
+        ]
+    if not isinstance(order, list) or not order:
+        raise ValueError(f"{where}: fitness_aggregation order must be a non-empty list")
+    for name in order:
+        if not isinstance(name, str) or name not in evaluator_metrics:
+            raise ValueError(
+                f"{where}: fitness_aggregation order entries must be declared "
+                "evaluator metrics"
+            )
+    if len(set(order)) != len(order):
+        raise ValueError(f"{where}: fitness_aggregation order must not repeat metrics")
+    resolution_raw = record.get("resolution", DEFAULT_LEXICOGRAPHIC_RESOLUTION)
+    resolution = _finite_number(resolution_raw)
+    if resolution is None:
+        raise ValueError(f"{where}: lexicographic resolution must be a finite number in (0, 1]")
+    try:
+        return FitnessAggregation(
+            method="lexicographic",
+            objectives=tuple(order),
+            weights=tuple(1.0 for _ in order),
+            resolution=resolution,
+        )
+    except ValueError as exc:
+        raise ValueError(f"{where}: {exc}") from exc
 _METRIC_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,7}")
 
 
@@ -351,6 +678,10 @@ class Problem:
     held_out:         HeldOutPartition | None = None
     # Seed digests pinned when the problem was loaded, before generation 0.
     seed_pins:        tuple[SeedPin, ...] = ()
+    # Hard feasibility constraints, kept apart from the soft objectives.
+    constraints:      tuple[ConstraintSpec, ...] = ()
+    # Explicit scalarization of the objectives; ``None`` keeps primary-only fitness.
+    fitness_aggregation: FitnessAggregation | None = None
 
     def __post_init__(self) -> None:
         configured_primary_bounds = self.primary_bounds
@@ -365,6 +696,17 @@ class Problem:
         self.primary_bounds = primary_bounds
         self.validate_path = Path(self.validate_path)
         self.problem_dir = Path(self.problem_dir)
+        self.constraints = parse_constraints(
+            _scoring_policy_raw(self.constraints, None),
+            self.metrics,
+            self.problem_dir,
+        )
+        self.fitness_aggregation = parse_fitness_aggregation(
+            _scoring_policy_raw(self.fitness_aggregation, None),
+            self.metrics,
+            self.primary_metric,
+            self.problem_dir,
+        )
         if self.spec is not None:
             _validate_spec_matches_problem(self.spec, self)
         if self.held_out is not None:
@@ -427,6 +769,18 @@ class Problem:
     def fitness_from_metrics(self, metrics: dict) -> float:
         return self.normalize_metric(self.primary_metric, metrics[self.primary_metric])
 
+    def scoring_policy(self) -> dict:
+        """Record of how evaluator metrics become feasibility and fitness."""
+        aggregation = self.fitness_aggregation
+        return {
+            "fitness_aggregation": (
+                {"method": PRIMARY_FITNESS_METHOD, "metric": self.primary_metric}
+                if aggregation is None
+                else aggregation.to_record()
+            ),
+            "constraints": [constraint.to_record() for constraint in self.constraints],
+        }
+
     def objective_schema(self) -> dict:
         return {
             "metrics": [_metric_schema_record(metric) for metric in self.metrics],
@@ -468,7 +822,7 @@ def load_problem(problem_dir: str | Path) -> Problem:
         raise ValueError(f"metrics.yaml in {d} must contain a top-level 'metrics' list")
     if not all(isinstance(key, str) for key in raw):
         raise ValueError(f"{metrics_path}: top-level metrics.yaml keys must be strings")
-    unsupported_root = sorted(set(raw) - {"metrics"})
+    unsupported_root = sorted(set(raw) - _METRICS_YAML_ROOT_FIELDS)
     if unsupported_root:
         raise ValueError(
             f"{metrics_path}: unsupported top-level metrics.yaml fields {unsupported_root}"
@@ -479,6 +833,11 @@ def load_problem(problem_dir: str | Path) -> Problem:
     if not isinstance(metrics, list) or not metrics:
         raise ValueError(f"metrics.yaml in {d}: 'metrics' must be a non-empty list")
     metrics, primary_metric, primary_bounds = _normalize_metric_schema(metrics, d)
+    # Fail closed on the scoring policy before any seed or evaluator is read.
+    constraints = parse_constraints(raw.get("constraints"), metrics, d)
+    fitness_aggregation = parse_fitness_aggregation(
+        raw.get("fitness_aggregation"), metrics, primary_metric, d
+    )
     validate_path = d / "validate.py"
     eval_stages = _problem_config_eval_stages(d)
     validate_script_present = _problem_file_exists_or_is_invalid(validate_path)
@@ -525,6 +884,8 @@ def load_problem(problem_dir: str | Path) -> Problem:
                    spec=spec,
                    held_out=held_out,
                    seed_pins=seed_pins,
+                   constraints=constraints,
+                   fitness_aggregation=fitness_aggregation,
                    )
 
 

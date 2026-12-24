@@ -76,7 +76,13 @@ from libreevolve.population.cvt_elites import (
     DescriptorSpace,
     DescriptorValidationError,
 )
-from libreevolve.problems.loader import Problem
+from libreevolve.problems.loader import (
+    PRIMARY_FITNESS_METHOD,
+    ConstraintSpec,
+    FitnessAggregation,
+    Problem,
+    lexicographic_levels,
+)
 
 EVALUATE_IO_CONTRACT = "libreevolve.evaluate_io.v1"
 """Fixed evaluate() input/output dictionary contract.
@@ -300,6 +306,231 @@ def primary_metric_fitness(problem: Problem, metrics: dict) -> float:
     return normalize_metric_score(
         name, metrics[name], direction=spec["direction"], bounds=spec["bounds"]
     )
+
+
+CONSTRAINT_VIOLATION_ERROR = "constraint_violation"
+CONSTRAINT_VIOLATION_FITNESS = -0.1
+"""Fixed fitness of an infeasible candidate; margins never enter the score."""
+
+
+@dataclass(frozen=True)
+class ConstraintCheck:
+    """One bound of one declared constraint, checked against a metric value.
+
+    ``margin`` is signed slack: ``limit - value`` for a ``max`` bound and
+    ``value - limit`` for a ``min`` bound. A negative margin is a violation.
+    """
+
+    constraint: str
+    metric: str
+    bound: str
+    limit: float
+    value: float
+    margin: float
+
+    @property
+    def satisfied(self) -> bool:
+        return self.margin >= 0.0
+
+    def to_record(self) -> dict:
+        return {
+            "constraint": self.constraint,
+            "metric": self.metric,
+            "bound": self.bound,
+            "limit": self.limit,
+            "value": self.value,
+            "margin": self.margin,
+            "violation": max(0.0, -self.margin),
+            "satisfied": self.satisfied,
+        }
+
+
+@dataclass(frozen=True)
+class ConstraintReport:
+    """Every constraint bound checked for one metrics dictionary."""
+
+    checks: tuple[ConstraintCheck, ...]
+
+    @property
+    def feasible(self) -> bool:
+        return all(check.satisfied for check in self.checks)
+
+    @property
+    def violated(self) -> tuple[str, ...]:
+        names: list[str] = []
+        for check in self.checks:
+            if not check.satisfied and check.constraint not in names:
+                names.append(check.constraint)
+        return tuple(names)
+
+    def to_record(self) -> dict:
+        return {
+            "policy": "hard_feasibility",
+            "feasible": self.feasible,
+            "violated": list(self.violated),
+            "checks": [check.to_record() for check in self.checks],
+        }
+
+
+def check_constraints(problem: Problem, metrics: dict) -> ConstraintReport:
+    """Check ``problem.constraints`` against validated evaluator ``metrics``."""
+    checks: list[ConstraintCheck] = []
+    for constraint in problem.constraints:
+        if not isinstance(constraint, ConstraintSpec):
+            raise ValueError("problem constraints must be ConstraintSpec values")
+        if constraint.metric not in metrics:
+            raise EvaluateContractError(
+                "missing_declared_metrics",
+                f"evaluator output missing declared metrics: [{constraint.metric!r}]",
+            )
+        value = finite_metric_value(constraint.metric, metrics[constraint.metric])
+        if constraint.minimum is not None:
+            checks.append(
+                ConstraintCheck(
+                    constraint=constraint.name,
+                    metric=constraint.metric,
+                    bound="min",
+                    limit=constraint.minimum,
+                    value=value,
+                    margin=value - constraint.minimum,
+                )
+            )
+        if constraint.maximum is not None:
+            checks.append(
+                ConstraintCheck(
+                    constraint=constraint.name,
+                    metric=constraint.metric,
+                    bound="max",
+                    limit=constraint.maximum,
+                    value=value,
+                    margin=constraint.maximum - value,
+                )
+            )
+    return ConstraintReport(checks=tuple(checks))
+
+
+@dataclass(frozen=True)
+class ScalarizedFitness:
+    """A scalar fitness and the provenance of how it was computed.
+
+    ``scores`` are the direction-normalized ``[0, 1]`` objective scores that
+    took part, aligned with ``objectives`` and ``weights``. ``lexicographic_key``
+    holds the quantized level of each objective for ``lexicographic``.
+    """
+
+    method: str
+    fitness: float
+    objectives: tuple[str, ...]
+    weights: tuple[float, ...]
+    scores: tuple[float, ...]
+    resolution: float | None = None
+    lexicographic_key: tuple[int, ...] | None = None
+
+    def to_record(self) -> dict:
+        record: dict = {
+            "method": self.method,
+            "fitness": self.fitness,
+            "objectives": [
+                {"metric": name, "weight": weight, "normalized": score}
+                for name, weight, score in zip(self.objectives, self.weights, self.scores)
+            ],
+        }
+        if self.resolution is not None:
+            record["resolution"] = self.resolution
+        if self.lexicographic_key is not None:
+            record["lexicographic_key"] = list(self.lexicographic_key)
+        return record
+
+
+def _normalized_objective_score(
+    objectives: dict[str, dict], name: str, metrics: dict
+) -> float:
+    if name not in objectives:
+        raise EvaluateContractError(
+            "empty_objectives",
+            f"fitness_aggregation objective {name!r} is not a declared evaluator objective",
+        )
+    if name not in metrics:
+        raise EvaluateContractError(
+            "missing_declared_metrics",
+            f"evaluator output missing declared metrics: [{name!r}]",
+        )
+    spec = objectives[name]
+    return normalize_metric_score(
+        name, metrics[name], direction=spec["direction"], bounds=spec["bounds"]
+    )
+
+
+def scalarize_fitness(problem: Problem, metrics: dict) -> ScalarizedFitness:
+    """Combine normalized objective scores as ``problem.fitness_aggregation`` declares.
+
+    * no declaration: the primary objective's normalized score (unchanged);
+    * ``mean``: the unweighted mean of the participating scores;
+    * ``weighted``: ``sum(w_i * s_i) / sum(w_i)``;
+    * ``chebyshev``: ``1 - max_i (w_i / max(w)) * (1 - s_i)``, the weighted
+      Chebyshev distance to the ideal point ``s = 1``, turned into a score;
+    * ``lexicographic``: each score is floored to ``resolution`` steps and the
+      levels are packed in priority order, so a higher earlier level always
+      wins and later levels only break ties.
+
+    Every result lies in ``[0, 1]``; constraints are checked separately.
+    """
+    objectives = declared_evaluator_objectives(problem)
+    aggregation = problem.fitness_aggregation
+    if aggregation is None:
+        name = problem.primary_metric
+        score = _normalized_objective_score(objectives, name, metrics)
+        return ScalarizedFitness(
+            method=PRIMARY_FITNESS_METHOD,
+            fitness=score,
+            objectives=(name,),
+            weights=(1.0,),
+            scores=(score,),
+        )
+    if not isinstance(aggregation, FitnessAggregation):
+        raise ValueError("problem fitness_aggregation must be a FitnessAggregation")
+    names = aggregation.objectives
+    weights = aggregation.weights
+    scores = tuple(_normalized_objective_score(objectives, name, metrics) for name in names)
+    method = aggregation.method
+    key: tuple[int, ...] | None = None
+    if method in {"mean", "weighted"}:
+        fitness = sum(w * s for w, s in zip(weights, scores)) / sum(weights)
+    elif method == "chebyshev":
+        top = max(weights)
+        fitness = 1.0 - max((w / top) * (1.0 - s) for w, s in zip(weights, scores))
+    elif method == "lexicographic":
+        levels = lexicographic_levels(aggregation.resolution)
+        key = tuple(min(levels, int(math.floor(s * levels + 1e-9))) for s in scores)
+        packed = 0
+        for level in key:
+            packed = packed * (levels + 1) + level
+        fitness = packed / ((levels + 1) ** len(key) - 1)
+    else:  # pragma: no cover - FitnessAggregation validates the method
+        raise ValueError(f"unknown fitness_aggregation method {method!r}")
+    return ScalarizedFitness(
+        method=method,
+        fitness=max(0.0, min(1.0, fitness)),
+        objectives=names,
+        weights=weights,
+        scores=scores,
+        resolution=aggregation.resolution,
+        lexicographic_key=key,
+    )
+
+
+def _record_scoring_metadata(
+    metadata: dict, problem: Problem, metrics: dict
+) -> tuple[ConstraintReport, ScalarizedFitness | None]:
+    """Write constraint checks and, for feasible metrics, the scalarization."""
+    report = check_constraints(problem, metrics)
+    if report.checks:
+        metadata["constraint_checks"] = report.to_record()
+    if not report.feasible:
+        return report, None
+    scalarized = scalarize_fitness(problem, metrics)
+    metadata["scalarization"] = scalarized.to_record()
+    return report, scalarized
 
 
 def _reject_nonfinite_json_constant(token: str) -> float:
@@ -2049,7 +2280,12 @@ class CascadeEvaluator:
                         elapsed_sec=elapsed,
                         metadata=metadata,
                     )
-                fitness = primary_metric_fitness(self._problem, m)
+                report, scalarized = _record_scoring_metadata(metadata, self._problem, m)
+                if scalarized is None:
+                    return _constraint_violation_result(
+                        m, report, stage_name, stdout, stderr, elapsed, metadata
+                    )
+                fitness = scalarized.fitness
                 return EvaluationResult(
                     fitness=fitness,
                     metrics=m,
@@ -2346,7 +2582,12 @@ class CascadeEvaluator:
                         elapsed_sec=elapsed,
                         metadata=metadata,
                     )
-                fitness = primary_metric_fitness(self._problem, m)
+                report, scalarized = _record_scoring_metadata(metadata, self._problem, m)
+                if scalarized is None:
+                    return _constraint_violation_result(
+                        m, report, stage_name, stdout, stderr, elapsed, metadata
+                    )
+                fitness = scalarized.fitness
                 return EvaluationResult(
                     fitness=fitness,
                     metrics=m,
@@ -2515,11 +2756,22 @@ class CascadeEvaluator:
         valid = all(r.is_valid for r in results)
         aggregation_policy = _normalized_metric_aggregation(stage.get("metric_aggregation"))
         metrics = _aggregate_metrics([r.metrics for r in results], aggregation_policy)
-        if self._problem.primary_metric in metrics:
+        scoring_metadata: dict = {}
+        if valid:
+            report, scalarized = _record_scoring_metadata(
+                scoring_metadata, self._problem, metrics
+            )
+            if scalarized is None:
+                valid = False
+                metrics["is_valid"] = False
+                fitness = CONSTRAINT_VIOLATION_FITNESS
+            else:
+                fitness = scalarized.fitness
+        elif self._problem.primary_metric in metrics:
             fitness = primary_metric_fitness(self._problem, metrics)
         else:
             fitness = sum(r.fitness for r in results) / len(results)
-        if not valid:
+        if not valid and "constraint_checks" not in scoring_metadata:
             fitness = min(r.fitness for r in results)
             metrics.setdefault(self._problem.primary_metric, fitness)
             metrics["is_valid"] = False
@@ -2562,6 +2814,13 @@ class CascadeEvaluator:
                 results[0].metadata if results else {}
             )
         _add_metric_bound_diagnostics(metadata, self._problem, metrics)
+        metadata.update(scoring_metadata)
+        if valid:
+            error = None
+        elif scoring_metadata.get("constraint_checks", {}).get("feasible") is False:
+            error = CONSTRAINT_VIOLATION_ERROR
+        else:
+            error = next((r.error for r in results if r.error), "sample_invalid")
         return EvaluationResult(
             fitness=fitness,
             metrics=metrics,
@@ -2569,10 +2828,52 @@ class CascadeEvaluator:
             stages=stages,
             stdout=stdout,
             stderr=stderr,
-            error=None if valid else next((r.error for r in results if r.error), "sample_invalid"),
+            error=error,
             elapsed_sec=sum(r.elapsed_sec for r in results),
             metadata=metadata,
         )
+
+
+def _constraint_violation_result(
+    metrics: dict,
+    report: ConstraintReport,
+    stage_name: str,
+    stdout: str,
+    stderr: str,
+    elapsed: float,
+    metadata: dict,
+) -> "EvaluationResult":
+    """Mark an evaluator-valid but infeasible candidate invalid.
+
+    The evaluator's own ``is_valid`` verdict is kept in metadata; the margins
+    stay in ``metadata["constraint_checks"]`` and never enter the fitness.
+    """
+    metrics = dict(metrics)
+    metadata["evaluator_reported_is_valid"] = bool(metrics.get("is_valid", False))
+    metrics["is_valid"] = False
+    metadata["constraint_checks"] = report.to_record()
+    return EvaluationResult(
+        fitness=CONSTRAINT_VIOLATION_FITNESS,
+        metrics=metrics,
+        is_valid=False,
+        stages=[
+            EvaluationStageResult(
+                name=stage_name,
+                passed=False,
+                score=CONSTRAINT_VIOLATION_FITNESS,
+                metrics=metrics,
+                stdout=stdout,
+                stderr=stderr,
+                error=CONSTRAINT_VIOLATION_ERROR,
+                elapsed_sec=elapsed,
+            )
+        ],
+        stdout=stdout,
+        stderr=stderr,
+        error=CONSTRAINT_VIOLATION_ERROR,
+        elapsed_sec=elapsed,
+        metadata=metadata,
+    )
 
 
 def _acknowledged_callback(

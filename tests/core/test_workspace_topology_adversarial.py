@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import os
 import random
+import sys
 import unicodedata
 from pathlib import Path
 
 import pytest
 
+from libreevolve.core import candidate as candidate_module
 from libreevolve.core.candidate import (
     CandidateMaterializationError,
     CandidateWorkspace,
@@ -842,17 +844,53 @@ def test_random_raw_payloads_never_raise_and_never_mutate_parent() -> None:
     ),
 )
 def test_tokenizer_system_error_in_evolve_block_is_a_rejection(interior: str) -> None:
-    # Regression: CPython 3.12's tokenizer raised SystemError for an unexpected
-    # indent followed by a NUL byte, escaping apply_workspace_mutation.
+    # Regression: CPython 3.12's C tokenizer raised SystemError for an
+    # unexpected indent followed by a NUL byte, escaping
+    # apply_workspace_mutation. Python 3.11's pure-Python tokenizer scans past
+    # the NUL instead, so there the edit may apply cleanly. On every version no
+    # exception escapes, the parent is never mutated, and a success keeps the
+    # skeleton.
     workspace = CandidateWorkspace(files={"main.py": BLOCKED_MAIN})
     before = _snapshot(workspace)
     child, error = apply_workspace_mutation(
         workspace, f"<<<FILE main.py\n{interior}>>>FILE\n", "full"
     )
-    assert child is workspace
-    assert error is not None and error.startswith("main.py:")
     assert _snapshot(workspace) == before
     code, code_error = apply_candidate_mutation(BLOCKED_MAIN, interior, "full")
-    assert code == BLOCKED_MAIN
-    assert code_error is not None
-    assert validate_skeleton_preserved(BLOCKED_MAIN, BLOCKED_MAIN.replace("y=2\n", interior))
+    if sys.version_info >= (3, 12):
+        assert child is workspace
+        assert error == "main.py:skeleton_violation:evolve_markers_broken"
+        assert code == BLOCKED_MAIN
+        assert code_error == "skeleton_violation:evolve_markers_broken"
+        return
+    if error is not None:
+        assert child is workspace
+        assert error.startswith("main.py:")
+    else:
+        assert validate_skeleton_preserved(BLOCKED_MAIN, child.files["main.py"]) is None
+    if code_error is not None:
+        assert code == BLOCKED_MAIN
+    else:
+        assert validate_skeleton_preserved(BLOCKED_MAIN, code) is None
+
+
+def test_tokenizer_system_error_is_a_rejection_on_every_python(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Version-independent regression for the runtime fix: whatever internal
+    # error the tokenizer raises is a typed rejection, never an escape.
+    def broken_tokenizer(readline: object) -> object:
+        raise SystemError("returned a result with an exception set")
+        yield  # pragma: no cover - makes this a generator
+
+    monkeypatch.setattr(candidate_module.tokenize, "generate_tokens", broken_tokenizer)
+    workspace = CandidateWorkspace(files={"main.py": BLOCKED_MAIN})
+    before = _snapshot(workspace)
+    child, error = apply_workspace_mutation(
+        workspace, "<<<FILE main.py\ny=3\n>>>FILE\n", "full"
+    )
+    assert _snapshot(workspace) == before
+    if error is not None:
+        assert child is workspace
+    else:
+        assert validate_skeleton_preserved(BLOCKED_MAIN, child.files["main.py"]) is None

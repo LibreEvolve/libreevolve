@@ -31,6 +31,13 @@ from libreevolve.core.evaluator import (
 )
 from libreevolve.core.jsonl import iter_strict_jsonl_objects, strict_json_dumps
 from libreevolve.core.loop_models import _PreparedCandidate
+from libreevolve.core.lookahead import (
+    BegunCandidateEvaluation,
+    CandidateAdmissionCapture,
+    CrossGenerationLookahead,
+    barrier_fallback_telemetry,
+    effective_generation_window,
+)
 from libreevolve.core.meta_prompt import PromptDatabase
 from libreevolve.core.prompt_guards import (
     PROMPT_EXAMPLE_COPY_DIFF_ERROR,
@@ -458,6 +465,8 @@ def evolve(
     llm = preflighted_llm
     phase = "initializing_evaluator"
     validator_boundary_validation: dict | None = None
+    lookahead: CrossGenerationLookahead | None = None
+    controller_telemetry: dict | None = None
 
     try:
         evaluator = CascadeEvaluator(
@@ -640,12 +649,234 @@ def evolve(
         )
         if seed_validation_report.blocks_evolution and budget.stop_reason is None:
             budget.stop_reason = "invalid_initial_programs"
+        def _admit_prepared_candidate(
+            prepared: _PreparedCandidate,
+            result: EvaluationResult,
+            capture: CandidateAdmissionCapture,
+        ) -> None:
+            # Archive admission for one evaluated candidate, on this thread.
+            # Serial runs call it right after evaluation; lookahead runs call
+            # it at fixed drain points, in global submission order.
+            nonlocal phase, best, recent_failures
+            gen = prepared.loop_generation_index
+            proposal_index = prepared.proposal_index
+            proposal_loop_index = prepared.submission_order
+            candidate_generation = prepared.candidate_generation
+            parent = prepared.parent
+            child_workspace = prepared.child_workspace
+            candidate_id = prepared.candidate_id
+            diff = prepared.diff
+            diff_error = prepared.diff_error
+            backend_idx = prepared.backend_idx
+            prompt_program = prepared.prompt_program
+            proposal_metadata = prepared.proposal_metadata
+            explanatory_preamble_metadata = prepared.explanatory_preamble
+            parent_selection_metadata = prepared.parent_selection_metadata
+            inspiration_selection_metadata = prepared.inspiration_selection_metadata
+            mutation_llm_call = prepared.mutation_llm_call
+            prompt = capture.prompt
+            prompt_guard_record = capture.prompt_guard_record
+            novelty_verdict = capture.novelty_verdict
+            evaluation_cache_metadata = result.metadata["evaluation_cache"]
+            duplicate_work = result.metadata.get("duplicate_work")
+            duplicate_penalty = _duplicate_work_penalty(duplicate_work)
+            phase = f"generation:{gen}:llm_feedback"
+            budget.check_before_evaluation()
+            score = result.fitness
+
+            # Preserve the complete candidate and evaluation before admission.
+            child_code = child_workspace.code
+            retained_prompt = _retained_prompt_text(
+                prompt,
+                mode=config.mutation_prompt_retention_mode,
+            )
+            retained_prompt = _apply_explicit_context_retention_to_prompt(
+                retained_prompt,
+                context_text=capture.context_text,
+                mode=config.explicit_context_retention_mode,
+            )
+            program = Program(code=child_code, fitness=score,
+                              id=candidate_id,
+                              files=dict(child_workspace.files),
+                              primary_file=child_workspace.primary_file,
+                              allowed_reserved_paths=child_workspace.allowed_reserved_paths,
+                              static_files=child_workspace.static_files,
+                              parent_id=parent.id, generation=candidate_generation,
+                              lineage=parent.lineage + [parent.id],
+                              metadata={"candidate_type": "generated",
+                                        "loop_generation_index": gen,
+                                        "proposal_batch": {
+                                            "policy": "sequential",
+                                            "proposal_index": proposal_index,
+                                            "proposal_number": proposal_index + 1,
+                                            "proposals_per_generation": proposal_count,
+                                            "loop_proposal_index": proposal_loop_index,
+                                        },
+                                        "prompt": retained_prompt["text"],
+                                        "prompt_retention": {
+                                            key: value
+                                            for key, value in retained_prompt.items()
+                                            if key != "text"
+                                        },
+                                        "diff": diff,
+                                        "prompt_diagnostics": dict(capture.prompt_metadata),
+                                        "proposal": proposal_metadata,
+                                        "explanatory_preamble": explanatory_preamble_metadata,
+                                        "backend_idx": backend_idx,
+                                        "mutation_mode": prepared.mutation_mode,
+                                        "mutation_mode_selection": copy.deepcopy(
+                                            prepared.mutation_mode_selection
+                                        ),
+                                        "causal_reward_baseline": {
+                                            "source": "parent_program",
+                                            "parent_id": parent.id,
+                                            "score": parent.fitness,
+                                        },
+                                        "parent_selection": parent_selection_metadata,
+                                        "inspiration_selection": inspiration_selection_metadata,
+                                        "prompt_program_id": prompt_program.id,
+                                        "evaluation_cache": evaluation_cache_metadata,
+                                        "llm_calls": _program_llm_calls(
+                                            _captured_llm_call_span(llm, capture),
+                                            mutation_llm_call,
+                                        ),
+                                        "budget": budget.snapshot()},
+                              metrics=result.metrics,
+                              evaluation=result.to_dict())
+
+            if duplicate_work is not None:
+                program.metadata["duplicate_work"] = copy.deepcopy(duplicate_work)
+            # A reused evaluation keeps this attempt's own causal provenance
+            # and links it to the original evaluation it replayed.
+            duplicate_work_lineage = db.duplicate_work_lineage(
+                program,
+                evaluation_cache_metadata,
+                run_id=config.run_id,
+                mutation_text=diff,
+                prompt_program_id=prompt_program.id,
+                backend_idx=backend_idx,
+            )
+            if duplicate_work_lineage is not None:
+                program.metadata[DUPLICATE_WORK_LINEAGE_METADATA_KEY] = (
+                    duplicate_work_lineage
+                )
+            if prompt_guard_record is not None:
+                program.metadata["prompt_guard"] = copy.deepcopy(prompt_guard_record)
+            if "mutation_consistency" in result.metadata:
+                program.metadata["mutation_consistency"] = copy.deepcopy(
+                    result.metadata["mutation_consistency"]
+                )
+            if novelty_verdict is not None:
+                program.metadata["novelty_check"] = novelty_verdict.to_record()
+            _annotate_metric_policy(program, problem)
+            phase = f"generation:{gen}:evaluated"
+            _annotate_metric_policy(program, problem)
+
+            phase = f"generation:{gen}:history_logging"
+            admission = db.admit(program, threshold=VALID_THRESHOLD)
+            # No-op unless context_mode='semantic_delta'; skips rejected children.
+            prompt_sampler.observe_child(parent, program, admission)
+            if program.fitness < VALID_THRESHOLD or not _evaluation_is_valid(program):
+                failure = db.log_failure(program, parent, diff, diff_error, admission)
+                recent_failures.append(failure)
+                recent_failures = recent_failures[-_MAX_FAILURES:]
+
+            backend_reward = _backend_reward(program, parent, backend_idx)
+            if duplicate_penalty:
+                backend_reward = _apply_backend_duplicate_penalty(
+                    backend_reward, duplicate_penalty
+                )
+            program.metadata["backend_reward"] = backend_reward
+            phase = f"generation:{gen}:backend_reward"
+            _record_mutation_backend_reward(
+                prepared,
+                backend_reward["reward"],
+                llm=llm,
+                db=db,
+            )
+            program.metadata["llm_calls"] = _program_llm_calls(
+                _captured_llm_call_span(llm, capture),
+                mutation_llm_call,
+            )
+            db.log(program)
+            prompt_reward = _prompt_reward(score, parent.fitness, config.prompt_reward_mode)
+            prompt_reward_metadata = {
+                "last_generation": candidate_generation,
+                "last_program_id": program.id,
+                "last_candidate_score": score,
+                "last_parent_score": parent.fitness,
+            }
+            if duplicate_penalty:
+                # Lazy: the penalty lands on this repeat's reward only.
+                prompt_reward -= duplicate_penalty
+                prompt_reward_metadata["last_duplicate_penalty"] = duplicate_penalty
+            prompt_db.record_result(
+                prompt_program.id,
+                prompt_reward,
+                metadata=prompt_reward_metadata,
+            )
+            if proposal_index == proposal_count - 1:
+                phase = f"generation:{gen}:migration"
+                db.maybe_migrate(candidate_generation)
+
+                best = db.best()
+                phase = f"generation:{gen}:generation_end"
+                budget.record_generation_complete()
+                db.log_controller_budget_event({"kind": "generation_completed"})
+
+        def _admit_lookahead_items(items) -> None:
+            nonlocal phase
+            for item in items:
+                prepared, begun, capture = item.payload
+                result = item.result
+                if item.evaluated_by_worker:
+                    phase = (
+                        f"generation:{prepared.loop_generation_index}:lookahead_drain"
+                    )
+                    result = _complete_prepared_candidate_evaluation(
+                        prepared,
+                        begun,
+                        result,
+                        evaluation_cache=evaluation_cache,
+                        evaluation_cache_contract_sha256=(
+                            evaluation_cache_contract_sha256
+                        ),
+                        budget=budget,
+                        db=db,
+                        duplicate_cache=duplicate_cache,
+                        run_id=config.run_id,
+                    )
+                _admit_prepared_candidate(prepared, result, capture)
+
+        lookahead_window = effective_generation_window(config)
+        if lookahead_window > 1:
+            lookahead = CrossGenerationLookahead(
+                lambda workspace, diff_error: evaluator.evaluate(
+                    workspace, diff_error=diff_error
+                ),
+                window=lookahead_window,
+                proposals_per_generation=proposal_count,
+            )
+        elif config.async_generation_window > 1:
+            controller_telemetry = barrier_fallback_telemetry(config)
         for proposal_loop_index in range(config.max_generations * proposal_count):
             if budget.stop_reason is not None:
                 break
             gen = proposal_loop_index // proposal_count
             proposal_index = proposal_loop_index % proposal_count
             candidate_generation = gen + 1
+            if lookahead is not None:
+                if proposal_index == 0:
+                    _admit_lookahead_items(lookahead.drain_for_sampling(gen))
+                if (
+                    budget.max_evaluations is not None
+                    and budget.evaluations + lookahead.pending_evaluator_reservations()
+                    >= budget.max_evaluations
+                ):
+                    # Exact reservation: settle pending evaluations before the
+                    # evaluation limit decides whether to sample again.
+                    _admit_lookahead_items(lookahead.drain_all())
+                lookahead.mark_sampling(gen)
             phase = f"generation:{gen}:budget_check"
             if proposal_index == 0 and budget.check_before_generation():
                 break
@@ -1034,6 +1265,48 @@ def evolve(
                     _llm_call_span(llm, candidate_llm_call_start)
                 ),
             )
+            capture = CandidateAdmissionCapture(
+                prompt=prompt,
+                prompt_metadata=prompt_sampler.last_metadata,
+                context_text=prompt_sampler.last_context_text,
+                llm_call_start=candidate_llm_call_start,
+                llm_call_end=None,
+                prompt_guard_record=prompt_guard_record,
+                novelty_verdict=novelty_verdict,
+            )
+            if lookahead is not None:
+                phase = f"generation:{gen}:lookahead_submit"
+                begun = _begin_prepared_candidate_evaluation(
+                    prepared,
+                    evaluation_cache=evaluation_cache,
+                    evaluation_cache_contract_sha256=(
+                        evaluation_cache_contract_sha256
+                    ),
+                    db=db,
+                    duplicate_cache=duplicate_cache,
+                    duplicate_validator_boundary=duplicate_validator_boundary,
+                    consistency_check=consistency_check,
+                    metric_specs=problem.metrics,
+                )
+                deferred_capture = CandidateAdmissionCapture(
+                    prompt=prompt,
+                    prompt_metadata=prepared.prompt_diagnostics,
+                    context_text=prompt_sampler.last_context_text,
+                    llm_call_start=candidate_llm_call_start,
+                    llm_call_end=_llm_call_count(llm),
+                    prompt_guard_record=copy.deepcopy(prompt_guard_record),
+                    novelty_verdict=novelty_verdict,
+                )
+                lookahead.submit(
+                    order=proposal_loop_index,
+                    generation=gen,
+                    payload=(prepared, begun, deferred_capture),
+                    resolved=begun.result,
+                    workspace=prepared.child_workspace,
+                    diff_error=prepared.diff_error,
+                    candidate_id=prepared.candidate_id,
+                )
+                continue
             phase = f"generation:{gen}:candidate_evaluation"
             result = _evaluate_prepared_candidate_synchronously(
                 prepared,
@@ -1050,153 +1323,12 @@ def evolve(
                 consistency_check=consistency_check,
                 metric_specs=problem.metrics,
             )
-            evaluation_cache_metadata = result.metadata["evaluation_cache"]
-            duplicate_work = result.metadata.get("duplicate_work")
-            duplicate_penalty = _duplicate_work_penalty(duplicate_work)
-            phase = f"generation:{gen}:llm_feedback"
-            budget.check_before_evaluation()
-            score = result.fitness
+            _admit_prepared_candidate(prepared, result, capture)
 
-            # Preserve the complete candidate and evaluation before admission.
-            child_code = child_workspace.code
-            retained_prompt = _retained_prompt_text(
-                prompt,
-                mode=config.mutation_prompt_retention_mode,
-            )
-            retained_prompt = _apply_explicit_context_retention_to_prompt(
-                retained_prompt,
-                context_text=prompt_sampler.last_context_text,
-                mode=config.explicit_context_retention_mode,
-            )
-            program = Program(code=child_code, fitness=score,
-                              id=candidate_id,
-                              files=dict(child_workspace.files),
-                              primary_file=child_workspace.primary_file,
-                              allowed_reserved_paths=child_workspace.allowed_reserved_paths,
-                              static_files=child_workspace.static_files,
-                              parent_id=parent.id, generation=candidate_generation,
-                              lineage=parent.lineage + [parent.id],
-                              metadata={"candidate_type": "generated",
-                                        "loop_generation_index": gen,
-                                        "proposal_batch": {
-                                            "policy": "sequential",
-                                            "proposal_index": proposal_index,
-                                            "proposal_number": proposal_index + 1,
-                                            "proposals_per_generation": proposal_count,
-                                            "loop_proposal_index": proposal_loop_index,
-                                        },
-                                        "prompt": retained_prompt["text"],
-                                        "prompt_retention": {
-                                            key: value
-                                            for key, value in retained_prompt.items()
-                                            if key != "text"
-                                        },
-                                        "diff": diff,
-                                        "prompt_diagnostics": dict(prompt_sampler.last_metadata),
-                                        "proposal": proposal_metadata,
-                                        "explanatory_preamble": explanatory_preamble_metadata,
-                                        "backend_idx": backend_idx,
-                                        "mutation_mode": prepared.mutation_mode,
-                                        "mutation_mode_selection": copy.deepcopy(
-                                            prepared.mutation_mode_selection
-                                        ),
-                                        "causal_reward_baseline": {
-                                            "source": "parent_program",
-                                            "parent_id": parent.id,
-                                            "score": parent.fitness,
-                                        },
-                                        "parent_selection": parent_selection_metadata,
-                                        "inspiration_selection": inspiration_selection_metadata,
-                                        "prompt_program_id": prompt_program.id,
-                                        "evaluation_cache": evaluation_cache_metadata,
-                                        "llm_calls": _program_llm_calls(
-                                            _llm_call_span(llm, candidate_llm_call_start),
-                                            mutation_llm_call,
-                                        ),
-                                        "budget": budget.snapshot()},
-                              metrics=result.metrics,
-                              evaluation=result.to_dict())
-
-            if duplicate_work is not None:
-                program.metadata["duplicate_work"] = copy.deepcopy(duplicate_work)
-            # A reused evaluation keeps this attempt's own causal provenance
-            # and links it to the original evaluation it replayed.
-            duplicate_work_lineage = db.duplicate_work_lineage(
-                program,
-                evaluation_cache_metadata,
-                run_id=config.run_id,
-                mutation_text=diff,
-                prompt_program_id=prompt_program.id,
-                backend_idx=backend_idx,
-            )
-            if duplicate_work_lineage is not None:
-                program.metadata[DUPLICATE_WORK_LINEAGE_METADATA_KEY] = (
-                    duplicate_work_lineage
-                )
-            if prompt_guard_record is not None:
-                program.metadata["prompt_guard"] = copy.deepcopy(prompt_guard_record)
-            if "mutation_consistency" in result.metadata:
-                program.metadata["mutation_consistency"] = copy.deepcopy(
-                    result.metadata["mutation_consistency"]
-                )
-            if novelty_verdict is not None:
-                program.metadata["novelty_check"] = novelty_verdict.to_record()
-            _annotate_metric_policy(program, problem)
-            phase = f"generation:{gen}:evaluated"
-            _annotate_metric_policy(program, problem)
-
-            phase = f"generation:{gen}:history_logging"
-            admission = db.admit(program, threshold=VALID_THRESHOLD)
-            # No-op unless context_mode='semantic_delta'; skips rejected children.
-            prompt_sampler.observe_child(parent, program, admission)
-            if program.fitness < VALID_THRESHOLD or not _evaluation_is_valid(program):
-                failure = db.log_failure(program, parent, diff, diff_error, admission)
-                recent_failures.append(failure)
-                recent_failures = recent_failures[-_MAX_FAILURES:]
-
-            backend_reward = _backend_reward(program, parent, backend_idx)
-            if duplicate_penalty:
-                backend_reward = _apply_backend_duplicate_penalty(
-                    backend_reward, duplicate_penalty
-                )
-            program.metadata["backend_reward"] = backend_reward
-            phase = f"generation:{gen}:backend_reward"
-            _record_mutation_backend_reward(
-                prepared,
-                backend_reward["reward"],
-                llm=llm,
-                db=db,
-            )
-            program.metadata["llm_calls"] = _program_llm_calls(
-                _llm_call_span(llm, candidate_llm_call_start),
-                mutation_llm_call,
-            )
-            db.log(program)
-            prompt_reward = _prompt_reward(score, parent.fitness, config.prompt_reward_mode)
-            prompt_reward_metadata = {
-                "last_generation": candidate_generation,
-                "last_program_id": program.id,
-                "last_candidate_score": score,
-                "last_parent_score": parent.fitness,
-            }
-            if duplicate_penalty:
-                # Lazy: the penalty lands on this repeat's reward only.
-                prompt_reward -= duplicate_penalty
-                prompt_reward_metadata["last_duplicate_penalty"] = duplicate_penalty
-            prompt_db.record_result(
-                prompt_program.id,
-                prompt_reward,
-                metadata=prompt_reward_metadata,
-            )
-            if proposal_index == proposal_count - 1:
-                phase = f"generation:{gen}:migration"
-                db.maybe_migrate(candidate_generation)
-
-                best = db.best()
-                phase = f"generation:{gen}:generation_end"
-                budget.record_generation_complete()
-                db.log_controller_budget_event({"kind": "generation_completed"})
-
+        if lookahead is not None:
+            _admit_lookahead_items(lookahead.drain_all())
+            lookahead.close()
+            controller_telemetry = lookahead.telemetry()
         best = db.best()
         phase = "normal_finalization"
         validator_boundary_validation = _finalization_validator_boundary_summary(
@@ -1222,9 +1354,19 @@ def evolve(
             run_rng=run_rng,
             rng_resume_status=rng_resume_status,
             llm_scheduler_resume_status=llm_scheduler_resume_status,
+            controller_telemetry=controller_telemetry,
         )
         return best
     except BaseException as exc:
+        if lookahead is not None:
+            try:
+                lookahead.close(cancel_pending=True)
+            except BaseException as close_exc:
+                _note_abort_finalization_failure(exc, close_exc)
+            try:
+                controller_telemetry = lookahead.telemetry()
+            except BaseException as telemetry_exc:
+                _note_abort_finalization_failure(exc, telemetry_exc)
         try:
             _write_aborted_runtime(
                 db,
@@ -1238,6 +1380,7 @@ def evolve(
                 run_rng=run_rng,
                 rng_resume_status=rng_resume_status,
                 llm_scheduler_resume_status=llm_scheduler_resume_status,
+                controller_telemetry=controller_telemetry,
             )
         except BaseException as finalize_exc:
             _note_abort_finalization_failure(exc, finalize_exc)
@@ -1355,6 +1498,47 @@ def _evaluate_prepared_candidate_synchronously(
     consistency_check: ConsistencyCheckPolicy | None = None,
     metric_specs: Sequence[Mapping[str, object]] = (),
 ) -> EvaluationResult:
+    begun = _begin_prepared_candidate_evaluation(
+        prepared,
+        evaluation_cache=evaluation_cache,
+        evaluation_cache_contract_sha256=evaluation_cache_contract_sha256,
+        db=db,
+        duplicate_cache=duplicate_cache,
+        duplicate_validator_boundary=duplicate_validator_boundary,
+        consistency_check=consistency_check,
+        metric_specs=metric_specs,
+    )
+    if begun.result is not None:
+        return begun.result
+    result = evaluator.evaluate(
+        prepared.child_workspace,
+        diff_error=prepared.diff_error,
+    )
+    return _complete_prepared_candidate_evaluation(
+        prepared,
+        begun,
+        result,
+        evaluation_cache=evaluation_cache,
+        evaluation_cache_contract_sha256=evaluation_cache_contract_sha256,
+        budget=budget,
+        db=db,
+        duplicate_cache=duplicate_cache,
+        run_id=run_id,
+    )
+
+
+def _begin_prepared_candidate_evaluation(
+    prepared: _PreparedCandidate,
+    *,
+    evaluation_cache: dict[str, dict],
+    evaluation_cache_contract_sha256: str,
+    db: ProgramDatabase,
+    duplicate_cache: DuplicateWorkCache | None = None,
+    duplicate_validator_boundary: Mapping[str, object] | None = None,
+    consistency_check: ConsistencyCheckPolicy | None = None,
+    metric_specs: Sequence[Mapping[str, object]] = (),
+) -> BegunCandidateEvaluation:
+    """Run the main-thread checks that precede an evaluator call."""
     fingerprint = None
     observation = None
     if duplicate_cache is not None and prepared.diff_error is None:
@@ -1371,7 +1555,9 @@ def _evaluate_prepared_candidate_synchronously(
     if cache_hit is not None:
         result = _evaluation_cache_hit_result(cache_hit)
         _log_candidate_evaluation_cache_hit(db, result)
-        return _with_duplicate_work_metadata(result, observation)
+        return BegunCandidateEvaluation(
+            result=_with_duplicate_work_metadata(result, observation)
+        )
     if duplicate_cache is not None and fingerprint is not None:
         persistent_hit = duplicate_cache.lookup(
             fingerprint, evaluation_cache_contract_sha256
@@ -1387,7 +1573,9 @@ def _evaluate_prepared_candidate_synchronously(
                 evaluation_cache_contract_sha256,
             )
             _log_candidate_evaluation_cache_hit(db, result)
-            return _with_duplicate_work_metadata(result, observation)
+            return BegunCandidateEvaluation(
+            result=_with_duplicate_work_metadata(result, observation)
+        )
     consistency_report = None
     if consistency_check is not None and prepared.diff_error is None:
         consistency_report = check_workspace_consistency(
@@ -1413,15 +1601,33 @@ def _evaluate_prepared_candidate_synchronously(
                     ),
                 },
             )
-            return _with_duplicate_work_metadata(result, observation)
-    result = evaluator.evaluate(
-        prepared.child_workspace,
-        diff_error=prepared.diff_error,
+            return BegunCandidateEvaluation(
+            result=_with_duplicate_work_metadata(result, observation)
+        )
+    return BegunCandidateEvaluation(
+        fingerprint=fingerprint,
+        observation=observation,
+        consistency_report=consistency_report,
     )
-    if consistency_report is not None:
+
+
+def _complete_prepared_candidate_evaluation(
+    prepared: _PreparedCandidate,
+    begun: BegunCandidateEvaluation,
+    result: EvaluationResult,
+    *,
+    evaluation_cache: dict[str, dict],
+    evaluation_cache_contract_sha256: str,
+    budget: RunBudget,
+    db: ProgramDatabase,
+    duplicate_cache: DuplicateWorkCache | None = None,
+    run_id: str = "",
+) -> EvaluationResult:
+    """Record an evaluator result on the main thread (cache, budget, duplicates)."""
+    if begun.consistency_report is not None:
         result = copy.deepcopy(result)
         result.metadata = dict(result.metadata)
-        result.metadata["mutation_consistency"] = consistency_report.to_record()
+        result.metadata["mutation_consistency"] = begun.consistency_report.to_record()
     result = _record_uncached_candidate_evaluation(
         prepared,
         result,
@@ -1430,9 +1636,9 @@ def _evaluate_prepared_candidate_synchronously(
         budget=budget,
         db=db,
     )
-    if duplicate_cache is not None and fingerprint is not None:
+    if duplicate_cache is not None and begun.fingerprint is not None:
         duplicate_cache.store(
-            fingerprint,
+            begun.fingerprint,
             evaluation_cache_contract_sha256,
             result,
             run_id=run_id,
@@ -1440,7 +1646,7 @@ def _evaluate_prepared_candidate_synchronously(
             generation=prepared.candidate_generation,
             candidate_type="generated",
         )
-    return _with_duplicate_work_metadata(result, observation)
+    return _with_duplicate_work_metadata(result, begun.observation)
 
 
 def _record_seed_duplicate_work(
@@ -1603,6 +1809,7 @@ def _write_completed_runtime(
     run_rng: random.Random,
     rng_resume_status: str,
     llm_scheduler_resume_status: str,
+    controller_telemetry: dict | None = None,
 ) -> None:
     runtime = budget.finish(best_found=best is not None)
     runtime["status"] = "completed"
@@ -1635,6 +1842,7 @@ def _write_completed_runtime(
         llm=llm,
         llm_scheduler_resume_status=llm_scheduler_resume_status,
     )
+    _attach_controller_telemetry(runtime, controller_telemetry)
     db.update_manifest_runtime(runtime)
 
 
@@ -1651,6 +1859,7 @@ def _write_aborted_runtime(
     run_rng: random.Random,
     rng_resume_status: str,
     llm_scheduler_resume_status: str,
+    controller_telemetry: dict | None = None,
 ) -> None:
     budget.stop_reason = "aborted"
     abort = {
@@ -1722,9 +1931,18 @@ def _write_aborted_runtime(
     try:
         runtime.update(status="aborted", stop_reason="aborted", abort=abort)
         attach_best_artifact_export(runtime, best_export)
+        _attach_controller_telemetry(runtime, controller_telemetry)
         db.update_manifest_runtime(runtime)
     except BaseException as finalize_exc:
         _note_abort_finalization_failure(exc, finalize_exc)
+
+
+def _attach_controller_telemetry(runtime: dict, telemetry: dict | None) -> None:
+    """Record lookahead telemetry; absent for the default window of 1."""
+    if telemetry is not None:
+        runtime["controller_telemetry"] = {
+            "cross_generation_lookahead": copy.deepcopy(telemetry)
+        }
 
 
 def _note_abort_finalization_failure(exc: BaseException, failure: BaseException) -> None:
@@ -4685,6 +4903,26 @@ def _llm_call_span(llm, start: int | None) -> list[dict]:
     if retained_start > len(history):
         return []
     return [dict(call) for call in history[retained_start:] if isinstance(call, dict)]
+
+
+def _captured_llm_call_span(llm, capture: CandidateAdmissionCapture) -> list[dict]:
+    """The LLM calls made while sampling one candidate.
+
+    An immediate admission reads the live span, as the serial loop always has;
+    a deferred admission stops at the call count captured at sampling time so
+    later proposals' calls are not attributed to it.
+    """
+    span = _llm_call_span(llm, capture.llm_call_start)
+    if capture.llm_call_end is None or capture.llm_call_start is None:
+        return span
+    retention = getattr(llm, "call_history_retention", None)
+    dropped = 0
+    if isinstance(retention, dict):
+        raw_dropped = retention.get("dropped_records")
+        if isinstance(raw_dropped, int) and not isinstance(raw_dropped, bool) and raw_dropped >= 0:
+            dropped = raw_dropped
+    first_retained = max(capture.llm_call_start, dropped)
+    return span[: max(0, capture.llm_call_end - first_retained)]
 
 
 def _filter_inspirations_by_policy(

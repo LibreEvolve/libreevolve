@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from libreevolve.core.config import Config, ISLAND_MIGRATION_TOPOLOGIES
+from libreevolve.core.seed_policy import pinned_seed_island
 from libreevolve.population.map_elites import MAPElites, _selection_key
 from libreevolve.population.program import (
     Program,
@@ -204,13 +205,17 @@ class IslandModel:
         self._sequence += 1
         program.metadata = dict(program.metadata)
         program.metadata["archive_sequence"] = self._sequence
-        island_id = self._current
+        # A seed pinned by ``seed_island_assignment`` metadata goes to its
+        # island and leaves the rotation alone, so replay rebuilds it alike.
+        pinned_island = pinned_seed_island(program.metadata, self.n_islands)
+        island_id = self._current if pinned_island is None else pinned_island
         event = self.islands[island_id].add(program)
         event["island_id"] = island_id
         event["archive_sequence"] = self._sequence
         if event.get("search_state_changed") is True:
             self._archive_sequences[program.id] = self._sequence
-            self._current = (self._current + 1) % self.n_islands
+            if pinned_island is None:
+                self._current = (self._current + 1) % self.n_islands
         return event
 
     def sample(self, strategy: str = "exploit") -> Program | None:

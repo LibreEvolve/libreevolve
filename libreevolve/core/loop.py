@@ -27,6 +27,15 @@ from libreevolve.core.budget import RunBudget
 from libreevolve.core.config import Config, MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT
 from libreevolve.core.candidate import CandidateWorkspace, apply_workspace_mutation, validate_evolve_blocks, validate_candidate_workspace_limits
 from libreevolve.core.database import DUPLICATE_WORK_LINEAGE_METADATA_KEY, ProgramDatabase, validate_seed_source_record
+from libreevolve.core.seed_policy import (
+    ADMISSION_ROUND_ROBIN,
+    STRICT_STOP_REASON,
+    InitialProgramValidityError,
+    SeedInitializationPlan,
+    build_seed_initialization_plan,
+    initial_program_validity_exit,
+    require_valid_initial_programs,
+)
 from libreevolve.core.diff import extract_explanatory_preamble, extract_proposal_metadata, strip_proposal_metadata, validate_proposal_metadata_preamble
 from libreevolve.core.evaluator import (
     CascadeEvaluator,
@@ -495,6 +504,7 @@ def evolve(
         raise TypeError("consistency_check must be a ConsistencyCheckPolicy or None")
     run_dir = (Path(config.log_dir) / config.problem_name).resolve(strict=False)
     _validate_problem_for_evolve(problem, config)
+    seed_plan = _seed_initialization_plan(problem, config, orchestration)
     run_rng, rng_resume_status = _initial_run_rng(config)
     budget = _initial_run_budget(config)
     evaluator_sources = preflight_evaluator_contracts(
@@ -530,7 +540,7 @@ def evolve(
         objective_schema=problem.objective_schema(),
         evaluator_sources=evaluator_sources,
         run_provenance=run_provenance,
-        seed_sources=_problem_seed_sources(problem),
+        seed_sources=seed_plan.source_records(_problem_seed_sources(problem)),
         seed_skipped=_problem_seed_skipped(problem),
         seed_policy=_problem_seed_policy(problem),
         rng=run_rng,
@@ -638,6 +648,7 @@ def evolve(
             phase = "seed_evaluation"
             if budget.check_before_evaluation():
                 break
+            seed_source = seed_plan.source_record(seed_index, seed_source)
             seed_candidate_id = _deterministic_seed_candidate_id(
                 seed_index,
                 seed_workspace,
@@ -698,6 +709,7 @@ def evolve(
                 metadata={
                     "candidate_type": "seed",
                     **seed_source,
+                    **seed_plan.program_metadata(seed_index),
                     "post_processing": _seed_post_processing_policy(),
                     "evaluation_cache": seed_cache_metadata,
                     "budget": budget.snapshot(),
@@ -731,8 +743,15 @@ def evolve(
             seed_pins,
             seed_validations,
         )
-        if seed_validation_report.blocks_evolution and budget.stop_reason is None:
-            budget.stop_reason = "invalid_initial_programs"
+        try:
+            require_valid_initial_programs(seed_validation_report)
+        except InitialProgramValidityError as seed_policy_stop:
+            # Strict stop before any mutation prompt or LLM call (#309).
+            orchestration["initial_program_validity"] = (
+                initial_program_validity_exit(seed_policy_stop)
+            )
+            if budget.stop_reason is None:
+                budget.stop_reason = STRICT_STOP_REASON
         def _admit_prepared_candidate(
             prepared: _PreparedCandidate,
             result: EvaluationResult,
@@ -4613,6 +4632,28 @@ def _phase_role(phase: str) -> str | None:
     if "manifest" in phase or "finalization" in phase:
         return "manifest"
     return None
+
+
+def _seed_initialization_plan(
+    problem: Problem, config: Config, orchestration: dict
+) -> SeedInitializationPlan:
+    """Plan seed origins and island pins; record non-default plans (#309)."""
+    plan = build_seed_initialization_plan(
+        seed_count=len(problem.initial_workspaces or problem.initial_programs),
+        n_islands=config.n_islands,
+        topology=config.migration_topology,
+        assignment=config.seed_island_assignment,
+        origins=config.seed_idea_origins,
+    )
+    if config.seed_idea_origins or plan.assignment != ADMISSION_ROUND_ROBIN:
+        orchestration["seed_initialization"] = {
+            "seed_island_assignment": plan.assignment,
+            "n_islands": plan.n_islands,
+            "topology": plan.topology,
+            "seed_island_ids": list(plan.island_ids),
+            "seed_idea_origins": list(plan.origins),
+        }
+    return plan
 
 
 def _validate_problem_for_evolve(problem: Problem, config: Config) -> None:

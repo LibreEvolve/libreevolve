@@ -289,6 +289,9 @@ def run_reference_verification(
     from libreevolve.core import evaluator as _evaluator
 
     env = _evaluator._validator_env(list(env_allowlist))
+    # ``-B`` on the launch line is what takes effect under ``-I``; the variable
+    # documents the intent for any child the verifier itself starts.
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     with tempfile.TemporaryDirectory(
         prefix="libreevolve-reference-", ignore_cleanup_errors=True
     ) as ref_tmp, tempfile.TemporaryDirectory(
@@ -369,8 +372,8 @@ def run_reference_verification(
             return run.reject(
                 "verifier_output_malformed", "reference_score must return a boolean is_valid"
             )
-        score = metrics.get("score")
-        if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
+        score = _finite_float(metrics.get("score"))
+        if score is None:
             return run.reject(
                 "verifier_output_malformed", "reference_score must return a finite score"
             )
@@ -382,7 +385,7 @@ def run_reference_verification(
         return ReferenceVerificationResult(
             status=STATUS_COMPLETED,
             is_valid=metrics["is_valid"],
-            score=float(score),
+            score=score,
             metrics=metrics,
             reference_digest=pin.digest,
             candidate_digest=run.candidate_digest,
@@ -454,7 +457,10 @@ class _Run:
         except (TypeError, ValueError) as exc:
             return self.reject(f"{prefix}_output_malformed", f"payload is not strict JSON: {exc}")
         proc = evaluator._run_validator_process(
-            [sys.executable, "-I", "-c", *argv],
+            # -B: never write ``__pycache__`` into the staged bundle or the
+            # candidate copy. A bytecode file appearing in the bundle would be
+            # a new file, and every new file counts as tampering.
+            [sys.executable, "-I", "-B", "-c", *argv],
             cwd=cwd,
             timeout_sec=float(timeout),
             env=env,
@@ -499,6 +505,17 @@ class _Run:
                 "candidate_output_malformed", "candidate must return one output per case"
             )
         return outputs
+
+
+def _finite_float(value: object) -> float | None:
+    """Return ``value`` as a finite float, or None. Huge ints do not raise."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _reject_constant(token: str) -> float:

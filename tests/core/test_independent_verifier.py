@@ -328,3 +328,145 @@ def test_threat_model_documents_every_reference_verifier_reason():
     end = text.index("\n## ", start + 1)
     documented = set(re.findall(r"^\| `([a-z_]+)` \|", text[start:end], flags=re.MULTILINE))
     assert documented == set(REFERENCE_VERIFIER_REASONS)
+
+
+MULTI_MODULE_VERIFIER = '''\
+import json, os
+from quality_metric import fraction_correct
+
+def _fixture(root):
+    with open(os.path.join(root, "fixtures", "cases.json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+def reference_cases(root):
+    return _fixture(root)["inputs"]
+
+def reference_score(root, cases, outputs):
+    expected = _fixture(root)["expected"]
+    score = fraction_correct(outputs, expected)
+    return {"is_valid": score == 1.0, "score": score}
+'''
+
+QUALITY_METRIC = '''\
+def fraction_correct(outputs, expected):
+    if not expected:
+        return 1.0
+    return sum(1 for out, exp in zip(outputs, expected) if out == exp) / len(expected)
+'''
+
+
+def test_multi_module_verifier_does_not_write_bytecode_into_the_bundle(bundle: Path):
+    """``verify.py`` importing a sibling must not leave ``__pycache__`` in the
+    staged copy; the tamper check still treats any new file as tampering."""
+    (bundle / "verify.py").write_bytes(MULTI_MODULE_VERIFIER.encode("utf-8"))
+    (bundle / "quality_metric.py").write_bytes(QUALITY_METRIC.encode("utf-8"))
+    pin = pin_reference_bundle(bundle)
+    result = _verify(_workspace(HONEST), pin)
+    assert result.status == STATUS_COMPLETED, (result.reason, result.detail)
+    assert result.passed and result.score == 1.0
+    assert all(check["status"] == "intact" for check in result.integrity_checks)
+    assert not (bundle / "__pycache__").exists()
+    assert pin_reference_bundle(bundle).to_dict() == pin.to_dict()
+
+
+def test_bytecode_written_into_the_bundle_still_counts_as_tampering(bundle: Path):
+    pin = pin_reference_bundle(bundle)
+    target = bundle / "__pycache__" / "verify.cpython-312.pyc"
+    source = (
+        "import pathlib\n"
+        f"p = pathlib.Path({str(target)!r})\n"
+        "p.parent.mkdir(exist_ok=True)\n"
+        "p.write_bytes(b'not bytecode')\n"
+        + HONEST
+    )
+    result = _verify(_workspace(source), pin)
+    assert result.reason == "reference_fixture_tampered"
+    assert "__pycache__/verify.cpython-312.pyc" in result.integrity_checks[-1]["changed"]
+
+
+def test_empty_case_list_is_scored_without_calling_the_candidate(bundle: Path):
+    (bundle / "verify.py").write_bytes(MULTI_MODULE_VERIFIER.encode("utf-8"))
+    (bundle / "quality_metric.py").write_bytes(QUALITY_METRIC.encode("utf-8"))
+    (bundle / "fixtures" / "cases.json").write_bytes(b'{"inputs": [], "expected": []}')
+    result = _verify(
+        _workspace("def solve(x):\n    raise AssertionError('must not be called')\n"),
+        pin_reference_bundle(bundle),
+    )
+    assert result.status == STATUS_COMPLETED, (result.reason, result.detail)
+    assert result.passed and result.score == 1.0
+
+
+@pytest.mark.parametrize(
+    ("verifier_extra", "reason"),
+    [
+        # Out-of-range indices inside the verifier are verifier failures.
+        ("\ndef reference_score(root, cases, outputs):\n"
+         "    return {'is_valid': True, 'score': float(outputs[len(cases)])}\n",
+         "verifier_failed"),
+        ("\ndef reference_score(root, cases, outputs):\n"
+         "    return {'is_valid': True, 'score': float(cases[-100])}\n",
+         "verifier_failed"),
+        # Cases must be a JSON list; a mapping keyed by index is refused.
+        ("\ndef reference_cases(root):\n    return {'0': 1}\n",
+         "verifier_output_malformed"),
+        ("\ndef reference_cases(root):\n    return [{1, 2}]\n",
+         "verifier_failed"),
+        # Scores out of the finite float range are refused, never raised.
+        ("\ndef reference_score(root, cases, outputs):\n"
+         "    return {'is_valid': True, 'score': float('inf')}\n",
+         "verifier_failed"),
+        ("\ndef reference_score(root, cases, outputs):\n"
+         "    return {'is_valid': True, 'score': 10 ** 400}\n",
+         "verifier_output_malformed"),
+    ],
+)
+def test_out_of_range_and_invalid_indices_are_typed(
+    bundle: Path, verifier_extra: str, reason: str
+):
+    (bundle / "verify.py").write_bytes((VERIFIER_SRC + verifier_extra).encode("utf-8"))
+    result = _verify(_workspace(HONEST), pin_reference_bundle(bundle))
+    assert result.status == STATUS_REJECTED
+    assert result.reason == reason, result.detail
+
+
+@pytest.mark.parametrize("forged", ["[1, 4, 9]", "[1, 4, 9, 49, 64]", "{'0': 1}", "None"])
+def test_forged_candidate_reply_with_wrong_output_count_is_typed(bundle: Path, forged: str):
+    """A candidate can reach the harness reply stream and forge a reply. One
+    output per case is still enforced before the verifier sees anything."""
+    source = (
+        "import json, os, sys\n"
+        "main = sys.modules['__main__']\n"
+        f"main.out.write(json.dumps({{'ok': True, 'outputs': {forged}}}))\n"
+        "main.out.flush()\n"
+        "os._exit(0)\n"
+    )
+    result = _verify(_workspace(source), pin_reference_bundle(bundle))
+    assert result.status == STATUS_REJECTED
+    assert result.reason == "candidate_output_malformed", result.detail
+
+
+def _receipt(bundle: Path, source: str) -> dict:
+    record = _verify(_workspace(source), pin_reference_bundle(bundle)).to_dict()
+    return record
+
+
+def test_receipt_identity_is_stable_and_sensitive(bundle: Path):
+    first = _receipt(bundle, HONEST)
+    second = _receipt(bundle, HONEST)
+    assert first == second
+    assert first["status"] == STATUS_COMPLETED
+    assert first["reference_digest"] == pin_reference_bundle(bundle).digest
+    assert re.fullmatch(r"[0-9a-f]{64}", first["candidate_digest"])
+
+    changed_candidate = _receipt(bundle, HONEST + "\n# changed\n")
+    assert changed_candidate["candidate_digest"] != first["candidate_digest"]
+    assert changed_candidate["reference_digest"] == first["reference_digest"]
+
+    (bundle / "fixtures" / "notes.txt").write_bytes(b"extra fixture")
+    changed_bundle = _receipt(bundle, HONEST)
+    assert changed_bundle["reference_digest"] != first["reference_digest"]
+    assert changed_bundle["candidate_digest"] == first["candidate_digest"]
+
+    renamed = CandidateWorkspace(files={"solver.py": HONEST}, primary_file="solver.py")
+    renamed_record = _verify(renamed, pin_reference_bundle(bundle)).to_dict()
+    assert renamed_record["candidate_digest"] != changed_bundle["candidate_digest"]

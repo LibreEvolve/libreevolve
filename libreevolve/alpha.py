@@ -132,15 +132,17 @@ def doctor(problem_dir: Path, offline: bool) -> None:
     try:
         problem = load_problem(problem_dir)
         config = _build_config(problem)
+        # Config owns the backend rules (#612): registered provider types,
+        # the Codex gpt-5.6-luna/high lane and loopback-only Ollama hosts.
         config.validate()
-        if (
-            len(config.backends) != 1
-            or config.backends[0].get("type") != "codex"
-            or config.backends[0].get("model") != "gpt-5.6-luna"
-            or config.backends[0].get("reasoning_effort") != "high"
-        ):
-            raise ValueError("The engineering preview supports one Codex gpt-5.6-luna/high backend.")
-        provider = config.backends[0]["type"]
+        backends = [dict(backend) for backend in config.backends]
+        custom = [b for b in backends if b.get("type") not in _DOCTOR_PROVIDER_TYPES]
+        if custom:
+            raise ValueError(
+                "alpha doctor checks registered providers only; a custom backend "
+                "needs a caller-supplied allowlist that config cannot provide."
+            )
+        has_codex = any(b["type"] == "codex" for b in backends)
         limits = (
             "max_evaluations",
             "max_runtime_seconds",
@@ -149,12 +151,16 @@ def doctor(problem_dir: Path, offline: bool) -> None:
         )
         if any(getattr(config, name) is None for name in limits):
             raise ValueError("Alpha runs require explicit evaluation, runtime, call and provider-attempt limits.")
-        if (
+        if has_codex and (
             config.max_llm_tokens is not None
             or config.max_llm_cost_microusd is not None
             or config.llm_role_token_limits
             or config.llm_role_cost_microusd_limits
-            or config.backends[0].get("cost_usd_per_million_tokens") is not None
+            or any(
+                b.get("cost_usd_per_million_tokens") is not None
+                for b in backends
+                if b["type"] == "codex"
+            )
         ):
             raise ValueError(
                 "Codex alpha runs do not support token or dollar caps; "
@@ -162,14 +168,14 @@ def doctor(problem_dir: Path, offline: bool) -> None:
             )
         _preflight_run_contracts(problem, config)
         mutation_enabled = _mutation_llm_can_run(problem, config)
+        setup_lines: list[str] = []
         if not offline and mutation_enabled:
-            ok, status = _codex_login_status(config.backends[0])
-            if not ok:
-                raise ValueError(f"Codex local setup check failed: {status}")
+            setup_lines = _local_provider_setup(backends)
     except (OSError, ValueError) as exc:
         raise click.ClickException(redact_sensitive_text(str(exc))) from exc
     click.echo("Task and evaluator contract: passed (local subprocess).")
-    click.echo(f"Provider: {provider}; model: {config.backends[0]['model']}")
+    for backend in backends:
+        click.echo(f"Provider: {backend['type']}; model: {backend['model']}")
     for name in limits:
         click.echo(f"{name}: {getattr(config, name)}")
     if offline:
@@ -177,14 +183,104 @@ def doctor(problem_dir: Path, offline: bool) -> None:
     elif not mutation_enabled:
         click.echo("Local provider setup: skipped (mutation disabled by configured limits)")
     else:
-        click.echo("Codex executable/login status: passed (local bounded check; no provider request)")
-    click.echo(
-        "Codex usage: subscription-backed; reported tokens are observational only, "
-        "with no hard token bound or per-token price."
-    )
-    click.echo("Codex cost/quota: unknown; this configuration makes no dollar-cap claim.")
+        for line in setup_lines:
+            click.echo(line)
+    if has_codex:
+        click.echo(
+            "Codex usage: subscription-backed; reported tokens are observational only, "
+            "with no hard token bound or per-token price."
+        )
+        click.echo("Codex cost/quota: unknown; this configuration makes no dollar-cap claim.")
+    if any(b["type"] in _API_KEY_ENV_VARS for b in backends):
+        click.echo(
+            "API provider cost/quota: unverified; doctor reads no account, price or "
+            "quota and makes no dollar-cap claim."
+        )
+    if any(b["type"] == "ollama" for b in backends):
+        click.echo(
+            "Ollama server reachability and local model availability: not checked "
+            "(doctor opens no connection)."
+        )
     click.echo("Model access and billing remain unverified until a real request succeeds.")
     click.echo("Candidate execution inherits host access. Use a trusted local task.")
+
+
+# Environment variables each API-key provider reads by default.  Only presence
+# is checked; values are never printed, logged or returned.
+_API_KEY_ENV_VARS: dict[str, tuple[str, ...]] = {
+    "openai": ("OPENAI_API_KEY",),  # pragma: allowlist secret
+    "anthropic": ("ANTHROPIC_API_KEY",),  # pragma: allowlist secret
+    "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),  # pragma: allowlist secret
+}
+_DOCTOR_PROVIDER_TYPES = frozenset({"codex", "ollama", *_API_KEY_ENV_VARS})
+
+
+def _api_key_env_names(backend: dict) -> tuple[str, ...]:
+    """Return the environment variable names a backend reads its key from."""
+    configured = backend.get("api_key_env")
+    if isinstance(configured, str) and configured:
+        return (configured,)
+    return _API_KEY_ENV_VARS[backend["type"]]
+
+
+def _env_var_present(name: str) -> bool:
+    value = os.environ.get(name)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _local_provider_setup(backends: list[dict]) -> list[str]:
+    """Run provider-appropriate local checks; never contacts a provider.
+
+    Codex runs its bounded ``login status`` command once per distinct backend
+    spec.  API-key providers check only that the key's environment variable
+    is set.  Ollama re-applies config's syntactic loopback rule; no socket is
+    opened and no name is resolved.  Every failure is collected so one run
+    reports all of them.
+    """
+    from libreevolve.core.config import ConfigError, _validate_ollama_config_host
+
+    lines: list[str] = []
+    failures: list[str] = []
+    codex_checked: list[dict] = []
+    for index, backend in enumerate(backends):
+        backend_type = backend["type"]
+        if backend_type == "codex":
+            if backend in codex_checked:
+                continue
+            codex_checked.append(backend)
+            ok, status = _codex_login_status(backend)
+            if not ok:
+                failures.append(f"Codex local setup check failed: {status}")
+                continue
+            line = "Codex executable/login status: passed (local bounded check; no provider request)"
+            if line not in lines:
+                lines.append(line)
+        elif backend_type in _API_KEY_ENV_VARS:
+            names = _api_key_env_names(backend)
+            label = " or ".join(names)
+            if not any(_env_var_present(name) for name in names):
+                failures.append(
+                    f"{backend_type} local setup check failed: environment variable "
+                    f"{label} is not set"
+                )
+                continue
+            lines.append(
+                f"{backend_type} API key environment variable {label}: present "
+                "(value not printed; no provider request)"
+            )
+        elif backend_type == "ollama":
+            try:
+                _validate_ollama_config_host(f"backends[{index}]", backend)
+            except ConfigError as exc:
+                failures.append(f"ollama local setup check failed: {exc}")
+                continue
+            lines.append(
+                f"ollama host {backend['host']}: loopback (syntactic check; "
+                "no connection or name lookup)"
+            )
+    if failures:
+        raise ValueError("; ".join(failures))
+    return lines
 
 
 def _codex_login_status(backend: dict | None = None) -> tuple[bool, str]:

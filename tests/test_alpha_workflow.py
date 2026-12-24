@@ -74,3 +74,44 @@ def test_seed_run_report_and_verified_export(tmp_path, monkeypatch):
     equivalent_evidence = json.loads((equivalent / "verification.json").read_text())
     assert equivalent_evidence["matches_history"] is True
     assert equivalent_evidence["code_sha256"] == hashlib.sha256(crlf_code).hexdigest()
+
+
+def test_ollama_task_passes_doctor_and_seed_run_without_connections(tmp_path, monkeypatch):
+    """A loopback Ollama config passes doctor and a seed-only run, all offline (#615)."""
+    import socket
+
+    attempts = []
+
+    def refuse(*args, **kwargs):
+        attempts.append(args)
+        raise AssertionError("no connection or name lookup is allowed")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "gethostbyname", refuse)
+
+    runner = CliRunner()
+    task = tmp_path / "packing"
+    assert runner.invoke(cli, ["alpha", "init", str(task)]).exit_code == 0
+    config_path = task / "config.yaml"
+    config = yaml.safe_load(config_path.read_text())
+    config["log_dir"] = str(tmp_path / "runs")
+    config["backends"] = [{
+        "type": "ollama", "model": "llama3.1", "host": "http://[::1]:11434",
+    }]
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    for args in (["--offline"], []):
+        doctor = runner.invoke(cli, ["alpha", "doctor", str(task), *args])
+        assert doctor.exit_code == 0, doctor.output
+        assert "Provider: ollama; model: llama3.1" in doctor.output
+        assert "Codex" not in doctor.output
+    assert "loopback (syntactic check; no connection or name lookup)" in doctor.output
+
+    run = runner.invoke(cli, ["run", str(task), "--max-generations", "0"])
+    assert run.exit_code == 0, run.output
+    manifest = json.loads((tmp_path / "runs" / "packing" / "manifest.json").read_text())
+    assert manifest["runtime"]["consumed"]["llm_provider_attempts"] == 0
+    assert attempts == []

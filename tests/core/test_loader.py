@@ -643,6 +643,8 @@ def test_objective_metric_helpers_require_declared_metrics():
         assert problem.metric_bounds("runtime") == (0.0, 10.0)
         assert problem.metric_direction("runtime") == "minimize"
         assert problem.normalize_metric("runtime", 2.0) == 0.8
+        assert problem.normalize_metric("runtime", 8.0) == 0.2
+        assert problem.normalize_metric("score", 0.2) < problem.normalize_metric("score", 0.8)
         with pytest.raises(KeyError, match="Unknown metric 'unknown'"):
             problem.metric("unknown")
         with pytest.raises(KeyError, match="Unknown metric 'unknown'"):
@@ -651,6 +653,16 @@ def test_objective_metric_helpers_require_declared_metrics():
             problem.metric_direction("unknown")
         with pytest.raises(KeyError, match="Unknown metric 'unknown'"):
             problem.normalize_metric("unknown", 0.25)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf"), True, "0.5", 10**400])
+def test_objective_helpers_reject_invalid_values(value):
+    with tempfile.TemporaryDirectory() as t:
+        problem = load_problem(_make(t))
+        with pytest.raises(ValueError, match="finite number"):
+            problem.normalize_metric(problem.primary_metric, value)
+        with pytest.raises(ValueError, match="finite number"):
+            problem.fitness_from_metrics({problem.primary_metric: value})
 
 
 def test_normalizes_minimize_metric():

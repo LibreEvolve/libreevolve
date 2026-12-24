@@ -47,6 +47,12 @@ offline tests and the "Available today" lists are updated.
   results to `ProgramDatabase.admit()` one at a time in submission order. It
   is not yet wired into `core/loop.py`, runs in a single process and is not a
   sandbox; a timeout stops waiting for an evaluation but cannot kill its thread.
+  `core/async_evaluator.py` puts an asyncio interface over that coordinator
+  (awaiting backpressure, in-order release checks, interval overlap
+  telemetry), and `core/async_sampler.py` runs proposal requests on bounded
+  asyncio workers that each own one LLM, merging results in submission order.
+  Neither is wired into `core/loop.py` yet; both are single-process and are
+  tested only with fake samplers and evaluators.
 - Planned: an asynchronous pipeline in which proposal and evaluation overlap,
   and a controller with distributed evaluation workers, with archive and
   accounting mutations kept ordered.

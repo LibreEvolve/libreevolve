@@ -1,6 +1,7 @@
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import contextvars
 import copy
 import ctypes
 import hashlib
@@ -40,6 +41,13 @@ from libreevolve.core.artifact_source_identity import (
 from libreevolve.core.candidate import (
     CandidateMaterializationError,
     CandidateWorkspace,
+)
+from libreevolve.core.compute_budget import (
+    RESOURCE_BUDGET_EXHAUSTED_ERROR,
+    EvaluatorResourceAllocation,
+    EvaluatorResourceBudget,
+    EvaluatorResourceUsage,
+    posix_rlimit_launch_args,
 )
 from libreevolve.core.config import MAX_EVALUATOR_STDIN_CHARS, _require_bool, _require_int, _require_positive_number, _validate_evaluator_stdin_text, _validate_artifact_glob_list, _validate_eval_stages, _validate_validator_network_policy, canonicalize_env_var_allowlist
 from libreevolve.core.evidence_partition import (
@@ -564,6 +572,10 @@ _TIMEOUT_CLEANUP_OUTPUT_MAX_CHARS = 2_000
 MAX_ARTIFACT_CONTENT_EXCERPT_CHARS = 300
 _PROCESS_TERMINATE = 0x0001
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOB_OBJECT_LIMIT_JOB_TIME = 0x00000004
+_JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
+_WINDOWS_100NS_PER_SEC = 10_000_000
+_WINDOWS_ERROR_NOT_ENOUGH_QUOTA = 1816
 _JobObjectExtendedLimitInformation = 9
 _JobObjectBasicAccountingInformation = 1
 _WINDOWS_JOB_DRAIN_TIMEOUT_SEC = 2.0
@@ -1191,8 +1203,13 @@ class CascadeEvaluator:
         observation_callback: OperationObservationCallback | None = None,
         checkpoint_callback: OperationCheckpointCallback | None = None,
         descriptor_space: DescriptorSpace | dict | list | None = None,
+        resource_budget: EvaluatorResourceBudget | None = None,
     ):
         stage_specs = copy.deepcopy(stages or [])
+        if resource_budget is not None and not isinstance(
+            resource_budget, EvaluatorResourceBudget
+        ):
+            raise TypeError("resource_budget must be an EvaluatorResourceBudget")
         _validate_eval_stages(stage_specs)
         _require_positive_number("timeout_sec", timeout_sec)
         top_level_artifact_include = [] if artifact_include is None else artifact_include
@@ -1249,6 +1266,7 @@ class CascadeEvaluator:
             )
         self._preflight_validated = False
         self._anti_cheat = coerce_anti_cheat_policy(anti_cheat, Path(problem.problem_dir))
+        self._resource_budget = resource_budget
 
     def evaluate(
         self,
@@ -1419,8 +1437,84 @@ class CascadeEvaluator:
     ) -> "EvaluationResult":
         if self._stages:
             return self._run_configured_stages(workspace, syntax_stage)
-        result = self._run_subprocess(workspace, stage_name="validate", timeout_sec=self._timeout)
+        result = self._run_resource_budgeted_attempt(
+            workspace=workspace,
+            validate_path=None,
+            stage_name="validate",
+            stage_context={"name": "validate"},
+            timeout_sec=self._timeout,
+            run=lambda timeout: self._run_subprocess(
+                workspace, stage_name="validate", timeout_sec=timeout
+            ),
+        )
         result.stages.insert(0, syntax_stage)
+        return result
+
+    def _run_resource_budgeted_attempt(
+        self,
+        *,
+        workspace: CandidateWorkspace,
+        validate_path: Path | None,
+        stage_name: str,
+        stage_context: dict,
+        timeout_sec: float,
+        run: Callable[[float], "EvaluationResult"],
+    ) -> "EvaluationResult":
+        """Run one evaluator attempt behind the resource budget gate.
+
+        Without a configured budget this is a direct call.  With one, the
+        allocation check runs before any subprocess is spawned; a refused
+        attempt returns ``resource_budget_exhausted`` without running.  Every
+        attempt, granted or refused, carries ``resource_accounting`` evidence.
+        """
+        budget = self._resource_budget
+        if budget is None:
+            return run(timeout_sec)
+        allocation = budget.allocate(
+            stage_name=stage_name,
+            requested_elapsed_sec=timeout_sec,
+        )
+        if not allocation.granted:
+            evidence = budget.evidence_for(allocation.allocation_id)
+            if validate_path is None and stage_context.get("mode") != "embedded_evaluate":
+                try:
+                    validate_path = self._resolve_validate_path(None)
+                except Exception:
+                    validate_path = None
+            return _resource_budget_refused_result(
+                workspace,
+                validate_path,
+                self._problem,
+                stage_name,
+                stage_context,
+                evidence,
+                self._validator_network_policy,
+            )
+        scope = _AttemptResourceScope(allocation)
+        token = _ATTEMPT_RESOURCE_SCOPE.set(scope)
+        started = time.perf_counter()
+        try:
+            result = run(float(allocation.elapsed_limit_sec or timeout_sec))
+        except BaseException as exc:
+            _ATTEMPT_RESOURCE_SCOPE.reset(token)
+            status = "failed" if isinstance(exc, Exception) else "cancelled"
+            try:
+                budget.settle(
+                    allocation,
+                    scope.usage(time.perf_counter() - started),
+                    status=status,
+                )
+            except Exception:
+                pass  # Preserve the original exception.
+            raise
+        _ATTEMPT_RESOURCE_SCOPE.reset(token)
+        evidence = budget.settle(
+            allocation,
+            scope.usage(time.perf_counter() - started),
+            status="completed" if result.error is None else "failed",
+        )
+        result.metadata = dict(result.metadata)
+        result.metadata["resource_accounting"] = evidence
         return result
 
     def _validator_paths(self) -> list[Path]:
@@ -1938,24 +2032,42 @@ class CascadeEvaluator:
                         attempt_timeout = clipped
                         budget_limited_by = "sample"
             if evaluator_mode == "external_validator":
-                result = self._run_subprocess(
-                    workspace=workspace,
-                    stage_name=stage_name,
-                    timeout_sec=attempt_timeout,
-                    validate_path=validate_path,
-                    stage_context=context,
-                    stdin_text=stdin_text,
-                    stdin_file=stdin_file,
-                    artifact_policy=artifact_policy,
-                )
+                def run_attempt(timeout: float, context: dict = context) -> "EvaluationResult":
+                    return self._run_subprocess(
+                        workspace=workspace,
+                        stage_name=stage_name,
+                        timeout_sec=timeout,
+                        validate_path=validate_path,
+                        stage_context=context,
+                        stdin_text=stdin_text,
+                        stdin_file=stdin_file,
+                        artifact_policy=artifact_policy,
+                    )
             elif evaluator_mode == "embedded_evaluate":
-                result = self._run_embedded_evaluate_subprocess(
-                    workspace=workspace,
-                    stage_name=stage_name,
-                    timeout_sec=attempt_timeout,
-                    stage_context=context,
-                    artifact_policy=artifact_policy,
+                def run_attempt(timeout: float, context: dict = context) -> "EvaluationResult":
+                    return self._run_embedded_evaluate_subprocess(
+                        workspace=workspace,
+                        stage_name=stage_name,
+                        timeout_sec=timeout,
+                        stage_context=context,
+                        artifact_policy=artifact_policy,
+                    )
+            result = self._run_resource_budgeted_attempt(
+                workspace=workspace,
+                validate_path=validate_path,
+                stage_name=stage_name,
+                stage_context=context,
+                timeout_sec=attempt_timeout,
+                run=run_attempt,
+            )
+            if result.error == RESOURCE_BUDGET_EXHAUSTED_ERROR:
+                result.metadata["attempt"] = attempt
+                attempts.append(
+                    _retry_attempt_record(result, attempt, context, self._problem.problem_dir)
                 )
+                result.metadata["attempts"] = attempts
+                result.metadata["attempt_count"] = len(attempts)
+                return result
             if budget_limited_by == "stage" and result.error == "timeout" and stage_deadline is not None:
                 _mark_stage_budget_exhausted(result, stage_deadline)
             if budget_limited_by == "sample" and result.error == "timeout" and sample_deadline is not None:
@@ -3189,8 +3301,15 @@ def _add_evaluation_accounting(accounting: dict, result: EvaluationResult | dict
     if isinstance(attempts, list):
         if _is_configured_stage_metadata(metadata):
             accounting["configured_stage_samples"] += 1
-        accounting["subprocess_attempts"] += len(attempts)
-        accounting["retry_attempts"] += max(0, len(attempts) - 1)
+        spawned = [
+            attempt for attempt in attempts
+            if not (
+                isinstance(attempt, dict)
+                and attempt.get("error") == RESOURCE_BUDGET_EXHAUSTED_ERROR
+            )
+        ]
+        accounting["subprocess_attempts"] += len(spawned)
+        accounting["retry_attempts"] += max(0, len(spawned) - 1)
         for attempt in attempts:
             if isinstance(attempt, dict):
                 _add_accounting_error(accounting, attempt.get("error"))
@@ -3217,6 +3336,8 @@ def _is_configured_stage_metadata(metadata: dict) -> bool:
 
 def _metadata_has_subprocess_attempt(metadata: dict) -> bool:
     if not isinstance(metadata.get("validate_path"), str):
+        return False
+    if "resource_budget_refusal" in metadata:
         return False
     if "materialization_error" in metadata:
         return False
@@ -3248,6 +3369,88 @@ class _ValidatorProcessResult:
     stream_decoding: dict = field(default_factory=dict)
     timed_out: bool = False
     cleanup: dict = field(default_factory=dict)
+    resource_usage: dict | None = None
+
+
+@dataclass
+class _AttemptResourceScope:
+    """Per-attempt limits and process usage, bound to the running thread."""
+
+    allocation: EvaluatorResourceAllocation
+    process_usage: list[dict] = field(default_factory=list)
+
+    def usage(self, elapsed_sec: float) -> EvaluatorResourceUsage:
+        user = system = None
+        peak = None
+        signals: list[str] = []
+        methods = sorted({str(item.get("measurement")) for item in self.process_usage})
+        for item in self.process_usage:
+            if item.get("cpu_user_sec") is not None:
+                user = (user or 0.0) + float(item["cpu_user_sec"])
+            if item.get("cpu_system_sec") is not None:
+                system = (system or 0.0) + float(item["cpu_system_sec"])
+            if item.get("peak_memory_bytes") is not None:
+                peak = max(peak or 0, int(item["peak_memory_bytes"]))
+            signals.extend(item.get("limit_signals", []))
+        return EvaluatorResourceUsage(
+            elapsed_sec=max(0.0, float(elapsed_sec)),
+            cpu_user_sec=user,
+            cpu_system_sec=system,
+            peak_memory_bytes=peak,
+            measurement="+".join(methods) if methods else "wall_clock_only",
+            limit_signals=signals,
+        )
+
+
+_ATTEMPT_RESOURCE_SCOPE: contextvars.ContextVar[_AttemptResourceScope | None] = (
+    contextvars.ContextVar("libreevolve_attempt_resource_scope", default=None)
+)
+
+
+def _resource_budget_refused_result(
+    workspace: CandidateWorkspace,
+    validate_path: Path | None,
+    problem: Problem,
+    stage_name: str,
+    stage_context: dict,
+    evidence: dict,
+    validator_network_policy: str = "host",
+) -> "EvaluationResult":
+    metadata = _eval_metadata(
+        workspace,
+        validate_path,
+        problem.problem_dir,
+        stage_context,
+        network_policy=validator_network_policy,
+    )
+    refusal = {
+        "reason": evidence.get("refusal_reason"),
+        "allocation_id": evidence.get("allocation_id"),
+        "subprocess_spawned": False,
+    }
+    metadata["resource_budget_refusal"] = refusal
+    metadata["resource_accounting"] = evidence
+    metadata["synthetic_metrics"] = _synthetic_failure_metric_metadata(problem, -0.2)
+    metrics = _synthetic_failure_metrics(problem, -0.2)
+    return EvaluationResult(
+        fitness=-0.2,
+        metrics=metrics,
+        is_valid=False,
+        stages=[
+            EvaluationStageResult(
+                name=stage_name,
+                passed=False,
+                score=-0.2,
+                metrics=metrics,
+                error=RESOURCE_BUDGET_EXHAUSTED_ERROR,
+                elapsed_sec=0.0,
+                metadata={"resource_budget_refusal": refusal},
+            )
+        ],
+        error=RESOURCE_BUDGET_EXHAUSTED_ERROR,
+        elapsed_sec=0.0,
+        metadata=metadata,
+    )
 
 
 @dataclass
@@ -3461,6 +3664,19 @@ def _run_validator_process(
             _WINDOWS_VALIDATOR_BOOTSTRAP,
             *args[1:],
         ]
+    scope = _ATTEMPT_RESOURCE_SCOPE.get()
+    process_limits = (
+        scope.allocation.process_limits() if scope is not None
+        else {"cpu_time_sec": None, "memory_bytes": None}
+    )
+    if os.name != "nt":
+        launch_args = posix_rlimit_launch_args(
+            launch_args,
+            cpu_time_sec=process_limits["cpu_time_sec"],
+            memory_bytes=process_limits["memory_bytes"],
+            python_executable=sys.executable,
+        )
+    rusage_before = _children_rusage() if scope is not None else None
     stdin_bytes = None if stdin_text is None else stdin_text.encode("utf-8")
     kwargs = {
         "cwd": str(cwd),
@@ -3474,7 +3690,11 @@ def _run_validator_process(
     else:
         kwargs["start_new_session"] = True
     proc = subprocess.Popen(launch_args, **kwargs)
-    job = _assign_windows_kill_job(proc)
+    job = _assign_windows_kill_job(
+        proc,
+        cpu_time_sec=process_limits["cpu_time_sec"],
+        memory_bytes=process_limits["memory_bytes"],
+    )
     if release_file is not None:
         release_file.write_text("go", encoding="utf-8")
     try:
@@ -3482,11 +3702,13 @@ def _run_validator_process(
             input=stdin_bytes,
             timeout=timeout_sec,
         )
+        job_usage = None
         if job is not None:
             # A background child can outlive ``communicate()``.  Terminate
             # the job and wait (bounded) for its processes to exit so they
             # release handles inside the candidate directory before cleanup.
             _drain_windows_job(job)
+            job_usage = _query_windows_job_usage(job) if scope is not None else None
             _close_windows_job(job)
         stdout, stdout_meta = _decode_validator_stream(stdout_raw)
         stderr, stderr_meta = _decode_validator_stream(stderr_raw)
@@ -3499,9 +3721,17 @@ def _run_validator_process(
                 "stdout": stdout_meta,
                 "stderr": stderr_meta,
             },
+            resource_usage=_record_process_usage(
+                scope, rusage_before, job, job_usage, proc.returncode
+            ),
         )
     except subprocess.TimeoutExpired:
         job_drain = _drain_windows_job(job) if job is not None else None
+        job_usage = (
+            _query_windows_job_usage(job)
+            if job is not None and scope is not None
+            else None
+        )
         job_cleanup = _close_windows_job(job) if job is not None else None
         cleanup = _terminate_process_tree(proc)
         if job is not None:
@@ -3526,7 +3756,127 @@ def _run_validator_process(
             },
             timed_out=True,
             cleanup=cleanup,
+            resource_usage=_record_process_usage(
+                scope, rusage_before, job, job_usage, proc.returncode
+            ),
         )
+
+
+def _children_rusage() -> tuple[float, float, int] | None:
+    """Return reaped-children CPU seconds and max RSS bytes on POSIX."""
+    if os.name == "nt":
+        return None
+    try:
+        import resource
+    except ImportError:
+        return None
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    # ru_maxrss is KiB on Linux and bytes on macOS.
+    scale = 1 if sys.platform == "darwin" else 1024
+    return float(usage.ru_utime), float(usage.ru_stime), int(usage.ru_maxrss) * scale
+
+
+def _record_process_usage(
+    scope: "_AttemptResourceScope | None",
+    rusage_before: tuple[float, float, int] | None,
+    job: dict | None,
+    job_usage: dict | None,
+    returncode: int | None,
+) -> dict | None:
+    """Measure one validator process and append it to the attempt scope."""
+    if scope is None:
+        return None
+    record: dict = {
+        "measurement": "unmeasured",
+        "cpu_user_sec": None,
+        "cpu_system_sec": None,
+        "peak_memory_bytes": None,
+        "limit_signals": [],
+    }
+    if job_usage is not None and job_usage.get("queried"):
+        record.update(
+            {
+                "measurement": "windows_job_object_accounting",
+                "cpu_user_sec": job_usage.get("cpu_user_sec"),
+                "cpu_system_sec": job_usage.get("cpu_system_sec"),
+                "peak_memory_bytes": job_usage.get("peak_job_memory_bytes"),
+            }
+        )
+    elif rusage_before is not None:
+        after = _children_rusage()
+        if after is not None:
+            # RUSAGE_CHILDREN is process wide: concurrent evaluator threads
+            # reaping their own children inside this window are included.
+            record.update(
+                {
+                    "measurement": "posix_rusage_children_delta",
+                    "cpu_user_sec": max(0.0, after[0] - rusage_before[0]),
+                    "cpu_system_sec": max(0.0, after[1] - rusage_before[1]),
+                    "peak_memory_bytes": (
+                        after[2] if after[2] > rusage_before[2] else None
+                    ),
+                    "attribution": "process_wide_children_window",
+                }
+            )
+    if os.name != "nt" and returncode is not None and returncode < 0:
+        sigxcpu = getattr(signal, "SIGXCPU", None)
+        if sigxcpu is not None and -returncode == int(sigxcpu):
+            record["limit_signals"].append("cpu_time")
+    if (
+        os.name == "nt"
+        and returncode == _WINDOWS_ERROR_NOT_ENOUGH_QUOTA
+        and job is not None
+        and "cpu_time_limit_sec" in job
+    ):
+        record["limit_signals"].append("cpu_time")
+    if job is not None and job.get("error") and (
+        "cpu_time_limit_sec" in job or "job_memory_limit_bytes" in job
+    ):
+        # The job object could not carry the requested limits; the attempt
+        # ran without them and the evidence says so.
+        record["limit_enforcement_error"] = job["error"]
+    scope.process_usage.append(record)
+    return record
+
+
+def _query_windows_job_usage(assignment: dict) -> dict:
+    """Read CPU time and peak committed memory from a Windows job object."""
+    result: dict = {"queried": False}
+    if os.name != "nt" or not assignment.get("assigned") or "handle" not in assignment:
+        return result
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        basic = _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        if not kernel32.QueryInformationJobObject(
+            assignment["handle"],
+            _JobObjectBasicAccountingInformation,
+            ctypes.byref(basic),
+            ctypes.sizeof(basic),
+            None,
+        ):
+            result["error"] = f"QueryInformationJobObject failed: {ctypes.get_last_error()}"
+            return result
+        extended = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        peak = None
+        if kernel32.QueryInformationJobObject(
+            assignment["handle"],
+            _JobObjectExtendedLimitInformation,
+            ctypes.byref(extended),
+            ctypes.sizeof(extended),
+            None,
+        ):
+            peak = int(extended.PeakJobMemoryUsed)
+        result.update(
+            {
+                "queried": True,
+                "cpu_user_sec": int(basic.TotalUserTime) / _WINDOWS_100NS_PER_SEC,
+                "cpu_system_sec": int(basic.TotalKernelTime) / _WINDOWS_100NS_PER_SEC,
+                "peak_job_memory_bytes": peak,
+            }
+        )
+    except Exception as exc:
+        result.update(_bounded_cleanup_error(exc))
+    return result
 
 
 def _canonical_evaluator_temp_path(path: str | Path) -> Path:
@@ -3659,7 +4009,12 @@ def _terminate_windows_pid(pid: int) -> dict:
     return result
 
 
-def _assign_windows_kill_job(proc: subprocess.Popen):
+def _assign_windows_kill_job(
+    proc: subprocess.Popen,
+    *,
+    cpu_time_sec: float | None = None,
+    memory_bytes: int | None = None,
+):
     if os.name != "nt":
         return None
     assignment = {"attempted": True, "assigned": False, "kill_on_close": True}
@@ -3670,7 +4025,18 @@ def _assign_windows_kill_job(proc: subprocess.Popen):
             assignment["error"] = f"CreateJobObjectW failed: {ctypes.get_last_error()}"
             return assignment
         info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        flags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if cpu_time_sec is not None:
+            flags |= _JOB_OBJECT_LIMIT_JOB_TIME
+            info.BasicLimitInformation.PerJobUserTimeLimit = int(
+                math.ceil(float(cpu_time_sec) * _WINDOWS_100NS_PER_SEC)
+            )
+            assignment["cpu_time_limit_sec"] = float(cpu_time_sec)
+        if memory_bytes is not None:
+            flags |= _JOB_OBJECT_LIMIT_JOB_MEMORY
+            info.JobMemoryLimit = int(memory_bytes)
+            assignment["job_memory_limit_bytes"] = int(memory_bytes)
+        info.BasicLimitInformation.LimitFlags = flags
         ok = kernel32.SetInformationJobObject(
             handle,
             _JobObjectExtendedLimitInformation,
@@ -5613,6 +5979,8 @@ def _retry_attempt_record(
         "stage": _stage_context_metadata(context, problem_dir),
         "stages": [stage.to_dict() for stage in result.stages],
     }
+    if isinstance(result.metadata, dict) and "resource_accounting" in result.metadata:
+        record["resource_accounting"] = result.metadata["resource_accounting"]
     if threshold_result is not None:
         record["threshold_result"] = threshold_result
         record["metric_thresholds"] = threshold_result["metric_thresholds"]

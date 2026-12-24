@@ -19,6 +19,7 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 import fnmatch
+import shutil
 from collections.abc import Mapping
 from typing import Callable, Iterator
 from uuid import uuid4
@@ -69,6 +70,8 @@ from libreevolve.core.evidence_partition import (
     require_public_metric_schema,
     require_public_metrics,
     require_public_paths,
+    require_public_result_payload,
+    text_has_held_out_label,
     verify_workspace_isolation,
 )
 from libreevolve.core.reference_verifier import (
@@ -3031,6 +3034,12 @@ class CascadeEvaluator:
                     )
             try:
                 raw_result = _read_evaluator_result(result_path)
+                # Before schema conversion: an undeclared held-out field must
+                # fail as an isolation violation, not as a malformed result
+                # whose diagnostics would quote it back into feedback.
+                require_public_result_payload(
+                    self._held_out, raw_result, label=f"stage {stage_name!r}"
+                )
                 raw_result, descriptors = _split_evaluator_descriptors(
                     raw_result, self._descriptor_space
                 )
@@ -3100,6 +3109,16 @@ class CascadeEvaluator:
                     stderr=stderr,
                     elapsed_sec=elapsed,
                     metadata=metadata,
+                )
+            except HeldOutIsolationError as exc:
+                _discard_collected_artifacts(artifact_metadata, artifact_policy["dir"])
+                return self._held_out_violation_result(
+                    workspace,
+                    validate_path,
+                    stage_name,
+                    stage_context,
+                    exc,
+                    elapsed,
                 )
             except (json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
                 metadata = _eval_metadata(
@@ -3335,6 +3354,12 @@ class CascadeEvaluator:
                 )
             try:
                 raw_result = _read_evaluator_result(result_path)
+                # Before schema conversion: an undeclared held-out field must
+                # fail as an isolation violation, not as a malformed result
+                # whose diagnostics would quote it back into feedback.
+                require_public_result_payload(
+                    self._held_out, raw_result, label=f"stage {stage_name!r}"
+                )
                 raw_result, descriptors = _split_evaluator_descriptors(
                     raw_result, self._descriptor_space
                 )
@@ -3403,6 +3428,16 @@ class CascadeEvaluator:
                     stderr=stderr,
                     elapsed_sec=elapsed,
                     metadata=metadata,
+                )
+            except HeldOutIsolationError as exc:
+                _discard_collected_artifacts(artifact_metadata, artifact_policy["dir"])
+                return self._held_out_violation_result(
+                    workspace,
+                    None,
+                    stage_name,
+                    stage_context,
+                    exc,
+                    elapsed,
                 )
             except (json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
                 metadata = _eval_metadata(
@@ -3484,7 +3519,10 @@ class CascadeEvaluator:
         """Replace a result that reports held-out metrics with a fail-closed one.
 
         Nothing from the offending result is kept: its metrics, stage scores,
-        output streams and metadata may all carry held-out values.
+        output streams and metadata may all carry held-out values. A result
+        whose metrics are public but whose output streams or diagnostic
+        messages carry a held-out label keeps its public score, with those
+        texts discarded before feedback, history or artifacts read them.
         """
         try:
             require_public_metrics(self._held_out, result.metrics, label=f"stage {stage_name!r}")
@@ -3493,37 +3531,52 @@ class CascadeEvaluator:
                     self._held_out, stage.metrics, label=f"stage {stage_name!r}"
                 )
         except HeldOutIsolationError as exc:
-            metadata = _eval_metadata(
-                workspace,
-                validate_path,
-                self._problem.problem_dir,
-                stage_context,
-                network_policy=self._validator_network_policy,
+            return self._held_out_violation_result(
+                workspace, validate_path, stage_name, stage_context, exc, result.elapsed_sec
             )
-            metadata["held_out_isolation"] = {"reason": exc.reason, "message": str(exc)}
-            metadata["synthetic_metrics"] = _synthetic_failure_metric_metadata(
-                self._problem, -0.2
-            )
-            metrics = _synthetic_failure_metrics(self._problem, -0.2)
-            return EvaluationResult(
-                fitness=-0.2,
-                metrics=metrics,
-                is_valid=False,
-                stages=[
-                    EvaluationStageResult(
-                        name=stage_name,
-                        passed=False,
-                        score=-0.2,
-                        metrics=dict(metrics),
-                        error="held_out_isolation_violation",
-                        elapsed_sec=result.elapsed_sec,
-                    )
-                ],
-                error="held_out_isolation_violation",
-                elapsed_sec=result.elapsed_sec,
-                metadata=metadata,
-            )
+        _discard_held_out_labeled_text(result)
         return result
+
+    def _held_out_violation_result(
+        self,
+        workspace: CandidateWorkspace,
+        validate_path: Path | None,
+        stage_name: str,
+        stage_context: dict,
+        exc: HeldOutIsolationError,
+        elapsed_sec: float,
+    ) -> "EvaluationResult":
+        """A fail-closed result with a typed, label-free reason and no streams."""
+        metadata = _eval_metadata(
+            workspace,
+            validate_path,
+            self._problem.problem_dir,
+            stage_context,
+            network_policy=self._validator_network_policy,
+        )
+        metadata["held_out_isolation"] = {"reason": exc.reason, "message": str(exc)}
+        metadata["synthetic_metrics"] = _synthetic_failure_metric_metadata(
+            self._problem, -0.2
+        )
+        metrics = _synthetic_failure_metrics(self._problem, -0.2)
+        return EvaluationResult(
+            fitness=-0.2,
+            metrics=metrics,
+            is_valid=False,
+            stages=[
+                EvaluationStageResult(
+                    name=stage_name,
+                    passed=False,
+                    score=-0.2,
+                    metrics=dict(metrics),
+                    error="held_out_isolation_violation",
+                    elapsed_sec=elapsed_sec,
+                )
+            ],
+            error="held_out_isolation_violation",
+            elapsed_sec=elapsed_sec,
+            metadata=metadata,
+        )
 
     def _held_out_isolation_failure(
         self,
@@ -5543,6 +5596,46 @@ def _truncate_diagnostic_text(text: str, max_chars: int) -> str:
     return text[: max_chars - len(suffix)] + suffix
 
 
+HELD_OUT_STREAM_REDACTION_REASON = "held_out_label_in_output"
+
+
+def _discard_held_out_labeled_text(result: "EvaluationResult") -> None:
+    """Drop output streams and diagnostic messages that carry a held-out label.
+
+    Only called when the problem has a held-out partition. A label in text
+    means the neighbouring values may be held-out results too, so the whole
+    text is discarded rather than edited; ``held_out_redaction`` records which
+    texts went, by name only.
+    """
+    dropped: list[str] = []
+    for field in ("stdout", "stderr"):
+        if text_has_held_out_label(getattr(result, field, "")):
+            setattr(result, field, "")
+            dropped.append(field)
+    for stage in result.stages:
+        for field in ("stdout", "stderr"):
+            if text_has_held_out_label(getattr(stage, field, "")):
+                setattr(stage, field, "")
+                dropped.append(f"stages.{stage.name}.{field}")
+    malformed = result.metadata.get("malformed_metrics")
+    if isinstance(malformed, dict) and text_has_held_out_label(malformed.get("message")):
+        malformed["message"] = "<discarded: held-out label>"
+        dropped.append("metadata.malformed_metrics.message")
+    if dropped:
+        result.metadata["held_out_redaction"] = {
+            "reason": HELD_OUT_STREAM_REDACTION_REASON,
+            "discarded": dropped,
+        }
+
+
+def _discard_collected_artifacts(artifact_metadata: dict, artifact_dir: Path | None) -> None:
+    """Remove artifacts stored for an attempt whose result carried held-out data."""
+    collection_id = artifact_metadata.get("collection_id")
+    if not artifact_dir or not isinstance(collection_id, str) or not collection_id:
+        return
+    shutil.rmtree(Path(artifact_dir) / collection_id, ignore_errors=True)
+
+
 def _malformed_metrics_metadata(exc: Exception) -> dict:
     return {
         "reason": _malformed_metrics_reason(exc),
@@ -6232,6 +6325,7 @@ def _evaluator_source_hash_record(path: Path) -> dict:
 
 def _evaluator_companion_sources(path: Path, problem_dir: Path) -> dict:
     root = path.parent
+    held_out = held_out_root(problem_dir)
     resolved_root = root.resolve()
     resolved_problem = problem_dir.resolve()
     root_rel = resolved_root.relative_to(resolved_problem).as_posix()
@@ -6268,6 +6362,12 @@ def _evaluator_companion_sources(path: Path, problem_dir: Path) -> dict:
             continue
         if resolved != resolved_problem and resolved_problem not in resolved.parents:
             skipped.append({"path": display_rel, "reason": "path_escape"})
+            continue
+        # Held-out evidence is never a search-time companion: its bytes must
+        # not reach evaluator provenance, cache identities or prompts. It is
+        # left out silently so neither its contents nor its file list change
+        # search-time records.
+        if _path_within(resolved, held_out):
             continue
         if len(files) >= _EVALUATOR_COMPANION_MAX_FILES:
             skipped.append({"path": display_rel, "reason": "max_files"})

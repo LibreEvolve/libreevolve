@@ -421,6 +421,44 @@ def test_directory_link_into_holdout_is_rejected(tmp_path: Path, holdout_dir: Pa
     assert [v.path for v in violations if v.code == "holdout_link"] == ["cases"]
 
 
+def test_junction_detection_does_not_need_python_312_apis(
+    tmp_path: Path, holdout_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Simulate Windows Python 3.11: no ``isjunction``, only reparse attributes."""
+    import stat
+    import types
+
+    from libreevolve.core import anti_cheat, path_utils
+
+    assert anti_cheat.is_path_link is path_utils.is_path_link
+
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    junction = candidate / "cases"
+    junction.mkdir()
+    # A copy reachable only through the "junction" must not be walked into.
+    (junction / "copy.json").write_bytes((holdout_dir / "secret_cases.json").read_bytes())
+
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+    monkeypatch.delattr(Path, "is_junction", raising=False)
+    real_lstat = os.lstat
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+
+    def fake_lstat(path):
+        result = real_lstat(path)
+        attributes = reparse if Path(path) == junction else 0
+        return types.SimpleNamespace(st_file_attributes=attributes, st_mode=result.st_mode)
+
+    monkeypatch.setattr(
+        path_utils, "os", types.SimpleNamespace(name="nt", lstat=fake_lstat)
+    )
+
+    assert path_utils.is_path_link(junction) is True
+    assert path_utils.is_path_link(candidate) is False
+    violations = verify_holdout_isolation(candidate, [holdout_dir])
+    assert "holdout_copy" not in _codes(violations)
+
+
 def test_hardlink_to_holdout_is_rejected(tmp_path: Path, holdout_dir: Path) -> None:
     candidate = tmp_path / "candidate"
     candidate.mkdir()

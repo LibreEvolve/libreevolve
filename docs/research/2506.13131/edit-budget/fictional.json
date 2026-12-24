@@ -1,0 +1,8 @@
+{
+  "kind": "fictional_edit_budget_v1",
+  "arms": {
+    "search_replace": {"seeds": [3, 8], "model": "fictional_model", "budget": {"model_calls": 10, "evaluator_calls": 20}},
+    "full_code": {"seeds": [3, 8], "model": "fictional_model", "budget": {"model_calls": 10, "evaluator_calls": 20}},
+    "adaptive": {"seeds": [3, 8], "model": "fictional_model", "budget": {"model_calls": 10, "evaluator_calls": 20}}
+  }
+}

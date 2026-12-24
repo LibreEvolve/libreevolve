@@ -1,0 +1,1 @@
+{"fields": ["phase", "owner"], "nodes": ["alpha", "beta"], "views": [{"name": "overview", "fields": ["phase", "owner"]}], "edges": [{"kind": "blocks", "source": "alpha", "target": "beta"}]}

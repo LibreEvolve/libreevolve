@@ -1,0 +1,40 @@
+{
+  "kind": "fictional_comparison_design_v1",
+  "seed": 7,
+  "target": "fictional_target",
+  "budget": 10,
+  "arms": {
+    "baseline": {
+      "context": true,
+      "meta_prompt": true,
+      "scope": "full",
+      "seed": 7,
+      "target": "fictional_target",
+      "budget": 10
+    },
+    "no_context": {
+      "context": false,
+      "meta_prompt": true,
+      "scope": "full",
+      "seed": 7,
+      "target": "fictional_target",
+      "budget": 10
+    },
+    "no_meta_prompt": {
+      "context": true,
+      "meta_prompt": false,
+      "scope": "full",
+      "seed": 7,
+      "target": "fictional_target",
+      "budget": 10
+    },
+    "loss_only": {
+      "context": true,
+      "meta_prompt": true,
+      "scope": "loss_only",
+      "seed": 7,
+      "target": "fictional_target",
+      "budget": 10
+    }
+  }
+}

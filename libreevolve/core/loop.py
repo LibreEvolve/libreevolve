@@ -39,6 +39,7 @@ from libreevolve.core.prompt_guards import (
     HoldoutLeakGuard,
     PromptLeakError,
 )
+from libreevolve.core.mutation_mode_selection import select_mutation_mode
 from libreevolve.core.prompt import PromptSampler, validate_direct_context_files, validate_direct_task_description, validate_prompt_context_policy
 from libreevolve.core.provenance import git_state, problem_provenance, runtime_environment_provenance, source_provenance
 from libreevolve.core.redaction import redact_sensitive_text
@@ -475,6 +476,9 @@ def evolve(
             stdin_text=config.evaluator_stdin_text,
             stdin_file=config.evaluator_stdin_file,
             validator_network_policy=config.validator_network_policy,
+            candidate_language_runners=config.candidate_language_runners,
+            candidate_build_systems=config.candidate_build_systems,
+            external_command_policy=config.external_command_policy,
         )
         evaluation_cache_contract_sha256 = _evaluation_cache_contract_sha256(
             problem,
@@ -1304,13 +1308,7 @@ def _log_prompt_leak_failure(
 
 
 def _select_mutation_mode(config: Config, parent: Program, recent_failures: list[dict]) -> tuple[str, dict]:
-    return config.mutation_mode, {
-        "schema": "libreevolve.mutation_mode_selection.v1",
-        "configured_mode": config.mutation_mode,
-        "selected_mode": config.mutation_mode,
-        "effective_mode": config.mutation_mode,
-        "selection_reason": "configured_run_wide_mode",
-    }
+    return select_mutation_mode(config, parent.workspace(), parent.id, recent_failures)
 
 
 def _apply_selected_workspace_mutation(
@@ -4131,6 +4129,17 @@ def _evaluation_cache_contract_sha256(
         ),
         "cache_stage": "pre_llm_feedback_evaluator_result",
     }
+    # Added only when declared so existing cache identities stay stable.
+    if config.candidate_language_runners or config.candidate_build_systems:
+        payload["candidate_language_runners"] = _evaluation_cache_json_value(
+            config.candidate_language_runners
+        )
+        payload["candidate_build_systems"] = _evaluation_cache_json_value(
+            config.candidate_build_systems
+        )
+        payload["external_command_policy"] = _evaluation_cache_json_value(
+            config.external_command_policy
+        )
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()

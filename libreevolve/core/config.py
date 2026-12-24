@@ -7,6 +7,20 @@ import unicodedata
 from pathlib import Path
 from uuid import uuid4
 
+from libreevolve.core.candidate_runner import (
+    CandidateRunnerConfigError,
+    normalize_build_systems,
+    normalize_language_runners,
+    validate_stage_bindings,
+)
+from libreevolve.core.compute_budget_config import (
+    compute_budget_config_sha256 as _compute_budget_config_sha256,
+    normalize_compute_budget_config,
+)
+from libreevolve.core.external_command_policy import (
+    default_external_command_policy,
+    normalize_external_command_policy,
+)
 from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, DEFAULT_MAX_CANDIDATE_STATIC_FILE_BYTES, DEFAULT_MAX_CANDIDATE_TOTAL_CHARS, DEFAULT_MAX_CANDIDATE_TOTAL_STATIC_BYTES, DEFAULT_MAX_CANDIDATE_WORKSPACE_FILES, MUTATION_MODES
 from libreevolve.core.cascade_stats import GateConfigError, GateSpec
 from libreevolve.core.path_utils import is_windows_reserved_name
@@ -32,8 +46,15 @@ MAX_LLM_RETRIES = 10
 MAX_LLM_CALL_ATTEMPTS = 32
 MAX_EVAL_STAGE_RETRIES = 10
 MAX_EVALUATOR_STDIN_CHARS = 100_000
-CONFIGURED_MUTATION_MODES = MUTATION_MODES
+# ``adaptive`` picks diff or full per proposal (see mutation_mode_selection).
+CONFIGURED_MUTATION_MODES = frozenset({*MUTATION_MODES, "adaptive"})
+ADAPTIVE_MUTATION_TASK_PREFERENCES = frozenset({"auto", "diff", "full"})
 MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT = 5
+MAX_ASYNC_EVALUATOR_WORKERS = 64
+MAX_ASYNC_EVALUATION_QUEUE_CAPACITY = 4096
+MAX_ASYNC_LLM_SAMPLER_WORKERS = 64
+MAX_ASYNC_LLM_QUEUE_CAPACITY = 4096
+MAX_ASYNC_GENERATION_WINDOW = 64
 
 
 class ConfigError(ValueError):
@@ -53,10 +74,26 @@ class Config:
     max_evaluator_stage_budget_exhaustions: int | None = None
     max_runtime_seconds:    float | None = 900.0
     proposals_per_generation: int = 1
+    # Async pipeline declarations for the bounded sampler/evaluator
+    # controllers (async_sampler.py, async_evaluator.py). They are validated
+    # and recorded here; a window above 1 requires one async flag.
+    async_candidate_evaluation: bool = False
+    async_evaluator_workers: int = 2
+    async_evaluation_queue_capacity: int = 4
+    async_llm_sampling: bool = False
+    async_llm_sampler_workers: int = 2
+    async_llm_queue_capacity: int = 4
+    async_generation_window: int = 1
     num_inspirations:       int   = 3
     eval_timeout_sec:       float = 10.0
     validator_env_allowlist: list[str] = field(default_factory=list)
     validator_network_policy: str = "host"
+    # Governs host commands launched by candidate_runner stages (see
+    # candidate_runner.authorize_host_command); "allow" with empty allowlists
+    # keeps the default local behavior.
+    external_command_policy: dict = field(
+        default_factory=default_external_command_policy
+    )
     evaluator_artifact_include: list[str] = field(default_factory=list)
     evaluator_artifact_exclude: list[str] = field(default_factory=list)
     evaluator_artifact_max_files: int = 20
@@ -71,12 +108,21 @@ class Config:
     parent_selection_strategy: str = "mixed"
     inspiration_strategy:   str = "mixed"
     mutation_mode:          str   = "full"
+    adaptive_mutation_full_max_chars: int = 2000
+    adaptive_mutation_full_max_files: int = 1
+    adaptive_mutation_full_max_evolve_blocks: int = 1
+    adaptive_mutation_task_preference: str = "auto"
+    adaptive_mutation_failure_switch_count: int = 2
     initial_program_validity_policy: str = "permissive_baseline"
     max_candidate_workspace_files: int = DEFAULT_MAX_CANDIDATE_WORKSPACE_FILES
     max_candidate_file_chars: int = DEFAULT_MAX_CANDIDATE_FILE_CHARS
     max_candidate_total_chars: int = DEFAULT_MAX_CANDIDATE_TOTAL_CHARS
     max_candidate_static_file_bytes: int = DEFAULT_MAX_CANDIDATE_STATIC_FILE_BYTES
     max_candidate_total_static_bytes: int = DEFAULT_MAX_CANDIDATE_TOTAL_STATIC_BYTES
+    # Multi-language candidate build/run declarations referenced by
+    # ``mode: candidate_runner`` eval stages (see core/candidate_runner.py).
+    candidate_language_runners: list[dict] = field(default_factory=list)
+    candidate_build_systems: list[dict] = field(default_factory=list)
     eval_stages:            list[dict] = field(default_factory=list)
     prompt_variants:        list[str] = field(default_factory=list)
     prompt_variant_semantic_policy: str = "alphaevolve"
@@ -160,6 +206,9 @@ class Config:
     # Explicit deployment profile (see libreevolve.offline_profile_lint);
     # None means no profile was declared and none is enforced.
     run_profile:            str | None = None
+    # Optional compute-budget declaration (compute_budget_config.py); None
+    # keeps the legacy synchronous budget path.
+    compute_budget:         dict | None = None
 
     def __post_init__(self) -> None:
         self.validate()
@@ -205,11 +254,18 @@ class Config:
         )
         _require_optional_positive_number("max_runtime_seconds", self.max_runtime_seconds)
         _require_int("proposals_per_generation", self.proposals_per_generation, minimum=1)
+        self._validate_async_settings()
         _require_int("num_inspirations", self.num_inspirations, minimum=0)
         _require_positive_number("eval_timeout_sec", self.eval_timeout_sec)
         self.validator_network_policy = _validate_validator_network_policy(
             self.validator_network_policy
         )
+        try:
+            self.external_command_policy = normalize_external_command_policy(
+                self.external_command_policy,
+            )
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
         self.validator_env_allowlist = canonicalize_env_var_allowlist(
             "validator_env_allowlist",
             self.validator_env_allowlist,
@@ -264,6 +320,7 @@ class Config:
             self.mutation_mode,
             CONFIGURED_MUTATION_MODES,
         )
+        self._validate_adaptive_mutation_settings()
         _require_enum(
             "initial_program_validity_policy",
             self.initial_program_validity_policy,
@@ -376,6 +433,21 @@ class Config:
         )
         self.llm_prompt_roles = _validate_llm_prompt_roles(self.llm_prompt_roles)
         _validate_eval_stages(self.eval_stages)
+        try:
+            self.candidate_language_runners = normalize_language_runners(
+                self.candidate_language_runners
+            )
+            self.candidate_build_systems = normalize_build_systems(
+                self.candidate_build_systems
+            )
+            validate_stage_bindings(
+                self.eval_stages,
+                self.candidate_language_runners,
+                self.candidate_build_systems,
+                validator_network_policy=self.validator_network_policy,
+            )
+        except CandidateRunnerConfigError as exc:
+            raise ConfigError(str(exc)) from exc
         _validate_backends(self.backends)
         self.llm_role_backend_indices = _validate_llm_role_backend_indices(
             self.llm_role_backend_indices,
@@ -463,6 +535,14 @@ class Config:
                 "workspace_retention_policy other than 'all' requires "
                 "retain_candidate_workspaces: true"
             )
+        if self.compute_budget is not None:
+            try:
+                self.compute_budget = normalize_compute_budget_config(
+                    self.compute_budget,
+                    run_id=self.run_id,
+                )
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
         if self.run_profile is not None:
             # Imported lazily: the lint module depends on ConfigError here.
             from libreevolve.offline_profile_lint import (
@@ -472,6 +552,73 @@ class Config:
 
             resolve_run_profile(self.run_profile)
             enforce_run_profile(self)
+
+
+    def compute_budget_config_sha256(self) -> str:
+        """Stable identity hash of the normalized compute-budget declaration."""
+        return _compute_budget_config_sha256(self.compute_budget)
+
+    def async_pipeline_settings(self) -> dict[str, object]:
+        """JSON-safe view of the async sampler/evaluator declarations."""
+        return {
+            "schema": "libreevolve.async_pipeline_settings.v1",
+            "async_llm_sampling": self.async_llm_sampling,
+            "async_llm_sampler_workers": self.async_llm_sampler_workers,
+            "async_llm_queue_capacity": self.async_llm_queue_capacity,
+            "async_candidate_evaluation": self.async_candidate_evaluation,
+            "async_evaluator_workers": self.async_evaluator_workers,
+            "async_evaluation_queue_capacity": self.async_evaluation_queue_capacity,
+            "async_generation_window": self.async_generation_window,
+        }
+
+    def _validate_async_settings(self) -> None:
+        _require_bool("async_candidate_evaluation", self.async_candidate_evaluation)
+        _require_bool("async_llm_sampling", self.async_llm_sampling)
+        for name, maximum in (
+            ("async_evaluator_workers", MAX_ASYNC_EVALUATOR_WORKERS),
+            ("async_evaluation_queue_capacity", MAX_ASYNC_EVALUATION_QUEUE_CAPACITY),
+            ("async_llm_sampler_workers", MAX_ASYNC_LLM_SAMPLER_WORKERS),
+            ("async_llm_queue_capacity", MAX_ASYNC_LLM_QUEUE_CAPACITY),
+            ("async_generation_window", MAX_ASYNC_GENERATION_WINDOW),
+        ):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or not 1 <= value <= maximum
+            ):
+                raise ConfigError(
+                    f"{name} must be an integer between 1 and {maximum}"
+                )
+        if self.async_generation_window > 1 and not (
+            self.async_llm_sampling or self.async_candidate_evaluation
+        ):
+            raise ConfigError(
+                "async_generation_window > 1 requires async_llm_sampling or "
+                "async_candidate_evaluation"
+            )
+
+    def _validate_adaptive_mutation_settings(self) -> None:
+        for name, minimum in (
+            ("adaptive_mutation_full_max_chars", 0),
+            ("adaptive_mutation_full_max_files", 1),
+            ("adaptive_mutation_full_max_evolve_blocks", 0),
+            ("adaptive_mutation_failure_switch_count", 1),
+        ):
+            _require_int(name, getattr(self, name), minimum=minimum)
+        if (
+            self.adaptive_mutation_failure_switch_count
+            > MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT
+        ):
+            raise ConfigError(
+                "adaptive_mutation_failure_switch_count must be <= "
+                f"{MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT}"
+            )
+        _require_enum(
+            "adaptive_mutation_task_preference",
+            self.adaptive_mutation_task_preference,
+            set(ADAPTIVE_MUTATION_TASK_PREFERENCES),
+        )
 
 
 def _require_integer(name: str, value: object) -> None:
@@ -885,7 +1032,7 @@ def _validate_eval_stages(stages: object) -> None:
             _require_enum(
                 f"{label}.mode",
                 stage["mode"],
-                {"external_validator", "embedded_evaluate"},
+                {"external_validator", "embedded_evaluate", "candidate_runner"},
             )
         if mode == "embedded_evaluate":
             if "validate_path" in stage:

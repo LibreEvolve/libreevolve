@@ -4493,3 +4493,257 @@ def test_workspace_syntax_aggregates_all_python_errors_and_skips_text_files():
         assert all("message" in error for error in syntax_errors)
     finally:
         shutil.rmtree(d)
+
+
+# --- candidate_runner stages (core/candidate_runner.py dispatch) -------------
+
+_CANDIDATE_RUNNER_VALIDATOR = (
+    "def evaluate(code, workspace, stage):\n"
+    "    record = stage.get('candidate_runner') or {}\n"
+    "    runner = record.get('runner') or {}\n"
+    "    if record.get('status') != 'completed' or runner.get('returncode') != 0:\n"
+    "        return {'score': 0.0, 'is_valid': False}\n"
+    "    value = float(str(runner.get('stdout', '')).strip())\n"
+    "    return {'score': 1.0 / (1.0 + abs(value - 42.0)), 'is_valid': True}\n"
+)
+_EXPR_RUNNER = {
+    "language": "expression",
+    "file_patterns": ["*.expr"],
+    "runner_command": [
+        "{python}", "-I", "-c",
+        "import pathlib, sys; print(eval(pathlib.Path(sys.argv[1]).read_text("
+        "encoding='utf-8'), {'__builtins__': {}}, {}))",
+        "{workspace}/build/program.expr",
+    ],
+    "execution_status": "executable_local_subprocess",
+}
+_EXPR_BUILD = {
+    "name": "expression_copy",
+    "build_files": ["solution.expr"],
+    "build_command": [
+        "{python}", "-I", "-c",
+        "import pathlib; pathlib.Path('build').mkdir(exist_ok=True); "
+        "pathlib.Path('build/program.expr').write_bytes("
+        "pathlib.Path('solution.expr').read_bytes())",
+    ],
+    "artifact_patterns": ["build/**"],
+    "execution_status": "executable_local_subprocess",
+}
+_EXPR_STAGE = {
+    "name": "run_expression",
+    "mode": "candidate_runner",
+    "language_runner": "expression",
+    "build_system": "expression_copy",
+    "timeout_sec": 30,
+}
+
+
+def _expression_workspace(expression: str = "6 * 7", extra: dict | None = None):
+    files = {"solution.expr": expression}
+    files.update(extra or {})
+    return CandidateWorkspace(files=files, primary_file="solution.expr")
+
+
+def _runner_evaluator(problem, *, build=None, runner=None, stage=None, **kwargs):
+    return CascadeEvaluator(
+        problem,
+        stages=[dict(stage or _EXPR_STAGE)],
+        candidate_language_runners=[dict(runner or _EXPR_RUNNER)],
+        candidate_build_systems=[dict(build or _EXPR_BUILD)],
+        **kwargs,
+    )
+
+
+def test_candidate_runner_stage_builds_runs_and_scores_non_python_candidate():
+    p, d = _problem(_CANDIDATE_RUNNER_VALIDATOR)
+    try:
+        result = _runner_evaluator(p).evaluate(_expression_workspace("6 * 7"), None)
+        assert result.is_valid is True, result.error
+        assert result.fitness == 1.0
+        record = result.metadata["candidate_runner"]
+        assert record["schema"] == "libreevolve.candidate_runner_execution.v1"
+        assert record["execution_environment"]["type"] == "host_subprocess_v1"
+        assert record["status"] == "completed"
+        assert record["scorer_process_started"] is True
+        assert record["build"]["returncode"] == 0
+        assert record["runner"]["stdout"].strip() == "42"
+        assert [a["path"] for a in record["artifacts"]] == ["build/program.expr"]
+        # Declared templates only: no expanded host paths in the record.
+        assert record["runner"]["command_template"][0] == "{python}"
+        assert sys.executable not in json.dumps(record)
+
+        worse = _runner_evaluator(p).evaluate(_expression_workspace("40"), None)
+        assert worse.is_valid is True and worse.fitness == pytest.approx(1 / 3)
+    finally:
+        shutil.rmtree(d)
+
+
+def test_candidate_runner_lock_hash_gates_build():
+    p, d = _problem(_CANDIDATE_RUNNER_VALIDATOR)
+    lock = "toolchain=fixture\n"
+    digest = hashlib.sha256(lock.encode("utf-8")).hexdigest()
+    build = {**_EXPR_BUILD, "dependency_lock_sha256": {"toolchain.lock": digest}}
+    try:
+        ok = _runner_evaluator(p, build=build).evaluate(
+            _expression_workspace(extra={"toolchain.lock": lock}), None
+        )
+        assert ok.is_valid is True
+        assert ok.metadata["candidate_runner"]["dependency_locks"] == [{
+            "path": "toolchain.lock", "expected_sha256": digest,
+            "status": "match", "actual_sha256": digest,
+        }]
+        bad = _runner_evaluator(p, build=build).evaluate(
+            _expression_workspace(extra={"toolchain.lock": "tampered\n"}), None
+        )
+        assert bad.is_valid is False
+        assert bad.error == "candidate_runner_lock_mismatch"
+        record = bad.metadata["candidate_runner"]
+        assert record["build"] is None and record["scorer_process_started"] is False
+    finally:
+        shutil.rmtree(d)
+
+
+def test_candidate_runner_build_failure_and_missing_artifact_never_score():
+    p, d = _problem("def evaluate(code, workspace, stage):\n    raise SystemExit(9)\n")
+    try:
+        failing = {**_EXPR_BUILD, "build_command": ["{python}", "-I", "-c", "raise SystemExit(3)"]}
+        result = _runner_evaluator(p, build=failing).evaluate(_expression_workspace(), None)
+        assert result.error == "candidate_runner_build_failed"
+        assert result.metadata["candidate_runner"]["build"]["returncode"] == 3
+        no_artifact = {**_EXPR_BUILD, "build_command": ["{python}", "-I", "-c", "pass"]}
+        result = _runner_evaluator(p, build=no_artifact).evaluate(_expression_workspace(), None)
+        assert result.error == "candidate_runner_build_artifact_missing"
+        mismatch = _runner_evaluator(p).evaluate(
+            CandidateWorkspace(files={"main.py": "x = 1"}, primary_file="main.py"), None
+        )
+        assert mismatch.error == "candidate_runner_workspace_mismatch"
+    finally:
+        shutil.rmtree(d)
+
+
+def test_candidate_runner_timeout_kills_owned_process_and_counts_timeout():
+    p, d = _problem(_CANDIDATE_RUNNER_VALIDATOR)
+    sleeper = {
+        **_EXPR_RUNNER,
+        "runner_command": ["{python}", "-I", "-c", "import time; time.sleep(60)"],
+    }
+    try:
+        started = time.perf_counter()
+        result = _runner_evaluator(
+            p, runner=sleeper, stage={**_EXPR_STAGE, "timeout_sec": 1}
+        ).evaluate(_expression_workspace(), None)
+        assert time.perf_counter() - started < 30
+        assert result.error == "candidate_runner_timeout"
+        runner = result.metadata["candidate_runner"]["runner"]
+        assert runner["timed_out"] is True
+        assert evaluation_accounting(result)["timeout_count"] >= 1
+    finally:
+        shutil.rmtree(d)
+
+
+def test_candidate_runner_honours_external_command_policy():
+    p, d = _problem(_CANDIDATE_RUNNER_VALIDATOR)
+    try:
+        denied = _runner_evaluator(
+            p, external_command_policy={"mode": "deny"}
+        ).evaluate(_expression_workspace(), None)
+        assert denied.error == "candidate_runner_command_blocked"
+        assert "policy_denied" in denied.metadata["candidate_runner"]["failure_detail"]
+        not_listed = _runner_evaluator(
+            p, external_command_policy={"command_allowlist": ["gcc"]}
+        ).evaluate(_expression_workspace(), None)
+        assert not_listed.error == "candidate_runner_command_blocked"
+        python_name = Path(sys.executable).name
+        allowed = _runner_evaluator(
+            p, external_command_policy={"command_allowlist": [python_name]}
+        ).evaluate(_expression_workspace(), None)
+        assert allowed.is_valid is True
+    finally:
+        shutil.rmtree(d)
+
+
+def test_candidate_runner_toolchain_probe_records_identity_and_enforces_pins():
+    p, d = _problem(_CANDIDATE_RUNNER_VALIDATOR)
+    build = {
+        **_EXPR_BUILD,
+        "toolchain_candidates": ["definitely-missing-toolchain-xyz", sys.executable],
+        "build_command": ["{toolchain}", *_EXPR_BUILD["build_command"][1:]],
+    }
+    try:
+        result = _runner_evaluator(p, build=build).evaluate(_expression_workspace(), None)
+        assert result.is_valid is True, result.error
+        toolchain = result.metadata["candidate_runner"]["toolchain"]
+        assert toolchain["attempts"] == [
+            {"candidate": "definitely-missing-toolchain-xyz", "status": "not_found"}
+        ]
+        selected = toolchain["selected"]
+        assert selected["executable_basename"] == Path(sys.executable).name
+        assert len(selected["executable_sha256"]) == 64
+        assert len(selected["version_output_sha256"]) == 64
+
+        pinned = {**build, "toolchain_version_output_sha256": "0" * 64}
+        result = _runner_evaluator(p, build=pinned).evaluate(_expression_workspace(), None)
+        assert result.error == "candidate_runner_toolchain_mismatch"
+        assert result.metadata["candidate_runner"]["build"] is None
+    finally:
+        shutil.rmtree(d)
+
+
+def test_candidate_runner_stage_requires_declarations_and_host_network_policy():
+    p, d = _problem(_CANDIDATE_RUNNER_VALIDATOR)
+    try:
+        with pytest.raises(ValueError, match="unknown candidate language runner"):
+            CascadeEvaluator(p, stages=[dict(_EXPR_STAGE)])
+        with pytest.raises(ValueError, match="validator_network_policy='host'"):
+            _runner_evaluator(p, validator_network_policy="deny")
+        with pytest.raises(ValueError, match="executable_local_subprocess"):
+            _runner_evaluator(
+                p, runner={**_EXPR_RUNNER, "execution_status": "declared_metadata_only"}
+            )
+    finally:
+        shutil.rmtree(d)
+
+
+def test_candidate_runner_is_refused_in_strict_untrusted_mode():
+    """#558: no host fallback; strict mode can never reach a candidate_runner stage."""
+    from libreevolve.core.sandbox_oci import OciCandidateRunner, OciRuntime, OciSandboxConfig
+
+    def never_run(*args, **kwargs):
+        raise AssertionError("no process may be launched")
+
+    oci = OciCandidateRunner(
+        OciSandboxConfig(image="docker.io/library/python@sha256:" + "a" * 64),
+        runtime=OciRuntime(name="podman", executable="podman", rootless=True),
+        run_process=never_run,
+    )
+    boundary = evaluator.UntrustedEvaluatorBoundary(mode="strict_untrusted", runner=oci)
+    p, d = _problem(_CANDIDATE_RUNNER_VALIDATOR)
+    try:
+        with pytest.raises(evaluator.UntrustedBoundaryError, match="host_network|network"):
+            _runner_evaluator(p, execution_boundary=boundary)
+        with pytest.raises(ValueError, match="validator_network_policy='host'"):
+            _runner_evaluator(
+                p, execution_boundary=boundary, validator_network_policy="deny"
+            )
+    finally:
+        shutil.rmtree(d)
+
+
+def test_config_candidate_runner_declarations_feed_evaluator():
+    p, d = _problem(_CANDIDATE_RUNNER_VALIDATOR)
+    try:
+        config = Config(
+            eval_stages=[dict(_EXPR_STAGE)],
+            candidate_language_runners=[dict(_EXPR_RUNNER)],
+            candidate_build_systems=[dict(_EXPR_BUILD)],
+        )
+        instance = CascadeEvaluator(
+            p,
+            stages=config.eval_stages,
+            candidate_language_runners=config.candidate_language_runners,
+            candidate_build_systems=config.candidate_build_systems,
+            external_command_policy=config.external_command_policy,
+        )
+        assert instance.evaluate(_expression_workspace(), None).fitness == 1.0
+    finally:
+        shutil.rmtree(d)

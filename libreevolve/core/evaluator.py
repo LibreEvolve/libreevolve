@@ -74,6 +74,9 @@ EVALUATE_CONTRACT_REASONS = frozenset(
         "invalid_is_valid",
         "invalid_metric_type",
         "nonfinite_metric",
+        "empty_objectives",
+        "invalid_metric_direction",
+        "invalid_metric_bounds",
         "non_string_keys",
         "not_json_serializable",
         "malformed_outputs",
@@ -107,6 +110,174 @@ class EvaluateContractError(ValueError):
         super().__init__(message)
         self.reason = reason
         self.contract = EVALUATE_IO_CONTRACT
+
+
+METRIC_DIRECTIONS: tuple[str, ...] = ("maximize", "minimize")
+"""The only accepted objective polarities; anything else fails closed."""
+
+
+def validate_metric_direction(name: str, direction: object) -> str:
+    """Return ``direction`` if it is exactly ``maximize`` or ``minimize``.
+
+    Near-miss spellings (``"max"``, ``"Minimize"``, ``" minimize"``), booleans
+    and ``None`` are rejected rather than silently treated as ``maximize``.
+    """
+    if not isinstance(direction, str) or direction not in METRIC_DIRECTIONS:
+        raise EvaluateContractError(
+            "invalid_metric_direction",
+            f"objective {name!r} direction must be 'maximize' or 'minimize', "
+            f"got {direction!r}",
+        )
+    return direction
+
+
+def finite_metric_value(name: str, value: object) -> float:
+    """Return a real, finite, non-bool metric value as ``float`` or fail closed."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise EvaluateContractError(
+            "invalid_metric_type",
+            f"evaluator output metric {name!r} must be numeric, got "
+            f"{type(value).__name__}",
+        )
+    try:
+        number = float(value)
+    except OverflowError:
+        number = math.inf
+    if not math.isfinite(number):
+        raise EvaluateContractError(
+            "nonfinite_metric",
+            f"evaluator output metric {name!r} must be finite",
+        )
+    return number
+
+
+def _finite_metric_bounds(name: str, bounds: object) -> tuple[float, float]:
+    if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
+        raise EvaluateContractError(
+            "invalid_metric_bounds",
+            f"objective {name!r} bounds must be a (lo, hi) pair",
+        )
+    pair: list[float] = []
+    for bound in bounds:
+        if isinstance(bound, bool) or not isinstance(bound, (int, float)):
+            raise EvaluateContractError(
+                "invalid_metric_bounds",
+                f"objective {name!r} bounds must be finite numbers",
+            )
+        try:
+            number = float(bound)
+        except OverflowError:
+            number = math.inf
+        if not math.isfinite(number):
+            raise EvaluateContractError(
+                "invalid_metric_bounds",
+                f"objective {name!r} bounds must be finite numbers",
+            )
+        pair.append(number)
+    lo, hi = pair
+    if lo >= hi:
+        raise EvaluateContractError(
+            "invalid_metric_bounds",
+            f"objective {name!r} bounds must be strictly increasing",
+        )
+    return lo, hi
+
+
+def oriented_metric_value(name: str, value: object, direction: object) -> float:
+    """Map a raw metric onto a higher-is-better axis (``minimize`` negates)."""
+    number = finite_metric_value(name, value)
+    if validate_metric_direction(name, direction) == "minimize":
+        return -number
+    return number
+
+
+def normalize_metric_score(
+    name: str,
+    value: object,
+    *,
+    direction: object,
+    bounds: object,
+) -> float:
+    """Normalize a raw metric to ``[0, 1]`` where ``1`` is always best.
+
+    ``maximize`` maps ``lo -> 0`` and ``hi -> 1``; ``minimize`` maps
+    ``hi -> 0`` and ``lo -> 1``. Values outside the bounds are clamped. A
+    nonfinite or boolean value, an unknown direction or degenerate bounds
+    raise :class:`EvaluateContractError` instead of producing a score.
+    """
+    lo, hi = _finite_metric_bounds(name, bounds)
+    orientation = validate_metric_direction(name, direction)
+    number = finite_metric_value(name, value)
+    if not math.isfinite(hi - lo):
+        # Finite bounds near the float limit: halve everything so the
+        # differences cannot overflow; the ratio is unchanged.
+        lo, hi, number = lo / 2.0, hi / 2.0, number / 2.0
+    number = max(lo, min(hi, number))
+    span = hi - lo
+    if orientation == "minimize":
+        normalized = (hi - number) / span
+    else:
+        normalized = (number - lo) / span
+    return max(0.0, min(1.0, normalized))
+
+
+def declared_evaluator_objectives(problem: Problem) -> dict[str, dict]:
+    """Return ``{name: {"direction", "bounds"}}`` for evaluator objectives.
+
+    ``Problem`` validates its schema at load; this re-check guards the
+    evaluator against a schema that was replaced or mutated afterwards. It
+    fails closed when no evaluator objective is declared, when a declaration
+    carries an unknown polarity or degenerate bounds, or when the primary
+    metric is not a declared evaluator objective.
+    """
+    objectives: dict[str, dict] = {}
+    for metric in problem.metrics or ():
+        if str(metric.get("source", "evaluator")) != "evaluator":
+            continue
+        name = str(metric.get("name"))
+        if name == "is_valid":
+            continue
+        objectives[name] = {
+            "direction": validate_metric_direction(
+                name, metric.get("direction", "maximize")
+            ),
+            "bounds": _finite_metric_bounds(name, metric.get("bounds", (0.0, 1.0))),
+        }
+    if not objectives:
+        raise EvaluateContractError(
+            "empty_objectives",
+            "problem declares no evaluator objectives; at least one finite "
+            "maximize/minimize metric is required",
+        )
+    if problem.primary_metric not in objectives:
+        raise EvaluateContractError(
+            "empty_objectives",
+            f"primary metric {problem.primary_metric!r} is not a declared "
+            "evaluator objective",
+        )
+    return objectives
+
+
+def primary_metric_fitness(problem: Problem, metrics: dict) -> float:
+    """Direction-normalized ``[0, 1]`` fitness of the primary objective."""
+    objectives = declared_evaluator_objectives(problem)
+    name = problem.primary_metric
+    if name not in metrics:
+        raise EvaluateContractError(
+            "missing_declared_metrics",
+            f"evaluator output missing declared metrics: [{name!r}]",
+        )
+    spec = objectives[name]
+    return normalize_metric_score(
+        name, metrics[name], direction=spec["direction"], bounds=spec["bounds"]
+    )
+
+
+def _reject_nonfinite_json_constant(token: str) -> float:
+    raise EvaluateContractError(
+        "nonfinite_metric",
+        f"evaluator result contains nonfinite JSON constant {token!r}; values must be finite",
+    )
 
 _PENALTIES = {
     "no_diff_blocks": -0.4,
@@ -1595,7 +1766,7 @@ class CascadeEvaluator:
                         elapsed_sec=elapsed,
                         metadata=metadata,
                     )
-                fitness = self._problem.fitness_from_metrics(m)
+                fitness = primary_metric_fitness(self._problem, m)
                 return EvaluationResult(
                     fitness=fitness,
                     metrics=m,
@@ -1875,7 +2046,7 @@ class CascadeEvaluator:
                         elapsed_sec=elapsed,
                         metadata=metadata,
                     )
-                fitness = self._problem.fitness_from_metrics(m)
+                fitness = primary_metric_fitness(self._problem, m)
                 return EvaluationResult(
                     fitness=fitness,
                     metrics=m,
@@ -2045,7 +2216,7 @@ class CascadeEvaluator:
         aggregation_policy = _normalized_metric_aggregation(stage.get("metric_aggregation"))
         metrics = _aggregate_metrics([r.metrics for r in results], aggregation_policy)
         if self._problem.primary_metric in metrics:
-            fitness = self._problem.fitness_from_metrics(metrics)
+            fitness = primary_metric_fitness(self._problem, metrics)
         else:
             fitness = sum(r.fitness for r in results) / len(results)
         if not valid:
@@ -4667,7 +4838,10 @@ def _preflight_process_error_code(result: _ValidatorProcessResult) -> str | None
 def _read_evaluator_result(path: Path) -> object:
     if not path.exists():
         raise ValueError("evaluator result file was not written")
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload = json.loads(
+        path.read_text(encoding="utf-8"),
+        parse_constant=_reject_nonfinite_json_constant,
+    )
     if not isinstance(payload, dict):
         raise ValueError("evaluator result envelope must be an object")
     if payload.get("ok") is not True:
@@ -5517,11 +5691,7 @@ def _validate_metrics(raw: object, problem: Problem) -> dict:
             + ",".join(non_string_keys),
         )
     metrics = dict(raw)
-    declared = {
-        str(metric["name"])
-        for metric in problem.metrics
-        if str(metric.get("source", "evaluator")) == "evaluator"
-    }
+    declared = set(declared_evaluator_objectives(problem))
     declared.add("is_valid")
     missing = sorted(declared - set(metrics))
     if missing:
@@ -5542,19 +5712,7 @@ def _validate_metrics(raw: object, problem: Problem) -> dict:
             f"{type(metrics.get('is_valid')).__name__}",
         )
     for name in sorted(declared - {"is_valid"}):
-        value = metrics[name]
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise EvaluateContractError(
-                "invalid_metric_type",
-                f"evaluator output metric {name!r} must be numeric, got "
-                f"{type(value).__name__}",
-            )
-        if not math.isfinite(float(value)):
-            raise EvaluateContractError(
-                "nonfinite_metric",
-                f"evaluator output metric {name!r} must be finite",
-            )
-        metrics[name] = float(value)
+        metrics[name] = finite_metric_value(name, metrics[name])
     return metrics
 
 

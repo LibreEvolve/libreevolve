@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from math import inf, isfinite
 from numbers import Real
@@ -222,3 +222,279 @@ def _validate_program_id(label: str, value: object) -> None:
         raise ValueError(f"{label} must be a manifest-safe identifier")
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value) is None:
         raise ValueError(f"{label} must be a manifest-safe identifier")
+
+
+OBJECTIVE_SCORE_VECTOR_POLICY = "finite_raw_objective_vector_v1"
+OBJECTIVE_SCORE_DIRECTIONS: tuple[str, ...] = ("maximize", "minimize")
+_OBJECTIVE_SCORE_RECORD_FIELDS = frozenset({"policy", "metric_order", "objectives"})
+_OBJECTIVE_SCORE_ENTRY_FIELDS = frozenset(
+    {"name", "direction", "value", "bounds", "normalized", "clamped"}
+)
+
+
+def _finite_objective_number(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ValueError(f"{label} must be a finite number")
+    try:
+        number = float(value)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a finite number") from exc
+    if not isfinite(number):
+        raise ValueError(f"{label} must be a finite number")
+    return number
+
+
+@dataclass(frozen=True)
+class ObjectiveScore:
+    """One evaluator objective with its raw finite value and declared polarity.
+
+    ``value`` is the evaluator's value as reported, never clamped. ``normalized``
+    is the clamped ``[0, 1]`` maximization score used by scalar selection; it is
+    derived, so out-of-bounds values keep their full magnitude in ``value``.
+    """
+
+    name: str
+    direction: str
+    value: float
+    bounds: tuple[float, float]
+
+    def __post_init__(self) -> None:
+        _validate_metric_name(self.name)
+        if self.name == "is_valid":
+            raise ValueError("objective name 'is_valid' is reserved for evaluator validity")
+        if self.direction not in OBJECTIVE_SCORE_DIRECTIONS:
+            raise ValueError(
+                f"objective {self.name!r} direction must be 'maximize' or 'minimize'"
+            )
+        object.__setattr__(
+            self,
+            "value",
+            _finite_objective_number(self.value, f"objective {self.name!r} value"),
+        )
+        if not isinstance(self.bounds, (tuple, list)) or len(self.bounds) != 2:
+            raise ValueError(f"objective {self.name!r} bounds must be a (lo, hi) pair")
+        lo = _finite_objective_number(self.bounds[0], f"objective {self.name!r} bounds")
+        hi = _finite_objective_number(self.bounds[1], f"objective {self.name!r} bounds")
+        if lo >= hi:
+            raise ValueError(f"objective {self.name!r} bounds must be strictly increasing")
+        object.__setattr__(self, "bounds", (lo, hi))
+
+    @property
+    def oriented(self) -> float:
+        """The raw value in maximization orientation (minimize objectives negated)."""
+        return self.value if self.direction == "maximize" else -self.value
+
+    @property
+    def normalized(self) -> float:
+        lo, hi = self.bounds
+        if self.direction == "minimize":
+            score = (hi - self.value) / (hi - lo)
+        else:
+            score = (self.value - lo) / (hi - lo)
+        return max(0.0, min(1.0, score))
+
+    @property
+    def clamped(self) -> bool:
+        """True when normalization saturated and only ``value`` keeps the magnitude."""
+        lo, hi = self.bounds
+        return not lo <= self.value <= hi
+
+    def to_record(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "direction": self.direction,
+            "value": self.value,
+            "bounds": [self.bounds[0], self.bounds[1]],
+            "normalized": self.normalized,
+            "clamped": self.clamped,
+        }
+
+
+@dataclass(frozen=True)
+class ObjectiveScoreVector:
+    """A complete, ordered vector of finite evaluator objectives.
+
+    Pareto comparisons use the raw values in maximization orientation, so two
+    candidates that both saturate a normalized bound still compare by their
+    actual evaluator values instead of tying at the clamp.
+    """
+
+    scores: tuple[ObjectiveScore, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.scores, tuple) or not self.scores:
+            raise ValueError("objective score vector must be a non-empty tuple")
+        names: set[str] = set()
+        for score in self.scores:
+            if not isinstance(score, ObjectiveScore):
+                raise ValueError("objective score vector entries must be ObjectiveScore values")
+            if score.name in names:
+                raise ValueError(f"objective score vector repeats objective {score.name!r}")
+            names.add(score.name)
+
+    @classmethod
+    def from_metrics(
+        cls,
+        metrics: Mapping[str, object],
+        objectives: Sequence[object],
+    ) -> ObjectiveScoreVector:
+        """Build a vector from evaluator metrics and declared objectives.
+
+        ``objectives`` holds ``ObjectiveSpec`` values or normalized metric
+        schema mappings (``name``, ``direction``, ``bounds``), in vector order.
+        Every declared objective must be present with a finite numeric value;
+        missing, boolean, NaN and infinite values raise ``ValueError``.
+        """
+        if not isinstance(metrics, Mapping):
+            raise ValueError("objective metrics must be a mapping")
+        if isinstance(objectives, (str, bytes)) or not isinstance(objectives, Sequence):
+            raise ValueError("objectives must be a sequence of objective declarations")
+        scores: list[ObjectiveScore] = []
+        for objective in objectives:
+            name, direction, bounds = _objective_declaration(objective)
+            if name not in metrics:
+                raise ValueError(f"objective metric {name!r} is missing")
+            scores.append(
+                ObjectiveScore(
+                    name=name,
+                    direction=direction,
+                    value=metrics[name],  # type: ignore[arg-type]
+                    bounds=bounds,
+                )
+            )
+        return cls(tuple(scores))
+
+    @classmethod
+    def from_record(cls, record: object) -> ObjectiveScoreVector:
+        """Strictly restore a vector written by :meth:`to_record`."""
+        if not isinstance(record, Mapping):
+            raise ValueError("objective score record must be a mapping")
+        unsupported = sorted(set(record) - _OBJECTIVE_SCORE_RECORD_FIELDS)
+        if unsupported:
+            raise ValueError(f"objective score record has unsupported fields {unsupported}")
+        if record.get("policy") != OBJECTIVE_SCORE_VECTOR_POLICY:
+            raise ValueError("objective score record policy is unsupported")
+        entries = record.get("objectives")
+        if not isinstance(entries, list):
+            raise ValueError("objective score record objectives must be a list")
+        scores: list[ObjectiveScore] = []
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, Mapping):
+                raise ValueError(f"objective score record objectives[{index}] must be a mapping")
+            if set(entry) != _OBJECTIVE_SCORE_ENTRY_FIELDS:
+                raise ValueError(
+                    f"objective score record objectives[{index}] fields must be "
+                    f"{sorted(_OBJECTIVE_SCORE_ENTRY_FIELDS)}"
+                )
+            score = ObjectiveScore(
+                name=entry["name"],
+                direction=entry["direction"],
+                value=entry["value"],
+                bounds=entry["bounds"],
+            )
+            normalized = entry["normalized"]
+            if (
+                isinstance(normalized, bool)
+                or not isinstance(normalized, Real)
+                or float(normalized) != score.normalized
+            ):
+                raise ValueError(
+                    f"objective score record objectives[{index}].normalized does not "
+                    "match its value, direction and bounds"
+                )
+            if entry["clamped"] is not score.clamped:
+                raise ValueError(
+                    f"objective score record objectives[{index}].clamped does not "
+                    "match its value and bounds"
+                )
+            scores.append(score)
+        vector = cls(tuple(scores))
+        if record.get("metric_order") != list(vector.names):
+            raise ValueError("objective score record metric_order must match objectives")
+        return vector
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(score.name for score in self.scores)
+
+    def raw_metrics(self) -> dict[str, float]:
+        return {score.name: score.value for score in self.scores}
+
+    def normalized_metrics(self) -> dict[str, float]:
+        return {score.name: score.normalized for score in self.scores}
+
+    def oriented_values(self) -> tuple[float, ...]:
+        return tuple(score.oriented for score in self.scores)
+
+    def clamped_names(self) -> tuple[str, ...]:
+        return tuple(score.name for score in self.scores if score.clamped)
+
+    def is_comparable(self, other: ObjectiveScoreVector) -> bool:
+        return isinstance(other, ObjectiveScoreVector) and [
+            (score.name, score.direction) for score in self.scores
+        ] == [(score.name, score.direction) for score in other.scores]
+
+    def dominates(self, other: ObjectiveScoreVector) -> bool:
+        """Strict Pareto dominance over raw oriented values, all objectives kept."""
+        if not self.is_comparable(other):
+            raise ValueError(
+                "objective score vectors must declare the same objectives and directions"
+            )
+        left = self.oriented_values()
+        right = other.oriented_values()
+        return all(a >= b for a, b in zip(left, right)) and any(
+            a > b for a, b in zip(left, right)
+        )
+
+    def to_record(self) -> dict[str, object]:
+        return {
+            "policy": OBJECTIVE_SCORE_VECTOR_POLICY,
+            "metric_order": list(self.names),
+            "objectives": [score.to_record() for score in self.scores],
+        }
+
+
+def objective_scores_dominate(
+    left: ObjectiveScoreVector,
+    right: ObjectiveScoreVector,
+) -> bool:
+    """Lossless Pareto dominance; vectors must share objectives and polarity."""
+    if not isinstance(left, ObjectiveScoreVector) or not isinstance(
+        right, ObjectiveScoreVector
+    ):
+        raise ValueError("Pareto dominance requires ObjectiveScoreVector values")
+    return left.dominates(right)
+
+
+def program_objective_scores(program: Program) -> ObjectiveScoreVector | None:
+    """The objective vector recorded at archive admission, strictly validated."""
+    admission = program.metadata.get("archive_admission")
+    if not isinstance(admission, Mapping):
+        return None
+    record = admission.get("objective_scores")
+    if record is None:
+        return None
+    return ObjectiveScoreVector.from_record(record)
+
+
+def _objective_declaration(objective: object) -> tuple[str, str, tuple[float, float]]:
+    if isinstance(objective, Mapping):
+        name = objective.get("name")
+        direction = objective.get("direction", "maximize")
+        bounds = objective.get("bounds", (0.0, 1.0))
+    else:
+        try:
+            name = getattr(objective, "name")
+            direction = getattr(objective, "direction")
+            bounds = getattr(objective, "bounds")
+        except AttributeError as exc:
+            raise ValueError(
+                "objective declarations need name, direction and bounds"
+            ) from exc
+    if not isinstance(name, str):
+        raise ValueError("objective declaration name must be a string")
+    if not isinstance(direction, str):
+        raise ValueError(f"objective {name!r} direction must be 'maximize' or 'minimize'")
+    if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
+        raise ValueError(f"objective {name!r} bounds must be a (lo, hi) pair")
+    return name, direction, (bounds[0], bounds[1])  # type: ignore[return-value]

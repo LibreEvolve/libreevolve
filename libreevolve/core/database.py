@@ -31,6 +31,7 @@ from libreevolve.population.islands import (
     validate_island_topology_policy,
 )
 from libreevolve.population.program import (
+    ObjectiveScoreVector,
     Program,
     validate_program_evaluation,
     validate_program_identity,
@@ -116,6 +117,9 @@ class ProgramDatabase:
         self._objective_schema = copy.deepcopy(objective_schema)
         self._objective_metric_order = _metric_order_from_objective_schema(
             objective_schema
+        )
+        self._objective_declarations = _objective_declarations_in_order(
+            objective_schema, self._objective_metric_order
         )
         self._islands = IslandModel(
             config,
@@ -207,6 +211,36 @@ class ProgramDatabase:
 
     def objective_schema_snapshot(self) -> dict:
         return copy.deepcopy(self._objective_schema)
+
+    def objective_scores(self, program: Program) -> ObjectiveScoreVector:
+        """The program's complete finite objective vector in declared order.
+
+        Raises ``ValueError`` when a declared objective is missing or is not a
+        finite number, so callers never compare a partial or lossy vector.
+        """
+        return ObjectiveScoreVector.from_metrics(
+            program.metrics, self._objective_declarations
+        )
+
+    def _objective_scores_record(self, program: Program) -> tuple[dict | None, str | None]:
+        if not isinstance(program.metrics, Mapping):
+            return None, "objective_metrics_unavailable"
+        missing = [
+            declaration["name"]
+            for declaration in self._objective_declarations
+            if declaration["name"] not in program.metrics
+        ]
+        if missing:
+            return None, "incomplete_objective_vector"
+        try:
+            vector = self.objective_scores(program)
+        except ValueError:
+            return None, "nonfinite_objective_value"
+        record = vector.to_record()
+        # Round-trip so history only ever carries a record that restores exactly.
+        if ObjectiveScoreVector.from_record(record) != vector:
+            raise ValueError("objective score record did not round-trip")
+        return record, None
 
 
     def log_llm_call(self, record: dict) -> dict:
@@ -343,6 +377,10 @@ class ProgramDatabase:
             event["evaluation_is_valid"] = evaluation_is_valid
         event["selection_score"] = _history_safe_selection_score(program)
         event["objective_vector"] = _history_safe_objective_vector(program)
+        objective_scores, objective_scores_reason = self._objective_scores_record(program)
+        event["objective_scores"] = objective_scores
+        if objective_scores_reason is not None:
+            event["objective_scores_reason"] = objective_scores_reason
         metadata = validate_program_metadata(program.metadata)
         metadata["archive_admission"] = event
         if validate_history_before_archive:
@@ -1183,6 +1221,12 @@ def _archive_admission_event_record(
     objective_vector = _history_safe_objective_vector(program)
     if objective_vector is not None:
         record["objective_vector"] = objective_vector
+    objective_scores = event.get("objective_scores")
+    if isinstance(objective_scores, Mapping):
+        record["objective_scores"] = copy.deepcopy(dict(objective_scores))
+    objective_scores_reason = event.get("objective_scores_reason")
+    if isinstance(objective_scores_reason, str):
+        record["objective_scores_reason"] = objective_scores_reason
     descriptors = event.get("descriptors")
     if isinstance(descriptors, Mapping):
         record["descriptors"] = {
@@ -1492,6 +1536,20 @@ def _validate_admission_threshold(threshold: object) -> float:
     if not math.isfinite(value):
         raise ValueError("archive admission threshold must be a finite number")
     return value
+
+
+def _objective_declarations_in_order(
+    schema: dict, metric_order: list[str]
+) -> tuple[dict, ...]:
+    by_name = {metric["name"]: metric for metric in schema["metrics"]}
+    return tuple(
+        {
+            "name": name,
+            "direction": by_name[name].get("direction", "maximize"),
+            "bounds": tuple(by_name[name].get("bounds", (0.0, 1.0))),
+        }
+        for name in metric_order
+    )
 
 
 def _metric_order_from_objective_schema(schema: dict) -> list[str]:

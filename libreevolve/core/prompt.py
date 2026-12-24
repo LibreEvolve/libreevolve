@@ -13,9 +13,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from libreevolve.core.candidate import MUTATION_MODES, normalize_candidate_path
+from libreevolve.core.evidence_partition import held_out_metric_names
 from libreevolve.core.prompt_guards import (
     ILLUSTRATIVE_MUTATION_EXAMPLE,
     HoldoutLeakGuard,
+    PromptGuardFinding,
+    PromptGuardReason,
+    PromptLeakError,
 )
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.semantic_delta import (
@@ -681,6 +685,8 @@ class PromptSampler:
             failure_memory, parent, failure_memory_top_k
         )
         inspirations = validate_prompt_inspirations(inspirations)
+        if self.holdout_guard is not None:
+            _require_public_prompt_metrics([parent, *inspirations])
         if inspiration_selection is not None and not isinstance(
             inspiration_selection, Mapping
         ):
@@ -1322,6 +1328,28 @@ class PromptSampler:
         metadata["prompt_sha256_scope"] = "rendered_prompt"
         self.last_metadata = metadata
         return rendered
+
+
+def _require_public_prompt_metrics(programs: list[Program]) -> None:
+    """Fail closed before rendering when a prompt program carries held-out metrics.
+
+    Only called while a held-out guard is active, so problems without a
+    held-out partition render exactly as before.
+    """
+    findings = [
+        PromptGuardFinding(
+            PromptGuardReason.HOLDOUT_LABEL_LEAK,
+            "sha256:" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:16],
+            "program_metrics",
+        )
+        for program in programs
+        for name in held_out_metric_names(program.metrics)
+    ]
+    if findings:
+        raise PromptLeakError(
+            list({finding.ref: finding for finding in findings}.values()),
+            source="mutation_prompt",
+        )
 
 
 DEFAULT_TEMPLATE = """[SYSTEM]

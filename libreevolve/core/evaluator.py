@@ -19,6 +19,7 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 import fnmatch
+from collections.abc import Mapping
 from typing import Callable, Iterator
 from uuid import uuid4
 from libreevolve.core.anti_cheat import (
@@ -64,6 +65,8 @@ from libreevolve.core.evidence_partition import (
     HeldOutPartition,
     discover_held_out_partition,
     held_out_root,
+    require_public_metric_schema,
+    require_public_metrics,
     require_public_paths,
     verify_workspace_isolation,
 )
@@ -1668,6 +1671,7 @@ class CascadeEvaluator:
         self._stdin_text = stdin_text
         self._stdin_file = None if stdin_file is None else str(stdin_file)
         self._held_out = _problem_held_out_partition(problem)
+        require_public_metric_schema(self._held_out, _declared_metric_names(problem))
         self._operation_context = normalise_operation_context(operation_context)
         self._observation_callback = observation_callback
         self._checkpoint_callback = checkpoint_callback
@@ -1927,7 +1931,23 @@ class CascadeEvaluator:
         allocation check runs before any subprocess is spawned; a refused
         attempt returns ``resource_budget_exhausted`` without running.  Every
         attempt, granted or refused, carries ``resource_accounting`` evidence.
+
+        With a held-out partition, every attempt result is checked for
+        held-out-labeled metrics here, before stage thresholds, sequential
+        stopping, gates, selection or admission read it.
         """
+        if self._held_out is not None:
+            unguarded = run
+
+            def run(timeout: float) -> "EvaluationResult":
+                return self._held_out_metric_failure(
+                    workspace,
+                    validate_path,
+                    stage_name,
+                    stage_context,
+                    unguarded(timeout),
+                )
+
         budget = self._resource_budget
         if budget is None:
             return run(timeout_sec)
@@ -3411,6 +3431,58 @@ class CascadeEvaluator:
             forbidden_roots=forbidden,
         )
 
+
+    def _held_out_metric_failure(
+        self,
+        workspace: CandidateWorkspace,
+        validate_path: Path | None,
+        stage_name: str,
+        stage_context: dict,
+        result: "EvaluationResult",
+    ) -> "EvaluationResult":
+        """Replace a result that reports held-out metrics with a fail-closed one.
+
+        Nothing from the offending result is kept: its metrics, stage scores,
+        output streams and metadata may all carry held-out values.
+        """
+        try:
+            require_public_metrics(self._held_out, result.metrics, label=f"stage {stage_name!r}")
+            for stage in result.stages:
+                require_public_metrics(
+                    self._held_out, stage.metrics, label=f"stage {stage_name!r}"
+                )
+        except HeldOutIsolationError as exc:
+            metadata = _eval_metadata(
+                workspace,
+                validate_path,
+                self._problem.problem_dir,
+                stage_context,
+                network_policy=self._validator_network_policy,
+            )
+            metadata["held_out_isolation"] = {"reason": exc.reason, "message": str(exc)}
+            metadata["synthetic_metrics"] = _synthetic_failure_metric_metadata(
+                self._problem, -0.2
+            )
+            metrics = _synthetic_failure_metrics(self._problem, -0.2)
+            return EvaluationResult(
+                fitness=-0.2,
+                metrics=metrics,
+                is_valid=False,
+                stages=[
+                    EvaluationStageResult(
+                        name=stage_name,
+                        passed=False,
+                        score=-0.2,
+                        metrics=dict(metrics),
+                        error="held_out_isolation_violation",
+                        elapsed_sec=result.elapsed_sec,
+                    )
+                ],
+                error="held_out_isolation_violation",
+                elapsed_sec=result.elapsed_sec,
+                metadata=metadata,
+            )
+        return result
 
     def _held_out_isolation_failure(
         self,
@@ -6407,6 +6479,16 @@ def _path_within(path: Path, root: Path) -> bool:
         return os.path.commonpath([canonical, str(root)]) == str(root)
     except ValueError:
         return False
+
+
+def _declared_metric_names(problem: Problem) -> list[object]:
+    names: list[object] = [
+        metric.get("name")
+        for metric in getattr(problem, "metrics", ())
+        if isinstance(metric, Mapping)
+    ]
+    names.append(getattr(problem, "primary_metric", None))
+    return names
 
 
 def _problem_held_out_partition(problem: Problem) -> HeldOutPartition | None:

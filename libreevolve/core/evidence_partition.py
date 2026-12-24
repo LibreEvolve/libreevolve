@@ -14,7 +14,13 @@ The loader and the evaluator enforce the split with the checks below:
   problem-scope ``open`` hook keeps refusing those reads;
 * a materialized candidate workspace may not nest with the held-out tree, link
   into it, or carry a byte-identical copy of a held-out file
-  (:func:`verify_workspace_isolation`).
+  (:func:`verify_workspace_isolation`);
+* search-time scores are public evidence only. A problem with a held-out
+  partition may not declare a held-out-labeled metric
+  (:func:`require_public_metric_schema`), and a search-time evaluator result
+  that reports one is rejected before stage thresholds, sequential stopping,
+  gates, selection or archive admission can read it
+  (:func:`require_public_metrics`).
 
 These are fail-closed checks on paths, links and bytes. Local subprocess
 execution is still not a security sandbox: code that bypasses Python's
@@ -29,6 +35,7 @@ from enum import Enum
 import hashlib
 import os
 from pathlib import Path
+import re
 
 from libreevolve.core.path_utils import is_path_link
 
@@ -37,6 +44,12 @@ HELD_OUT_DIRNAME = "held_out"
 # substring match in prompt material as a leak.
 MIN_PROMPT_LEAK_CHARS = 16
 MAX_HELD_OUT_FILES = 10_000
+# A metric name is labeled held-out when one of its words starts with one of
+# these markers, or two adjacent words spell one ("held_out", "HoldOut").
+# Search-time code never consumes such a metric.
+HELD_OUT_METRIC_MARKERS = ("heldout", "holdout")
+_CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
+_METRIC_NAME_WORD = re.compile(r"[0-9a-z]+")
 
 
 class EvidencePartition(str, Enum):
@@ -287,6 +300,71 @@ def verify_workspace_isolation(
                     f"is a copy of held-out evidence {match!r}",
                 )
         dirnames[:] = [name for name in dirnames if not is_path_link(Path(current) / name)]
+
+
+def is_held_out_metric_name(name: object) -> bool:
+    """Whether ``name`` labels a metric as held-out evidence.
+
+    Words are split on separators and camelCase, so ``held_out_score``,
+    ``HoldOut-Accuracy`` and ``test.heldout`` are held-out labels while
+    ``threshold_out`` is not.
+    """
+    if not isinstance(name, str):
+        return False
+    words = _METRIC_NAME_WORD.findall(_CAMEL_BOUNDARY.sub(r"\1_\2", name).casefold())
+    candidates = [*words, *(a + b for a, b in zip(words, words[1:]))]
+    return any(word.startswith(HELD_OUT_METRIC_MARKERS) for word in candidates)
+
+
+def held_out_metric_names(metrics: Mapping[str, object] | None) -> tuple[str, ...]:
+    """The held-out-labeled keys of ``metrics``, sorted."""
+    if not isinstance(metrics, Mapping):
+        return ()
+    return tuple(sorted(str(key) for key in metrics if is_held_out_metric_name(key)))
+
+
+def require_public_metric_schema(
+    partition: HeldOutPartition | None, metric_names: Iterable[object]
+) -> None:
+    """Reject a problem that declares a held-out metric as a search objective.
+
+    Declared metrics feed fitness, constraints, stage thresholds and archive
+    descriptors, so a held-out label there would put held-out results in the
+    search loop. A no-op when the problem has no held-out partition.
+    """
+    if partition is None:
+        return
+    leaked = sorted({str(name) for name in metric_names if is_held_out_metric_name(name)})
+    if leaked:
+        raise HeldOutIsolationError(
+            "held_out_metric_declared",
+            f"{len(leaked)} declared search metric(s) carry a held-out label; "
+            "held-out results may not drive fitness, stopping or selection",
+        )
+
+
+def require_public_metrics(
+    partition: HeldOutPartition | None,
+    metrics: Mapping[str, object] | None,
+    *,
+    label: str,
+) -> None:
+    """Reject search-time metrics that report held-out results.
+
+    Called on every evaluator attempt before thresholds, sequential stopping,
+    gates or the archive see it. The error names a count, never the metric
+    names, because a crafted name could itself carry held-out text. A no-op
+    when the problem has no held-out partition.
+    """
+    if partition is None:
+        return
+    leaked = held_out_metric_names(metrics)
+    if leaked:
+        raise HeldOutIsolationError(
+            "held_out_metric_leak",
+            f"{label} reported {len(leaked)} held-out-labeled metric(s); "
+            "search-time scores must come from the public partition only",
+        )
 
 
 def _walk_files(root: Path) -> list[Path]:

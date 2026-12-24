@@ -3855,6 +3855,10 @@ def _startup_manifest_payload(
         },
         "provenance": run_provenance,
     }
+    if config.prompt_context_mode != "default":
+        # Recorded only off the default so default manifests stay byte-identical.
+        manifest["config"]["prompt_context_mode"] = config.prompt_context_mode
+        manifest["config"]["semantic_delta_max_entries"] = config.semantic_delta_max_entries
     return manifest
 
 

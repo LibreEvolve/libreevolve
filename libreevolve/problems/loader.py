@@ -3,7 +3,7 @@ import base64
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import fnmatch
 import hashlib
 import math
@@ -27,7 +27,11 @@ from libreevolve.core.evidence_partition import (
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
 from libreevolve.core.yaml_utils import redacted_yaml_error, safe_load_unique
-from libreevolve.problems.abstractions import ArtifactIdentity, ConstructorRole
+from libreevolve.problems.abstractions import (
+    ArtifactIdentity,
+    ConstructorRole,
+    workspace_sha256,
+)
 from libreevolve.problems.problem_spec import ProblemSpec
 
 _SEED_POLICY_MANIFEST_NAMES = ("seed_policy.yaml", "seed_policy.yml")
@@ -59,6 +63,269 @@ _CONTEXT_MANIFEST_NAMES = ("context.yaml", "context.yml")
 _METRIC_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,7}")
 
 
+SEED_VALIDATION_REPORT_SCHEMA = "libreevolve.seed_validation_report.v1"
+STRICT_SEED_POLICY = "alphaevolve_strict"
+PERMISSIVE_SEED_POLICY = "permissive_baseline"
+SEED_VALIDATION_POLICIES: frozenset[str] = frozenset(
+    {STRICT_SEED_POLICY, PERMISSIVE_SEED_POLICY}
+)
+
+
+class SeedValidationCode(str, Enum):
+    """Typed outcome of checking one initial seed before evolution.
+
+    ``VALID`` is the only passing code. Every other code names one distinct
+    reason a seed cannot anchor strict evolution.
+    """
+
+    VALID = "seed_valid"
+    WORKSPACE_MUTATED = "seed_workspace_mutated"
+    NOT_EVALUATED = "seed_not_evaluated"
+    EVALUATOR_ERROR = "seed_evaluator_error"
+    EVALUATOR_INVALID = "seed_evaluator_invalid"
+    MALFORMED_METRICS = "seed_malformed_metrics"
+    NON_FINITE_FITNESS = "seed_non_finite_fitness"
+    BELOW_VALID_THRESHOLD = "seed_below_valid_threshold"
+    MISSING_DECLARED_METRICS = "seed_missing_declared_metrics"
+
+    @property
+    def ok(self) -> bool:
+        return self is SeedValidationCode.VALID
+
+
+@dataclass(frozen=True)
+class SeedPin:
+    """The SHA-256 identity of seed ``index``, pinned before any mutation."""
+
+    index: int
+    identity: ArtifactIdentity
+
+    def __post_init__(self) -> None:
+        if type(self.index) is not int or self.index < 0:
+            raise ValueError("seed pin index must be a nonnegative integer")
+        if not isinstance(self.identity, ArtifactIdentity):
+            raise ValueError("seed pin identity must be an ArtifactIdentity")
+        if self.identity.name != _seed_pin_name(self.index):
+            raise ValueError("seed pin identity name must match its seed index")
+        if self.identity.role is not ConstructorRole.RAW:
+            raise ValueError("seed pin identity must use the raw constructor role")
+
+    @property
+    def sha256(self) -> str:
+        return self.identity.sha256
+
+    @classmethod
+    def from_workspace(cls, index: int, workspace: CandidateWorkspace) -> "SeedPin":
+        return cls(
+            index,
+            ArtifactIdentity.from_workspace(
+                _seed_pin_name(index), workspace, ConstructorRole.RAW
+            ),
+        )
+
+    def matches(self, workspace: CandidateWorkspace) -> bool:
+        """Return whether ``workspace`` still has the pinned digest."""
+        return workspace_sha256(workspace) == self.sha256
+
+    def to_record(self) -> dict[str, object]:
+        return {"seed_index": self.index, "workspace_sha256": self.sha256}
+
+
+def _seed_pin_name(index: int) -> str:
+    return f"seed-{index}"
+
+
+def pin_seed_workspaces(
+    workspaces: Sequence[CandidateWorkspace],
+) -> tuple[SeedPin, ...]:
+    """Pin the digest of every seed workspace, in seed order."""
+    if isinstance(workspaces, (str, bytes)) or not isinstance(workspaces, Sequence):
+        raise ValueError("seed workspaces must be a sequence of CandidateWorkspace")
+    return tuple(
+        SeedPin.from_workspace(index, workspace)
+        for index, workspace in enumerate(workspaces)
+    )
+
+
+@dataclass(frozen=True)
+class SeedValidation:
+    """One seed's typed validation code, tied to its pinned digest."""
+
+    seed_index: int
+    code: SeedValidationCode
+    pinned_sha256: str
+    observed_sha256: str | None = None
+    missing_metrics: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if type(self.seed_index) is not int or self.seed_index < 0:
+            raise ValueError("seed index must be a nonnegative integer")
+        if not isinstance(self.code, SeedValidationCode):
+            raise ValueError("seed validation code must be a SeedValidationCode")
+        if not isinstance(self.missing_metrics, tuple) or not all(
+            isinstance(name, str) for name in self.missing_metrics
+        ):
+            raise ValueError("missing metrics must be a tuple of metric names")
+        if (self.code is SeedValidationCode.MISSING_DECLARED_METRICS) != bool(
+            self.missing_metrics
+        ):
+            raise ValueError(
+                "missing metrics are recorded only for seed_missing_declared_metrics"
+            )
+
+    @property
+    def ok(self) -> bool:
+        return self.code.ok
+
+    def to_record(self) -> dict[str, object]:
+        return {
+            "seed_index": self.seed_index,
+            "code": self.code.value,
+            "ok": self.ok,
+            "pinned_workspace_sha256": self.pinned_sha256,
+            "observed_workspace_sha256": self.observed_sha256,
+            "missing_metrics": list(self.missing_metrics),
+        }
+
+
+def _finite_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+# Evaluator ``error`` labels that mean the evaluator ran to completion: it
+# judged the seed invalid, or returned metrics that failed the schema. Any
+# other error label (timeout, subprocess failure, materialization, budget
+# exhaustion, held-out isolation) means the seed could not be evaluated.
+_EVALUATOR_DOMAIN_INVALID_ERROR = "domain_invalid"
+_EVALUATOR_MALFORMED_METRICS_ERROR = "malformed_metrics"
+
+
+def classify_seed(
+    pin: SeedPin,
+    *,
+    workspaces_after: Sequence[CandidateWorkspace],
+    evaluation: Mapping[str, object] | None,
+    metrics: Mapping[str, object] | None,
+    fitness: object,
+    declared_metrics: Sequence[str],
+    valid_threshold: float,
+) -> SeedValidation:
+    """Classify one seed evaluation against the strict initial-seed contract.
+
+    Checks run in a fixed order so each seed gets exactly one code: the pinned
+    digest of every workspace the evaluator saw, then whether it was evaluated,
+    malformed evaluator metrics, other evaluator errors, evaluator validity, a
+    finite fitness at or above the pre-admission threshold, and finally a finite
+    value for each declared metric.
+    """
+    if not isinstance(pin, SeedPin):
+        raise ValueError("pin must be a SeedPin")
+    if evaluation is not None and not workspaces_after:
+        raise ValueError("an evaluated seed needs the workspace it was evaluated from")
+    for workspace in workspaces_after:
+        if not pin.matches(workspace):
+            return SeedValidation(
+                pin.index,
+                SeedValidationCode.WORKSPACE_MUTATED,
+                pin.sha256,
+                workspace_sha256(workspace),
+            )
+    observed = workspace_sha256(workspaces_after[0]) if workspaces_after else None
+    if evaluation is None:
+        return SeedValidation(
+            pin.index, SeedValidationCode.NOT_EVALUATED, pin.sha256, None
+        )
+    if not isinstance(evaluation, Mapping):
+        raise ValueError("seed evaluation must be a mapping or None")
+    error = evaluation.get("error")
+    if error == _EVALUATOR_MALFORMED_METRICS_ERROR:
+        code = SeedValidationCode.MALFORMED_METRICS
+    elif error and error != _EVALUATOR_DOMAIN_INVALID_ERROR:
+        code = SeedValidationCode.EVALUATOR_ERROR
+    elif error or evaluation.get("is_valid") is not True:
+        code = SeedValidationCode.EVALUATOR_INVALID
+    else:
+        number = _finite_float(fitness)
+        if number is None:
+            code = SeedValidationCode.NON_FINITE_FITNESS
+        elif number < valid_threshold:
+            code = SeedValidationCode.BELOW_VALID_THRESHOLD
+        else:
+            present = metrics if isinstance(metrics, Mapping) else {}
+            missing = tuple(
+                name
+                for name in declared_metrics
+                if _finite_float(present.get(name)) is None
+            )
+            if missing:
+                return SeedValidation(
+                    pin.index,
+                    SeedValidationCode.MISSING_DECLARED_METRICS,
+                    pin.sha256,
+                    observed,
+                    missing,
+                )
+            code = SeedValidationCode.VALID
+    return SeedValidation(pin.index, code, pin.sha256, observed)
+
+
+@dataclass(frozen=True)
+class SeedValidationReport:
+    """Per-seed codes and the decision whether evolution may start."""
+
+    policy: str
+    pins: tuple[SeedPin, ...]
+    validations: tuple[SeedValidation, ...]
+
+    def __post_init__(self) -> None:
+        if self.policy not in SEED_VALIDATION_POLICIES:
+            raise ValueError(
+                f"seed validation policy must be one of {sorted(SEED_VALIDATION_POLICIES)}"
+            )
+        if not all(isinstance(pin, SeedPin) for pin in self.pins):
+            raise ValueError("pins must contain SeedPin values")
+        if not all(isinstance(item, SeedValidation) for item in self.validations):
+            raise ValueError("validations must contain SeedValidation values")
+        if [pin.index for pin in self.pins] != list(range(len(self.pins))):
+            raise ValueError("seed pins must be contiguous from zero")
+        if [item.seed_index for item in self.validations] != list(range(len(self.pins))):
+            raise ValueError("every pinned seed needs exactly one validation")
+        for pin, item in zip(self.pins, self.validations):
+            if item.pinned_sha256 != pin.sha256:
+                raise ValueError("seed validation digest must match its pin")
+
+    @property
+    def all_valid(self) -> bool:
+        return bool(self.validations) and all(item.ok for item in self.validations)
+
+    @property
+    def failure_codes(self) -> tuple[SeedValidationCode, ...]:
+        return tuple(item.code for item in self.validations if not item.ok)
+
+    @property
+    def blocks_evolution(self) -> bool:
+        """Strict policy refuses to mutate unless every seed is valid."""
+        return self.policy == STRICT_SEED_POLICY and not self.all_valid
+
+    def to_record(self) -> dict[str, object]:
+        return {
+            "schema": SEED_VALIDATION_REPORT_SCHEMA,
+            "policy": self.policy,
+            "seed_count": len(self.pins),
+            "all_valid": self.all_valid,
+            "blocks_evolution": self.blocks_evolution,
+            "failure_codes": sorted({code.value for code in self.failure_codes}),
+            "pins": [pin.to_record() for pin in self.pins],
+            "seeds": [item.to_record() for item in self.validations],
+        }
+
+
 @dataclass
 class Problem:
     name:             str
@@ -82,6 +349,8 @@ class Problem:
     spec:             ProblemSpec | None = None
     # Hashed ``held_out/`` partition; never part of prompts or search-time data.
     held_out:         HeldOutPartition | None = None
+    # Seed digests pinned when the problem was loaded, before generation 0.
+    seed_pins:        tuple[SeedPin, ...] = ()
 
     def __post_init__(self) -> None:
         configured_primary_bounds = self.primary_bounds
@@ -102,6 +371,12 @@ class Problem:
             if not isinstance(self.held_out, HeldOutPartition):
                 raise ValueError("held_out must be a HeldOutPartition or None")
             verify_prompt_material(self.held_out, self.prompt_material())
+        if not isinstance(self.seed_pins, tuple) or not all(
+            isinstance(pin, SeedPin) for pin in self.seed_pins
+        ):
+            raise ValueError("seed_pins must be a tuple of SeedPin values")
+        if [pin.index for pin in self.seed_pins] != list(range(len(self.seed_pins))):
+            raise ValueError("seed_pins must be contiguous from zero")
 
     def prompt_material(self) -> dict[str, object]:
         """Problem-sourced text that may reach a model prompt."""
@@ -224,7 +499,9 @@ def load_problem(problem_dir: str | Path) -> Problem:
     # Hash held-out evidence before any seed is read so a leak fails closed.
     held_out = discover_held_out_partition(d)
     seed_dir = d / "initial_programs"
-    workspaces, seed_sources, seed_skipped, seed_policy = _load_initial_workspaces(seed_dir)
+    workspaces, seed_sources, seed_skipped, seed_policy, seed_pins = (
+        _load_initial_workspaces(seed_dir)
+    )
     verify_seed_workspaces(held_out, seed_dir, workspaces)
     seeds = [workspace.code for workspace in workspaces]
     if not seeds:
@@ -247,6 +524,7 @@ def load_problem(problem_dir: str | Path) -> Problem:
                    initial_workspace_policy=seed_policy,
                    spec=spec,
                    held_out=held_out,
+                   seed_pins=seed_pins,
                    )
 
 
@@ -575,11 +853,19 @@ def _require_problem_file(path: Path, label: str) -> None:
         raise ValueError(f"{path}: {label} must be a regular file")
 
 
-def _load_initial_workspaces(seed_dir: Path) -> tuple[list[CandidateWorkspace], list[dict], list[dict], dict]:
+def _load_initial_workspaces(
+    seed_dir: Path,
+) -> tuple[list[CandidateWorkspace], list[dict], list[dict], dict, tuple[SeedPin, ...]]:
+    """Read the seed workspaces, pin each digest once and verify declarations.
+
+    The returned :class:`SeedPin` tuple is the single digest computation over
+    the seed bytes: declared ``seed_digests`` are checked against it here, and
+    strict seed validation in ``evolve`` compares later workspaces against it.
+    """
     if _is_link(seed_dir):
         raise ValueError(f"Seed root links are not supported: {seed_dir}")
     if not seed_dir.is_dir():
-        return [], [], [], _seed_workspace_policy(None)
+        return [], [], [], _seed_workspace_policy(None), ()
     workspaces: list[CandidateWorkspace] = []
     sources: list[dict] = []
     skipped: list[dict] = []
@@ -748,8 +1034,9 @@ def _load_initial_workspaces(seed_dir: Path) -> tuple[list[CandidateWorkspace], 
                     source_type=path.suffix.lstrip(".") or "none",
                 )
             )
-    _verify_seed_digests(seed_dir, seed_policy, workspaces, sources)
-    return workspaces, sources, skipped, seed_policy
+    seed_pins = pin_seed_workspaces(workspaces)
+    _verify_seed_digests(seed_dir, seed_policy, seed_pins, sources)
+    return workspaces, sources, skipped, seed_policy, seed_pins
 
 
 def _load_seed_workspace_policy(seed_dir: Path) -> dict:
@@ -863,15 +1150,19 @@ def _seed_policy_digests(path: Path, value: object) -> dict[str, str]:
 def _verify_seed_digests(
     seed_dir: Path,
     policy: dict,
-    workspaces: list[CandidateWorkspace],
+    seed_pins: Sequence[SeedPin],
     sources: list[dict],
 ) -> None:
-    """Check declared seed digests against the seed workspaces just read.
+    """Check declared seed digests against the pins of the seeds just read.
 
     Each digest is the canonical ``workspace_sha256`` of the seed workspace
-    (see :func:`libreevolve.problems.abstractions.workspace_sha256`). A match
-    says the seed content is unchanged since it was declared; it says nothing
-    about whether the seed is valid for the evaluator.
+    (see :func:`libreevolve.problems.abstractions.workspace_sha256`), which is
+    exactly the digest each :class:`SeedPin` already holds, so the seed bytes
+    are hashed once for both checks. A match says the seed content is unchanged
+    since it was declared; it says nothing about whether the seed is valid for
+    the evaluator. A mismatch stays a load-time :class:`SeedDigestError`: the
+    problem never loads, so no run, seed evaluation or model call starts and no
+    :class:`SeedValidationCode` is assigned.
     """
     declared: dict[str, str] = dict(policy.get("seed_digests", {}))
     required = bool(policy.get("require_seed_digests", False))
@@ -879,12 +1170,11 @@ def _verify_seed_digests(
         return
     policy_name = policy.get("source") or "seed policy"
     seen: set[str] = set()
-    for index, (workspace, source) in enumerate(zip(workspaces, sources)):
+    if len(seed_pins) != len(sources):
+        raise ValueError("every loaded seed needs exactly one pin and one source record")
+    for pin, source in zip(seed_pins, sources):
         entry = PurePosixPath(source["seed_source_path"]).relative_to(seed_dir.name).as_posix()
-        identity = ArtifactIdentity.from_workspace(
-            f"seed-{index}", workspace, ConstructorRole.RAW
-        )
-        source["seed_sha256"] = identity.sha256
+        source["seed_sha256"] = pin.sha256
         expected = declared.get(entry)
         if expected is None:
             if required:
@@ -897,15 +1187,15 @@ def _verify_seed_digests(
             source["seed_digest_status"] = "undeclared"
             continue
         seen.add(entry)
-        try:
-            ArtifactIdentity(identity.name, expected, ConstructorRole.RAW).verify_workspace(workspace)
-        except ValueError as exc:
+        # ``expected`` was already validated as an ArtifactIdentity digest when
+        # the policy was parsed; compare it with the pin rather than rehashing.
+        if pin.sha256 != expected:
             raise SeedDigestError(
                 SeedDigestFailure.MISMATCH,
                 entry,
-                f"{seed_dir}: seed {entry!r} digest {identity.sha256} does not match "
+                f"{seed_dir}: seed {entry!r} digest {pin.sha256} does not match "
                 f"the digest declared in {policy_name}",
-            ) from exc
+            )
         source["seed_digest_status"] = "verified"
     missing = sorted(set(declared) - seen)
     if missing:

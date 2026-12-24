@@ -543,7 +543,7 @@ def test_diff_mode_rejects_skeleton_edit_when_blocks_exist():
     diff = "<<<SEARCH\nkeep = 1\n===\nkeep = 2\n>>>REPLACE"
     result, err = apply_candidate_mutation(code, diff, mutation_mode="diff")
     assert result == code
-    assert err == "search_not_found"
+    assert err == "skeleton_violation:search_outside_evolve_blocks"
 
 
 def test_diff_mode_rejects_ambiguous_match_inside_evolve_block():

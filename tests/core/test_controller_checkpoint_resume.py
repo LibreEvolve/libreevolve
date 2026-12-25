@@ -211,6 +211,16 @@ def baseline(tmp_path):
     }
 
 
+def _plus_lost_llm_call(counters: dict) -> dict:
+    expected = dict(counters)
+    expected["llm_calls"] += 1
+    expected["llm_provider_attempts"] += 1
+    by_role = dict(expected["llm_provider_attempts_by_role"])
+    by_role["mutation"] = by_role.get("mutation", 0) + 1
+    expected["llm_provider_attempts_by_role"] = by_role
+    return expected
+
+
 def _crash_then_resume(tmp_path, *, llm=None, evaluator=None, scheduler_pair=None):
     crashed_eval = evaluator or MockEvaluator()
     controller, _db, _budget, _rng, crashed_dir, _config_ = _controller(
@@ -260,7 +270,8 @@ def test_interrupted_and_resumed_run_matches_uninterrupted_archive(
     outcome = _crash_then_resume(tmp_path, llm=MockLLM(crash_at_step=crash_step))
 
     assert outcome["archive"] == baseline["archive"]
-    assert outcome["counters"] == baseline["counters"]
+    # The call that raised reached propose; its durable intent charged it.
+    assert outcome["counters"] == _plus_lost_llm_call(baseline["counters"])
     assert outcome["rng"] == baseline["rng"]
     assert outcome["report"].resumed is True
     assert outcome["report"].steps_completed == TOTAL_STEPS
@@ -299,7 +310,9 @@ def test_checkpoint_restores_exact_pending_queue_rng_and_budget(tmp_path):
         e["candidate_id"] for e in proposals[3:5]
     ]
     assert all(item.generation == 2 for item in checkpoint.pending)
-    assert checkpoint.budget_counters["llm_calls"] == crash_step
+    # The intent for the crashed step was journaled (and charged) before
+    # propose raised.
+    assert checkpoint.budget_counters["llm_calls"] == crash_step + 1
     assert checkpoint.budget_counters["seed_evaluations"] == len(SEEDS)
     assert checkpoint.budget_counters["candidate_evaluations"] == 3
     assert checkpoint.budget_counters["generations_completed"] == 1
@@ -357,7 +370,7 @@ def test_finished_pending_evaluations_are_reused_not_rerun(tmp_path, baseline):
     assert outcome["crashed_evaluations"] == 7
     assert outcome["crashed_evaluations"] + outcome["resumed_evaluations"] == baseline["evaluations"]
     assert outcome["archive"] == baseline["archive"]
-    assert outcome["counters"] == baseline["counters"]
+    assert outcome["counters"] == _plus_lost_llm_call(baseline["counters"])
     assert outcome["verified"] == "verified"
 
 
@@ -379,7 +392,13 @@ def test_resume_after_interrupted_evaluation_reevaluates_only_unfinished(
     )
 
     assert outcome["archive"] == baseline["archive"]
-    assert outcome["counters"] == baseline["counters"]
+    # The interrupted evaluation reached the evaluator without a recorded
+    # result: resume charges it as one lost (consumed) evaluation.
+    expected = dict(baseline["counters"])
+    expected["evaluations"] += 1
+    expected["candidate_evaluations"] += 1
+    assert outcome["counters"] == expected
+    assert outcome["report"].uncertain_evaluations_charged == 1
     assert outcome["verified"] == "verified"
     # Only the interrupted evaluation runs again.
     assert (
@@ -486,7 +505,9 @@ def test_tampered_payload_fails_digest_check(checkpoint_file):
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda r: r["payload"]["journal"].pop(),
+        lambda r: r["payload"]["journal"].remove(
+            [e for e in r["payload"]["journal"] if e["kind"] == "proposal"][-1]
+        ),
         lambda r: r["payload"]["pending"].reverse(),
         lambda r: r["payload"]["pending"][0]["workspace"]["files"].update({"main.py": "y = 1\n"}),
         lambda r: r["payload"]["cursor"].update({"seeds_completed": 1}),

@@ -214,6 +214,22 @@ def _build(
     return controller, budget, llm, evaluator, run_dir
 
 
+def _uncertain_dispatches(checkpoint) -> int:
+    """Pending candidates with an unresolved dispatch and no persisted result."""
+
+    open_dispatch: set[str] = set()
+    for event in checkpoint.journal:
+        if event["kind"] == "dispatch":
+            open_dispatch.add(event["candidate_id"])
+        elif event["kind"] in {"dispatch_resolved", "admission", "seed"}:
+            open_dispatch.discard(event["candidate_id"])
+    return sum(
+        1
+        for item in checkpoint.pending
+        if item.candidate_id in open_dispatch and item.result is None
+    )
+
+
 def _admissions(controller) -> list[dict]:
     return [event for event in controller.checkpoint().journal if event["kind"] == "admission"]
 
@@ -324,7 +340,7 @@ def test_cap_holds_across_checkpoint_and_resume(tmp_path):
     checkpoint = load_controller_checkpoint(
         controller_checkpoint_path(run_dir), run_fingerprint=first.run_fingerprint
     )
-    unfinished = sum(1 for item in checkpoint.pending if item.result is None)
+    uncertain = _uncertain_dispatches(checkpoint)
 
     second, budget, llm2, eval2, _ = _build(
         tmp_path, "resume-2", config_overrides=overrides, resume_from=checkpoint
@@ -332,13 +348,15 @@ def test_cap_holds_across_checkpoint_and_resume(tmp_path):
     report = second.run()
 
     physical_evaluations = len(eval1.calls) + len(eval2.calls)
-    physical_llm_calls = len(llm1.steps) - 1 + len(llm2.steps)  # step 2 raised
+    # The raising call at step 2 reached propose: it is physical and charged.
+    physical_llm_calls = len(llm1.steps) + len(llm2.steps)
     assert physical_evaluations <= 7
-    assert budget.evaluations <= 7
-    assert budget.evaluations == 7 - unfinished
-    assert physical_llm_calls <= 12 and budget.llm_calls <= 12
+    assert budget.evaluations == physical_evaluations
+    assert physical_llm_calls <= 12
+    assert budget.llm_calls == physical_llm_calls
     assert report.resumed and report.stop_reason == "max_evaluations"
-    assert report.unflushed_reruns_reserved == unfinished
+    assert report.uncertain_evaluations_charged == uncertain
+    assert report.uncertain_llm_calls_charged == 1
 
 
 def test_resumed_run_at_cap_spends_nothing_more(tmp_path):
@@ -360,8 +378,9 @@ def test_abrupt_exit_before_flush_reruns_unflushed_job_and_reserves_it(tmp_path)
     """A result finished in memory but never flushed is run again on resume.
 
     Persisted results are reused; unflushed ones are not. The resumed segment
-    reserves each possibly-repeated job against the cap, so physical work
-    across both processes still fits ``max_evaluations``.
+    first journals each possibly-run job as ``lost`` and charges it, so
+    physical work across both processes still fits ``max_evaluations`` and
+    the charged counters equal the physical work.
     """
 
     overrides = {"max_evaluations": 7}
@@ -391,7 +410,8 @@ def test_abrupt_exit_before_flush_reruns_unflushed_job_and_reserves_it(tmp_path)
     checkpoint = load_controller_checkpoint(snapshot)
     by_step = {item.step: item for item in checkpoint.pending}
     assert by_step[1].result is None  # finished in memory, never flushed
-    unfinished = sum(1 for item in checkpoint.pending if item.result is None)
+    uncertain = _uncertain_dispatches(checkpoint)
+    assert uncertain >= 1
 
     resumed_eval = CountingEvaluator()
     second, budget, _, _, _ = _build(
@@ -405,13 +425,11 @@ def test_abrupt_exit_before_flush_reruns_unflushed_job_and_reserves_it(tmp_path)
 
     reran = [code for code in resumed_eval.calls if "# step 1\n" in code]
     assert len(reran) == 1  # the unflushed job ran a second time
-    assert report.unflushed_reruns_reserved == unfinished
+    assert report.uncertain_evaluations_charged == uncertain
     physical_total = physical_first + len(resumed_eval.calls)
     assert physical_total <= 7
-    assert budget.evaluations <= 7
-    # Charged once per admitted result: the lost first attempt is reserved,
-    # not charged, because its result never reached the journal.
-    assert budget.evaluations == 7 - unfinished
+    # The lost first attempt is charged as consumed, so charged == physical.
+    assert budget.evaluations == physical_total
 
 
 # --------------------------------------------------------- failed attempts

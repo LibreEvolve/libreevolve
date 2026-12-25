@@ -1,0 +1,285 @@
+{
+  "final": {
+    "candidate_id": "gen-2-strassen_rank7-6e6a07b36aa3",
+    "certificate": {
+      "arithmetic": "exact",
+      "certified": true,
+      "claim_scope": "upper_bound_rank_le_claimed_rank_over_field",
+      "claimed_rank": 7,
+      "decomposition_sha256": "sha256:9cb6a40209de5befd356c2f1065a61094fec1442cd779f092b503472308d72e4",
+      "detail": "exact reconstruction of <2,2,2>",
+      "effective_rank": 7,
+      "field": "Z",
+      "first_mismatch": null,
+      "mismatch_count": 0,
+      "reason": null,
+      "schema": "libreevolve.matrix_certificate.v1",
+      "shape": [
+        2,
+        2,
+        2
+      ]
+    },
+    "decomposition": {
+      "claimed_rank": 7,
+      "field": "Z",
+      "m": 2,
+      "n": 2,
+      "p": 2,
+      "schema": "libreevolve.matrix_decomposition.v1",
+      "u": [
+        [
+          1,
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          1,
+          1
+        ],
+        [
+          1,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          1
+        ],
+        [
+          1,
+          1,
+          0,
+          0
+        ],
+        [
+          -1,
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0,
+          -1
+        ]
+      ],
+      "v": [
+        [
+          1,
+          0,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0,
+          -1
+        ],
+        [
+          -1,
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          1
+        ],
+        [
+          1,
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          1,
+          1
+        ]
+      ],
+      "w": [
+        [
+          1,
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          1,
+          -1
+        ],
+        [
+          0,
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1,
+          0
+        ],
+        [
+          -1,
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          0,
+          0
+        ]
+      ]
+    },
+    "lineage": [
+      "gen-0-seed_naive_rank8-75e6681f17cf"
+    ],
+    "rank": 7
+  },
+  "fixture": true,
+  "fixture_mode": "scripted_control",
+  "history": [
+    {
+      "best_rank_after": 8,
+      "candidate_id": "gen-0-seed_naive_rank8-75e6681f17cf",
+      "failed_stage": null,
+      "generation": 0,
+      "parent_id": null,
+      "promoted": true,
+      "proposal": "seed_naive_rank8",
+      "rank": 8,
+      "reason": null
+    },
+    {
+      "best_rank_after": 8,
+      "candidate_id": "gen-1-float_near_solution-f8816e2b789c",
+      "failed_stage": "exact_structure",
+      "generation": 1,
+      "parent_id": "gen-0-seed_naive_rank8-75e6681f17cf",
+      "promoted": false,
+      "proposal": "float_near_solution",
+      "rank": null,
+      "reason": "non_exact_coefficient"
+    },
+    {
+      "best_rank_after": 7,
+      "candidate_id": "gen-2-strassen_rank7-6e6a07b36aa3",
+      "failed_stage": null,
+      "generation": 2,
+      "parent_id": "gen-0-seed_naive_rank8-75e6681f17cf",
+      "promoted": true,
+      "proposal": "strassen_rank7",
+      "rank": 7,
+      "reason": null
+    },
+    {
+      "best_rank_after": 7,
+      "candidate_id": "gen-3-wrong_shape-93b38095ff47",
+      "failed_stage": "exact_structure",
+      "generation": 3,
+      "parent_id": "gen-2-strassen_rank7-6e6a07b36aa3",
+      "promoted": false,
+      "proposal": "wrong_shape",
+      "rank": null,
+      "reason": "shape_mismatch"
+    },
+    {
+      "best_rank_after": 7,
+      "candidate_id": "gen-4-naive_rank8_repeat-75e6681f17cf",
+      "failed_stage": "rank_promotion",
+      "generation": 4,
+      "parent_id": "gen-2-strassen_rank7-6e6a07b36aa3",
+      "promoted": false,
+      "proposal": "naive_rank8_repeat",
+      "rank": 8,
+      "reason": "rank_not_improving"
+    },
+    {
+      "best_rank_after": 7,
+      "candidate_id": "gen-5-naive_rank8-75e6681f17cf",
+      "failed_stage": "rank_promotion",
+      "generation": 5,
+      "parent_id": "gen-2-strassen_rank7-6e6a07b36aa3",
+      "promoted": false,
+      "proposal": "naive_rank8",
+      "rank": 8,
+      "reason": "rank_not_improving"
+    },
+    {
+      "best_rank_after": 7,
+      "candidate_id": "gen-6-wrong_factor-59c340b56741",
+      "failed_stage": "smoke_cases",
+      "generation": 6,
+      "parent_id": "gen-2-strassen_rank7-6e6a07b36aa3",
+      "promoted": false,
+      "proposal": "wrong_factor",
+      "rank": 7,
+      "reason": "case_mismatch"
+    },
+    {
+      "best_rank_after": 7,
+      "candidate_id": "gen-7-rational_near_miss-bc4e62b2d30e",
+      "failed_stage": "smoke_cases",
+      "generation": 7,
+      "parent_id": "gen-2-strassen_rank7-6e6a07b36aa3",
+      "promoted": false,
+      "proposal": "rational_near_miss",
+      "rank": 7,
+      "reason": "case_mismatch"
+    },
+    {
+      "best_rank_after": 7,
+      "candidate_id": "gen-8-rank_understated-741d15d72bb8",
+      "failed_stage": "exact_structure",
+      "generation": 8,
+      "parent_id": "gen-2-strassen_rank7-6e6a07b36aa3",
+      "promoted": false,
+      "proposal": "rank_understated",
+      "rank": null,
+      "reason": "claimed_rank_below_factors"
+    }
+  ],
+  "llm_calls": 0,
+  "proposal_order": [
+    "float_near_solution",
+    "strassen_rank7",
+    "wrong_shape",
+    "naive_rank8_repeat",
+    "naive_rank8",
+    "wrong_factor",
+    "rational_near_miss",
+    "rank_understated"
+  ],
+  "schema": "libreevolve.matrix_evolution_seed_run.v1",
+  "seed": 3,
+  "target_id": "mm_2x2x2"
+}

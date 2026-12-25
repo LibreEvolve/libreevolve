@@ -396,3 +396,98 @@ def test_reference_score_handles_unexpected_payloads():
     assert validator.reference_score("unused", cases, [42] * len(cases))["is_valid"] is True
     for bad_cases, outputs in ((cases, []), (cases, None), (["x"], [42]), (cases, [42.0] * len(cases))):
         assert validator.reference_score("unused", bad_cases, outputs)["is_valid"] is False
+
+
+# --- owner-reported invalid workspaces must be refused (#259 follow-up) -----
+
+BROKEN_INIT = 'raise ValueError("broken package")\n'
+BOOL_OFFSET_CONFIG = '{"label": "workspace_math", "base": 40, "asset_offset": true}\n'
+
+
+def _invalid_workspaces(seed: CandidateWorkspace) -> dict[str, tuple[CandidateWorkspace, str]]:
+    files = dict(seed.files)
+    broken = dict(files, **{"pkg/__init__.py": BROKEN_INIT})
+    missing = {path: text for path, text in files.items() if path != "pkg/__init__.py"}
+    bool_offset = dict(files, **{"data/config.json": BOOL_OFFSET_CONFIG})
+    make = lambda f: CandidateWorkspace(f, seed.primary_file, static_files=seed.static_files)  # noqa: E731
+    return {
+        "broken_package_init": (make(broken), "real_import_failed"),
+        "missing_package_init": (make(missing), "missing_file"),
+        "bool_asset_offset": (make(bool_offset), "resource_changed"),
+    }
+
+
+INVALID_CASES = ("broken_package_init", "missing_package_init", "bool_asset_offset")
+
+
+@pytest.mark.parametrize("case", INVALID_CASES)
+def test_invalid_workspace_scores_zero_through_cascade(problem, seed, case):
+    workspace, _reason = _invalid_workspaces(seed)[case]
+    result = CascadeEvaluator(problem).evaluate(workspace, None)
+    assert result.metrics == {"score": 0.0, "is_valid": False}
+
+
+@pytest.mark.parametrize("case", INVALID_CASES)
+def test_invalid_workspace_has_typed_reason(tmp_path, seed, case):
+    workspace, reason = _invalid_workspaces(seed)[case]
+    root = tmp_path / "ws"
+    workspace.materialize(root)
+    assert validator.check_workspace(root) == reason
+    assert validator.evaluate("", str(root)) == {"score": 0.0, "is_valid": False}
+
+
+def test_valid_workspaces_have_no_rejection_reason(tmp_path, seed):
+    child, error = apply_workspace_mutation(seed, MULTI_FILE_MUTATION, "diff")
+    assert error is None
+    for index, workspace in enumerate((seed, child)):
+        root = tmp_path / f"ws{index}"
+        workspace.materialize(root)
+        assert validator.check_workspace(root) is None
+        assert validator.evaluate("", str(root)) == {"score": 1.0, "is_valid": True}
+
+
+def test_validator_leaves_no_candidate_modules_imported(tmp_path, seed):
+    import sys
+
+    root = tmp_path / "ws"
+    seed.materialize(root)
+    before = {name for name in sys.modules if name == "pkg" or name.startswith("pkg.")}
+    assert validator.evaluate("", str(root))["is_valid"] is True
+    after = {name for name in sys.modules if name == "pkg" or name.startswith("pkg.")}
+    assert after == before
+    assert str(root) not in sys.path
+
+
+def test_reference_verifier_rejects_broken_package(seed, reference_pin):
+    workspace, _reason = _invalid_workspaces(seed)["broken_package_init"]
+    result = _reference(workspace, reference_pin)
+    assert result.status != STATUS_COMPLETED or result.is_valid is False
+    assert result.reason == "candidate_failed"
+
+
+def test_broken_package_seed_is_not_exported_as_winner(tmp_path):
+    """The owner's reproduction: a broken package as the sole seed."""
+    copy = tmp_path / "workspace_math"
+    shutil.copytree(EXAMPLE, copy)
+    (copy / "initial_programs" / "baseline" / "pkg" / "__init__.py").write_text(
+        BROKEN_INIT, encoding="utf-8", newline="\n"
+    )
+    problem = load_problem(copy)
+    config = _build_config(problem, max_generations=1, seed=1234)
+    config.mutation_mode = "diff"
+    config.log_dir = str(tmp_path / "runs")
+    # The scripted edit keeps the broken initializer, so no candidate is valid.
+    llm = _FakeLLM(responses=(MULTI_FILE_MUTATION,))
+    with patch.object(loop_module, "build_llm", return_value=llm):
+        best = evolve(problem, config)
+    assert best is None
+    run_dir = tmp_path / "runs" / problem.name
+    rows = [
+        json.loads(line)
+        for line in (run_dir / "history.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert rows, "the broken seed must still be evaluated and recorded"
+    for row in rows:
+        assert row["metrics"] == {"score": 0.0, "is_valid": False}
+        assert row["fitness"] <= 0.0
+    assert not (run_dir / "best_workspace").exists()

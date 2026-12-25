@@ -43,10 +43,16 @@ POLICY_MODULE = REPO_ROOT / "libreevolve" / "core" / "external_command_policy.py
 ZYGOTE_MODULE = REPO_ROOT / "libreevolve" / "core" / "warm_worker_zygote.py"
 
 _LINUX = sys.platform.startswith("linux")
-_CPU_KILL_SIGNALS = {
-    -int(signal.SIGKILL),
-    -int(getattr(signal, "SIGXCPU", signal.SIGKILL)),
-}
+
+
+def _neg_signals(*names: str) -> set[int]:
+    # POSIX-only signal names are looked up lazily so this module still
+    # imports (and its tests skip with a reason) on Windows.
+    return {-int(sig) for sig in (getattr(signal, n, None) for n in names) if sig is not None}
+
+
+_CPU_KILL_SIGNALS = _neg_signals("SIGKILL", "SIGXCPU")
+_ABORT_SIGNALS = _neg_signals("SIGABRT")
 
 # Reports the child's own limits.  PR_GET_DUMPABLE is 3 on Linux.
 _PROBE = (
@@ -108,7 +114,7 @@ def test_unlimited_launch_is_not_wrapped_and_core_limit_untouched(tmp_path):
     "body, expected",
     [
         ("while True: pass\n", _CPU_KILL_SIGNALS),
-        ("import os; os.abort()\n", {-int(signal.SIGABRT)}),
+        ("import os; os.abort()\n", _ABORT_SIGNALS),
     ],
     ids=["cpu_limit", "abort"],
 )
@@ -353,7 +359,7 @@ def evaluate():
     "child, expected",
     [
         ("while True: pass", sorted(_CPU_KILL_SIGNALS)),
-        ("import os; os.abort()", [-int(signal.SIGABRT)]),
+        ("import os; os.abort()", sorted(_ABORT_SIGNALS)),
     ],
     ids=["cpu_limit", "abort"],
 )

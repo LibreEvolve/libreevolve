@@ -602,7 +602,27 @@ def _bundle_error(message: str, code: str) -> EvolveResumeError:
     return EvolveResumeError(f"resume bundle is invalid: {message}", code=code)
 
 
+def _recorded_work(path: Path) -> dict[str, int]:
+    """Count completed operations, including any not yet in program history."""
+    from libreevolve.core.budget_contract import validate_controller_budget_event
+    from libreevolve.core.jsonl import iter_strict_jsonl_objects
+
+    totals = {"evaluations": 0, "llm_calls": 0, "llm_provider_attempts": 0}
+    try:
+        for row in iter_strict_jsonl_objects(path):
+            event = validate_controller_budget_event(row)
+            if event["kind"] in ("seed_evaluation", "candidate_evaluation"):
+                totals["evaluations"] += 1
+            elif event["kind"] == "llm_call":
+                totals["llm_calls"] += 1
+                totals["llm_provider_attempts"] += event.get("provider_attempts", 0)
+    except (ValueError, OSError) as exc:
+        raise _bundle_error("invalid controller budget event stream", "budget_events_corrupt") from exc
+    return totals
+
+
 def _check_source_progress(
+    source: Path,
     checkpoint: ControllerCheckpoint,
     runtime: Mapping[str, Any],
     programs: Mapping[str, Program],
@@ -634,16 +654,29 @@ def _check_source_progress(
             if reported is not None and (type(reported) is not int or reported > saved):
                 raise mismatch(f"manifest {field} is inconsistent with the saved cursor")
 
-    def check_budget(snapshot: object) -> None:
-        consumed = snapshot.get("consumed") if isinstance(snapshot, Mapping) else None
+    def check_budget(consumed: object) -> None:
         if not isinstance(consumed, Mapping):
             return
         for key, reserved in charges.items():
             value = consumed.get(key, 0)
-            if type(value) is not int or not 0 <= value <= checkpoint.budget_counters[key] + reserved:
+            if type(value) is not int or value < 0:
+                raise mismatch(f"invalid recorded counter for {key}")
+            if value > checkpoint.budget_counters[key] + reserved:
+                if key == "llm_provider_attempts":
+                    # Adapter retries can consume several attempts per call.
+                    # A call reservation alone cannot prove those are covered.
+                    raise _bundle_error(
+                        "provider attempts exceed durable reservations, possibly due to retries",
+                        "insufficient_provider_reservation",
+                    )
                 raise mismatch(f"{key} exceeds checkpoint and dispatch reservations")
 
-    check_budget(runtime)
+    check_budget(runtime.get("consumed"))
+    events = source / "controller_budget_events.jsonl"
+    if events.exists():
+        # In a resumed run the stream may only cover later work, so this is
+        # a lower bound. Cache-hit events never consume evaluations.
+        check_budget(_recorded_work(events))
     generation = cursor.generations_completed + 1
     end = min(cursor.total_steps, cursor.next_step + cursor.proposals_per_generation)
     window = range(cursor.next_step, end)
@@ -665,7 +698,9 @@ def _check_source_progress(
         if program.generation != generation or not isinstance(batch, Mapping):
             raise mismatch("program history is inconsistent with the saved generation")
         check_step(batch.get("loop_proposal_index"), dispatched=True)
-        check_budget(program.metadata.get("budget"))
+        budget = program.metadata.get("budget")
+        if isinstance(budget, Mapping):
+            check_budget(budget.get("consumed"))
 
     for row in failures:
         program_id = row["program_id"]
@@ -787,7 +822,7 @@ def load_evolve_resume_bundle(
             raise _bundle_error(str(exc), "failure_history_unreadable") from exc
     uncertain, mutation_steps = _read_dispatch_intents(dispatch_intent_path(source), required=True)
     _check_source_progress(
-        checkpoint, runtime, programs, records, covered_ids, uncertain, mutation_steps
+        source, checkpoint, runtime, programs, records, covered_ids, uncertain, mutation_steps
     )
     failures = [record for record in records if record.get("program_id") in covered_ids]
     seeds = sum(1 for entry in entries if entry.kind == "seed")

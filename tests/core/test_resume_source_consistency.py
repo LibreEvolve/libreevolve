@@ -102,6 +102,30 @@ def test_failed_request_after_checkpoint_still_needs_its_intent(tmp_path):
     _refused(run)
 
 
+def test_crash_after_failed_evaluation_before_program_log(partial):
+    (partial / "manifest.json").unlink()
+    history = partial / "history.jsonl"
+    lines = history.read_bytes().splitlines(keepends=True)
+    failed = json.loads((partial / "failure_history.jsonl").read_bytes().splitlines()[-1])
+    assert failed["program_id"] == json.loads(lines[-1])["id"]
+    history.write_bytes(b"".join(lines[:-1]))
+    # The evaluation event and failure record were saved before the program.
+    assert load_evolve_resume_bundle(partial).uncertain_charges["evaluations"] == 1
+    path = dispatch_intent_path(partial)
+    path.write_bytes(path.read_bytes().splitlines(keepends=True)[0])
+    _refused(partial)
+
+
+def test_uncovered_adapter_retries_are_reported_separately(partial):
+    path = partial / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["runtime"]["consumed"]["llm_provider_attempts"] += 3
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(EvolveResumeError) as error:
+        load_evolve_resume_bundle(partial)
+    assert error.value.code == "insufficient_provider_reservation"
+
+
 @pytest.mark.parametrize("damage", ["wrong_step", "missing_evaluation", "missing_log"])
 def test_completed_work_needs_its_own_reservations(partial, damage):
     path = dispatch_intent_path(partial)

@@ -1,0 +1,7251 @@
+{
+ "default": {
+  "admissions": [
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 1,
+    "cell": [
+     4,
+     0,
+     5
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00148,
+     "diversity": 0.5,
+     "performance": 0.4
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.4,
+       "value": 0.4
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p00",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.4,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 2,
+    "cell": [
+     5,
+     0,
+     5
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00166,
+     "diversity": 0.5,
+     "performance": 0.55
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 1,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.55,
+       "value": 0.55
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p01",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.55,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 3,
+    "cell": [
+     1,
+     0,
+     5
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00148,
+     "diversity": 0.5,
+     "performance": 0.1
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 2,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.1,
+       "value": 0.1
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p02",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.1,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 4,
+    "cell": [
+     7,
+     0,
+     5
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00169,
+     "diversity": 0.5,
+     "performance": 0.7
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 3,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.7,
+       "value": 0.7
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p03",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.7,
+    "threshold": 0.0
+   },
+   {
+    "admitted": false,
+    "cell": null,
+    "cell_admitted": false,
+    "cell_replaced": false,
+    "descriptors": {},
+    "displaced_elite_ids": [],
+    "elite_retained": false,
+    "entered_cell": false,
+    "entered_elite": false,
+    "evaluation_is_valid": false,
+    "island_id": null,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.9,
+       "value": 0.9
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "previous_occupant_id": null,
+    "program_id": "p04",
+    "reason": "invalid_evaluation",
+    "sampling_eligible": false,
+    "search_state_changed": false,
+    "selection_score": 0.9,
+    "threshold": 0.0
+   },
+   {
+    "admitted": false,
+    "cell": null,
+    "cell_admitted": false,
+    "cell_replaced": false,
+    "descriptors": {},
+    "displaced_elite_ids": [],
+    "elite_retained": false,
+    "entered_cell": false,
+    "entered_elite": false,
+    "evaluation_is_valid": true,
+    "island_id": null,
+    "objective_scores": null,
+    "objective_scores_reason": "incomplete_objective_vector",
+    "objective_vector": null,
+    "previous_occupant_id": null,
+    "program_id": "p05",
+    "reason": "non_finite_fitness",
+    "sampling_eligible": false,
+    "search_state_changed": false,
+    "selection_score": null,
+    "threshold": 0.0
+   },
+   {
+    "admitted": false,
+    "cell": null,
+    "cell_admitted": false,
+    "cell_replaced": false,
+    "descriptors": {},
+    "displaced_elite_ids": [],
+    "elite_retained": false,
+    "entered_cell": false,
+    "entered_elite": false,
+    "evaluation_is_valid": true,
+    "island_id": null,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": true,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.0,
+       "value": -0.25
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "previous_occupant_id": null,
+    "program_id": "p06",
+    "reason": "below_threshold",
+    "sampling_eligible": false,
+    "search_state_changed": false,
+    "selection_score": -0.25,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 5,
+    "cell": [
+     6,
+     0,
+     5
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00484,
+     "diversity": 0.5,
+     "performance": 0.65
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 4,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.65,
+       "value": 0.65
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p07",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.65,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 6,
+    "cell": [
+     4,
+     0,
+     0
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00148,
+     "diversity": 0.0,
+     "performance": 0.45
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.45,
+       "value": 0.45
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p08",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.45,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 7,
+    "cell": [
+     2,
+     0,
+     0
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00166,
+     "diversity": 0.0,
+     "performance": 0.2
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 1,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.2,
+       "value": 0.2
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p09",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.2,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 8,
+    "cell": [
+     8,
+     0,
+     6
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00494,
+     "diversity": 0.6729464551,
+     "performance": 0.8
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 2,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.8,
+       "value": 0.8
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p10",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.8,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 9,
+    "cell": [
+     6,
+     0,
+     0
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00169,
+     "diversity": 0.0,
+     "performance": 0.69
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 3,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.69,
+       "value": 0.69
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p11",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.69,
+    "threshold": 0.0
+   }
+  ],
+  "all_program_ids": [
+   "p00",
+   "p01",
+   "p02",
+   "p03",
+   "p04",
+   "p06",
+   "p07",
+   "p08",
+   "p09",
+   "p10",
+   "p11"
+  ],
+  "archive_state": {
+   "archive_contents": {
+    "islands": [
+     {
+      "archive": {
+       "bins": 10,
+       "cells": [
+        {
+         "cell": [
+          4,
+          0,
+          0
+         ],
+         "descriptors": {
+          "complexity": 0.00148,
+          "diversity": 0.0,
+          "performance": 0.45
+         },
+         "program_id": "p08",
+         "selection_score": 0.45
+        },
+        {
+         "cell": [
+          4,
+          0,
+          5
+         ],
+         "descriptors": {
+          "complexity": 0.00148,
+          "diversity": 0.5,
+          "performance": 0.4
+         },
+         "program_id": "p00",
+         "selection_score": 0.4
+        }
+       ],
+       "complexity_max_chars": 100000,
+       "descriptor_axes": [
+        "performance",
+        "complexity",
+        "diversity"
+       ],
+       "descriptor_model": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "complexity_max_chars": 100000,
+        "diversity_reference_program_ids": [
+         "p08",
+         "p00"
+        ],
+        "dynamic_diversity_reference": true,
+        "performance_bounds": [
+         0.0,
+         1.0
+        ],
+        "readiness": {
+         "descriptor_training_inputs_recorded": false,
+         "evaluator_provided_descriptor_model": false,
+         "full_archive_rebin_engine": false,
+         "learned_descriptor_model": false,
+         "partial_archive_rebin_engine": false,
+         "remaining_gap": [
+          "stable_task_behavior_descriptor_contract",
+          "learned_descriptor_model",
+          "evaluator_provided_descriptor_model",
+          "full_archive_rebin_engine",
+          "partial_archive_rebin_engine",
+          "descriptor_training_inputs_recorded",
+          "restore_compatible_descriptor_revisioning"
+         ],
+         "restore_compatible_descriptor_revisioning": false,
+         "schema": "libreevolve.map_elites_descriptor_readiness.v1",
+         "stable_task_behavior_descriptor_contract": false
+        },
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "revision": 2,
+        "revision_policy": "increments_on_search_state_change",
+        "schema": "libreevolve.map_elites_descriptor_model.v1"
+       },
+       "descriptor_policy": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "candidate_metadata": "numeric_candidate_metadata_path_clamped_to_unit_interval",
+        "complexity": "workspace_descriptor_chars_clamped_to_configured_bound",
+        "diversity": "tfidf_char_ngram_distance_to_current_elite_archive",
+        "diversity_reference_program_ids": [
+         "p08",
+         "p00"
+        ],
+        "diversity_update_policy": "reference_updates_after_search_state_change",
+        "evaluation_metadata": "numeric_evaluation_metadata_path_clamped_to_unit_interval",
+        "metric": "normalized_metrics_axis_else_raw_metric_clamped_to_unit_interval",
+        "performance": "selection_score_normalized_by_fixed_perf_bounds",
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "schema": "libreevolve.map_elites_descriptor_policy.v1"
+       },
+       "elite_archive_size": 50,
+       "elite_descriptor_records": [
+        {
+         "descriptors": {
+          "complexity": 0.00148,
+          "diversity": 0.0,
+          "performance": 0.45
+         },
+         "program_id": "p08"
+        },
+        {
+         "descriptors": {
+          "complexity": 0.00148,
+          "diversity": 0.5,
+          "performance": 0.4
+         },
+         "program_id": "p00"
+        }
+       ],
+       "elite_program_ids": [
+        "p08",
+        "p00"
+       ],
+       "metric_cell_archives": [
+        {
+         "cells": [],
+         "metric": "score"
+        }
+       ],
+       "objective_archive_policy": {
+        "bound": 50,
+        "candidate_vector": "complete_normalized_declared_metrics_required",
+        "cell_replacement_policy": "scalar_primary_cells_plus_metric_specific_cell_overlays",
+        "dominance": "all_metrics_greater_or_equal_and_one_strictly_greater",
+        "metric_order": [
+         "score"
+        ],
+        "readiness": {
+         "durable_cross_run_metric_database": false,
+         "frontier_dominance_cell_replacement": false,
+         "llm_feedback_calibration_runner": false,
+         "metric_target_persistence_tables": false,
+         "primary_pareto_archive_replacement": false,
+         "remaining_gap": [
+          "primary_pareto_archive_replacement",
+          "frontier_dominance_cell_replacement",
+          "durable_cross_run_metric_database",
+          "metric_target_persistence_tables",
+          "llm_feedback_calibration_runner"
+         ],
+         "schema": "libreevolve.map_elites_objective_archive_readiness.v1"
+        },
+        "sampling_policy": "eligible_for_metric_frontier_and_metric_cell_sampling_via_island_retained_pool",
+        "schema": "libreevolve.map_elites_objective_archive_policy.v1",
+        "status": "bounded_non_dominated_archive_retention",
+        "trim_policy": "crowding_distance_then_selection_score_then_fitness"
+       },
+       "pareto_frontier_descriptor_records": [],
+       "pareto_frontier_program_ids": [],
+       "perf_bounds": [
+        0.0,
+        1.0
+       ],
+       "schema": "libreevolve.map_elites_state.v1"
+      },
+      "island_id": 0
+     },
+     {
+      "archive": {
+       "bins": 10,
+       "cells": [
+        {
+         "cell": [
+          2,
+          0,
+          0
+         ],
+         "descriptors": {
+          "complexity": 0.00166,
+          "diversity": 0.0,
+          "performance": 0.2
+         },
+         "program_id": "p09",
+         "selection_score": 0.2
+        },
+        {
+         "cell": [
+          5,
+          0,
+          5
+         ],
+         "descriptors": {
+          "complexity": 0.00166,
+          "diversity": 0.5,
+          "performance": 0.55
+         },
+         "program_id": "p01",
+         "selection_score": 0.55
+        }
+       ],
+       "complexity_max_chars": 100000,
+       "descriptor_axes": [
+        "performance",
+        "complexity",
+        "diversity"
+       ],
+       "descriptor_model": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "complexity_max_chars": 100000,
+        "diversity_reference_program_ids": [
+         "p01",
+         "p09"
+        ],
+        "dynamic_diversity_reference": true,
+        "performance_bounds": [
+         0.0,
+         1.0
+        ],
+        "readiness": {
+         "descriptor_training_inputs_recorded": false,
+         "evaluator_provided_descriptor_model": false,
+         "full_archive_rebin_engine": false,
+         "learned_descriptor_model": false,
+         "partial_archive_rebin_engine": false,
+         "remaining_gap": [
+          "stable_task_behavior_descriptor_contract",
+          "learned_descriptor_model",
+          "evaluator_provided_descriptor_model",
+          "full_archive_rebin_engine",
+          "partial_archive_rebin_engine",
+          "descriptor_training_inputs_recorded",
+          "restore_compatible_descriptor_revisioning"
+         ],
+         "restore_compatible_descriptor_revisioning": false,
+         "schema": "libreevolve.map_elites_descriptor_readiness.v1",
+         "stable_task_behavior_descriptor_contract": false
+        },
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "revision": 2,
+        "revision_policy": "increments_on_search_state_change",
+        "schema": "libreevolve.map_elites_descriptor_model.v1"
+       },
+       "descriptor_policy": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "candidate_metadata": "numeric_candidate_metadata_path_clamped_to_unit_interval",
+        "complexity": "workspace_descriptor_chars_clamped_to_configured_bound",
+        "diversity": "tfidf_char_ngram_distance_to_current_elite_archive",
+        "diversity_reference_program_ids": [
+         "p01",
+         "p09"
+        ],
+        "diversity_update_policy": "reference_updates_after_search_state_change",
+        "evaluation_metadata": "numeric_evaluation_metadata_path_clamped_to_unit_interval",
+        "metric": "normalized_metrics_axis_else_raw_metric_clamped_to_unit_interval",
+        "performance": "selection_score_normalized_by_fixed_perf_bounds",
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "schema": "libreevolve.map_elites_descriptor_policy.v1"
+       },
+       "elite_archive_size": 50,
+       "elite_descriptor_records": [
+        {
+         "descriptors": {
+          "complexity": 0.00166,
+          "diversity": 0.5,
+          "performance": 0.55
+         },
+         "program_id": "p01"
+        },
+        {
+         "descriptors": {
+          "complexity": 0.00166,
+          "diversity": 0.0,
+          "performance": 0.2
+         },
+         "program_id": "p09"
+        }
+       ],
+       "elite_program_ids": [
+        "p01",
+        "p09"
+       ],
+       "metric_cell_archives": [
+        {
+         "cells": [],
+         "metric": "score"
+        }
+       ],
+       "objective_archive_policy": {
+        "bound": 50,
+        "candidate_vector": "complete_normalized_declared_metrics_required",
+        "cell_replacement_policy": "scalar_primary_cells_plus_metric_specific_cell_overlays",
+        "dominance": "all_metrics_greater_or_equal_and_one_strictly_greater",
+        "metric_order": [
+         "score"
+        ],
+        "readiness": {
+         "durable_cross_run_metric_database": false,
+         "frontier_dominance_cell_replacement": false,
+         "llm_feedback_calibration_runner": false,
+         "metric_target_persistence_tables": false,
+         "primary_pareto_archive_replacement": false,
+         "remaining_gap": [
+          "primary_pareto_archive_replacement",
+          "frontier_dominance_cell_replacement",
+          "durable_cross_run_metric_database",
+          "metric_target_persistence_tables",
+          "llm_feedback_calibration_runner"
+         ],
+         "schema": "libreevolve.map_elites_objective_archive_readiness.v1"
+        },
+        "sampling_policy": "eligible_for_metric_frontier_and_metric_cell_sampling_via_island_retained_pool",
+        "schema": "libreevolve.map_elites_objective_archive_policy.v1",
+        "status": "bounded_non_dominated_archive_retention",
+        "trim_policy": "crowding_distance_then_selection_score_then_fitness"
+       },
+       "pareto_frontier_descriptor_records": [],
+       "pareto_frontier_program_ids": [],
+       "perf_bounds": [
+        0.0,
+        1.0
+       ],
+       "schema": "libreevolve.map_elites_state.v1"
+      },
+      "island_id": 1
+     },
+     {
+      "archive": {
+       "bins": 10,
+       "cells": [
+        {
+         "cell": [
+          1,
+          0,
+          5
+         ],
+         "descriptors": {
+          "complexity": 0.00148,
+          "diversity": 0.5,
+          "performance": 0.1
+         },
+         "program_id": "p02",
+         "selection_score": 0.1
+        },
+        {
+         "cell": [
+          8,
+          0,
+          6
+         ],
+         "descriptors": {
+          "complexity": 0.00494,
+          "diversity": 0.6729464551,
+          "performance": 0.8
+         },
+         "program_id": "p10",
+         "selection_score": 0.8
+        }
+       ],
+       "complexity_max_chars": 100000,
+       "descriptor_axes": [
+        "performance",
+        "complexity",
+        "diversity"
+       ],
+       "descriptor_model": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "complexity_max_chars": 100000,
+        "diversity_reference_program_ids": [
+         "p10",
+         "p02"
+        ],
+        "dynamic_diversity_reference": true,
+        "performance_bounds": [
+         0.0,
+         1.0
+        ],
+        "readiness": {
+         "descriptor_training_inputs_recorded": false,
+         "evaluator_provided_descriptor_model": false,
+         "full_archive_rebin_engine": false,
+         "learned_descriptor_model": false,
+         "partial_archive_rebin_engine": false,
+         "remaining_gap": [
+          "stable_task_behavior_descriptor_contract",
+          "learned_descriptor_model",
+          "evaluator_provided_descriptor_model",
+          "full_archive_rebin_engine",
+          "partial_archive_rebin_engine",
+          "descriptor_training_inputs_recorded",
+          "restore_compatible_descriptor_revisioning"
+         ],
+         "restore_compatible_descriptor_revisioning": false,
+         "schema": "libreevolve.map_elites_descriptor_readiness.v1",
+         "stable_task_behavior_descriptor_contract": false
+        },
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "revision": 2,
+        "revision_policy": "increments_on_search_state_change",
+        "schema": "libreevolve.map_elites_descriptor_model.v1"
+       },
+       "descriptor_policy": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "candidate_metadata": "numeric_candidate_metadata_path_clamped_to_unit_interval",
+        "complexity": "workspace_descriptor_chars_clamped_to_configured_bound",
+        "diversity": "tfidf_char_ngram_distance_to_current_elite_archive",
+        "diversity_reference_program_ids": [
+         "p10",
+         "p02"
+        ],
+        "diversity_update_policy": "reference_updates_after_search_state_change",
+        "evaluation_metadata": "numeric_evaluation_metadata_path_clamped_to_unit_interval",
+        "metric": "normalized_metrics_axis_else_raw_metric_clamped_to_unit_interval",
+        "performance": "selection_score_normalized_by_fixed_perf_bounds",
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "schema": "libreevolve.map_elites_descriptor_policy.v1"
+       },
+       "elite_archive_size": 50,
+       "elite_descriptor_records": [
+        {
+         "descriptors": {
+          "complexity": 0.00494,
+          "diversity": 0.6729464551,
+          "performance": 0.8
+         },
+         "program_id": "p10"
+        },
+        {
+         "descriptors": {
+          "complexity": 0.00148,
+          "diversity": 0.5,
+          "performance": 0.1
+         },
+         "program_id": "p02"
+        }
+       ],
+       "elite_program_ids": [
+        "p10",
+        "p02"
+       ],
+       "metric_cell_archives": [
+        {
+         "cells": [],
+         "metric": "score"
+        }
+       ],
+       "objective_archive_policy": {
+        "bound": 50,
+        "candidate_vector": "complete_normalized_declared_metrics_required",
+        "cell_replacement_policy": "scalar_primary_cells_plus_metric_specific_cell_overlays",
+        "dominance": "all_metrics_greater_or_equal_and_one_strictly_greater",
+        "metric_order": [
+         "score"
+        ],
+        "readiness": {
+         "durable_cross_run_metric_database": false,
+         "frontier_dominance_cell_replacement": false,
+         "llm_feedback_calibration_runner": false,
+         "metric_target_persistence_tables": false,
+         "primary_pareto_archive_replacement": false,
+         "remaining_gap": [
+          "primary_pareto_archive_replacement",
+          "frontier_dominance_cell_replacement",
+          "durable_cross_run_metric_database",
+          "metric_target_persistence_tables",
+          "llm_feedback_calibration_runner"
+         ],
+         "schema": "libreevolve.map_elites_objective_archive_readiness.v1"
+        },
+        "sampling_policy": "eligible_for_metric_frontier_and_metric_cell_sampling_via_island_retained_pool",
+        "schema": "libreevolve.map_elites_objective_archive_policy.v1",
+        "status": "bounded_non_dominated_archive_retention",
+        "trim_policy": "crowding_distance_then_selection_score_then_fitness"
+       },
+       "pareto_frontier_descriptor_records": [],
+       "pareto_frontier_program_ids": [],
+       "perf_bounds": [
+        0.0,
+        1.0
+       ],
+       "schema": "libreevolve.map_elites_state.v1"
+      },
+      "island_id": 2
+     },
+     {
+      "archive": {
+       "bins": 10,
+       "cells": [
+        {
+         "cell": [
+          6,
+          0,
+          0
+         ],
+         "descriptors": {
+          "complexity": 0.00169,
+          "diversity": 0.0,
+          "performance": 0.69
+         },
+         "program_id": "p11",
+         "selection_score": 0.69
+        },
+        {
+         "cell": [
+          7,
+          0,
+          5
+         ],
+         "descriptors": {
+          "complexity": 0.00169,
+          "diversity": 0.5,
+          "performance": 0.7
+         },
+         "program_id": "p03",
+         "selection_score": 0.7
+        }
+       ],
+       "complexity_max_chars": 100000,
+       "descriptor_axes": [
+        "performance",
+        "complexity",
+        "diversity"
+       ],
+       "descriptor_model": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "complexity_max_chars": 100000,
+        "diversity_reference_program_ids": [
+         "p03",
+         "p11"
+        ],
+        "dynamic_diversity_reference": true,
+        "performance_bounds": [
+         0.0,
+         1.0
+        ],
+        "readiness": {
+         "descriptor_training_inputs_recorded": false,
+         "evaluator_provided_descriptor_model": false,
+         "full_archive_rebin_engine": false,
+         "learned_descriptor_model": false,
+         "partial_archive_rebin_engine": false,
+         "remaining_gap": [
+          "stable_task_behavior_descriptor_contract",
+          "learned_descriptor_model",
+          "evaluator_provided_descriptor_model",
+          "full_archive_rebin_engine",
+          "partial_archive_rebin_engine",
+          "descriptor_training_inputs_recorded",
+          "restore_compatible_descriptor_revisioning"
+         ],
+         "restore_compatible_descriptor_revisioning": false,
+         "schema": "libreevolve.map_elites_descriptor_readiness.v1",
+         "stable_task_behavior_descriptor_contract": false
+        },
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "revision": 2,
+        "revision_policy": "increments_on_search_state_change",
+        "schema": "libreevolve.map_elites_descriptor_model.v1"
+       },
+       "descriptor_policy": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "candidate_metadata": "numeric_candidate_metadata_path_clamped_to_unit_interval",
+        "complexity": "workspace_descriptor_chars_clamped_to_configured_bound",
+        "diversity": "tfidf_char_ngram_distance_to_current_elite_archive",
+        "diversity_reference_program_ids": [
+         "p03",
+         "p11"
+        ],
+        "diversity_update_policy": "reference_updates_after_search_state_change",
+        "evaluation_metadata": "numeric_evaluation_metadata_path_clamped_to_unit_interval",
+        "metric": "normalized_metrics_axis_else_raw_metric_clamped_to_unit_interval",
+        "performance": "selection_score_normalized_by_fixed_perf_bounds",
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "schema": "libreevolve.map_elites_descriptor_policy.v1"
+       },
+       "elite_archive_size": 50,
+       "elite_descriptor_records": [
+        {
+         "descriptors": {
+          "complexity": 0.00169,
+          "diversity": 0.5,
+          "performance": 0.7
+         },
+         "program_id": "p03"
+        },
+        {
+         "descriptors": {
+          "complexity": 0.00169,
+          "diversity": 0.0,
+          "performance": 0.69
+         },
+         "program_id": "p11"
+        }
+       ],
+       "elite_program_ids": [
+        "p03",
+        "p11"
+       ],
+       "metric_cell_archives": [
+        {
+         "cells": [],
+         "metric": "score"
+        }
+       ],
+       "objective_archive_policy": {
+        "bound": 50,
+        "candidate_vector": "complete_normalized_declared_metrics_required",
+        "cell_replacement_policy": "scalar_primary_cells_plus_metric_specific_cell_overlays",
+        "dominance": "all_metrics_greater_or_equal_and_one_strictly_greater",
+        "metric_order": [
+         "score"
+        ],
+        "readiness": {
+         "durable_cross_run_metric_database": false,
+         "frontier_dominance_cell_replacement": false,
+         "llm_feedback_calibration_runner": false,
+         "metric_target_persistence_tables": false,
+         "primary_pareto_archive_replacement": false,
+         "remaining_gap": [
+          "primary_pareto_archive_replacement",
+          "frontier_dominance_cell_replacement",
+          "durable_cross_run_metric_database",
+          "metric_target_persistence_tables",
+          "llm_feedback_calibration_runner"
+         ],
+         "schema": "libreevolve.map_elites_objective_archive_readiness.v1"
+        },
+        "sampling_policy": "eligible_for_metric_frontier_and_metric_cell_sampling_via_island_retained_pool",
+        "schema": "libreevolve.map_elites_objective_archive_policy.v1",
+        "status": "bounded_non_dominated_archive_retention",
+        "trim_policy": "crowding_distance_then_selection_score_then_fitness"
+       },
+       "pareto_frontier_descriptor_records": [],
+       "pareto_frontier_program_ids": [],
+       "perf_bounds": [
+        0.0,
+        1.0
+       ],
+       "schema": "libreevolve.map_elites_state.v1"
+      },
+      "island_id": 3
+     },
+     {
+      "archive": {
+       "bins": 10,
+       "cells": [
+        {
+         "cell": [
+          6,
+          0,
+          5
+         ],
+         "descriptors": {
+          "complexity": 0.00484,
+          "diversity": 0.5,
+          "performance": 0.65
+         },
+         "program_id": "p07",
+         "selection_score": 0.65
+        }
+       ],
+       "complexity_max_chars": 100000,
+       "descriptor_axes": [
+        "performance",
+        "complexity",
+        "diversity"
+       ],
+       "descriptor_model": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "complexity_max_chars": 100000,
+        "diversity_reference_program_ids": [
+         "p07"
+        ],
+        "dynamic_diversity_reference": true,
+        "performance_bounds": [
+         0.0,
+         1.0
+        ],
+        "readiness": {
+         "descriptor_training_inputs_recorded": false,
+         "evaluator_provided_descriptor_model": false,
+         "full_archive_rebin_engine": false,
+         "learned_descriptor_model": false,
+         "partial_archive_rebin_engine": false,
+         "remaining_gap": [
+          "stable_task_behavior_descriptor_contract",
+          "learned_descriptor_model",
+          "evaluator_provided_descriptor_model",
+          "full_archive_rebin_engine",
+          "partial_archive_rebin_engine",
+          "descriptor_training_inputs_recorded",
+          "restore_compatible_descriptor_revisioning"
+         ],
+         "restore_compatible_descriptor_revisioning": false,
+         "schema": "libreevolve.map_elites_descriptor_readiness.v1",
+         "stable_task_behavior_descriptor_contract": false
+        },
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "revision": 1,
+        "revision_policy": "increments_on_search_state_change",
+        "schema": "libreevolve.map_elites_descriptor_model.v1"
+       },
+       "descriptor_policy": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "candidate_metadata": "numeric_candidate_metadata_path_clamped_to_unit_interval",
+        "complexity": "workspace_descriptor_chars_clamped_to_configured_bound",
+        "diversity": "tfidf_char_ngram_distance_to_current_elite_archive",
+        "diversity_reference_program_ids": [
+         "p07"
+        ],
+        "diversity_update_policy": "reference_updates_after_search_state_change",
+        "evaluation_metadata": "numeric_evaluation_metadata_path_clamped_to_unit_interval",
+        "metric": "normalized_metrics_axis_else_raw_metric_clamped_to_unit_interval",
+        "performance": "selection_score_normalized_by_fixed_perf_bounds",
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "schema": "libreevolve.map_elites_descriptor_policy.v1"
+       },
+       "elite_archive_size": 50,
+       "elite_descriptor_records": [
+        {
+         "descriptors": {
+          "complexity": 0.00484,
+          "diversity": 0.5,
+          "performance": 0.65
+         },
+         "program_id": "p07"
+        }
+       ],
+       "elite_program_ids": [
+        "p07"
+       ],
+       "metric_cell_archives": [
+        {
+         "cells": [],
+         "metric": "score"
+        }
+       ],
+       "objective_archive_policy": {
+        "bound": 50,
+        "candidate_vector": "complete_normalized_declared_metrics_required",
+        "cell_replacement_policy": "scalar_primary_cells_plus_metric_specific_cell_overlays",
+        "dominance": "all_metrics_greater_or_equal_and_one_strictly_greater",
+        "metric_order": [
+         "score"
+        ],
+        "readiness": {
+         "durable_cross_run_metric_database": false,
+         "frontier_dominance_cell_replacement": false,
+         "llm_feedback_calibration_runner": false,
+         "metric_target_persistence_tables": false,
+         "primary_pareto_archive_replacement": false,
+         "remaining_gap": [
+          "primary_pareto_archive_replacement",
+          "frontier_dominance_cell_replacement",
+          "durable_cross_run_metric_database",
+          "metric_target_persistence_tables",
+          "llm_feedback_calibration_runner"
+         ],
+         "schema": "libreevolve.map_elites_objective_archive_readiness.v1"
+        },
+        "sampling_policy": "eligible_for_metric_frontier_and_metric_cell_sampling_via_island_retained_pool",
+        "schema": "libreevolve.map_elites_objective_archive_policy.v1",
+        "status": "bounded_non_dominated_archive_retention",
+        "trim_policy": "crowding_distance_then_selection_score_then_fitness"
+       },
+       "pareto_frontier_descriptor_records": [],
+       "pareto_frontier_program_ids": [],
+       "perf_bounds": [
+        0.0,
+        1.0
+       ],
+       "schema": "libreevolve.map_elites_state.v1"
+      },
+      "island_id": 4
+     }
+    ],
+    "restore_status": "snapshot_persisted_full_archive_restore_supported",
+    "schema": "libreevolve.island_archive_contents.v1"
+   },
+   "archive_sequence": 9,
+   "archive_sequence_by_program_id": {
+    "p00": 1,
+    "p01": 2,
+    "p02": 3,
+    "p03": 4,
+    "p07": 5,
+    "p08": 6,
+    "p09": 7,
+    "p10": 8,
+    "p11": 9
+   },
+   "cursor_policy": "advance_only_on_search_state_changed",
+   "frontier_sample_index": 0,
+   "islands": [
+    {
+     "elite_count": 2,
+     "island_id": 0,
+     "metric_cell_archive_count": 0,
+     "occupied_cell_count": 2,
+     "pareto_frontier_count": 0
+    },
+    {
+     "elite_count": 2,
+     "island_id": 1,
+     "metric_cell_archive_count": 0,
+     "occupied_cell_count": 2,
+     "pareto_frontier_count": 0
+    },
+    {
+     "elite_count": 2,
+     "island_id": 2,
+     "metric_cell_archive_count": 0,
+     "occupied_cell_count": 2,
+     "pareto_frontier_count": 0
+    },
+    {
+     "elite_count": 2,
+     "island_id": 3,
+     "metric_cell_archive_count": 0,
+     "occupied_cell_count": 2,
+     "pareto_frontier_count": 0
+    },
+    {
+     "elite_count": 1,
+     "island_id": 4,
+     "metric_cell_archive_count": 0,
+     "occupied_cell_count": 1,
+     "pareto_frontier_count": 0
+    }
+   ],
+   "lineage_sample_index": 1,
+   "metric_sample_index": 0,
+   "migration_replay": {
+    "archive_contents_restore_covers_current_placements": true,
+    "limitations": [
+     "migration_event_order_not_applied_as_restore_engine",
+     "migration_skip_events_not_reconstructed",
+     "controller_pending_work_not_restored"
+    ],
+    "migration_sequence": 0,
+    "policy": "archive_contents_snapshot_restores_current_placements_without_replaying_migration_events",
+    "replay_engine_supported": false,
+    "schema": "libreevolve.island_migration_replay_policy.v1",
+    "status": "not_applied_as_restore_engine"
+   },
+   "migration_sequence": 0,
+   "n_islands": 5,
+   "next_island_id": 4,
+   "offspring_count_by_program_id": {
+    "p00": 2,
+    "p01": 2,
+    "p02": 1,
+    "p03": 5,
+    "p07": 1
+   },
+   "resume_status": "snapshot_persisted_cursor_and_full_archive_restore_supported",
+   "schema": "libreevolve.island_state.v1",
+   "topology_policy": {
+    "adaptive_island_count_supported": false,
+    "alphaevolve_policy_ready": false,
+    "configured_n_islands": 5,
+    "default_n_islands": 5,
+    "island_count_configurable": true,
+    "limitations": [
+     "no_adaptive_island_count_policy",
+     "no_non_ring_migration_topology",
+     "no_topology_specific_ablation_evidence",
+     "not_claimed_as_alphaevolve_identical_policy"
+    ],
+    "migration_execution": "synchronous_local_generation_boundary",
+    "migration_topology": "ring",
+    "non_ring_topologies_supported": false,
+    "policy": "config_n_islands_controls_local_synchronous_ring_migration_default_five",
+    "schema": "libreevolve.island_topology_policy.v1",
+    "status": "configured_synchronous_ring_topology"
+   }
+  },
+  "best": "p10",
+  "inspirations": [
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 8,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": true,
+       "selection_probability": 0.375,
+       "selection_probability_exact": "3/8",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.375,
+       "selection_probability_exact": "3/8",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": true,
+       "selection_probability": 0.375,
+       "selection_probability_exact": "3/8",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.375,
+       "selection_probability_exact": "3/8",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": true,
+       "selection_probability": 0.375,
+       "selection_probability_exact": "3/8",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": false,
+       "selection_probability": 0.375,
+       "selection_probability_exact": "3/8",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.375,
+       "selection_probability_exact": "3/8",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.375,
+       "selection_probability_exact": "3/8",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 13,
+     "effective_strategy": "random",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p01",
+       "p00",
+       "p02"
+      ],
+      "strategy": "random"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "uniform_sample_without_replacement",
+     "requested_count": 3,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.sample",
+        "population_size": 8,
+        "sample_size": 3
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.0029761905,
+     "selected_probability_exact": "1/336",
+     "selected_program_ids": [
+      "p01",
+      "p00",
+      "p02"
+     ],
+     "strategy": "random"
+    },
+    "selected": [
+     "p01",
+     "p00",
+     "p02"
+    ],
+    "strategy": "random"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 8,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 14,
+     "effective_strategy": "selection",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p07"
+      ],
+      "strategy": "selection"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "strategy": "selection"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p07"
+    ],
+    "strategy": "selection"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 8,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 15,
+     "effective_strategy": "metric",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p07"
+      ],
+      "strategy": "metric",
+      "target_metrics": []
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "strategy": "metric"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p07"
+    ],
+    "strategy": "metric"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 8,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 16,
+     "effective_strategy": "selection",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "fallback_strategy": "selection",
+      "frontier_size": 0,
+      "metric_order": [
+       "score"
+      ],
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p07"
+      ],
+      "strategy": "frontier"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "strategy": "frontier"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p07"
+    ],
+    "strategy": "frontier"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 8,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 17,
+     "effective_strategy": "lineage",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "lineages": [
+       {
+        "lineage_root_id": "p07",
+        "program_id": "p10"
+       },
+       {
+        "lineage_root_id": "p03",
+        "program_id": "p11"
+       },
+       {
+        "lineage_root_id": "p00",
+        "program_id": "p01"
+       },
+       {
+        "lineage_root_id": "p02",
+        "program_id": "p08"
+       },
+       {
+        "lineage_root_id": "p01",
+        "program_id": "p09"
+       }
+      ],
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p01"
+      ],
+      "strategy": "lineage"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p01"
+     ],
+     "strategy": "lineage"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p01"
+    ],
+    "strategy": "lineage"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 8,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.0,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p01",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.0,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.6729464551,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.0,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p07",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 18,
+     "effective_strategy": "novelty",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p07",
+       "p01"
+      ],
+      "strategy": "novelty"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p07",
+      "p01"
+     ],
+     "strategy": "novelty"
+    },
+    "selected": [
+     "p10",
+     "p07",
+     "p01"
+    ],
+    "strategy": "novelty"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 8,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 19,
+     "effective_strategy": "recency",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p11",
+       "p10",
+       "p09"
+      ],
+      "strategy": "recency"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p11",
+      "p10",
+      "p09"
+     ],
+     "strategy": "recency"
+    },
+    "selected": [
+     "p11",
+     "p10",
+     "p09"
+    ],
+    "strategy": "recency"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 8,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 20,
+     "effective_strategy": "mixed",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p07",
+       "p01"
+      ],
+      "strategy": "mixed"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic_with_ignored_draw",
+     "requested_count": 3,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "affects_selection": false,
+        "method": "random.sample",
+        "population_size": 8,
+        "sample_size": 8
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p07",
+      "p01"
+     ],
+     "strategy": "mixed"
+    },
+    "selected": [
+     "p10",
+     "p07",
+     "p01"
+    ],
+    "strategy": "mixed"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 8,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 21,
+     "effective_strategy": "selection",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "metric_diverse_plan": {
+      "deterministic_prefix_ids": [
+       "p10",
+       "p11",
+       "p07"
+      ],
+      "deterministic_suffix_ids": [],
+      "fallback_reason": "fewer_than_two_comparable_objectives",
+      "frontier_program_ids": [],
+      "metric_leaders": [],
+      "metric_order": [
+       "score"
+      ],
+      "programs_without_objective_vector": [],
+      "sample_pool": null,
+      "sample_pool_ids": [],
+      "sample_size": 0,
+      "schema": "libreevolve.metric_diverse_inspiration_plan.v1"
+     },
+     "policy_metadata": {
+      "available_metric_niches": [
+       "score"
+      ],
+      "distinct_metric_niches_covered": [],
+      "excluded_count": 1,
+      "fallback_reason": "fewer_than_two_comparable_objectives",
+      "fallback_strategy": "selection",
+      "frontier_size": 0,
+      "metric_order": [
+       "score"
+      ],
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_inspiration_roles": [
+       {
+        "metric_niches": [],
+        "program_id": "p10",
+        "role": "selection_fill",
+        "slot_index": 0
+       },
+       {
+        "metric_niches": [],
+        "program_id": "p11",
+        "role": "selection_fill",
+        "slot_index": 1
+       },
+       {
+        "metric_niches": [],
+        "program_id": "p07",
+        "role": "selection_fill",
+        "slot_index": 2
+       }
+      ],
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p07"
+      ],
+      "strategy": "metric_diverse",
+      "target_metrics": []
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "metric_niche_leaders_then_frontier_sample",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p07"
+     ],
+     "strategy": "metric_diverse"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p07"
+    ],
+    "strategy": "metric_diverse"
+   }
+  ],
+  "parents": [
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p08",
+      "p01",
+      "p10",
+      "p03",
+      "p07"
+     ],
+     "candidate_pool_size": 5,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 0,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 1,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "exploit"
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "exploit"
+    },
+    "selected": "p10",
+    "strategy": "exploit"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p03",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 9,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.1111111111,
+       "selection_probability_exact": "1/9",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": true,
+       "selection_probability": 0.1111111111,
+       "selection_probability_exact": "1/9",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.1111111111,
+       "selection_probability_exact": "1/9",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.1111111111,
+       "selection_probability_exact": "1/9",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.1111111111,
+       "selection_probability_exact": "1/9",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": false,
+       "selection_probability": 0.1111111111,
+       "selection_probability_exact": "1/9",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.1111111111,
+       "selection_probability_exact": "1/9",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.1111111111,
+       "selection_probability_exact": "1/9",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.1111111111,
+       "selection_probability_exact": "1/9",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 0,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 2,
+     "effective_strategy": "explore",
+     "policy_metadata": {
+      "selected_program_id": "p08",
+      "strategy": "explore"
+     },
+     "probability_kind": "selection",
+     "probability_model": "uniform_choice_with_multiplicity",
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.choice",
+        "population_size": 9
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.1111111111,
+     "selected_probability_exact": "1/9",
+     "selected_program_ids": [
+      "p08"
+     ],
+     "strategy": "explore"
+    },
+    "selected": "p08",
+    "strategy": "explore"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p08",
+      "p01",
+      "p10",
+      "p03",
+      "p07"
+     ],
+     "candidate_pool_size": 5,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 0,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 3,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "fallback_strategy": "exploit",
+      "metric_target_count": 0,
+      "selected_program_id": "p10",
+      "strategy": "metric",
+      "target_metric": null
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "metric"
+    },
+    "selected": "p10",
+    "strategy": "metric"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p08",
+      "p01",
+      "p10",
+      "p03",
+      "p07"
+     ],
+     "candidate_pool_size": 5,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 0,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 4,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "fallback_strategy": "exploit",
+      "frontier_size": 0,
+      "metric_order": [
+       "score"
+      ],
+      "selected_program_id": "p10",
+      "strategy": "frontier"
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "frontier"
+    },
+    "selected": "p10",
+    "strategy": "frontier"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p03",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 9,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 0,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 5,
+     "effective_strategy": "lineage",
+     "policy_metadata": {
+      "lineage_count": 5,
+      "lineage_index": 0,
+      "lineage_root_id": "p07",
+      "selected_program_id": "p10",
+      "strategy": "lineage"
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "lineage"
+    },
+    "selected": "p10",
+    "strategy": "lineage"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p03",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 9,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.0,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.0,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.6729464551,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.0,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 6,
+     "effective_strategy": "novelty",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "novelty"
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "novelty"
+    },
+    "selected": "p10",
+    "strategy": "novelty"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p03",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 9,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 7,
+     "effective_strategy": "recency",
+     "policy_metadata": {
+      "selected_program_id": "p11",
+      "strategy": "recency"
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p11"
+     ],
+     "strategy": "recency"
+    },
+    "selected": "p11",
+    "strategy": "recency"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p03",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 9,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0237717908,
+       "selection_probability_exact": "1715657000903046/72171971171321471",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0832012678,
+       "selection_probability_exact": "6004799503160661/72171971171321471",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0332805071,
+       "selection_probability_exact": "282578800148737/8490820137802526",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": true,
+       "selection_probability": 0.0624009509,
+       "selection_probability_exact": "4503599627370496/72171971171321471",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0277337559,
+       "selection_probability_exact": "2001599834386887/72171971171321471",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": false,
+       "selection_probability": 0.499207607,
+       "selection_probability_exact": "36028797018963968/72171971171321471",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0416006339,
+       "selection_probability_exact": "6004799503160661/144343942342642942",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.1664025357,
+       "selection_probability_exact": "12009599006321322/72171971171321471",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0624009509,
+       "selection_probability_exact": "4503599627370496/72171971171321471",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 8,
+     "effective_strategy": "visit_balanced",
+     "policy_metadata": {
+      "candidate_count": 9,
+      "selected_offspring_count": 0,
+      "selected_program_id": "p09",
+      "selected_rank": 7,
+      "strategy": "visit_balanced",
+      "visit_balanced_policy": {
+       "offspring_alpha": 1.0,
+       "rank_exponent": 1.0
+      }
+     },
+     "probability_kind": "selection",
+     "probability_model": "power_law_rank_times_offspring_penalty",
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.random",
+        "population_size": 9,
+        "value": 0.9602212637
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.0624009509,
+     "selected_probability_exact": "4503599627370496/72171971171321471",
+     "selected_program_ids": [
+      "p09"
+     ],
+     "strategy": "visit_balanced",
+     "visit_balanced_plan": {
+      "draw": 0.9602212637,
+      "offspring_counts": [
+       0,
+       5,
+       0,
+       1,
+       2,
+       0,
+       2,
+       0,
+       1
+      ],
+      "ordered_program_ids": [
+       "p10",
+       "p03",
+       "p11",
+       "p07",
+       "p01",
+       "p08",
+       "p00",
+       "p09",
+       "p02"
+      ],
+      "policy": {
+       "offspring_alpha": 1.0,
+       "rank_exponent": 1.0
+      },
+      "ranks": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8
+      ],
+      "schema": "libreevolve.visit_balanced_parent_plan.v1",
+      "selected_program_id": "p09",
+      "weights_exact": [
+       "1/1",
+       "6004799503160661/72057594037927936",
+       "6004799503160661/18014398509481984",
+       "1/8",
+       "4803839602528529/72057594037927936",
+       "6004799503160661/36028797018963968",
+       "857828500451523/18014398509481984",
+       "1/8",
+       "2001599834386887/36028797018963968"
+      ]
+     }
+    },
+    "selected": "p09",
+    "strategy": "visit_balanced"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p03",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 9,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 0.5555555556,
+       "selection_probability_exact": "5/9",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 9,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "exploit"
+     },
+     "probability_kind": "selection",
+     "probability_model": "explore_exploit_mixture",
+     "retained_pool_size": 9,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.random",
+        "value": 0.8563823401
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.5555555556,
+     "selected_probability_exact": "5/9",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "mixed",
+     "strategy_draw": {
+      "chosen_strategy": "exploit",
+      "draw": 0.8563823401,
+      "exploit_probability_exact": "1/2",
+      "exploit_program_id": "p10",
+      "explore_pool_ids": [
+       "p00",
+       "p08",
+       "p01",
+       "p09",
+       "p02",
+       "p10",
+       "p03",
+       "p11",
+       "p07"
+      ],
+      "explore_probability_exact": "1/2",
+      "explore_ratio": 0.5
+     }
+    },
+    "selected": "p10",
+    "strategy": "mixed"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p03",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 9,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 0.5555555556,
+       "selection_probability_exact": "5/9",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 10,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "exploit"
+     },
+     "probability_kind": "selection",
+     "probability_model": "explore_exploit_mixture",
+     "retained_pool_size": 9,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.random",
+        "value": 0.7584670968
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.5555555556,
+     "selected_probability_exact": "5/9",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "mixed",
+     "strategy_draw": {
+      "chosen_strategy": "exploit",
+      "draw": 0.7584670968,
+      "exploit_probability_exact": "1/2",
+      "exploit_program_id": "p10",
+      "explore_pool_ids": [
+       "p00",
+       "p08",
+       "p01",
+       "p09",
+       "p02",
+       "p10",
+       "p03",
+       "p11",
+       "p07"
+      ],
+      "explore_probability_exact": "1/2",
+      "explore_ratio": 0.5
+     }
+    },
+    "selected": "p10",
+    "strategy": "mixed"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p03",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 9,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 0.5555555556,
+       "selection_probability_exact": "5/9",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 11,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "exploit"
+     },
+     "probability_kind": "selection",
+     "probability_model": "explore_exploit_mixture",
+     "retained_pool_size": 9,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.random",
+        "value": 0.6019091347
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.5555555556,
+     "selected_probability_exact": "5/9",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "mixed",
+     "strategy_draw": {
+      "chosen_strategy": "exploit",
+      "draw": 0.6019091347,
+      "exploit_probability_exact": "1/2",
+      "exploit_program_id": "p10",
+      "explore_pool_ids": [
+       "p00",
+       "p08",
+       "p01",
+       "p09",
+       "p02",
+       "p10",
+       "p03",
+       "p11",
+       "p07"
+      ],
+      "explore_probability_exact": "1/2",
+      "explore_ratio": 0.5
+     }
+    },
+    "selected": "p10",
+    "strategy": "mixed"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p01",
+      "p09",
+      "p02",
+      "p10",
+      "p03",
+      "p11",
+      "p07"
+     ],
+     "candidate_pool_size": 9,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p01",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.55
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p09",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.2
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p02",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.1
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 0.5555555556,
+       "selection_probability_exact": "5/9",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.69
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p07",
+       "selected": false,
+       "selection_probability": 0.0555555556,
+       "selection_probability_exact": "1/18",
+       "selection_score": 0.65
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 12,
+     "effective_strategy": "explore",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "explore"
+     },
+     "probability_kind": "selection",
+     "probability_model": "explore_exploit_mixture",
+     "retained_pool_size": 9,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.random",
+        "value": 0.2756990122
+       },
+       {
+        "method": "random.choice",
+        "population_size": 9
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.5555555556,
+     "selected_probability_exact": "5/9",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "mixed",
+     "strategy_draw": {
+      "chosen_strategy": "explore",
+      "draw": 0.2756990122,
+      "exploit_probability_exact": "1/2",
+      "exploit_program_id": "p10",
+      "explore_pool_ids": [
+       "p00",
+       "p08",
+       "p01",
+       "p09",
+       "p02",
+       "p10",
+       "p03",
+       "p11",
+       "p07"
+      ],
+      "explore_probability_exact": "1/2",
+      "explore_ratio": 0.5
+     }
+    },
+    "selected": "p10",
+    "strategy": "mixed"
+   }
+  ]
+ },
+ "single_island": {
+  "admissions": [
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 1,
+    "cell": [
+     0,
+     0,
+     1
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00148,
+     "diversity": 0.5,
+     "performance": 0.4
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.4,
+       "value": 0.4
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p00",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.4,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 2,
+    "cell": [
+     1,
+     0,
+     0
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00166,
+     "diversity": 0.1848786438,
+     "performance": 0.55
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.55,
+       "value": 0.55
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p01",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.55,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 3,
+    "cell": [
+     0,
+     0,
+     0
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00148,
+     "diversity": 0.1093120688,
+     "performance": 0.1
+    },
+    "displaced_elite_ids": [],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.1,
+       "value": 0.1
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p02",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.1,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 4,
+    "cell": [
+     1,
+     0,
+     0
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": true,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00169,
+     "diversity": 0.3162461353,
+     "performance": 0.7
+    },
+    "displaced_elite_ids": [
+     "p02"
+    ],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.7,
+       "value": 0.7
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": "p01",
+    "program_id": "p03",
+    "reason": "cell_replaced",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.7,
+    "threshold": 0.0
+   },
+   {
+    "admitted": false,
+    "cell": null,
+    "cell_admitted": false,
+    "cell_replaced": false,
+    "descriptors": {},
+    "displaced_elite_ids": [],
+    "elite_retained": false,
+    "entered_cell": false,
+    "entered_elite": false,
+    "evaluation_is_valid": false,
+    "island_id": null,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.9,
+       "value": 0.9
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "previous_occupant_id": null,
+    "program_id": "p04",
+    "reason": "invalid_evaluation",
+    "sampling_eligible": false,
+    "search_state_changed": false,
+    "selection_score": 0.9,
+    "threshold": 0.0
+   },
+   {
+    "admitted": false,
+    "cell": null,
+    "cell_admitted": false,
+    "cell_replaced": false,
+    "descriptors": {},
+    "displaced_elite_ids": [],
+    "elite_retained": false,
+    "entered_cell": false,
+    "entered_elite": false,
+    "evaluation_is_valid": true,
+    "island_id": null,
+    "objective_scores": null,
+    "objective_scores_reason": "incomplete_objective_vector",
+    "objective_vector": null,
+    "previous_occupant_id": null,
+    "program_id": "p05",
+    "reason": "non_finite_fitness",
+    "sampling_eligible": false,
+    "search_state_changed": false,
+    "selection_score": null,
+    "threshold": 0.0
+   },
+   {
+    "admitted": false,
+    "cell": null,
+    "cell_admitted": false,
+    "cell_replaced": false,
+    "descriptors": {},
+    "displaced_elite_ids": [],
+    "elite_retained": false,
+    "entered_cell": false,
+    "entered_elite": false,
+    "evaluation_is_valid": true,
+    "island_id": null,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": true,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.0,
+       "value": -0.25
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "previous_occupant_id": null,
+    "program_id": "p06",
+    "reason": "below_threshold",
+    "sampling_eligible": false,
+    "search_state_changed": false,
+    "selection_score": -0.25,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 5,
+    "cell": [
+     1,
+     0,
+     1
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00484,
+     "diversity": 0.7942109693,
+     "performance": 0.65
+    },
+    "displaced_elite_ids": [
+     "p00"
+    ],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.65,
+       "value": 0.65
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": null,
+    "program_id": "p07",
+    "reason": "empty_cell",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.65,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 6,
+    "cell": [
+     0,
+     0,
+     0
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": true,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00148,
+     "diversity": 0.4447123619,
+     "performance": 0.45
+    },
+    "displaced_elite_ids": [
+     "p08"
+    ],
+    "elite_retained": false,
+    "entered_cell": true,
+    "entered_elite": false,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.45,
+       "value": 0.45
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": "p02",
+    "program_id": "p08",
+    "reason": "cell_replaced",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.45,
+    "threshold": 0.0
+   },
+   {
+    "admitted": false,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 7,
+    "cell": [
+     0,
+     0,
+     0
+    ],
+    "cell_admitted": false,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "not_improving_cell",
+    "descriptors": {
+     "complexity": 0.00166,
+     "diversity": 0.3820601584,
+     "performance": 0.2
+    },
+    "displaced_elite_ids": [
+     "p09"
+    ],
+    "elite_retained": false,
+    "entered_cell": false,
+    "entered_elite": false,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.2,
+       "value": 0.2
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": "p08",
+    "program_id": "p09",
+    "reason": "not_improving_cell",
+    "sampling_eligible": false,
+    "search_state_changed": false,
+    "selection_score": 0.2,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 8,
+    "cell": [
+     1,
+     0,
+     1
+    ],
+    "cell_admitted": true,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": true,
+    "cell_replacement_reason": "scalar_selection_key_improved",
+    "descriptors": {
+     "complexity": 0.00494,
+     "diversity": 0.5264943201,
+     "performance": 0.8
+    },
+    "displaced_elite_ids": [
+     "p01"
+    ],
+    "elite_retained": true,
+    "entered_cell": true,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.8,
+       "value": 0.8
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": "p07",
+    "program_id": "p10",
+    "reason": "cell_replaced",
+    "sampling_eligible": true,
+    "search_state_changed": true,
+    "selection_score": 0.8,
+    "threshold": 0.0
+   },
+   {
+    "admitted": true,
+    "archive_replacement_policy": "scalar",
+    "archive_sequence": 9,
+    "cell": [
+     1,
+     0,
+     1
+    ],
+    "cell_admitted": false,
+    "cell_front_replaced_ids": [],
+    "cell_front_size": 1,
+    "cell_replaced": false,
+    "cell_replacement_reason": "not_improving_cell",
+    "descriptors": {
+     "complexity": 0.00169,
+     "diversity": 0.5095512991,
+     "performance": 0.69
+    },
+    "displaced_elite_ids": [
+     "p07"
+    ],
+    "elite_retained": true,
+    "entered_cell": false,
+    "entered_elite": true,
+    "evaluation_is_valid": true,
+    "island_id": 0,
+    "metric_cell_reason": "incomplete_objective_vector",
+    "metric_cell_replacements": [],
+    "metric_cell_retained": false,
+    "objective_scores": {
+     "metric_order": [
+      "score"
+     ],
+     "objectives": [
+      {
+       "bounds": [
+        0.0,
+        1.0
+       ],
+       "clamped": false,
+       "direction": "maximize",
+       "name": "score",
+       "normalized": 0.69,
+       "value": 0.69
+      }
+     ],
+     "policy": "finite_raw_objective_vector_v1"
+    },
+    "objective_vector": null,
+    "pareto_frontier_reason": "incomplete_objective_vector",
+    "pareto_frontier_replaced_ids": [],
+    "pareto_frontier_retained": false,
+    "pareto_frontier_size": 0,
+    "previous_occupant_id": "p10",
+    "program_id": "p11",
+    "reason": "elite_only",
+    "sampling_eligible": false,
+    "search_state_changed": true,
+    "selection_score": 0.69,
+    "threshold": 0.0
+   }
+  ],
+  "all_program_ids": [
+   "p00",
+   "p01",
+   "p02",
+   "p03",
+   "p04",
+   "p06",
+   "p07",
+   "p08",
+   "p09",
+   "p10",
+   "p11"
+  ],
+  "archive_state": {
+   "archive_contents": {
+    "islands": [
+     {
+      "archive": {
+       "bins": 2,
+       "cells": [
+        {
+         "cell": [
+          0,
+          0,
+          0
+         ],
+         "descriptors": {
+          "complexity": 0.00148,
+          "diversity": 0.4447123619,
+          "performance": 0.45
+         },
+         "program_id": "p08",
+         "selection_score": 0.45
+        },
+        {
+         "cell": [
+          0,
+          0,
+          1
+         ],
+         "descriptors": {
+          "complexity": 0.00148,
+          "diversity": 0.5,
+          "performance": 0.4
+         },
+         "program_id": "p00",
+         "selection_score": 0.4
+        },
+        {
+         "cell": [
+          1,
+          0,
+          0
+         ],
+         "descriptors": {
+          "complexity": 0.00169,
+          "diversity": 0.3162461353,
+          "performance": 0.7
+         },
+         "program_id": "p03",
+         "selection_score": 0.7
+        },
+        {
+         "cell": [
+          1,
+          0,
+          1
+         ],
+         "descriptors": {
+          "complexity": 0.00494,
+          "diversity": 0.5264943201,
+          "performance": 0.8
+         },
+         "program_id": "p10",
+         "selection_score": 0.8
+        }
+       ],
+       "complexity_max_chars": 100000,
+       "descriptor_axes": [
+        "performance",
+        "complexity",
+        "diversity"
+       ],
+       "descriptor_model": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "complexity_max_chars": 100000,
+        "diversity_reference_program_ids": [
+         "p10",
+         "p03",
+         "p11"
+        ],
+        "dynamic_diversity_reference": true,
+        "performance_bounds": [
+         0.0,
+         1.0
+        ],
+        "readiness": {
+         "descriptor_training_inputs_recorded": false,
+         "evaluator_provided_descriptor_model": false,
+         "full_archive_rebin_engine": false,
+         "learned_descriptor_model": false,
+         "partial_archive_rebin_engine": false,
+         "remaining_gap": [
+          "stable_task_behavior_descriptor_contract",
+          "learned_descriptor_model",
+          "evaluator_provided_descriptor_model",
+          "full_archive_rebin_engine",
+          "partial_archive_rebin_engine",
+          "descriptor_training_inputs_recorded",
+          "restore_compatible_descriptor_revisioning"
+         ],
+         "restore_compatible_descriptor_revisioning": false,
+         "schema": "libreevolve.map_elites_descriptor_readiness.v1",
+         "stable_task_behavior_descriptor_contract": false
+        },
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "revision": 8,
+        "revision_policy": "increments_on_search_state_change",
+        "schema": "libreevolve.map_elites_descriptor_model.v1"
+       },
+       "descriptor_policy": {
+        "axes": [
+         "performance",
+         "complexity",
+         "diversity"
+        ],
+        "candidate_metadata": "numeric_candidate_metadata_path_clamped_to_unit_interval",
+        "complexity": "workspace_descriptor_chars_clamped_to_configured_bound",
+        "diversity": "tfidf_char_ngram_distance_to_current_elite_archive",
+        "diversity_reference_program_ids": [
+         "p10",
+         "p03",
+         "p11"
+        ],
+        "diversity_update_policy": "reference_updates_after_search_state_change",
+        "evaluation_metadata": "numeric_evaluation_metadata_path_clamped_to_unit_interval",
+        "metric": "normalized_metrics_axis_else_raw_metric_clamped_to_unit_interval",
+        "performance": "selection_score_normalized_by_fixed_perf_bounds",
+        "rebin_policy": "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots",
+        "schema": "libreevolve.map_elites_descriptor_policy.v1"
+       },
+       "elite_archive_size": 3,
+       "elite_descriptor_records": [
+        {
+         "descriptors": {
+          "complexity": 0.00494,
+          "diversity": 0.5264943201,
+          "performance": 0.8
+         },
+         "program_id": "p10"
+        },
+        {
+         "descriptors": {
+          "complexity": 0.00169,
+          "diversity": 0.3162461353,
+          "performance": 0.7
+         },
+         "program_id": "p03"
+        },
+        {
+         "descriptors": {
+          "complexity": 0.00169,
+          "diversity": 0.5095512991,
+          "performance": 0.69
+         },
+         "program_id": "p11"
+        }
+       ],
+       "elite_program_ids": [
+        "p10",
+        "p03",
+        "p11"
+       ],
+       "metric_cell_archives": [
+        {
+         "cells": [],
+         "metric": "score"
+        }
+       ],
+       "objective_archive_policy": {
+        "bound": 3,
+        "candidate_vector": "complete_normalized_declared_metrics_required",
+        "cell_replacement_policy": "scalar_primary_cells_plus_metric_specific_cell_overlays",
+        "dominance": "all_metrics_greater_or_equal_and_one_strictly_greater",
+        "metric_order": [
+         "score"
+        ],
+        "readiness": {
+         "durable_cross_run_metric_database": false,
+         "frontier_dominance_cell_replacement": false,
+         "llm_feedback_calibration_runner": false,
+         "metric_target_persistence_tables": false,
+         "primary_pareto_archive_replacement": false,
+         "remaining_gap": [
+          "primary_pareto_archive_replacement",
+          "frontier_dominance_cell_replacement",
+          "durable_cross_run_metric_database",
+          "metric_target_persistence_tables",
+          "llm_feedback_calibration_runner"
+         ],
+         "schema": "libreevolve.map_elites_objective_archive_readiness.v1"
+        },
+        "sampling_policy": "eligible_for_metric_frontier_and_metric_cell_sampling_via_island_retained_pool",
+        "schema": "libreevolve.map_elites_objective_archive_policy.v1",
+        "status": "bounded_non_dominated_archive_retention",
+        "trim_policy": "crowding_distance_then_selection_score_then_fitness"
+       },
+       "pareto_frontier_descriptor_records": [],
+       "pareto_frontier_program_ids": [],
+       "perf_bounds": [
+        0.0,
+        1.0
+       ],
+       "schema": "libreevolve.map_elites_state.v1"
+      },
+      "island_id": 0
+     }
+    ],
+    "restore_status": "snapshot_persisted_full_archive_restore_supported",
+    "schema": "libreevolve.island_archive_contents.v1"
+   },
+   "archive_sequence": 9,
+   "archive_sequence_by_program_id": {
+    "p00": 1,
+    "p01": 2,
+    "p02": 3,
+    "p03": 4,
+    "p07": 5,
+    "p08": 6,
+    "p10": 8,
+    "p11": 9
+   },
+   "cursor_policy": "advance_only_on_search_state_changed",
+   "frontier_sample_index": 0,
+   "islands": [
+    {
+     "elite_count": 3,
+     "island_id": 0,
+     "metric_cell_archive_count": 0,
+     "occupied_cell_count": 4,
+     "pareto_frontier_count": 0
+    }
+   ],
+   "lineage_sample_index": 1,
+   "metric_sample_index": 0,
+   "migration_replay": {
+    "archive_contents_restore_covers_current_placements": true,
+    "limitations": [
+     "migration_event_order_not_applied_as_restore_engine",
+     "migration_skip_events_not_reconstructed",
+     "controller_pending_work_not_restored"
+    ],
+    "migration_sequence": 0,
+    "policy": "archive_contents_snapshot_restores_current_placements_without_replaying_migration_events",
+    "replay_engine_supported": false,
+    "schema": "libreevolve.island_migration_replay_policy.v1",
+    "status": "not_applied_as_restore_engine"
+   },
+   "migration_sequence": 0,
+   "n_islands": 1,
+   "next_island_id": 0,
+   "offspring_count_by_program_id": {
+    "p00": 2,
+    "p01": 2,
+    "p02": 1,
+    "p03": 5,
+    "p07": 1
+   },
+   "resume_status": "snapshot_persisted_cursor_and_full_archive_restore_supported",
+   "schema": "libreevolve.island_state.v1",
+   "topology_policy": {
+    "adaptive_island_count_supported": false,
+    "alphaevolve_policy_ready": false,
+    "configured_n_islands": 1,
+    "default_n_islands": 5,
+    "island_count_configurable": true,
+    "limitations": [
+     "no_adaptive_island_count_policy",
+     "no_non_ring_migration_topology",
+     "no_topology_specific_ablation_evidence",
+     "not_claimed_as_alphaevolve_identical_policy"
+    ],
+    "migration_execution": "synchronous_local_generation_boundary",
+    "migration_topology": "ring",
+    "non_ring_topologies_supported": false,
+    "policy": "config_n_islands_controls_local_synchronous_ring_migration_default_five",
+    "schema": "libreevolve.island_topology_policy.v1",
+    "status": "configured_synchronous_ring_topology"
+   }
+  },
+  "best": "p10",
+  "inspirations": [
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p10"
+     ],
+     "candidate_pool_size": 3,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 13,
+     "effective_strategy": "random",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p00",
+       "p08"
+      ],
+      "strategy": "random"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "uniform_sample_without_replacement",
+     "requested_count": 3,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.sample",
+        "population_size": 3,
+        "sample_size": 3
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.1666666667,
+     "selected_probability_exact": "1/6",
+     "selected_program_ids": [
+      "p10",
+      "p00",
+      "p08"
+     ],
+     "strategy": "random"
+    },
+    "selected": [
+     "p10",
+     "p00",
+     "p08"
+    ],
+    "strategy": "random"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 14,
+     "effective_strategy": "selection",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p08"
+      ],
+      "strategy": "selection"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p08"
+     ],
+     "strategy": "selection"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p08"
+    ],
+    "strategy": "selection"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 15,
+     "effective_strategy": "metric",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p08"
+      ],
+      "strategy": "metric",
+      "target_metrics": []
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p08"
+     ],
+     "strategy": "metric"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p08"
+    ],
+    "strategy": "metric"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 16,
+     "effective_strategy": "selection",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "fallback_strategy": "selection",
+      "frontier_size": 0,
+      "metric_order": [
+       "score"
+      ],
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p08"
+      ],
+      "strategy": "frontier"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p08"
+     ],
+     "strategy": "frontier"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p08"
+    ],
+    "strategy": "frontier"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 17,
+     "effective_strategy": "lineage",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "lineages": [
+       {
+        "lineage_root_id": "p07",
+        "program_id": "p10"
+       },
+       {
+        "lineage_root_id": "p03",
+        "program_id": "p11"
+       },
+       {
+        "lineage_root_id": "p02",
+        "program_id": "p08"
+       },
+       {
+        "lineage_root_id": "p00",
+        "program_id": "p00"
+       }
+      ],
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p08"
+      ],
+      "strategy": "lineage"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p08"
+     ],
+     "strategy": "lineage"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p08"
+    ],
+    "strategy": "lineage"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p00",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.4447123619,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5264943201,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5095512991,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 18,
+     "effective_strategy": "novelty",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p00"
+      ],
+      "strategy": "novelty"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p00"
+     ],
+     "strategy": "novelty"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p00"
+    ],
+    "strategy": "novelty"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 19,
+     "effective_strategy": "recency",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p11",
+       "p10",
+       "p08"
+      ],
+      "strategy": "recency"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p11",
+      "p10",
+      "p08"
+     ],
+     "strategy": "recency"
+    },
+    "selected": [
+     "p11",
+     "p10",
+     "p08"
+    ],
+    "strategy": "recency"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 20,
+     "effective_strategy": "mixed",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "policy_metadata": {
+      "excluded_count": 1,
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p00"
+      ],
+      "strategy": "mixed"
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "deterministic_with_ignored_draw",
+     "requested_count": 3,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "affects_selection": false,
+        "method": "random.sample",
+        "population_size": 4,
+        "sample_size": 4
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p00"
+     ],
+     "strategy": "mixed"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p00"
+    ],
+    "strategy": "mixed"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "inspiration",
+     "decision_sequence": 21,
+     "effective_strategy": "selection",
+     "excluded_program_ids": [
+      "p03"
+     ],
+     "metric_diverse_plan": {
+      "deterministic_prefix_ids": [
+       "p10",
+       "p11",
+       "p08"
+      ],
+      "deterministic_suffix_ids": [],
+      "fallback_reason": "fewer_than_two_comparable_objectives",
+      "frontier_program_ids": [],
+      "metric_leaders": [],
+      "metric_order": [
+       "score"
+      ],
+      "programs_without_objective_vector": [],
+      "sample_pool": null,
+      "sample_pool_ids": [],
+      "sample_size": 0,
+      "schema": "libreevolve.metric_diverse_inspiration_plan.v1"
+     },
+     "policy_metadata": {
+      "available_metric_niches": [
+       "score"
+      ],
+      "distinct_metric_niches_covered": [],
+      "excluded_count": 1,
+      "fallback_reason": "fewer_than_two_comparable_objectives",
+      "fallback_strategy": "selection",
+      "frontier_size": 0,
+      "metric_order": [
+       "score"
+      ],
+      "requested_count": 3,
+      "sample_kind": "diverse",
+      "selected_count": 3,
+      "selected_inspiration_roles": [
+       {
+        "metric_niches": [],
+        "program_id": "p10",
+        "role": "selection_fill",
+        "slot_index": 0
+       },
+       {
+        "metric_niches": [],
+        "program_id": "p11",
+        "role": "selection_fill",
+        "slot_index": 1
+       },
+       {
+        "metric_niches": [],
+        "program_id": "p08",
+        "role": "selection_fill",
+        "slot_index": 2
+       }
+      ],
+      "selected_program_ids": [
+       "p10",
+       "p11",
+       "p08"
+      ],
+      "strategy": "metric_diverse",
+      "target_metrics": []
+     },
+     "probability_kind": "inclusion",
+     "probability_model": "metric_niche_leaders_then_frontier_sample",
+     "requested_count": 3,
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10",
+      "p11",
+      "p08"
+     ],
+     "strategy": "metric_diverse"
+    },
+    "selected": [
+     "p10",
+     "p11",
+     "p08"
+    ],
+    "strategy": "metric_diverse"
+   }
+  ],
+  "parents": [
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p10"
+     ],
+     "candidate_pool_size": 1,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 0,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 1,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "exploit"
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "exploit"
+    },
+    "selected": "p10",
+    "strategy": "exploit"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p03",
+      "p08",
+      "p10"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": true,
+       "selection_probability": 0.25,
+       "selection_probability_exact": "1/4",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.25,
+       "selection_probability_exact": "1/4",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.25,
+       "selection_probability_exact": "1/4",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": false,
+       "selection_probability": 0.25,
+       "selection_probability_exact": "1/4",
+       "selection_score": 0.8
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 0,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 2,
+     "effective_strategy": "explore",
+     "policy_metadata": {
+      "selected_program_id": "p00",
+      "strategy": "explore"
+     },
+     "probability_kind": "selection",
+     "probability_model": "uniform_choice_with_multiplicity",
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.choice",
+        "population_size": 4
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.25,
+     "selected_probability_exact": "1/4",
+     "selected_program_ids": [
+      "p00"
+     ],
+     "strategy": "explore"
+    },
+    "selected": "p00",
+    "strategy": "explore"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p10"
+     ],
+     "candidate_pool_size": 1,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 0,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 3,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "fallback_strategy": "exploit",
+      "metric_target_count": 0,
+      "selected_program_id": "p10",
+      "strategy": "metric",
+      "target_metric": null
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "metric"
+    },
+    "selected": "p10",
+    "strategy": "metric"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p10"
+     ],
+     "candidate_pool_size": 1,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 0,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 4,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "fallback_strategy": "exploit",
+      "frontier_size": 0,
+      "metric_order": [
+       "score"
+      ],
+      "selected_program_id": "p10",
+      "strategy": "frontier"
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "frontier"
+    },
+    "selected": "p10",
+    "strategy": "frontier"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p03",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 5,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 0,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 5,
+     "effective_strategy": "lineage",
+     "policy_metadata": {
+      "lineage_count": 5,
+      "lineage_index": 0,
+      "lineage_root_id": "p07",
+      "selected_program_id": "p10",
+      "strategy": "lineage"
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "lineage"
+    },
+    "selected": "p10",
+    "strategy": "lineage"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p03",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 5,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.3162461353,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.4447123619,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5264943201,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "novelty_descriptor": 0.5095512991,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 6,
+     "effective_strategy": "novelty",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "novelty"
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "novelty"
+    },
+    "selected": "p10",
+    "strategy": "novelty"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p03",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 5,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": false,
+       "selection_probability": 0.0,
+       "selection_probability_exact": "0/1",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": true,
+       "selection_probability": 1.0,
+       "selection_probability_exact": "1/1",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 7,
+     "effective_strategy": "recency",
+     "policy_metadata": {
+      "selected_program_id": "p11",
+      "strategy": "recency"
+     },
+     "probability_kind": "selection",
+     "probability_model": "deterministic",
+     "rng": {
+      "consumed": false,
+      "draws": [],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 1.0,
+     "selected_probability_exact": "1/1",
+     "selected_program_ids": [
+      "p11"
+     ],
+     "strategy": "recency"
+    },
+    "selected": "p11",
+    "strategy": "recency"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p03",
+      "p08",
+      "p10",
+      "p11"
+     ],
+     "candidate_pool_size": 5,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.0384615385,
+       "selection_probability_exact": "1/26",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.0480769231,
+       "selection_probability_exact": "6004799503160661/124899829665741754",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": true,
+       "selection_probability": 0.1442307692,
+       "selection_probability_exact": "9007199254740992/62449914832870877",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": false,
+       "selection_probability": 0.5769230769,
+       "selection_probability_exact": "36028797018963968/62449914832870877",
+       "selection_score": 0.8
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p11",
+       "selected": false,
+       "selection_probability": 0.1923076923,
+       "selection_probability_exact": "12009599006321322/62449914832870877",
+       "selection_score": 0.69
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 8,
+     "effective_strategy": "visit_balanced",
+     "policy_metadata": {
+      "candidate_count": 5,
+      "selected_offspring_count": 0,
+      "selected_program_id": "p08",
+      "selected_rank": 3,
+      "strategy": "visit_balanced",
+      "visit_balanced_policy": {
+       "offspring_alpha": 1.0,
+       "rank_exponent": 1.0
+      }
+     },
+     "probability_kind": "selection",
+     "probability_model": "power_law_rank_times_offspring_penalty",
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.random",
+        "population_size": 5,
+        "value": 0.9602212637
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.1442307692,
+     "selected_probability_exact": "9007199254740992/62449914832870877",
+     "selected_program_ids": [
+      "p08"
+     ],
+     "strategy": "visit_balanced",
+     "visit_balanced_plan": {
+      "draw": 0.9602212637,
+      "offspring_counts": [
+       0,
+       5,
+       0,
+       0,
+       2
+      ],
+      "ordered_program_ids": [
+       "p10",
+       "p03",
+       "p11",
+       "p08",
+       "p00"
+      ],
+      "policy": {
+       "offspring_alpha": 1.0,
+       "rank_exponent": 1.0
+      },
+      "ranks": [
+       0,
+       1,
+       2,
+       3,
+       4
+      ],
+      "schema": "libreevolve.visit_balanced_parent_plan.v1",
+      "selected_program_id": "p08",
+      "weights_exact": [
+       "1/1",
+       "6004799503160661/72057594037927936",
+       "6004799503160661/18014398509481984",
+       "1/4",
+       "4803839602528529/72057594037927936"
+      ]
+     }
+    },
+    "selected": "p08",
+    "strategy": "visit_balanced"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p03",
+      "p08",
+      "p10"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 0.625,
+       "selection_probability_exact": "5/8",
+       "selection_score": 0.8
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 9,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "exploit"
+     },
+     "probability_kind": "selection",
+     "probability_model": "explore_exploit_mixture",
+     "retained_pool_size": 5,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.random",
+        "value": 0.8563823401
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.625,
+     "selected_probability_exact": "5/8",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "mixed",
+     "strategy_draw": {
+      "chosen_strategy": "exploit",
+      "draw": 0.8563823401,
+      "exploit_probability_exact": "1/2",
+      "exploit_program_id": "p10",
+      "explore_pool_ids": [
+       "p00",
+       "p03",
+       "p08",
+       "p10"
+      ],
+      "explore_probability_exact": "1/2",
+      "explore_ratio": 0.5
+     }
+    },
+    "selected": "p10",
+    "strategy": "mixed"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p03",
+      "p08",
+      "p10"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 0.625,
+       "selection_probability_exact": "5/8",
+       "selection_score": 0.8
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 10,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "exploit"
+     },
+     "probability_kind": "selection",
+     "probability_model": "explore_exploit_mixture",
+     "retained_pool_size": 5,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.random",
+        "value": 0.7584670968
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.625,
+     "selected_probability_exact": "5/8",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "mixed",
+     "strategy_draw": {
+      "chosen_strategy": "exploit",
+      "draw": 0.7584670968,
+      "exploit_probability_exact": "1/2",
+      "exploit_program_id": "p10",
+      "explore_pool_ids": [
+       "p00",
+       "p03",
+       "p08",
+       "p10"
+      ],
+      "explore_probability_exact": "1/2",
+      "explore_ratio": 0.5
+     }
+    },
+    "selected": "p10",
+    "strategy": "mixed"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p03",
+      "p08",
+      "p10"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": true,
+       "selection_probability": 0.625,
+       "selection_probability_exact": "5/8",
+       "selection_score": 0.8
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 11,
+     "effective_strategy": "exploit",
+     "policy_metadata": {
+      "selected_program_id": "p10",
+      "strategy": "exploit"
+     },
+     "probability_kind": "selection",
+     "probability_model": "explore_exploit_mixture",
+     "retained_pool_size": 5,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.random",
+        "value": 0.6019091347
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.625,
+     "selected_probability_exact": "5/8",
+     "selected_program_ids": [
+      "p10"
+     ],
+     "strategy": "mixed",
+     "strategy_draw": {
+      "chosen_strategy": "exploit",
+      "draw": 0.6019091347,
+      "exploit_probability_exact": "1/2",
+      "exploit_program_id": "p10",
+      "explore_pool_ids": [
+       "p00",
+       "p03",
+       "p08",
+       "p10"
+      ],
+      "explore_probability_exact": "1/2",
+      "explore_ratio": 0.5
+     }
+    },
+    "selected": "p10",
+    "strategy": "mixed"
+   },
+   {
+    "decision": {
+     "candidate_pool_ids": [
+      "p00",
+      "p03",
+      "p08",
+      "p10"
+     ],
+     "candidate_pool_size": 4,
+     "candidates": [
+      {
+       "multiplicity": 1,
+       "program_id": "p00",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.4
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p03",
+       "selected": false,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.7
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p08",
+       "selected": true,
+       "selection_probability": 0.125,
+       "selection_probability_exact": "1/8",
+       "selection_score": 0.45
+      },
+      {
+       "multiplicity": 1,
+       "program_id": "p10",
+       "selected": false,
+       "selection_probability": 0.625,
+       "selection_probability_exact": "5/8",
+       "selection_score": 0.8
+      }
+     ],
+     "cursor_state": {
+      "frontier_sample_index": 0,
+      "lineage_sample_index": 1,
+      "metric_sample_index": 0
+     },
+     "decision_kind": "parent",
+     "decision_sequence": 12,
+     "effective_strategy": "explore",
+     "policy_metadata": {
+      "selected_program_id": "p08",
+      "strategy": "explore"
+     },
+     "probability_kind": "selection",
+     "probability_model": "explore_exploit_mixture",
+     "retained_pool_size": 5,
+     "rng": {
+      "consumed": true,
+      "draws": [
+       {
+        "method": "random.random",
+        "value": 0.2756990122
+       },
+       {
+        "method": "random.choice",
+        "population_size": 4
+       }
+      ],
+      "seed": 42,
+      "state_sha256_after": "<sha256>",
+      "state_sha256_before": "<sha256>"
+     },
+     "schema": "libreevolve.sampling_decision.v1",
+     "selected_probability": 0.125,
+     "selected_probability_exact": "1/8",
+     "selected_program_ids": [
+      "p08"
+     ],
+     "strategy": "mixed",
+     "strategy_draw": {
+      "chosen_strategy": "explore",
+      "draw": 0.2756990122,
+      "exploit_probability_exact": "1/2",
+      "exploit_program_id": "p10",
+      "explore_pool_ids": [
+       "p00",
+       "p03",
+       "p08",
+       "p10"
+      ],
+      "explore_probability_exact": "1/2",
+      "explore_ratio": 0.5
+     }
+    },
+    "selected": "p08",
+    "strategy": "mixed"
+   }
+  ]
+ }
+}

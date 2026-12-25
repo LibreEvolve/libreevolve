@@ -218,22 +218,31 @@ class IslandModel:
                 self._current = (self._current + 1) % self.n_islands
         return event
 
-    def sample(self, strategy: str = "exploit") -> Program | None:
+    def sample(
+        self, strategy: str = "exploit", exclude_ids: set[str] | None = None
+    ) -> Program | None:
+        """Select one parent with ``strategy``.
+
+        ``exclude_ids`` names retained programs that are not sampling-eligible
+        (see :mod:`libreevolve.population.candidate_status`). With no
+        exclusions every pool is exactly the retained archive, as before.
+        """
+        exclude = validate_exclude_ids(exclude_ids, "island exclude_ids")
         self._last_sample_metadata = {"strategy": strategy}
         if strategy == "exploit":
-            cands = [i.best() for i in self.islands if i.best()]
+            cands = self.island_best_programs(exclude)
             selected = max(cands, key=_selection_key) if cands else None
             self._record_sample_metadata(strategy, selected)
             return selected
         if strategy == "explore":
-            pool = [p for i in self.islands for p in i.occupied_cells()]
+            pool = self.explore_pool(exclude)
             selected = self._rng.choice(pool) if pool else None
             self._record_sample_metadata(strategy, selected)
             return selected
         if strategy == "metric":
-            entries = _metric_leader_entries(self._retained_programs(), self._metric_order)
+            entries = _metric_leader_entries(self._retained_programs(exclude), self._metric_order)
             if not entries:
-                selected = self.sample("exploit")
+                selected = self.sample("exploit", exclude)
                 self._last_sample_metadata = {
                     "strategy": strategy,
                     "fallback_strategy": "exploit",
@@ -255,10 +264,10 @@ class IslandModel:
             return selected
         if strategy == "frontier":
             frontier = _frontier_programs(
-                self._retained_programs(), self._metric_order
+                self._retained_programs(exclude), self._metric_order
             )
             if not frontier:
-                selected = self.sample("exploit")
+                selected = self.sample("exploit", exclude)
                 self._last_sample_metadata = {
                     "strategy": strategy,
                     "fallback_strategy": "exploit",
@@ -279,9 +288,9 @@ class IslandModel:
             }
             return selected
         if strategy == "lineage":
-            representatives = _lineage_representatives(self._retained_programs())
+            representatives = _lineage_representatives(self._retained_programs(exclude))
             if not representatives:
-                selected = self.sample("exploit")
+                selected = self.sample("exploit", exclude)
                 self._last_sample_metadata = {
                     "strategy": strategy,
                     "fallback_strategy": "exploit",
@@ -301,19 +310,19 @@ class IslandModel:
             }
             return selected
         if strategy == "novelty":
-            pool = self._retained_programs()
+            pool = self._retained_programs(exclude)
             selected = max(pool, key=_novelty_key) if pool else None
             self._record_sample_metadata(strategy, selected)
             return selected
         if strategy == "recency":
-            pool = self._retained_programs()
+            pool = self._retained_programs(exclude)
             selected = max(pool, key=self._recency_key) if pool else None
             self._record_sample_metadata(strategy, selected)
             return selected
         if strategy == VISIT_BALANCED_STRATEGY:
             self._visit_balanced_active = True
             plan = plan_visit_balanced_parent(
-                self._retained_programs(),
+                self._retained_programs(exclude),
                 self._offspring_counts,
                 self._visit_policy,
                 self._rng,
@@ -583,13 +592,7 @@ class IslandModel:
         exclude_ids = validate_exclude_ids(exclude_ids, "island exclude_ids")
         pool: dict[str, Program] = {}
         for island in self.islands:
-            for program in (
-                island.occupied_cells()
-                + island.cell_front_archive()
-                + island.elite_archive()
-                + island.pareto_frontier_archive()
-                + island.metric_cell_archive()
-            ):
+            for program in _island_retained_programs(island):
                 if program.id not in exclude_ids:
                     pool.setdefault(program.id, program)
         return list(pool.values())
@@ -597,6 +600,50 @@ class IslandModel:
     def best(self) -> Program | None:
         cands = [i.best() for i in self.islands if i.best()]
         return max(cands, key=_selection_key) if cands else None
+
+    def island_best_programs(
+        self, exclude_ids: set[str] | frozenset[str] | None = None
+    ) -> list[Program]:
+        """Each island's best sampling-eligible program, in island order.
+
+        Without exclusions this is every island's ``best()``. An island whose
+        best program is excluded offers its best remaining retained program.
+        """
+        exclude = validate_exclude_ids(exclude_ids, "island exclude_ids")
+        programs: list[Program] = []
+        for island in self.islands:
+            best = island.best()
+            if best is None:
+                continue
+            if best.id not in exclude:
+                programs.append(best)
+                continue
+            eligible = [
+                program
+                for program in _island_retained_programs(island)
+                if program.id not in exclude
+            ]
+            if eligible:
+                programs.append(max(eligible, key=_selection_key))
+        return programs
+
+    def best_eligible(
+        self, exclude_ids: set[str] | frozenset[str] | None = None
+    ) -> Program | None:
+        cands = self.island_best_programs(exclude_ids)
+        return max(cands, key=_selection_key) if cands else None
+
+    def explore_pool(
+        self, exclude_ids: set[str] | frozenset[str] | None = None
+    ) -> list[Program]:
+        """Occupied cells across islands (with repeats), minus exclusions."""
+        exclude = validate_exclude_ids(exclude_ids, "island exclude_ids")
+        return [
+            program
+            for island in self.islands
+            for program in island.occupied_cells()
+            if program.id not in exclude
+        ]
 
     @property
     def topology(self) -> str:
@@ -865,6 +912,17 @@ class IslandModel:
             "excluded_count": len(exclude_ids),
             **extra,
         }
+
+
+def _island_retained_programs(island: MAPElites) -> list[Program]:
+    """Every program one island retains, in the archive's stable order."""
+    return (
+        island.occupied_cells()
+        + island.cell_front_archive()
+        + island.elite_archive()
+        + island.pareto_frontier_archive()
+        + island.metric_cell_archive()
+    )
 
 
 def _metric_leaders(

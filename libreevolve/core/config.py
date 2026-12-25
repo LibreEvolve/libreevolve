@@ -38,6 +38,10 @@ from libreevolve.core.seed_policy import (
 )
 from libreevolve.llm.request_params import REQUEST_PARAMETER_FIELDS
 from libreevolve.llm.prompt_roles import validate_prompt_role_policy
+from libreevolve.population.candidate_status import (
+    INVALID_PROGRAM_RETENTION_VALUES,
+    SAMPLING_ELIGIBILITY_SCOPES,
+)
 from libreevolve.population.pareto import (
     ARCHIVE_REPLACEMENT_POLICIES,
     validate_pareto_epsilon,
@@ -125,6 +129,13 @@ class Config:
     # Pre-evaluation code-novelty filter against the retained island archive:
     # "off" (default), "warn" (record only) or "reject" (skip evaluation).
     novelty_rejection_mode: str = "off"
+    # Candidate status policy (#325), see population/candidate_status.py.
+    # "history_only" keeps invalid candidates only in history; "diagnostic"
+    # also keeps them in the database's diagnostic store (never sampled).
+    invalid_program_retention: str = "history_only"
+    # "archive_retained" samples anything the island archive retains;
+    # "cell_occupants" samples only current MAP-Elites cell occupants.
+    sampling_eligibility_scope: str = "archive_retained"
     novelty_similarity_threshold: float = 0.95
     novelty_max_comparisons: int = 64
     inspiration_strategy:   str = "mixed"
@@ -343,6 +354,16 @@ class Config:
             },
         )
         _validate_shinka_sampling_config(self)
+        _require_enum(
+            "invalid_program_retention",
+            self.invalid_program_retention,
+            set(INVALID_PROGRAM_RETENTION_VALUES),
+        )
+        _require_enum(
+            "sampling_eligibility_scope",
+            self.sampling_eligibility_scope,
+            set(SAMPLING_ELIGIBILITY_SCOPES),
+        )
         _require_enum(
             "inspiration_strategy",
             self.inspiration_strategy,

@@ -23,6 +23,13 @@ from libreevolve.core.candidate import (
 from libreevolve.core.jsonl import StrictJsonlError, append_quarantine_record, append_strict_jsonl, iter_strict_jsonl_objects, strict_json_dump, strict_json_text_for_path
 from libreevolve.core.redaction import redact_sensitive_text, redaction_policy_record
 from libreevolve.offline_profile_lint import run_profile_manifest_record
+from libreevolve.population.candidate_status import (
+    CandidateStatus,
+    CandidateStatusLedger,
+    CandidateStatusPolicy,
+    classify_admission,
+    sampling_exclusions,
+)
 from libreevolve.population.failure_memory import FailureMemory
 from libreevolve.core.workspace_retention import (
     RetentionRoots,
@@ -184,8 +191,18 @@ class ProgramDatabase:
         rng: random.Random | None = None,
         archive_state_snapshot: Mapping[str, object] | None = None,
         archive_programs_by_id: Mapping[str, Program] | None = None,
+        candidate_status_snapshot: Mapping[str, object] | None = None,
     ):
         config.validate()
+        self._candidate_status_policy = CandidateStatusPolicy.from_config(config)
+        self._candidate_statuses = (
+            CandidateStatusLedger(self._candidate_status_policy)
+            if candidate_status_snapshot is None
+            else CandidateStatusLedger.restore(
+                candidate_status_snapshot, self._candidate_status_policy
+            )
+        )
+        self._diagnostic_programs: dict[str, Program] = {}
         objective_schema = validate_objective_schema(objective_schema)
         self._objective_schema = copy.deepcopy(objective_schema)
         self._objective_metric_order = _metric_order_from_objective_schema(
@@ -221,6 +238,11 @@ class ProgramDatabase:
                     restored_archive_state
                 )
             archive_cursor_restore = _archive_cursor_restore_policy(restore_result)
+        if candidate_status_snapshot is not None and archive_programs_by_id is not None:
+            self._diagnostic_programs = _diagnostic_programs_from_restore(
+                self._candidate_statuses.ids_where(retention_reason="diagnostic_invalid"),
+                archive_programs_by_id,
+            )
         self._interval = config.migration_interval
         self._config = config
         self._perf_bounds = (float(perf_bounds[0]), float(perf_bounds[1]))
@@ -492,11 +514,70 @@ class ProgramDatabase:
             _validate_program_history_record(program, self._jsonl, metadata=metadata)
             archive_program.metadata = metadata
         program.metadata = metadata
+        status = classify_admission(event, self._candidate_status_policy)
         self._log_archive_admission_event(program, event)
+        self._record_candidate_status(status, program)
         # Every evaluated child, admitted or not, spends one of its parent's
         # visits (visit-balanced parent sampling reads these counts).
         self._islands.record_offspring(program.parent_id)
         return event
+
+    def _record_candidate_status(
+        self, status: CandidateStatus, program: Program
+    ) -> None:
+        self._candidate_statuses.record(status)
+        if status.retention_reason == "diagnostic_invalid":
+            # deepcopy, not _program_snapshot: invalid programs may carry a
+            # non-finite fitness that Program() refuses to rebuild.
+            self._diagnostic_programs[program.id] = copy.deepcopy(program)
+        else:
+            self._diagnostic_programs.pop(program.id, None)
+
+    @property
+    def candidate_status_policy(self) -> CandidateStatusPolicy:
+        return self._candidate_status_policy
+
+    def candidate_status(self, program_id: str) -> CandidateStatus | None:
+        """Admission-time validity, retention and eligibility of one program."""
+        return self._candidate_statuses.get(program_id)
+
+    def candidate_statuses(self) -> list[CandidateStatus]:
+        """Every admitted program's statuses, in first-admission order."""
+        return self._candidate_statuses.statuses()
+
+    def candidate_status_counts(self) -> dict:
+        return self._candidate_statuses.counts()
+
+    def candidate_status_snapshot(self) -> dict:
+        """Restorable ledger; pass it back as ``candidate_status_snapshot``."""
+        return self._candidate_statuses.snapshot()
+
+    def diagnostic_programs(self) -> list[Program]:
+        """Invalid programs kept for lineage under ``diagnostic`` retention.
+
+        They are never sampling-eligible and never enter the island archive.
+        """
+        return [copy.deepcopy(program) for program in self._diagnostic_programs.values()]
+
+    def sampling_ineligible_ids(self) -> frozenset[str]:
+        """Retained programs the policy currently keeps out of sampling."""
+        if self._candidate_status_policy.sampling_eligibility_scope == "archive_retained":
+            return frozenset()
+        return sampling_exclusions(
+            (program.id for program in self._islands._retained_programs()),
+            (program.id for program in self._islands._occupied_programs()),
+            self._candidate_status_policy,
+        )
+
+    def _require_sampling_eligible(
+        self, selected: Iterable[Program], ineligible: frozenset[str]
+    ) -> None:
+        for program in selected:
+            status = self._candidate_statuses.get(program.id)
+            if program.id in ineligible or (status is not None and not status.valid):
+                raise RuntimeError(
+                    f"sampling selected {program.id!r}, which is not sampling-eligible"
+                )
 
     def log(self, program: Program) -> None:
         self._validate_program_workspace_limits(program)
@@ -756,12 +837,15 @@ class ProgramDatabase:
         if strategy == VISIT_BALANCED_STRATEGY:
             return self._sample_visit_balanced()
         rng = self._islands._rng
-        exploit_pool = self._parent_exploit_pool()
-        explore_pool = self._parent_explore_pool()
-        retained_pool = self._islands._retained_programs()
+        ineligible = self.sampling_ineligible_ids()
+        exploit_pool = self._parent_exploit_pool(ineligible)
+        explore_pool = self._parent_explore_pool(ineligible)
+        retained_pool = self._islands._retained_programs(ineligible)
         cursor_state = self._sampling_cursor_state()
         state_before = _rng_state_sha256(rng)
-        program = self._islands.sample(strategy=strategy)
+        program = self._islands.sample(strategy=strategy, exclude_ids=ineligible)
+        if program is not None:
+            self._require_sampling_eligible([program], ineligible)
         state_after = _rng_state_sha256(rng)
         policy_metadata = self._islands.last_sample_metadata()
         effective = policy_metadata.get("fallback_strategy") or strategy
@@ -799,6 +883,7 @@ class ProgramDatabase:
             state_after=state_after,
             cursor_state=cursor_state,
             policy_metadata=policy_metadata,
+            extra=_ineligible_extra(ineligible),
         )
         return _program_snapshot(program) if program is not None else None
 
@@ -810,10 +895,15 @@ class ProgramDatabase:
         weight, so :func:`replay_sampling_decision` re-executes it.
         """
         rng = self._islands._rng
-        pool = self._islands._retained_programs()
+        ineligible = self.sampling_ineligible_ids()
+        pool = self._islands._retained_programs(ineligible)
         cursor_state = self._sampling_cursor_state()
         state_before = _rng_state_sha256(rng)
-        program = self._islands.sample(strategy=VISIT_BALANCED_STRATEGY)
+        program = self._islands.sample(
+            strategy=VISIT_BALANCED_STRATEGY, exclude_ids=ineligible
+        )
+        if program is not None:
+            self._require_sampling_eligible([program], ineligible)
         state_after = _rng_state_sha256(rng)
         plan = self._islands.last_visit_balanced_plan()
         assert plan is not None
@@ -832,7 +922,10 @@ class ProgramDatabase:
             state_after=state_after,
             cursor_state=cursor_state,
             policy_metadata=self._islands.last_sample_metadata(),
-            extra={"visit_balanced_plan": plan.plan_record()},
+            extra={
+                "visit_balanced_plan": plan.plan_record(),
+                **_ineligible_extra(ineligible),
+            },
         )
         return _program_snapshot(program) if program is not None else None
 
@@ -906,15 +999,18 @@ class ProgramDatabase:
         """
         ratio = _validate_explore_ratio(explore_ratio)
         rng = self._islands._rng
-        explore_pool = self._parent_explore_pool()
-        exploit_pool = self._parent_exploit_pool()
-        exploit_choice = self._islands.best()
-        retained_pool = self._islands._retained_programs()
+        ineligible = self.sampling_ineligible_ids()
+        explore_pool = self._parent_explore_pool(ineligible)
+        exploit_pool = self._parent_exploit_pool(ineligible)
+        exploit_choice = self._islands.best_eligible(ineligible)
+        retained_pool = self._islands._retained_programs(ineligible)
         cursor_state = self._sampling_cursor_state()
         state_before = _rng_state_sha256(rng)
         draw = rng.random()
         chosen = "explore" if draw < ratio else "exploit"
-        program = self._islands.sample(strategy=chosen)
+        program = self._islands.sample(strategy=chosen, exclude_ids=ineligible)
+        if program is not None:
+            self._require_sampling_eligible([program], ineligible)
         state_after = _rng_state_sha256(rng)
         policy_metadata = self._islands.last_sample_metadata()
         explore_probability = Fraction(ratio)
@@ -970,6 +1066,7 @@ class ProgramDatabase:
                     ),
                 },
                 "retained_pool_size": len(retained_pool),
+                **_ineligible_extra(ineligible),
             },
         )
         return _program_snapshot(program) if program is not None else None
@@ -992,13 +1089,16 @@ class ProgramDatabase:
         if strategy == METRIC_DIVERSE_STRATEGY:
             return self._sample_metric_diverse(k, exclude_ids)
         rng = self._islands._rng
-        occupied_pool = self._islands._occupied_programs(exclude_ids)
-        retained_pool = self._islands._retained_programs(exclude_ids)
+        ineligible = self.sampling_ineligible_ids()
+        pool_exclusions = exclude_ids | ineligible
+        occupied_pool = self._islands._occupied_programs(pool_exclusions)
+        retained_pool = self._islands._retained_programs(pool_exclusions)
         cursor_state = self._sampling_cursor_state()
         state_before = _rng_state_sha256(rng)
         selected = self._islands.sample_diverse(
-            k=k, exclude_ids=exclude_ids, strategy=strategy
+            k=k, exclude_ids=pool_exclusions, strategy=strategy
         )
+        self._require_sampling_eligible(selected, ineligible)
         state_after = _rng_state_sha256(rng)
         policy_metadata = self._islands.last_sample_metadata()
         draws: list[dict] = []
@@ -1058,6 +1158,7 @@ class ProgramDatabase:
             extra={
                 "requested_count": k,
                 "excluded_program_ids": sorted(exclude_ids),
+                **_ineligible_extra(ineligible),
             },
         )
         return [_program_snapshot(program) for program in selected]
@@ -1073,7 +1174,8 @@ class ProgramDatabase:
         sampling decision.
         """
         rng = self._islands._rng
-        pool = self._islands._retained_programs(exclude_ids)
+        ineligible = self.sampling_ineligible_ids()
+        pool = self._islands._retained_programs(exclude_ids | ineligible)
         cursor_state = self._sampling_cursor_state()
         state_before = _rng_state_sha256(rng)
         plan = plan_metric_diverse_inspirations(
@@ -1084,6 +1186,7 @@ class ProgramDatabase:
         # Keep last_sample_metadata() in step with the decision just made.
         self._islands._last_sample_metadata = copy.deepcopy(policy_metadata)
         selected = list(plan.selected)
+        self._require_sampling_eligible(selected, ineligible)
         self._record_sampling_decision(
             decision_kind="inspiration",
             strategy=METRIC_DIVERSE_STRATEGY,
@@ -1103,6 +1206,7 @@ class ProgramDatabase:
                 "requested_count": k,
                 "excluded_program_ids": sorted(exclude_ids),
                 "metric_diverse_plan": plan.plan_record(),
+                **_ineligible_extra(ineligible),
             },
         )
         return [_program_snapshot(program) for program in selected]
@@ -1131,17 +1235,15 @@ class ProgramDatabase:
         """
         return copy.deepcopy(self._sampling_decisions)
 
-    def _parent_exploit_pool(self) -> list[Program]:
-        return [
-            island.best() for island in self._islands.islands if island.best()
-        ]
+    def _parent_exploit_pool(
+        self, ineligible: frozenset[str] = frozenset()
+    ) -> list[Program]:
+        return self._islands.island_best_programs(ineligible)
 
-    def _parent_explore_pool(self) -> list[Program]:
-        return [
-            program
-            for island in self._islands.islands
-            for program in island.occupied_cells()
-        ]
+    def _parent_explore_pool(
+        self, ineligible: frozenset[str] = frozenset()
+    ) -> list[Program]:
+        return self._islands.explore_pool(ineligible)
 
     def _sampling_cursor_state(self) -> dict:
         return {
@@ -1331,6 +1433,8 @@ class ProgramDatabase:
         best = self._islands.best()
         if best is not None:
             elites.add(best.id)
+        # Diagnostic retention keeps invalid programs' workspaces for lineage.
+        elites.update(self._diagnostic_programs)
         pinned = set(extra_pinned_ids)
         for decision in self._sampling_decisions:
             pinned.update(decision.get("selected_program_ids", ()))
@@ -2915,6 +3019,29 @@ def _program_snapshot(program: Program) -> Program:
         allowed_reserved_paths=program.allowed_reserved_paths,
         static_files=program.static_files,
     )
+
+
+def _diagnostic_programs_from_restore(
+    program_ids: Iterable[str], programs_by_id: Mapping[str, Program]
+) -> dict[str, Program]:
+    if not isinstance(programs_by_id, Mapping):
+        raise ValueError("archive_programs_by_id must be a mapping")
+    restored: dict[str, Program] = {}
+    for program_id in program_ids:
+        program = programs_by_id.get(program_id)
+        if program is None:
+            continue
+        if not isinstance(program, Program) or program.id != program_id:
+            raise ValueError("archive_programs_by_id values must be matching Program instances")
+        restored[program_id] = copy.deepcopy(program)
+    return restored
+
+
+def _ineligible_extra(ineligible: frozenset[str]) -> dict:
+    """Decision field naming policy-excluded programs; absent when none are."""
+    if not ineligible:
+        return {}
+    return {"sampling_ineligible_program_ids": sorted(ineligible)}
 
 
 def _archive_program_snapshots_by_id(

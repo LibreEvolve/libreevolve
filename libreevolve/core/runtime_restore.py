@@ -24,7 +24,8 @@ and it fails closed with a typed, actionable diagnostic when they do not.
 
 3. **Restorable state**, only after step 2 passes:
 
-   * the ``libreevolve.controller_checkpoint.v1`` record (#606), loaded by
+   * the ``libreevolve.controller_checkpoint.v2`` record (#606, #633; a v1
+     checkpoint fails closed with ``checkpoint_unsupported_schema``), loaded by
      :func:`~libreevolve.core.controller_checkpoint.load_controller_checkpoint`.
      If the manifest names the checkpoint's run fingerprint, the checkpoint
      must exist and match it;
@@ -46,8 +47,6 @@ evaluation headroom the way the controller charges it on resume:
 * ``uncertain_evaluations``: candidates (or seeds) with an unresolved
   ``dispatch`` and no persisted result. The evaluation may have run, so the
   controller journals it ``lost`` and charges it as consumed before resuming.
-  A checkpoint without dispatch events counts pending candidates that have no
-  result here.
 * ``pending_resubmissions``: pending candidates never dispatched, which need
   room to be evaluated after resume.
 * ``open_proposal_intents``: LLM calls whose intent was journaled but whose
@@ -617,17 +616,11 @@ _KIND_ADMISSION = "admission"
 
 
 def outstanding_work(checkpoint: ControllerCheckpoint | None) -> OutstandingWork:
-    """Count a checkpoint's open dispatches, undispatched pending work and intents.
-
-    Works on journals with dispatch events and on journals without them.
-    Without dispatch events, every pending candidate that has no result is
-    treated as uncertain.
-    """
+    """Count a v2 checkpoint's open dispatches, undispatched pending work and intents."""
 
     if checkpoint is None:
         return OutstandingWork()
     journal = checkpoint.journal
-    has_dispatch = any(event.get("kind") == _KIND_DISPATCH for event in journal)
     pending_without_result = [item for item in checkpoint.pending if item.result is None]
     open_intents = 0
     for event in journal:
@@ -636,11 +629,6 @@ def outstanding_work(checkpoint: ControllerCheckpoint | None) -> OutstandingWork
             open_intents += 1
         elif kind == _KIND_PROPOSAL and open_intents:
             open_intents -= 1
-    if not has_dispatch:
-        return OutstandingWork(
-            uncertain_evaluations=len(pending_without_result),
-            open_proposal_intents=open_intents,
-        )
     open_dispatch: set[str] = set()
     for event in journal:
         kind = event.get("kind")

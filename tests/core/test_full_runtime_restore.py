@@ -287,9 +287,10 @@ def test_resumed_controller_from_plan_matches_uninterrupted_archive(tmp_path, cr
     resumed.run()
 
     assert db.archive_state_snapshot() == base_db.archive_state_snapshot()
-    # A proposal whose intent was checkpointed before the crash is charged as
-    # one LLM call (checkpoint v2); everything else matches the uninterrupted run.
+    # The step-5 proposal's intent was checkpointed before the crash, so it is
+    # charged as one LLM call; everything else matches the uninterrupted run.
     extra_calls = plan.budget.open_proposal_intents
+    assert extra_calls == 1
     expected = base_budget.consumed_counters()
     expected["llm_calls"] += extra_calls
     expected["llm_provider_attempts"] += extra_calls
@@ -425,6 +426,16 @@ def test_tampered_checkpoint_fails_closed(crashed):
     with pytest.raises(RuntimeRestoreTamperError) as info:
         _plan(crashed)
     assert info.value.code == "checkpoint_payload_digest_mismatch"
+
+
+def test_v1_checkpoint_fails_closed(crashed):
+    path = controller_checkpoint_path(crashed["run_dir"])
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["schema"] = "libreevolve.controller_checkpoint.v1"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(RuntimeRestoreTamperError) as info:
+        _plan(crashed)
+    assert info.value.code == "checkpoint_unsupported_schema"
 
 
 def test_checkpoint_named_by_manifest_must_exist(crashed):
@@ -605,10 +616,7 @@ def test_outstanding_work_charges_open_dispatches_and_reports_intents():
     )
 
 
-def test_outstanding_work_without_dispatch_events_counts_pending_without_result():
-    pending = [_Pending("c0"), _Pending("c1", result=object())]
-    outstanding = rr.outstanding_work(_JournalOnly([], pending))
-    assert outstanding == rr.OutstandingWork(uncertain_evaluations=1)
+def test_outstanding_work_without_checkpoint_is_empty():
     assert rr.outstanding_work(None) == rr.OutstandingWork()
 
 

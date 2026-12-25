@@ -244,6 +244,9 @@ class Config:
     llm_role_scheduler_scope: str = "shared"
     llm_role_backend_indices: dict[str, list[int]] = field(default_factory=dict)
     llm_role_failure_quarantine_after: dict[str, int] = field(default_factory=dict)
+    # Independent per-role routes (#362): {role: {backends, weights?,
+    # fallback?, max_calls?}} for mutation, critique, feedback, meta_prompt.
+    llm_role_routes:        dict[str, dict] = field(default_factory=dict)
     llm_prompt_roles:       dict  = field(default_factory=dict)
     # Plugins
     # Logging
@@ -542,6 +545,11 @@ class Config:
             _validate_llm_role_failure_quarantine_after(
                 self.llm_role_failure_quarantine_after
             )
+        )
+        self.llm_role_routes = _validate_llm_role_routes(
+            self.llm_role_routes,
+            backend_count=len(self.backends),
+            role_backend_indices=self.llm_role_backend_indices,
         )
         if not isinstance(self.prompt_variants, list) or not all(
             isinstance(item, str) for item in self.prompt_variants
@@ -2096,6 +2104,43 @@ def _validate_llm_role_backend_indices(
                 indices.append(raw_index)
         normalized[role] = indices
     return dict(sorted(normalized.items()))
+
+
+def _validate_llm_role_routes(
+    value: object,
+    *,
+    backend_count: int,
+    role_backend_indices: dict[str, list[int]],
+) -> dict[str, dict]:
+    """Validate ``llm_role_routes``; the typed routing error is the cause."""
+    from libreevolve.llm.role_routing import (
+        RoleRoutingError,
+        parse_role_routes,
+        route_family,
+    )
+
+    if not isinstance(value, dict):
+        raise ConfigError("llm_role_routes must be a mapping of role to route")
+    try:
+        routes = parse_role_routes(value, backend_count=backend_count)
+    except RoleRoutingError as exc:
+        raise ConfigError(str(exc)) from exc
+    shadowed = sorted(
+        role for role in role_backend_indices if route_family(role) in routes
+    )
+    if shadowed:
+        raise ConfigError(
+            "llm_role_routes and llm_role_backend_indices both configure "
+            f"roles {shadowed}; configure each role in one place"
+        )
+    return {
+        role: {
+            key: item
+            for key, item in route.as_record().items()
+            if item is not None
+        }
+        for role, route in routes.items()
+    }
 
 
 def _validate_llm_role_failure_quarantine_after(value: object) -> dict[str, int]:

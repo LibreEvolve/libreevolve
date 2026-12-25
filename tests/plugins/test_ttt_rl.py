@@ -394,3 +394,56 @@ def test_metadata_is_json_serializable_and_flushes_pending(tmp_path):
     assert meta["schema"] == EXPORT_SCHEMA
     assert meta["reward_source"] == "public_score_minus_duplicate_penalty"
     json.dumps(meta)
+
+
+# --- Builtin registry ---------------------------------------------------------
+
+
+def test_ttt_rl_is_a_registered_builtin_that_stays_off_by_default():
+    from libreevolve.plugins.registry import builtin_plugin_registry, load_plugins
+
+    definition = builtin_plugin_registry()["ttt_rl"]
+    assert definition.plugin_class is TTTRLPlugin
+    assert definition.paper_inspiration == "ThetaEvolve"
+    (plugin,) = load_plugins(["ttt_rl"])
+    assert isinstance(plugin, TTTRLPlugin)
+    assert plugin._opt_in is False and plugin._export is False
+    (configured,) = load_plugins(
+        [
+            {
+                "name": "ttt_rl",
+                "options": {
+                    "opt_in": True,
+                    "max_trajectories": 8,
+                    "clip_min": -1,
+                    "clip_max": 1.5,
+                },
+            }
+        ]
+    )
+    assert configured._opt_in is True
+    assert configured._clip_max == 1.5
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"opt_in": 1}, "must be a boolean"),
+        ({"clip_min": True}, "must be a finite number"),
+        ({"clip_max": math.inf}, "must be a finite number"),
+        ({"train_every": 0}, "must be a positive integer"),
+        ({"trainer": "x"}, "unknown option"),
+    ],
+)
+def test_ttt_rl_registry_options_are_validated(options, message):
+    from libreevolve.plugins.registry import PluginRegistryError, load_plugins
+
+    with pytest.raises(PluginRegistryError, match=message):
+        load_plugins([{"name": "ttt_rl", "options": options}])
+
+
+def test_ttt_rl_registry_export_still_requires_opt_in():
+    from libreevolve.plugins.registry import load_plugins
+
+    with pytest.raises(ValueError, match="require opt_in"):
+        load_plugins([{"name": "ttt_rl", "options": {"export": True}}])

@@ -686,9 +686,13 @@ def test_budget_resume_requires_matching_counters_and_limits(tmp_path):
         other.resume_from_checkpoint_snapshot(snapshot)
 
 
-def test_evolve_default_signature_has_no_checkpoint_switch():
-    # Checkpointing is opt-in through this module; evolve's defaults are unchanged.
-    assert "checkpoint" not in " ".join(inspect.signature(evolve).parameters)
+def test_evolve_checkpoint_and_resume_are_off_by_default():
+    # evolve() checkpoints and resumes only when asked (#252); defaults are unchanged.
+    parameters = inspect.signature(evolve).parameters
+    assert parameters["controller_checkpoint"].default is False
+    assert parameters["resume_from"].default is None
+    assert parameters["controller_checkpoint"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["resume_from"].kind is inspect.Parameter.KEYWORD_ONLY
 
 
 def test_restore_seam_rejects_non_checkpoint(tmp_path):

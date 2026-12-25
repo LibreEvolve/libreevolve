@@ -815,3 +815,62 @@ def test_ledger_validates_limits():
         ProviderAttemptLedger(max_retries=-1)
     with pytest.raises(ValueError):
         ProviderAttemptLedger(max_retries=1, max_total_attempts=0)
+
+
+# ---------------------------------------------------------------------------
+# Outcome invariant (regression: CI saw completed=False, reason=None)
+
+
+def test_deadline_abort_that_finishes_worker_inside_cancel_keeps_typed_reason():
+    """The closer joins the worker, so ``finished`` is set before cancel returns.
+
+    This forces, without sleeps, the interleaving that made the outcome report
+    ``completed=False, reason=None``: the abort wakes the worker, the worker
+    fails and finishes, and only then does the waiting thread decide.
+    """
+    outcomes: list[CancellableCallOutcome] = []
+    aborted = threading.Event()
+
+    def call(token: ProviderCancelToken) -> str:
+        worker = threading.current_thread()
+
+        def closer() -> None:
+            aborted.set()
+            worker.join(WAIT)
+
+        token.register_closer(closer)
+        aborted.wait(WAIT)
+        raise ConnectionResetError("socket shut down by abort")
+
+    with pytest.raises(ProviderCallCancelled) as info:
+        run_cancellable_call(call, token=ProviderCancelToken(), deadline_sec=0.05, on_outcome=outcomes.append)
+    assert info.value.reason is ProviderFailureReason.CANCELLED_DEADLINE
+    assert outcomes[0].completed is False
+    assert outcomes[0].reason is ProviderFailureReason.CANCELLED_DEADLINE
+    assert outcomes[0].worker_joined
+
+
+def test_failed_call_outcome_carries_failure_reason():
+    outcomes: list[CancellableCallOutcome] = []
+
+    def call(_token: ProviderCancelToken) -> str:
+        raise FakeHTTPStatusError(503, "")
+
+    with pytest.raises(ProviderCallHTTPError):
+        run_cancellable_call(call, token=ProviderCancelToken(), on_outcome=outcomes.append)
+    assert (outcomes[0].completed, outcomes[0].reason) == (False, ProviderFailureReason.SERVER_ERROR)
+
+
+def test_successful_call_outcome_has_no_reason():
+    outcomes: list[CancellableCallOutcome] = []
+    assert run_cancellable_call(lambda _t: "ok", token=ProviderCancelToken(), on_outcome=outcomes.append) == "ok"
+    assert (outcomes[0].completed, outcomes[0].reason) == (True, None)
+
+
+@pytest.mark.parametrize(
+    ("completed", "reason"),
+    [(False, None), (True, ProviderFailureReason.TIMEOUT), (False, "timeout")],
+)
+def test_outcome_rejects_inconsistent_completion_and_reason(completed, reason):
+    with pytest.raises(ValueError):
+        CancellableCallOutcome(completed=completed, reason=reason, worker_joined=True, elapsed_sec=0.0)

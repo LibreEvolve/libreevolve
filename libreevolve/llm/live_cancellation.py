@@ -454,13 +454,25 @@ def object_closer(obj: object) -> Closer:
 
 @dataclass(frozen=True)
 class CancellableCallOutcome:
-    """Diagnostics for one attempt run by :func:`run_cancellable_call`."""
+    """Diagnostics for one attempt run by :func:`run_cancellable_call`.
+
+    ``reason`` is the typed cancellation or failure reason; it is ``None``
+    exactly when ``completed`` is true.
+    """
 
     completed: bool
     reason: ProviderFailureReason | None
     worker_joined: bool
     elapsed_sec: float
     closer_errors: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        # Every attempt that did not complete carries a typed reason, and a
+        # completed attempt carries none.
+        if self.completed and self.reason is not None:
+            raise ValueError("a completed call outcome cannot carry a failure reason")
+        if not self.completed and not isinstance(self.reason, ProviderFailureReason):
+            raise ValueError("a call outcome that did not complete must carry a ProviderFailureReason")
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -541,13 +553,38 @@ def run_cancellable_call(
     except KeyboardInterrupt as exc:
         interrupt = exc
         token.cancel(ProviderFailureReason.CANCELLED_INTERRUPT)
-    cancelled_first = token.cancelled and not result.finished.is_set()
     if thread.ident is not None:
         thread.join(join_timeout)
     joined = not thread.is_alive()
+    # Decide the outcome once, after the join. ``token.cancel()`` runs the
+    # closers synchronously, so the aborted worker may already have failed and
+    # set ``finished`` by the time the cancel returns; checking ``finished``
+    # before deciding would misreport that abort as an uncancelled failure.
+    finished = result.finished.is_set()
+    error = result.error
+    result.error = None
+    cancel_reason = token.reason if token.cancelled else None
+    failure: ProviderCallFailure | None = None
+    if interrupt is None:
+        if cancel_reason is not None and (not finished or error is not None):
+            suffix = "" if joined else "; worker did not exit within join timeout"
+            failure = ProviderCallCancelled(
+                f"{provider} call cancelled ({cancel_reason.value}){suffix}", reason=cancel_reason
+            )
+        elif error is not None:
+            failure = classify_provider_exception(error, secrets=secrets, provider=provider)
+        elif not finished:  # pragma: no cover - the wait loop only exits finished or cancelled
+            failure = ProviderCallCancelled(
+                f"{provider} call cancelled ({ProviderFailureReason.CANCELLED_CONTROLLER.value})",
+                reason=ProviderFailureReason.CANCELLED_CONTROLLER,
+            )
+    if interrupt is not None:
+        reason: ProviderFailureReason | None = ProviderFailureReason.CANCELLED_INTERRUPT
+    else:
+        reason = failure.reason if failure is not None else None
     outcome = CancellableCallOutcome(
-        completed=result.finished.is_set() and result.error is None and not cancelled_first,
-        reason=token.reason if cancelled_first else None,
+        completed=reason is None,
+        reason=reason,
         worker_joined=joined,
         elapsed_sec=time.monotonic() - started,
         closer_errors=tuple(token.closer_errors),
@@ -556,21 +593,8 @@ def run_cancellable_call(
         on_outcome(outcome)
     if interrupt is not None:
         raise interrupt
-    if cancelled_first:
-        reason = token.reason or ProviderFailureReason.CANCELLED_CONTROLLER
-        suffix = "" if joined else "; worker did not exit within join timeout"
-        raise ProviderCallCancelled(
-            f"{provider} call cancelled ({reason.value}){suffix}", reason=reason
-        )
-    if result.error is not None:
-        error = result.error
-        result.error = None
-        if token.cancelled and token.reason is not None:
-            # The abort raced the worker's own failure: report the cancellation.
-            raise ProviderCallCancelled(
-                f"{provider} call cancelled ({token.reason.value})", reason=token.reason
-            ) from None
-        raise classify_provider_exception(error, secrets=secrets, provider=provider) from None
+    if failure is not None:
+        raise failure from None
     return result.value  # type: ignore[no-any-return]
 
 

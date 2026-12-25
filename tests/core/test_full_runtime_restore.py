@@ -310,6 +310,17 @@ def test_compatibility_identity_is_stable_and_excludes_held_out(crashed):
     assert first["backend_count"] == len(crashed["config"].backends)
 
 
+def test_codex_scratch_workspace_is_not_problem_identity(crashed):
+    from libreevolve.alpha import _CODEX_CWD_NAME
+
+    assert rr.CODEX_WORKSPACE_DIRNAME == _CODEX_CWD_NAME
+    first = _plan(crashed).identity.to_record()
+    scratch = crashed["problem"] / _CODEX_CWD_NAME
+    scratch.mkdir()
+    (scratch / "session.log").write_bytes(b"fictional provider scratch output\n")
+    assert _plan(crashed).identity.to_record() == first
+
+
 # --------------------------------------------- compatibility before restore
 
 

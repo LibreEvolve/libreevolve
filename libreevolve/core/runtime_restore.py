@@ -15,7 +15,8 @@ and it fails closed with a typed, actionable diagnostic when they do not.
    * the problem hash, recomputed from the manifest's recorded problem file
      list (whose own ``tree_hash`` must still match it) and from the live
      problem directory. Files under ``held_out/`` are left out on both sides,
-     so held-out evidence never affects restore identity;
+     so held-out evidence never affects restore identity; so are files in the
+     Codex lane's scratch ``.codex-alpha-workspace/``;
    * the metric schema (the problem's ``objective_schema``), which may not
      declare a held-out-labeled metric;
    * the number of configured LLM backends, the run seed, and the budget
@@ -117,6 +118,12 @@ BUDGET_SOURCE_CHECKPOINT = "controller_checkpoint"
 BUDGET_SOURCE_MANIFEST = "manifest_runtime"
 
 _BUDGET_SNAPSHOT_FIELDS = ("wall_clock", "limits", "consumed", "stop_reason")
+#: The Codex OAuth lane's scratch working directory, which ``libreevolve init``
+#: creates inside the problem directory (``libreevolve.alpha._CODEX_CWD_NAME``).
+#: The provider writes there during a run, so it is not problem identity.
+CODEX_WORKSPACE_DIRNAME = ".codex-alpha-workspace"
+#: Top-level problem directories left out of restore identity.
+RESTORE_IDENTITY_EXCLUDED_DIRS = frozenset({HELD_OUT_DIRNAME, CODEX_WORKSPACE_DIRNAME})
 _MAX_DIAGNOSTIC_ITEMS = 8
 
 
@@ -228,12 +235,12 @@ def _reject_json_constant(name: str) -> object:
 # ------------------------------------------------------------------- identity
 
 
-def _is_held_out_path(record: Mapping[str, Any]) -> bool:
+def _excluded_from_identity(record: Mapping[str, Any]) -> bool:
     for key in ("path", "filesystem_path"):
         value = record.get(key)
         if isinstance(value, str):
             head = value.replace("\\", "/").split("/", 1)[0]
-            if head == HELD_OUT_DIRNAME:
+            if head in RESTORE_IDENTITY_EXCLUDED_DIRS:
                 return True
     return False
 
@@ -243,7 +250,8 @@ def problem_restore_hash(provenance: object, *, label: str = "problem provenance
 
     The hash covers the public file records (path, SHA-256 and size) and the
     public skipped-file diagnostics. Records under ``held_out/`` are left out,
-    so held-out evidence never changes restore identity. The record's own
+    so held-out evidence never changes restore identity, and so are records
+    under the Codex lane's scratch ``.codex-alpha-workspace/``. The record's own
     ``tree_hash`` must match its file list; a mismatch means it was edited.
     """
 
@@ -269,8 +277,8 @@ def problem_restore_hash(provenance: object, *, label: str = "problem provenance
             expected=recorded_tree_hash,
             actual=_tree_records_sha256(files),
         )
-    public_files = [dict(item) for item in files if not _is_held_out_path(item)]
-    public_skipped = [dict(item) for item in skipped if not _is_held_out_path(item)]
+    public_files = [dict(item) for item in files if not _excluded_from_identity(item)]
+    public_skipped = [dict(item) for item in skipped if not _excluded_from_identity(item)]
     return _canonical_sha256(
         {
             "schema": PROBLEM_RESTORE_HASH_SCHEMA,
@@ -973,11 +981,13 @@ def plan_runtime_restore(
 __all__ = [
     "BUDGET_SOURCE_CHECKPOINT",
     "BUDGET_SOURCE_MANIFEST",
+    "CODEX_WORKSPACE_DIRNAME",
     "BudgetPreApplication",
     "OutstandingWork",
     "KIND_INCOMPATIBLE",
     "KIND_TAMPERED",
     "RNG_SOURCE_CHECKPOINT",
+    "RESTORE_IDENTITY_EXCLUDED_DIRS",
     "RNG_SOURCE_MANIFEST",
     "RUNTIME_RESTORE_DIAGNOSTIC_SCHEMA",
     "RUNTIME_RESTORE_PLAN_SCHEMA",

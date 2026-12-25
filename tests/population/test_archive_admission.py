@@ -15,10 +15,13 @@ from tests.population.archive_admission_scenario import (
 
 # canonical_sha256 of each unredacted, float-canonicalized scenario result on
 # origin/main c87e7b62, before the separation. It pins the RNG-state digests
-# that the golden JSON file shows as placeholders.
+# that the golden JSON file shows as placeholders. Re-pinned for #654: the
+# diversity descriptor (and the novelty_descriptor copied from it) now sits on
+# the 1e-9 quantization grid; ids, cells, admissions and every sampling
+# decision are byte-identical to the previous pin.
 GOLDEN_SHA256 = {
-    "default": "0c73a51eb782360b5f45d0d055322bd1eb0470c8e6d432a311a66700adfb12a1",  # pragma: allowlist secret
-    "single_island": "85fa52ce394f6504b0bebe4257d01f00a2635dbb119f799d53b4869d0bb9fa71",  # pragma: allowlist secret
+    "default": "bd8b1b83b1a6f1fc317ca2ae6489c3938df7b0de14d9480229bce3b1928b55c3",  # pragma: allowlist secret
+    "single_island": "ff649331eb36dd505cf5d5174c7ba55c4c40147d717db46476be5527ba029353",  # pragma: allowlist secret
 }
 
 

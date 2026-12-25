@@ -40,6 +40,41 @@ FIXED_DESCRIPTOR_BIN_RULE = (
     "exact_rational_floor_of_value_minus_lo_times_bins_over_span_clamped_to_last_bin"
 )
 MISSING_FIXED_DESCRIPTOR_REASON = "missing_fixed_descriptor"
+# Cross-platform diversity quantization policy (issue #654).
+#
+# The TF-IDF ``diversity`` coordinate comes from scikit-learn/NumPy BLAS dot
+# products and square roots whose last bits differ between x86_64 and arm64
+# (macOS Accelerate) builds. Before it is binned, stored, emitted in admission
+# events or written to archive snapshots it is snapped onto a fixed-point grid
+# of ``10**-DIVERSITY_QUANTIZATION_DECIMALS``:
+#
+# * NaN (an undefined distance) maps to the neutral 0.5 used for every other
+#   undefined case; ``+inf``/``-inf`` and finite values outside ``[0, 1]``
+#   clamp to the interval ends; ``-0.0`` maps to ``0.0``.
+# * A finite in-range value is rounded half-to-even from its *exact* binary
+#   value (``fractions.Fraction``) to an integer count of grid units, so the
+#   rounding never depends on floating-point evaluation order or platform.
+# * The stored float is ``units / 10**DIVERSITY_QUANTIZATION_DECIMALS``
+#   (correctly rounded IEEE division, identical everywhere).
+# * Edge ``k`` of ``bins`` equal bins sits on the grid point nearest
+#   ``k/bins`` (exact rational, half-to-even), and a value at or above it is
+#   in bin ``k``; ``1.0`` is in the last bin. All of this is integer
+#   arithmetic, so ``0.29`` lands in bin 29 of 100 although
+#   ``0.29 * 100 == 28.999999999999996``.
+#
+# Bins stay ``[k/bins, (k+1)/bins)``; a value within half a grid unit below an
+# edge snaps onto the edge and so joins the upper bin. Values more than one
+# grid unit from every edge keep their previous cell. A last-bit
+# perturbation can change the result only when the raw value lies within that
+# perturbation of a half-unit rounding boundary (probability about 1e-6 for a
+# 1e-15 drift), instead of any value whose bin edge or digest it touches.
+DIVERSITY_QUANTIZATION_DECIMALS = 9
+DIVERSITY_QUANTIZATION_SCALE = 10**DIVERSITY_QUANTIZATION_DECIMALS
+DIVERSITY_QUANTIZATION_RULE = (
+    "nan_to_neutral_half_clamp_unit_interval_then_round_half_even_exact_value_"
+    "to_1e-9_grid_bin_edges_on_nearest_grid_point_value_at_edge_joins_upper_bin"
+)
+NEUTRAL_DIVERSITY = 0.5
 _BUILTIN_DESCRIPTOR_AXES = ("performance", "complexity", "diversity")
 _OBJECTIVE_ARCHIVE_POLICY_REQUIRED_FIELDS = {
     "schema",
@@ -396,6 +431,70 @@ def _objective_archive_readiness_issues(
     return issues
 
 
+@dataclass(frozen=True)
+class QuantizedDiversity:
+    """A diversity coordinate on the fixed ``10**-9`` grid (see #654).
+
+    ``units`` is the exact integer grid count in ``[0, SCALE]``; ``value`` is
+    the canonical float stored in descriptors, events and snapshots.
+    """
+
+    units: int
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.units, bool)
+            or not isinstance(self.units, int)
+            or not 0 <= self.units <= DIVERSITY_QUANTIZATION_SCALE
+        ):
+            raise ValueError(
+                "QuantizedDiversity units must be an integer in "
+                f"[0, {DIVERSITY_QUANTIZATION_SCALE}]"
+            )
+
+    @property
+    def value(self) -> float:
+        return self.units / DIVERSITY_QUANTIZATION_SCALE
+
+    def bin(self, bins: int) -> int:
+        """Cell index on an axis of ``bins`` equal unit-interval bins."""
+        if isinstance(bins, bool) or not isinstance(bins, int) or bins < 1:
+            raise ValueError("MAP-Elites bins must be a positive integer")
+        index = min(bins - 1, self.units * bins // DIVERSITY_QUANTIZATION_SCALE)
+        # The exact edge k/bins may lie off the grid; its grid edge is at most
+        # half a unit away, so at most one step of correction is needed.
+        if index + 1 < bins and self.units >= _diversity_edge_units(index + 1, bins):
+            index += 1
+        elif index > 0 and self.units < _diversity_edge_units(index, bins):
+            index -= 1
+        return index
+
+
+def _diversity_edge_units(k: int, bins: int) -> int:
+    """Grid units of bin edge ``k/bins`` (nearest grid point, half-to-even)."""
+    return round(Fraction(k * DIVERSITY_QUANTIZATION_SCALE, bins))
+
+
+def quantize_diversity(raw: float) -> QuantizedDiversity:
+    """Snap a raw diversity distance onto the cross-platform grid.
+
+    See ``DIVERSITY_QUANTIZATION_RULE``: NaN is the neutral 0.5, infinities
+    and out-of-range values clamp to ``[0, 1]``, and finite values round
+    half-to-even from their exact binary value to ``10**-9`` units.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, np.floating)):
+        raise TypeError("MAP-Elites diversity must be a real number")
+    value = float(raw)
+    if math.isnan(value):
+        value = NEUTRAL_DIVERSITY
+    if value <= 0.0:  # also -0.0 and -inf
+        return QuantizedDiversity(0)
+    if value >= 1.0:  # also +inf
+        return QuantizedDiversity(DIVERSITY_QUANTIZATION_SCALE)
+    # round() on a Fraction is exact and rounds half to even.
+    return QuantizedDiversity(round(Fraction(value) * DIVERSITY_QUANTIZATION_SCALE))
+
+
 class MAPElites:
     """3D MAP-Elites: selection score x workspace complexity x diversity.
 
@@ -498,22 +597,29 @@ class MAPElites:
     def _commit_descriptor_state(self, program: Program) -> None:
         self._descriptor_model_revision += 1
 
-    def _diversity(self, descriptor_text: str) -> float:
-        """Mean TF-IDF char-ngram cosine distance to global elite archive."""
-        if not self._elite: return 0.5
+    def _raw_diversity(self, descriptor_text: str) -> float:
+        """Mean TF-IDF char-ngram cosine distance to global elite archive.
+
+        Platform-dependent in the last bits; use :meth:`_diversity`.
+        """
+        if not self._elite: return NEUTRAL_DIVERSITY
         corpus = [_descriptor_text(p) for p in self._elite] + [descriptor_text]
         ngram_size = _char_ngram_size(corpus)
         if ngram_size is None:
-            return 0.5
+            return NEUTRAL_DIVERSITY
         try:
             mat = TfidfVectorizer(
                 analyzer="char",
                 ngram_range=(ngram_size, ngram_size),
             ).fit_transform(corpus)
         except ValueError:
-            return 0.5
+            return NEUTRAL_DIVERSITY
         sims = cosine_similarity(mat[-1], mat[:-1])[0]
-        return max(0.0, min(1.0, float(np.mean(1.0 - sims))))
+        return float(np.mean(1.0 - sims))
+
+    def _diversity(self, descriptor_text: str) -> QuantizedDiversity:
+        """The diversity coordinate quantized for cross-platform determinism."""
+        return quantize_diversity(self._raw_diversity(descriptor_text))
 
     @property
     def descriptor_bounds(self) -> dict[str, tuple[float, float]]:
@@ -558,7 +664,10 @@ class MAPElites:
             elif axis == "diversity":
                 if descriptor_text is None:
                     descriptor_text = _descriptor_text(p)
-                value = self._diversity(descriptor_text)
+                quantized = self._diversity(descriptor_text)
+                descriptors[axis] = quantized.value
+                cell.append(quantized.bin(self.bins))
+                continue
             else:
                 value = _descriptor_axis_value(axis, p, {})
             descriptors[axis] = value

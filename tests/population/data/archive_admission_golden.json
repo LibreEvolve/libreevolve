@@ -540,7 +540,7 @@
     "cell_replacement_reason": "scalar_selection_key_improved",
     "descriptors": {
      "complexity": 0.00494,
-     "diversity": 0.6729464551,
+     "diversity": 0.672946455,
      "performance": 0.8
     },
     "displaced_elite_ids": [],
@@ -1019,7 +1019,7 @@
          ],
          "descriptors": {
           "complexity": 0.00494,
-          "diversity": 0.6729464551,
+          "diversity": 0.672946455,
           "performance": 0.8
          },
          "program_id": "p10",
@@ -1097,7 +1097,7 @@
         {
          "descriptors": {
           "complexity": 0.00494,
-          "diversity": 0.6729464551,
+          "diversity": 0.672946455,
           "performance": 0.8
          },
          "program_id": "p10"
@@ -2310,7 +2310,7 @@
       },
       {
        "multiplicity": 1,
-       "novelty_descriptor": 0.6729464551,
+       "novelty_descriptor": 0.672946455,
        "program_id": "p10",
        "selected": true,
        "selection_probability": 1.0,
@@ -3402,7 +3402,7 @@
       },
       {
        "multiplicity": 1,
-       "novelty_descriptor": 0.6729464551,
+       "novelty_descriptor": 0.672946455,
        "program_id": "p10",
        "selected": true,
        "selection_probability": 1.0,
@@ -4439,7 +4439,7 @@
     "cell_replacement_reason": "scalar_selection_key_improved",
     "descriptors": {
      "complexity": 0.00166,
-     "diversity": 0.1848786438,
+     "diversity": 0.184878644,
      "performance": 0.55
     },
     "displaced_elite_ids": [],
@@ -4499,7 +4499,7 @@
     "cell_replacement_reason": "scalar_selection_key_improved",
     "descriptors": {
      "complexity": 0.00148,
-     "diversity": 0.1093120688,
+     "diversity": 0.109312069,
      "performance": 0.1
     },
     "displaced_elite_ids": [],
@@ -4559,7 +4559,7 @@
     "cell_replacement_reason": "scalar_selection_key_improved",
     "descriptors": {
      "complexity": 0.00169,
-     "diversity": 0.3162461353,
+     "diversity": 0.316246135,
      "performance": 0.7
     },
     "displaced_elite_ids": [
@@ -4724,7 +4724,7 @@
     "cell_replacement_reason": "scalar_selection_key_improved",
     "descriptors": {
      "complexity": 0.00484,
-     "diversity": 0.7942109693,
+     "diversity": 0.794210969,
      "performance": 0.65
     },
     "displaced_elite_ids": [
@@ -4786,7 +4786,7 @@
     "cell_replacement_reason": "scalar_selection_key_improved",
     "descriptors": {
      "complexity": 0.00148,
-     "diversity": 0.4447123619,
+     "diversity": 0.444712362,
      "performance": 0.45
     },
     "displaced_elite_ids": [
@@ -4848,7 +4848,7 @@
     "cell_replacement_reason": "not_improving_cell",
     "descriptors": {
      "complexity": 0.00166,
-     "diversity": 0.3820601584,
+     "diversity": 0.382060158,
      "performance": 0.2
     },
     "displaced_elite_ids": [
@@ -4910,7 +4910,7 @@
     "cell_replacement_reason": "scalar_selection_key_improved",
     "descriptors": {
      "complexity": 0.00494,
-     "diversity": 0.5264943201,
+     "diversity": 0.52649432,
      "performance": 0.8
     },
     "displaced_elite_ids": [
@@ -4972,7 +4972,7 @@
     "cell_replacement_reason": "not_improving_cell",
     "descriptors": {
      "complexity": 0.00169,
-     "diversity": 0.5095512991,
+     "diversity": 0.509551299,
      "performance": 0.69
     },
     "displaced_elite_ids": [
@@ -5047,7 +5047,7 @@
          ],
          "descriptors": {
           "complexity": 0.00148,
-          "diversity": 0.4447123619,
+          "diversity": 0.444712362,
           "performance": 0.45
          },
          "program_id": "p08",
@@ -5075,7 +5075,7 @@
          ],
          "descriptors": {
           "complexity": 0.00169,
-          "diversity": 0.3162461353,
+          "diversity": 0.316246135,
           "performance": 0.7
          },
          "program_id": "p03",
@@ -5089,7 +5089,7 @@
          ],
          "descriptors": {
           "complexity": 0.00494,
-          "diversity": 0.5264943201,
+          "diversity": 0.52649432,
           "performance": 0.8
          },
          "program_id": "p10",
@@ -5169,7 +5169,7 @@
         {
          "descriptors": {
           "complexity": 0.00494,
-          "diversity": 0.5264943201,
+          "diversity": 0.52649432,
           "performance": 0.8
          },
          "program_id": "p10"
@@ -5177,7 +5177,7 @@
         {
          "descriptors": {
           "complexity": 0.00169,
-          "diversity": 0.3162461353,
+          "diversity": 0.316246135,
           "performance": 0.7
          },
          "program_id": "p03"
@@ -5185,7 +5185,7 @@
         {
          "descriptors": {
           "complexity": 0.00169,
-          "diversity": 0.5095512991,
+          "diversity": 0.509551299,
           "performance": 0.69
          },
          "program_id": "p11"
@@ -5822,7 +5822,7 @@
       },
       {
        "multiplicity": 1,
-       "novelty_descriptor": 0.4447123619,
+       "novelty_descriptor": 0.444712362,
        "program_id": "p08",
        "selected": false,
        "selection_probability": 0.0,
@@ -5831,7 +5831,7 @@
       },
       {
        "multiplicity": 1,
-       "novelty_descriptor": 0.5264943201,
+       "novelty_descriptor": 0.52649432,
        "program_id": "p10",
        "selected": true,
        "selection_probability": 1.0,
@@ -5840,7 +5840,7 @@
       },
       {
        "multiplicity": 1,
-       "novelty_descriptor": 0.5095512991,
+       "novelty_descriptor": 0.509551299,
        "program_id": "p11",
        "selected": true,
        "selection_probability": 1.0,
@@ -6577,7 +6577,7 @@
       },
       {
        "multiplicity": 1,
-       "novelty_descriptor": 0.3162461353,
+       "novelty_descriptor": 0.316246135,
        "program_id": "p03",
        "selected": false,
        "selection_probability": 0.0,
@@ -6586,7 +6586,7 @@
       },
       {
        "multiplicity": 1,
-       "novelty_descriptor": 0.4447123619,
+       "novelty_descriptor": 0.444712362,
        "program_id": "p08",
        "selected": false,
        "selection_probability": 0.0,
@@ -6595,7 +6595,7 @@
       },
       {
        "multiplicity": 1,
-       "novelty_descriptor": 0.5264943201,
+       "novelty_descriptor": 0.52649432,
        "program_id": "p10",
        "selected": true,
        "selection_probability": 1.0,
@@ -6604,7 +6604,7 @@
       },
       {
        "multiplicity": 1,
-       "novelty_descriptor": 0.5095512991,
+       "novelty_descriptor": 0.509551299,
        "program_id": "p11",
        "selected": false,
        "selection_probability": 0.0,

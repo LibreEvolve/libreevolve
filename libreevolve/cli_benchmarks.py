@@ -130,6 +130,15 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         fixture_dirs=("fixtures",),
     ),
     BenchmarkSpec(
+        "matrix_4x4_complex", "matrix_4x4_complex", "solve",
+        "4x4 complex matrix multiplication scheme; exact Gaussian-integer tensor check.",
+        min_score=1.0 / 64, min_score_inclusive=True,
+        quality_rule=(
+            "an exact scheme with at most the standard 64 multiplications"
+            " (inverse rank >= 1/64); the <= 48 target is reported, not required"
+        ),
+    ),
+    BenchmarkSpec(
         "sorting", "sorting", "sort_list",
         "Sort fixed integer lists; correctness on every case.",
         min_score=1.0, min_score_inclusive=True,

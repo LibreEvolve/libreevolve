@@ -1,0 +1,30 @@
+Find a bilinear algorithm that multiplies two 4x4 complex matrices, C = A @ B,
+with as few scalar multiplications as possible: a low-rank decomposition of
+the <4,4,4> matrix-multiplication tensor over the complex numbers.
+
+Implement solve(n: int = 4) -> dict. The evaluator calls solve(4). Return
+{"multiplications": R, "terms": [[u, v, w], ...]} with exactly R terms
+(1 <= R <= 64). u, v and w are lists of exactly 16 coefficients over the
+row-major entries (x11, x12, ..., x44). Term r computes one scalar
+multiplication m_r = (u . vec(A)) * (v . vec(B)) and adds w[k] * m_r to entry
+k of vec(C). "multiplications" must equal the number of terms, and no factor
+may be all zero.
+
+Coefficients must be exact Gaussian rationals: a real is a Python int, a
+fractions.Fraction or a string "p" or "p/q"; a complex coefficient is a pair
+[re, im] of such reals. Floats and Python complex values are refused. Every
+real and imaginary part must satisfy |x| <= 16 with denominator <= 16.
+
+The evaluator runs the scheme exactly on public Gaussian-integer probe
+matrices, then rebuilds the full 16x16x16 tensor sum_r u_r (x) v_r (x) w_r
+and compares every entry with the matrix-multiplication tensor. Any mismatch,
+malformed output or exception makes the result invalid with score zero. The
+score inverse_rank = 1 / R is recomputed by the evaluator; never print or
+return a score.
+
+The seed is the standard 64-multiplication algorithm (score 1/64). Applying
+Strassen's 2x2 scheme to 2x2 blocks gives 49. AlphaEvolve reports 48 using
+complex coefficients; the target is R <= 48.
+References: Novikov et al., "AlphaEvolve: A coding agent for scientific and
+algorithmic discovery", arXiv:2506.13131, 2025, section 3.1; V. Strassen,
+"Gaussian elimination is not optimal", Numerische Mathematik 13, 354-356, 1969.

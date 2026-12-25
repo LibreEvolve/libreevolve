@@ -68,7 +68,7 @@ from libreevolve.core.prompt_context_policy import (
 
 if TYPE_CHECKING:
     from libreevolve.population.failure_memory import FailureMemory
-    from libreevolve.population.negative_failure_memory import NegativeFailureMemory
+    from libreevolve.population.negative_failure_memory import FailedAttempt, NegativeFailureMemory
 
 
 PROMPT_TEMPLATE_FIELDS = {
@@ -702,9 +702,6 @@ class PromptSampler:
         failure_memory_section, failure_memory_metadata = _render_failure_memory(
             failure_memory, parent, failure_memory_top_k
         )
-        negative_failure_section, negative_failure_metadata = (
-            _render_negative_failure_memory(negative_failure_memory, parent)
-        )
         inspirations = validate_prompt_inspirations(inspirations)
         if self.holdout_guard is not None:
             _require_public_prompt_metrics([parent, *inspirations])
@@ -1234,6 +1231,12 @@ class PromptSampler:
             render_values["recent_failures"] = (
                 f"{render_values['recent_failures']}{failure_memory_section}"
             )
+        negative_failure_section, negative_attempts = _render_negative_failure_memory(
+            negative_failure_memory,
+            parent,
+            variant,
+            disabled="recent_failures" in prompt_context_policy["disabled_sections"],
+        )
         if negative_failure_section:
             render_values["recent_failures"] = (
                 f"{render_values['recent_failures']}{negative_failure_section}"
@@ -1305,8 +1308,6 @@ class PromptSampler:
         metadata["prompt_context_policy"] = context_policy_metadata
         if failure_memory_metadata is not None:
             metadata["failure_memory_retrieval"] = failure_memory_metadata
-        if negative_failure_metadata is not None:
-            metadata["negative_failure_sampling"] = negative_failure_metadata
         metadata["failure_memory_policy"] = _failure_memory_policy_metadata(
             recent_failures,
             prompt_context_policy["recent_failure_limit"],
@@ -1379,6 +1380,19 @@ class PromptSampler:
         )
         metadata["prompt_sha256"] = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
         metadata["prompt_sha256_scope"] = "rendered_prompt"
+        if negative_failure_memory is not None and negative_failure_memory.policy.enabled:
+            # Only commit a seeded draw after packing, truncation and guard checks.
+            if not (
+                negative_failure_section
+                and negative_failure_section in render_values["recent_failures"]
+                and negative_failure_section in rendered
+            ):
+                negative_failure_section, negative_attempts = "", []
+            elif negative_failure_memory.policy.selection == "seeded_random":
+                negative_attempts = negative_failure_memory.sample(parent.workspace())
+            metadata["negative_failure_sampling"] = negative_failure_memory.prompt_metadata(
+                negative_attempts, negative_failure_section
+            )
         self.last_metadata = metadata
         return rendered
 
@@ -7647,27 +7661,33 @@ def _render_failure_memory(
 def _render_negative_failure_memory(
     memory: object,
     parent: Program,
-) -> tuple[str, dict | None]:
-    """Sample and render bounded "what not to do" failures (issue #328).
-
-    Returns ``("", None)`` when no memory is supplied or its policy is
-    disabled, so the default prompt and metadata are unchanged. The section
-    is bounded by the memory's policy and redacted once more here.
-    """
+    template: str,
+    *,
+    disabled: bool,
+) -> tuple[str, list[FailedAttempt]]:
+    """Preview one bounded negative section in a single verbatim failure slot."""
     if memory is None:
-        return "", None
+        return "", []
     from libreevolve.population.negative_failure_memory import NegativeFailureMemory
 
     if not isinstance(memory, NegativeFailureMemory):
         raise TypeError("negative_failure_memory must be a NegativeFailureMemory instance")
-    if not memory.policy.enabled:
-        return "", None
-    attempts = memory.sample(parent.workspace())
-    section = memory.render(attempts)
-    redacted = redact_sensitive_text(section)
+    if not memory.policy.enabled or disabled:
+        return "", []
+    # A repeated field multiplies both limits. Formatting can expand or cut
+    # examples. Leave ordinary failure text alone in either kind of template.
+    slots = [
+        (spec, conversion)
+        for _, field_name, spec, conversion in string.Formatter().parse(template)
+        if field_name == "recent_failures"
+    ]
+    if len(slots) != 1 or slots[0] not in (("", None), ("", "s")):
+        return "", []
+    attempts = memory.sample(parent.workspace(), advance_rng=False)
+    redacted = redact_sensitive_text(memory.render(attempts))
     if len(redacted) > memory.policy.max_prompt_chars:
-        redacted = ""
-    return redacted, memory.prompt_metadata(attempts, redacted)
+        return "", []
+    return redacted, attempts
 
 
 def inspiration_role_provenance(

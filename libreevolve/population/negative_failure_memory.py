@@ -35,6 +35,7 @@ policy mapping and ``failure_history.jsonl`` (or a snapshot) and passes it to
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -477,13 +478,17 @@ class NegativeFailureMemory:
 
     # -- sampling ----------------------------------------------------------
 
-    def sample(self, workspace: object | None = None) -> list[FailedAttempt]:
+    def sample(
+        self, workspace: object | None = None, *, advance_rng: bool = True
+    ) -> list[FailedAttempt]:
         """Select up to ``policy.max_examples`` attempts for a prompt.
 
         ``recent`` and ``frequent`` rank deterministically; ``relevance``
         ranks by changed-file overlap with ``workspace`` (a path mapping or an
         object exposing ``files``), then recency; ``seeded_random`` draws
-        without replacement from the run-local seeded source.
+        without replacement from the run-local seeded source. During prompt
+        packing, pass ``advance_rng=False`` to preview a draw without consuming
+        it. Only a section that survives packing consumes the draw.
         """
         if not self.policy.enabled or not self._entries:
             return []
@@ -491,6 +496,8 @@ class NegativeFailureMemory:
         entries = list(self._entries.values())
         if self.policy.selection == "seeded_random":
             ordered = sorted(entries, key=lambda a: a.dedup_key)
+            if not advance_rng:
+                return copy.copy(self._rng).sample(ordered, limit)
             self._counters.sample_draws += 1
             return self._rng.sample(ordered, limit)
         if self.policy.selection == "frequent":

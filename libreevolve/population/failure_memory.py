@@ -109,7 +109,8 @@ def _sanitize(text: object, max_chars: int) -> str:
     value, _count = neutralize_prompt_injection_markers(value)
     value = _WHITESPACE.sub(" ", value).strip()
     if len(value) > max_chars:
-        value = value[: max(0, max_chars - 3)].rstrip() + "..."
+        marker = "..."[:max_chars]
+        value = value[: max_chars - len(marker)].rstrip() + marker
     return value
 
 

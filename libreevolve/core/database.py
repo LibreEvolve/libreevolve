@@ -81,6 +81,8 @@ from libreevolve.population.sampling import (
 from libreevolve.population import objective_history as _objective_history
 from libreevolve.core.proposal_lineage import attach_proposal_lineage
 from libreevolve.population import resurfacing as _resurfacing
+from libreevolve.population.lineage import PhylogenyGraph
+from libreevolve.population.stepping_stones import SteppingStoneResurfacer
 from libreevolve.problems.loader import _normalize_metric_schema
 
 _MAX_CONTEXT_PROVENANCE_STRING_CHARS = 4096
@@ -1680,6 +1682,52 @@ class ProgramDatabase:
                 exclude_ids=exclude_ids,
                 failed_program_ids=self._failed_program_ids,
             )
+        )
+
+    def phylogeny_graph(self) -> PhylogenyGraph:
+        """Ancestry DAG of every logged program (#358); read-only.
+
+        Programs logged without a stored lineage record get one derived from
+        their fields, so diagnostic copies and restored history still link.
+        """
+        return PhylogenyGraph.from_programs(
+            self._all, failed_program_ids=self._failed_program_ids, strict=False
+        )
+
+    def resurface_stepping_stones(
+        self,
+        resurfacer: SteppingStoneResurfacer,
+        *,
+        current_generation: int,
+        k: int = 1,
+        role: str = "inspiration",
+        exclude_ids: set[str] | None = None,
+    ) -> tuple[list[Program], dict]:
+        """Opt-in stepping stones (#358) and the decision record that chose them.
+
+        Programs the candidate-status policy keeps out of sampling are never
+        returned. A disabled resurfacer returns ``([], record)`` without
+        building the graph or drawing random numbers.
+        """
+        if not resurfacer.enabled:
+            decision = resurfacer.select(
+                PhylogenyGraph(()), current_generation=current_generation, k=k, role=role
+            )
+            return [], decision.to_record()
+        decision = resurfacer.select(
+            self.phylogeny_graph(),
+            current_generation=current_generation,
+            k=k,
+            role=role,
+            exclude_ids=exclude_ids or (),
+            ineligible_ids=self.sampling_ineligible_ids(),
+        )
+        by_id = {program.id: program for program in self._all}
+        # deepcopy, not _program_snapshot: an explicitly allowed invalid
+        # stepping stone may carry a non-finite fitness.
+        return (
+            [copy.deepcopy(by_id[pid]) for pid in decision.selected_ids],
+            decision.to_record(),
         )
 
     def failure_records_snapshot(

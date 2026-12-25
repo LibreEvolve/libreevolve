@@ -89,8 +89,22 @@ root and any `prompt_holdout_labels` you configure. A match blocks the prompt
 with a typed reason (`holdout_text_leak`, `holdout_path_leak`,
 `holdout_label_leak`, or `scan_limit_exceeded` for an oversized prompt). The
 prompt is not sent or retained, and the `failure_history.jsonl` row records
-only reasons and SHA-256 references. This check matches text; it cannot catch
-paraphrased or derived held-out content.
+only reasons and SHA-256 references. Held-out file text is also matched in its
+JSON-escaped form, because prompt sections render file content with
+`json.dumps`. While that guard is active, `libreevolve.core.prompt_context_snapshot`
+also blocks held-out *scores* (a held-out-labeled field holding a number or
+boolean, or text such as `held_out_accuracy=0.91`) found in prompt programs'
+metrics, evaluation and proposal metadata or in the rendered parent feedback,
+recent-failure and extra-context sections. Typed isolation diagnostics such as
+`held_out_isolation_violation` are allowed; program source is not score-scanned.
+This check matches text; it cannot catch paraphrased or derived held-out content.
+
+Every built prompt's metadata carries a `prompt_context_snapshot`
+(`libreevolve.prompt_context_snapshot.v1`): each template channel's status
+(`rendered`, `empty`, `disabled_by_policy`, `omitted_by_packer`,
+`not_in_template`), character count and SHA-256, and every candidate program
+ID (parent, inspirations, semantic-delta children) with whether it reached the
+prompt. The rendered prompt text itself is unchanged.
 
 ## Cancellation and recovery
 

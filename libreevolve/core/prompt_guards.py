@@ -44,6 +44,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
+import json
 import re
 import unicodedata
 
@@ -202,6 +203,11 @@ class HoldoutLeakGuard:
     text_fragments: tuple[tuple[str, str], ...] = ()
     path_needles: tuple[tuple[str, str], ...] = ()
     labels: tuple[tuple[str, str], ...] = ()
+    # JSON string-escaped forms of ``text_fragments`` that differ from them.
+    # Prompt sections render file content as ``Content-JSON`` (``json.dumps``),
+    # where quotes, backslashes, newlines and non-ASCII characters are escaped
+    # but stay readable to a model.
+    escaped_fragments: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_partition(
@@ -210,12 +216,16 @@ class HoldoutLeakGuard:
         labels: Iterable[str] = (),
     ) -> "HoldoutLeakGuard":
         fragments: list[tuple[str, str]] = []
+        escaped: list[tuple[str, str]] = []
         paths: list[tuple[str, str]] = []
         if partition is not None:
             for record_id, text in partition.prompt_fragments:
                 normalized = _collapse_whitespace(_strip_format_chars(text))
                 if len(normalized) >= MIN_PROMPT_LEAK_CHARS:
                     fragments.append((_ref(record_id), normalized))
+                    for variant in _json_escaped_variants(text):
+                        if variant != normalized:
+                            escaped.append((_ref(record_id), variant))
             for record in partition.records:
                 record_id = record.metadata.record_id
                 paths.append(
@@ -233,6 +243,7 @@ class HoldoutLeakGuard:
             text_fragments=tuple(fragments),
             path_needles=tuple(dict.fromkeys(paths)),
             labels=label_items,
+            escaped_fragments=tuple(dict.fromkeys(escaped)),
         )
 
     @property
@@ -252,7 +263,7 @@ class HoldoutLeakGuard:
         collapsed = _collapse_whitespace(visible)
         path_haystack = _path_key(visible)
         findings: list[PromptGuardFinding] = []
-        for ref, fragment in self.text_fragments:
+        for ref, fragment in (*self.text_fragments, *self.escaped_fragments):
             if fragment in collapsed:
                 findings.append(PromptGuardFinding(PromptGuardReason.HOLDOUT_TEXT_LEAK, ref))
         for ref, needle in self.path_needles:
@@ -589,6 +600,17 @@ def _strip_format_chars(text: str) -> str:
 
 def _collapse_whitespace(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", text).strip()
+
+
+def _json_escaped_variants(text: str) -> tuple[str, ...]:
+    """Whitespace-collapsed JSON string bodies of ``text`` (ASCII and UTF-8 forms)."""
+    variants: list[str] = []
+    for ensure_ascii in (True, False):
+        body = json.dumps(text, ensure_ascii=ensure_ascii)[1:-1]
+        variant = _collapse_whitespace(_strip_format_chars(body))
+        if len(variant) >= MIN_PROMPT_LEAK_CHARS and variant not in variants:
+            variants.append(variant)
+    return tuple(variants)
 
 
 def _path_key(text: str) -> str:

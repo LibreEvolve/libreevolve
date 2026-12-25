@@ -1,0 +1,546 @@
+"""Versioned ablation results built from equal-budget runner receipts.
+
+:func:`build_ablation_results` turns one or more saved
+``ablation_runner_report_v1`` reports (one per benchmark target) into a
+``libreevolve.ablation_results.v1`` record: per-run receipts, best-so-far
+scores at fixed fractions of the shared evaluation budget, per-variant curve
+summaries, the runner's paired comparisons (equal provider spend under equal
+caps, with excluded seeds and their typed reasons), documented gaps and
+Figure 8 panel coverage.
+
+This is a new record family. It does not change any of the frozen cross-tier
+contracts in ``docs/adr/alphaevolve_data_contracts.md``; it only reads runner
+reports.
+
+Evidence labels are carried, never invented. ``genuine_model_run`` and
+``live_model_verified`` are recomputed from each source's runs with the
+runner's rules and may only be lowered (every lowering is listed). One record
+never mixes offline-fixture sources with other sources. Typed invalid
+receipts stay in ``runs`` with their ``invalid_reason`` and never contribute
+scores. Nothing here claims parity with, or reproduction of, the paper.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from libreevolve.problems.benchmarks.ablation_registry import (
+    AblationRegistry,
+    AblationRegistryError,
+    load_registry,
+    recompute_runner_evidence,
+    run_is_genuine,
+)
+from libreevolve.tools import ablation_runner as _runner
+
+RESULTS_SCHEMA = "libreevolve.ablation_results.v1"
+BUDGET_AXIS = "fraction_of_max_evaluations"
+BUDGET_UNIT = "evaluations"
+BUDGET_FRACTIONS: tuple[float, ...] = (0.25, 0.5, 0.75, 1.0)
+HONESTY_NOTE = (
+    "Equal-budget ablation results of this implementation only, built from runner "
+    "receipts. They do not reproduce or claim parity with the AlphaEvolve paper; gap "
+    "variants were not run; offline-fixture results say nothing about real models."
+)
+
+# Typed reasons a run receipt is not scored (added to the runner's own reasons).
+REASON_RECEIPT_OVER_BUDGET = "receipt_over_budget"
+REASON_RECEIPT_INVALID_COUNT = "receipt_invalid_count"
+REASON_RECEIPT_CURVE = "receipt_curve_inconsistent"
+REASON_RECEIPT_UNEXPECTED = "receipt_unexpected_arm_or_seed"
+
+_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+_FAMILY_RE = re.compile(r"[a-z][a-z0-9_]{1,79}")
+_ABS_TOL = 1e-9
+
+
+class AblationResultsError(ValueError):
+    """A source report or target declaration cannot be turned into results."""
+
+
+@dataclass(frozen=True)
+class ResultSource:
+    """One saved runner report and the benchmark target it covers."""
+
+    target_id: str
+    target_family: str
+    runner_report: Mapping[str, Any]
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class ResultsIssue:
+    code: str
+    message: str
+
+    def to_json(self) -> dict[str, str]:
+        return {"code": self.code, "message": self.message}
+
+
+@dataclass(frozen=True)
+class ResultsValidation:
+    ok: bool
+    record_count: int
+    issues: tuple[ResultsIssue, ...]
+
+
+# --------------------------------------------------------------------------
+# Building
+
+
+def build_ablation_results(sources: Sequence[ResultSource], *,
+                           registry: AblationRegistry | None = None) -> dict[str, Any]:
+    """Build a results record from runner reports, one per target."""
+    registry = registry or load_registry()
+    if not sources:
+        raise AblationResultsError("at least one source report is required")
+    target_ids = [s.target_id for s in sources]
+    if len(set(target_ids)) != len(target_ids):
+        raise AblationResultsError("each target may appear in only one source")
+    built = [_build_source(source, registry) for source in sources]
+    offline_flags = {b["source"]["offline_fixture"] for b in built}
+    if len(offline_flags) != 1:
+        raise AblationResultsError("one results record may not mix offline fixtures with other sources")
+    offline = offline_flags.pop()
+    live = (not offline) and all(b["source"]["live_model_verified"] for b in built)
+    genuine = any(b["source"]["genuine_model_run"] for b in built)
+    if offline:
+        label = _runner.EVIDENCE_OFFLINE_FIXTURE
+    elif genuine:
+        label = _runner.EVIDENCE_LIVE_RESPONSES
+    else:
+        label = _runner.EVIDENCE_NO_RESPONSE
+    runs = [r for b in built for r in b["runs"]]
+    records = [r for b in built for r in b["records"]]
+    targets = [b["target"] for b in built]
+    record: dict[str, Any] = {
+        "schema": RESULTS_SCHEMA,
+        "registry_sha256": registry.sha256,
+        "budget_axis": BUDGET_AXIS,
+        "budget_unit": BUDGET_UNIT,
+        "budget_fractions": list(BUDGET_FRACTIONS),
+        "evidence": {
+            "evidence_label": label,
+            "offline_fixture": offline,
+            "genuine_model_run": genuine,
+            "live_model_verified": live,
+        },
+        "targets": targets,
+        "sources": [b["source"] for b in built],
+        "runs": runs,
+        "records": records,
+        "curve_summaries": curve_summaries(records),
+        "comparisons": {b["target"]["target_id"]: b["comparisons"] for b in built},
+        "pairing_rule": _runner.PAIRING_RULE,
+        "gaps": [g for b in built for g in b["gaps"]],
+        "figure8_coverage": figure8_coverage(registry, targets, runs),
+        "honesty_note": HONESTY_NOTE,
+        "source_parity_verified": False,
+    }
+    record["figure8_complete"] = bool(record["figure8_coverage"]) and all(
+        not panel["missing"] for panel in record["figure8_coverage"].values())
+    return record
+
+
+def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str, Any]:
+    report = source.runner_report
+    if not isinstance(source.target_id, str) or _ID_RE.fullmatch(source.target_id) is None:
+        raise AblationResultsError(f"invalid target_id {source.target_id!r}")
+    if not isinstance(source.target_family, str) or _FAMILY_RE.fullmatch(source.target_family) is None:
+        raise AblationResultsError(f"invalid target_family {source.target_family!r}")
+    if not isinstance(report, Mapping) or report.get("kind") != _runner.REPORT_KIND:
+        raise AblationResultsError(f"source for {source.target_id} is not a {_runner.REPORT_KIND}")
+    budget = report.get("budget_verification")
+    if not isinstance(budget, Mapping):
+        raise AblationResultsError(f"source for {source.target_id} has no budget_verification")
+    max_calls, max_evals, seeds = (budget.get("max_llm_calls"), budget.get("max_evaluations"),
+                                   budget.get("seeds"))
+    if type(max_calls) is not int or type(max_evals) is not int or max_calls < 1 or max_evals < 1 \
+            or not isinstance(seeds, list) or not seeds or any(type(s) is not int for s in seeds):
+        raise AblationResultsError(f"source for {source.target_id} has malformed budget_verification")
+    raw_runs = report.get("runs")
+    if not isinstance(raw_runs, list):
+        raise AblationResultsError(f"source for {source.target_id} has no runs list")
+    evidence = recompute_runner_evidence(report)
+    arms = report.get("arms") if isinstance(report.get("arms"), Mapping) else {}
+    executed = {name for name, arm in arms.items() if isinstance(arm, Mapping) and arm.get("executed")}
+    runs: list[dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
+    for raw in raw_runs:
+        if not isinstance(raw, Mapping):
+            raise AblationResultsError(f"source for {source.target_id} has a non-object run")
+        run = _run_receipt(raw, source.target_id, registry, executed, set(seeds), max_calls, max_evals)
+        runs.append(run)
+        if run["status"] == _runner.STATUS_COMPLETED:
+            records.extend(_fraction_records(run, raw.get("best_so_far"), max_evals))
+    gaps = []
+    for gap in report.get("gaps", []) if isinstance(report.get("gaps"), list) else []:
+        if isinstance(gap, Mapping) and isinstance(gap.get("name"), str):
+            variant = _variant_for_arm(registry, gap["name"])
+            gaps.append({"variant_id": variant.variant_id, "runner_arm": gap["name"],
+                         "target_id": source.target_id,
+                         "reason": str(gap.get("gap_reason") or "not run")})
+    comparisons = {}
+    raw_comparisons = report.get("comparisons") if isinstance(report.get("comparisons"), Mapping) else {}
+    for key, table in raw_comparisons.items():
+        if not isinstance(table, Mapping):
+            continue
+        baseline_arm = key[3:] if key.startswith("vs_") else key
+        baseline = baseline_arm if baseline_arm == "seed" else _variant_for_arm(registry, baseline_arm).variant_id
+        comparisons[f"vs_{baseline}"] = {
+            _variant_for_arm(registry, arm).variant_id: _runner._json_safe(summary)
+            for arm, summary in sorted(table.items())
+        }
+    return {
+        "target": {
+            "target_id": source.target_id,
+            "target_family": source.target_family,
+            "description": source.description,
+        },
+        "source": {
+            "target_id": source.target_id,
+            "runner_report_kind": _runner.REPORT_KIND,
+            "runner_report_sha256": _runner._sha256_json(report),
+            "spec_sha256": report.get("spec_sha256") if isinstance(report.get("spec_sha256"), str) else None,
+            "max_llm_calls": max_calls,
+            "max_evaluations": max_evals,
+            "seeds": list(seeds),
+            "shared_budget_sha256": budget.get("shared_budget_sha256"),
+            "evaluator_identity_sha256": budget.get("evaluator_identity_sha256"),
+            "evidence_label": evidence["evidence_label"],
+            "offline_fixture": evidence["offline_fixture"],
+            "genuine_model_run": evidence["genuine_model_run"],
+            "live_model_verified": evidence["live_model_verified"],
+            "label_downgrades": evidence["downgrades"],
+        },
+        "runs": runs,
+        "records": records,
+        "gaps": gaps,
+        "comparisons": comparisons,
+    }
+
+
+def _variant_for_arm(registry: AblationRegistry, arm: str):
+    try:
+        return registry.variant_for_arm(arm)
+    except AblationRegistryError as exc:
+        raise AblationResultsError(str(exc)) from exc
+
+
+def _run_receipt(raw: Mapping[str, Any], target_id: str, registry: AblationRegistry,
+                 executed: set[str], seeds: set[int], max_calls: int, max_evals: int) -> dict[str, Any]:
+    arm = raw.get("arm")
+    try:
+        variant = registry.variant_for_arm(arm) if isinstance(arm, str) else None
+    except AblationRegistryError:
+        variant = None
+    status = raw.get("status") if raw.get("status") in _runner.RUN_STATUSES else _runner.STATUS_INVALID
+    reason = raw.get("invalid_reason") if isinstance(raw.get("invalid_reason"), str) else None
+    if raw.get("status") not in _runner.RUN_STATUSES:
+        reason = _runner.REASON_UNKNOWN_STATUS
+    counts = {name: raw.get(name) for name in ("llm_calls_used", "provider_attempts_used",
+                                                "provider_responses", "evaluations_used",
+                                                "evaluation_cache_hits")}
+    curve = raw.get("best_so_far")
+    best = raw.get("best_public_score")
+    if status != _runner.STATUS_INVALID:
+        # Re-check the receipt; the runner already did, but a saved file can be edited.
+        if variant is None or arm not in executed or raw.get("seed") not in seeds:
+            status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_UNEXPECTED
+        elif any(type(v) is not int or v < 0 for v in counts.values()):
+            status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_INVALID_COUNT
+        elif counts["llm_calls_used"] > max_calls or counts["evaluations_used"] > max_evals:
+            status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_OVER_BUDGET
+        elif status == _runner.STATUS_COMPLETED and _curve_problem(curve, best, counts["evaluations_used"]):
+            status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_CURVE
+    receipt = {
+        "variant_id": variant.variant_id if variant is not None else None,
+        "runner_arm": arm if isinstance(arm, str) else None,
+        "target_id": target_id,
+        "seed": raw.get("seed") if type(raw.get("seed")) is int else None,
+        "status": status,
+        "invalid_reason": reason,
+        "offline_fixture": raw.get("offline_fixture") is not False,
+        "genuine_model_run": run_is_genuine({**raw, "status": status}),
+        "best_public_score": best if status == _runner.STATUS_COMPLETED and _finite(best) else None,
+        "stop_reason": raw.get("stop_reason") if isinstance(raw.get("stop_reason"), str) else None,
+    }
+    for name, value in counts.items():
+        receipt[name] = value if type(value) is int and value >= 0 else None
+    return receipt
+
+
+def _curve_problem(curve: object, best: object, evaluations: int) -> bool:
+    if not isinstance(curve, list) or len(curve) != evaluations:
+        return True
+    seen = []
+    for value in curve:
+        if value is None:
+            if seen:
+                return True
+            continue
+        if not _finite(value):
+            return True
+        if seen and value < seen[-1]:
+            return True
+        seen.append(float(value))
+    final = seen[-1] if seen else None
+    if final is None or best is None:
+        return final is not best
+    return not _finite(best) or not math.isclose(float(best), final, rel_tol=0.0, abs_tol=_ABS_TOL)
+
+
+def _fraction_records(run: Mapping[str, Any], curve: Sequence[Any], max_evals: int) -> list[dict[str, Any]]:
+    """Best-so-far public score after ``ceil(f * max_evaluations)`` evaluations.
+
+    A run that stopped early keeps its last value; ``consumed`` is what the
+    run had actually used at that point.
+    """
+    rows = []
+    for fraction in BUDGET_FRACTIONS:
+        target = max(1, math.ceil(fraction * max_evals - 1e-12))
+        consumed = min(target, len(curve))
+        score = curve[consumed - 1] if consumed > 0 else None
+        rows.append({
+            "variant_id": run["variant_id"],
+            "target_id": run["target_id"],
+            "seed": run["seed"],
+            "budget_fraction": fraction,
+            "score": float(score) if _finite(score) else None,
+            "consumed_budget": {"unit": BUDGET_UNIT, "consumed": consumed, "limit": max_evals},
+            "genuine_model_run": run["genuine_model_run"],
+        })
+    return rows
+
+
+def curve_summaries(records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Mean, sample std and 95% t interval per variant/target/fraction."""
+    groups: dict[tuple[str, str, float], list[float]] = {}
+    order: list[tuple[str, str, float]] = []
+    for row in records:
+        key = (row["variant_id"], row["target_id"], float(row["budget_fraction"]))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        if row.get("score") is not None:
+            groups[key].append(float(row["score"]))
+    summaries = []
+    for key in sorted(order, key=lambda k: (k[1], k[0], k[2])):
+        stats = _runner.summarize(groups[key])
+        summaries.append({
+            "variant_id": key[0], "target_id": key[1], "budget_fraction": key[2],
+            "n": stats["n"], "mean_score": stats["mean"], "std_score": stats["std"],
+            "ci95_low": stats["ci95_low"], "ci95_high": stats["ci95_high"],
+        })
+    return summaries
+
+
+def figure8_coverage(registry: AblationRegistry, targets: Sequence[Mapping[str, Any]],
+                     runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Which Figure 8 series each covered panel has completed runs for."""
+    coverage: dict[str, Any] = {}
+    for family, expected in registry.panel_variant_ids.items():
+        family_targets = sorted(t["target_id"] for t in targets if t["target_family"] == family)
+        if not family_targets:
+            continue
+        executed = sorted({r["variant_id"] for r in runs
+                           if r["target_id"] in family_targets and r["status"] == _runner.STATUS_COMPLETED
+                           and r["variant_id"] in expected})
+        coverage[family] = {
+            "target_ids": family_targets,
+            "expected": list(expected),
+            "executed": [v for v in expected if v in executed],
+            "missing": [v for v in expected if v not in executed],
+        }
+    return coverage
+
+
+# --------------------------------------------------------------------------
+# Validation
+
+
+def validate_ablation_results(record: object, *,
+                              registry: AblationRegistry | None = None) -> ResultsValidation:
+    """Check a results record for shape, budget, evidence and summary consistency."""
+    if not isinstance(record, dict):
+        return ResultsValidation(False, 0, (ResultsIssue("invalid_shape", "results must be an object"),))
+    registry = registry or load_registry()
+    issues: list[ResultsIssue] = []
+
+    def issue(code: str, message: str) -> None:
+        issues.append(ResultsIssue(code, message))
+
+    if record.get("schema") != RESULTS_SCHEMA:
+        issue("invalid_schema", f"schema must be {RESULTS_SCHEMA}")
+    if record.get("budget_axis") != BUDGET_AXIS or record.get("budget_unit") != BUDGET_UNIT:
+        issue("invalid_budget_axis", f"budget axis must be {BUDGET_AXIS} in {BUDGET_UNIT}")
+    if record.get("budget_fractions") != list(BUDGET_FRACTIONS):
+        issue("invalid_budget_fractions", f"budget_fractions must be {list(BUDGET_FRACTIONS)}")
+    if record.get("source_parity_verified") is not False:
+        issue("parity_claimed", "source_parity_verified must be false")
+    targets = record.get("targets") if isinstance(record.get("targets"), list) else []
+    target_ids = {t.get("target_id") for t in targets if isinstance(t, Mapping)}
+    if not targets or len(target_ids) != len(targets):
+        issue("invalid_targets", "targets must be a non-empty list of distinct target ids")
+    sources = record.get("sources") if isinstance(record.get("sources"), list) else []
+    limits = {s.get("target_id"): s.get("max_evaluations") for s in sources if isinstance(s, Mapping)}
+    if set(limits) != target_ids:
+        issue("invalid_sources", "every target needs exactly one source")
+    variant_ids = set(registry.variant_ids)
+    runs = record.get("runs") if isinstance(record.get("runs"), list) else []
+    records = record.get("records") if isinstance(record.get("records"), list) else []
+    _validate_evidence(record.get("evidence"), sources, runs, records, issue)
+    completed = set()
+    for run in runs:
+        if not isinstance(run, Mapping):
+            issue("invalid_run", "run must be an object")
+            continue
+        if run.get("status") not in _runner.RUN_STATUSES:
+            issue("invalid_run_status", "run status must be a runner status")
+        if run.get("status") == _runner.STATUS_INVALID and not run.get("invalid_reason"):
+            issue("missing_invalid_reason", "an invalid run needs a typed invalid_reason")
+        if run.get("status") == _runner.STATUS_COMPLETED:
+            if run.get("variant_id") not in variant_ids or run.get("target_id") not in target_ids:
+                issue("invalid_run_identity", "completed run needs a registered variant and declared target")
+            completed.add((run.get("variant_id"), run.get("target_id"), run.get("seed")))
+    seen = set()
+    for row in records:
+        if not isinstance(row, Mapping):
+            issue("invalid_record", "record must be an object")
+            continue
+        key = (row.get("variant_id"), row.get("target_id"), row.get("seed"))
+        if key not in completed:
+            issue("record_without_completed_run", "every record must come from a completed run")
+        fraction = row.get("budget_fraction")
+        if not any(_close(fraction, f) for f in BUDGET_FRACTIONS):
+            issue("invalid_budget_fraction", "budget_fraction must be a declared fraction")
+        full_key = (*key, fraction)
+        if full_key in seen:
+            issue("duplicate_record", "duplicate variant/target/seed/fraction record")
+        seen.add(full_key)
+        score = row.get("score")
+        if score is not None and not _finite(score):
+            issue("invalid_score", "score must be finite or null")
+        budget = row.get("consumed_budget")
+        if not isinstance(budget, Mapping) or budget.get("unit") != BUDGET_UNIT:
+            issue("invalid_consumed_budget", f"consumed_budget must be in {BUDGET_UNIT}")
+            continue
+        consumed, limit = budget.get("consumed"), budget.get("limit")
+        if type(consumed) is not int or type(limit) is not int or consumed < 0 or limit < 1:
+            issue("invalid_consumed_budget", "consumed and limit must be ints")
+        elif consumed > limit or limit != limits.get(row.get("target_id")):
+            issue("budget_exceeds_limit", "consumed must not exceed the source's max_evaluations")
+        elif _finite(fraction) and consumed > max(1, math.ceil(float(fraction) * limit - 1e-12)):
+            issue("budget_fraction_exceeded", "consumed exceeds the budget fraction")
+    _validate_summaries(record.get("curve_summaries"), records, issue)
+    for gap in record.get("gaps", []) if isinstance(record.get("gaps"), list) else []:
+        if isinstance(gap, Mapping) and any(isinstance(r, Mapping) and r.get("variant_id") == gap.get("variant_id")
+                                            and r.get("target_id") == gap.get("target_id") for r in records):
+            issue("gap_has_records", "a gap variant must not have scored records")
+    clean_runs = [r for r in runs if isinstance(r, Mapping)]
+    clean_targets = [t for t in targets if isinstance(t, Mapping)]
+    try:
+        expected_cov = figure8_coverage(registry, clean_targets, clean_runs)
+    except (KeyError, TypeError):
+        expected_cov = None
+    if record.get("figure8_coverage") != expected_cov:
+        issue("figure8_coverage_mismatch", "figure8_coverage must match the completed runs")
+    elif record.get("figure8_complete") is not (bool(expected_cov) and all(
+            not p["missing"] for p in expected_cov.values())):
+        issue("figure8_complete_mismatch", "figure8_complete must match the coverage")
+    return ResultsValidation(not issues, len(records), tuple(issues))
+
+
+def _validate_evidence(evidence: object, sources: Sequence[Any], runs: Sequence[Any],
+                       records: Sequence[Any], issue) -> None:
+    if not isinstance(evidence, Mapping):
+        issue("missing_evidence", "evidence labels are required")
+        return
+    offline = evidence.get("offline_fixture")
+    live = evidence.get("live_model_verified")
+    genuine = evidence.get("genuine_model_run")
+    if type(offline) is not bool or type(live) is not bool or type(genuine) is not bool:
+        issue("invalid_evidence", "evidence labels must be booleans")
+        return
+    source_maps = [s for s in sources if isinstance(s, Mapping)]
+    if {s.get("offline_fixture") for s in source_maps} != {offline}:
+        issue("mixed_evidence_sources", "every source must share the record's offline_fixture label")
+    any_genuine_run = any(isinstance(r, Mapping) and r.get("genuine_model_run") is True for r in runs)
+    if offline and (live or genuine or any_genuine_run):
+        issue("fixture_presented_as_live", "an offline-fixture record cannot carry genuine or live labels")
+    if genuine and not any_genuine_run:
+        issue("unsupported_genuine_label", "genuine_model_run needs at least one genuine run")
+    if live and not all(s.get("live_model_verified") is True for s in source_maps):
+        issue("unsupported_live_label", "live_model_verified needs every source live-verified")
+    for run in runs:
+        if isinstance(run, Mapping) and run.get("genuine_model_run") is True and \
+                (run.get("offline_fixture") is not False or run.get("status") == _runner.STATUS_INVALID
+                 or not isinstance(run.get("provider_responses"), int) or run["provider_responses"] < 1):
+            issue("unsupported_run_genuine_label", "a genuine run must be non-fixture with provider responses")
+            break
+    expected_label = (_runner.EVIDENCE_OFFLINE_FIXTURE if offline else
+                      _runner.EVIDENCE_LIVE_RESPONSES if genuine else _runner.EVIDENCE_NO_RESPONSE)
+    if evidence.get("evidence_label") != expected_label:
+        issue("evidence_label_mismatch", f"evidence_label must be {expected_label}")
+    if any(isinstance(r, Mapping) and r.get("genuine_model_run") is True and offline for r in records):
+        issue("fixture_presented_as_live", "fixture records cannot be labelled genuine")
+
+
+def _validate_summaries(value: object, records: Sequence[Any], issue) -> None:
+    if not isinstance(value, list):
+        issue("invalid_curve_summaries", "curve_summaries must be a list")
+        return
+    clean = [r for r in records if isinstance(r, Mapping) and isinstance(r.get("variant_id"), str)
+             and isinstance(r.get("target_id"), str) and _finite(r.get("budget_fraction"))]
+    try:
+        expected = curve_summaries(clean)
+    except (KeyError, TypeError, ValueError):
+        issue("invalid_records", "records cannot be summarized")
+        return
+    if len(expected) != len(value):
+        issue("curve_summary_count_mismatch", "one curve summary per variant/target/fraction")
+        return
+    for want, got in zip(expected, value):
+        if not isinstance(got, Mapping) or any(got.get(k) != want[k] for k in ("variant_id", "target_id", "n")) \
+                or not _close(got.get("budget_fraction"), want["budget_fraction"]):
+            issue("curve_summary_identity_mismatch", "curve summaries must match the records")
+            return
+        for name in ("mean_score", "std_score", "ci95_low", "ci95_high"):
+            if (want[name] is None) != (got.get(name) is None) or (
+                    want[name] is not None and not _close(got.get(name), want[name])):
+                issue("curve_summary_value_mismatch", f"{name} must match the records")
+                return
+
+
+# --------------------------------------------------------------------------
+# IO and helpers
+
+
+def write_ablation_results(record: Mapping[str, Any], path: str | Path) -> Path:
+    """Write the record as canonical JSON (sorted keys, LF, no NaN)."""
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(record, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    with open(out, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+    return out
+
+
+def load_ablation_results(path: str | Path) -> dict[str, Any]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise AblationResultsError("results file must hold a JSON object")
+    return copy.deepcopy(data)
+
+
+def _finite(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _close(a: object, b: object) -> bool:
+    return _finite(a) and _finite(b) and math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=_ABS_TOL)

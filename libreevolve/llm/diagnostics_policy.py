@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.llm.usage_provenance import validate_usage_provenance_summary
 from libreevolve.llm.ensemble import (
     LLM_PROVIDER_DIAGNOSTICS_SCHEMA,
     LLM_PROVIDER_PRICING_READINESS_SCHEMA,
@@ -396,7 +397,17 @@ def validate_llm_provider_diagnostics_summary(
                 f"{finding.path} carries sensitive material ({finding.code})",
             )
         )
-    _unknown_fields(data, _TOP_LEVEL_FIELDS, "summary", issues)
+    # ``usage_provenance`` (#331) is optional so older manifests still validate.
+    has_usage_provenance = "usage_provenance" in data
+    _unknown_fields(
+        data,
+        _TOP_LEVEL_FIELDS | {"usage_provenance"} if has_usage_provenance else _TOP_LEVEL_FIELDS,
+        "summary",
+        issues,
+    )
+    if has_usage_provenance:
+        for code, message in validate_usage_provenance_summary(data["usage_provenance"]):
+            issues.append(LLMProviderDiagnosticsIssue(code, message))
     _expect(data, "schema", LLM_PROVIDER_DIAGNOSTICS_SCHEMA, issues)
     _expect(data, "policy", LLM_PROVIDER_DIAGNOSTICS_POLICY, issues)
     _expect(data, "status", _EXPECTED_STATUS, issues)

@@ -56,6 +56,10 @@ from libreevolve.llm.prompt_roles import (
     validate_prompt_role_policy,
 )
 from libreevolve.llm.tokenization import discover_prompt_token_counter
+from libreevolve.llm.usage_provenance import (
+    UsageProvenanceTotals,
+    usage_provenance_record,
+)
 
 MAX_REWARD = 1.0
 MAX_PROVIDER_ERROR_CHARS = 500
@@ -193,6 +197,7 @@ class LLMEnsemble:
         self._unrewarded_success_call_ids: list[list[str]] = [[] for _ in backends]
         self._rewarded_call_ids: set[str] = set()
         self._role_accounting: dict[str, dict[str, int | float]] = {}
+        self._usage_provenance_totals = UsageProvenanceTotals()
         self._role_scheduler_state: dict[str, dict] = {}
         self._logical_role_calls: dict[str, int] = {}
         self._provider_failure_state: dict[str, dict[int, dict]] = {}
@@ -544,10 +549,18 @@ class LLMEnsemble:
 
     @property
     def provider_diagnostics_summary(self) -> dict:
-        return _provider_diagnostics_summary(
+        summary = _provider_diagnostics_summary(
             self._call_history,
             self.call_history_retention,
         )
+        summary["usage_provenance"] = self.usage_provenance_summary
+        return summary
+
+    @property
+    def usage_provenance_summary(self) -> dict:
+        """Provider-reported, locally estimated and unknown usage totals kept
+        separate, plus the basis runtime budget enforcement charges."""
+        return self._usage_provenance_totals.summary()
 
     @property
     def backend_metadata(self) -> list[dict]:
@@ -781,6 +794,9 @@ class LLMEnsemble:
         record = dict(record)
         record["sequence_id"] = self._call_history_total_records + 1
         self._call_history_total_records += 1
+        if record.get("status") in {"ok", "error"}:
+            record["usage_provenance"] = _call_usage_provenance(record)
+            self._usage_provenance_totals.observe(record["usage_provenance"])
         _add_role_accounting_record(self._role_accounting, record)
         self._lane_telemetry.observe_call_record(record)
         self._last_call = deepcopy(record)
@@ -1271,6 +1287,7 @@ class LLMEnsemble:
             "usage": None,
             "cost_estimate": None,
             "cost_estimate_status": None,
+            "usage_provenance": None,
             "finish_reason": None,
             "request_id": None,
             "response_id": None,
@@ -1755,6 +1772,26 @@ def _provider_cost_estimate_record(
         "total_tokens": total_tokens,
         "cost_microusd": max(0, cost_microusd),
     }
+
+
+def _call_usage_provenance(record: dict) -> dict:
+    prompt_chars = record.get("prompt_chars")
+    output_chars = record.get("output_chars")
+    prompt_provider_tokens = record.get("prompt_provider_tokens")
+    return usage_provenance_record(
+        status=str(record.get("status")),
+        usage=record.get("usage"),
+        cost_estimate=record.get("cost_estimate"),
+        backend_metadata=record.get("backend_metadata"),
+        prompt_chars=prompt_chars if isinstance(prompt_chars, int) else 0,
+        output_chars=output_chars if isinstance(output_chars, int) else 0,
+        prompt_provider_tokens=(
+            prompt_provider_tokens
+            if isinstance(prompt_provider_tokens, int)
+            and not isinstance(prompt_provider_tokens, bool)
+            else None
+        ),
+    )
 
 
 def _provider_cost_estimate_status_record(

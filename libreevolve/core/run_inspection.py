@@ -19,6 +19,7 @@ from typing import Callable, Iterator
 
 from libreevolve.core.artifact_schema import validate_non_jsonl_artifact_policy_manifest, validate_quarantine_artifact_policy_manifest, validate_run_artifact_bundle_report
 from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.proposal_lineage import lineage_from_history_record, lineage_summary_parts
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.validator_policy import (
     validate_run_artifact_validator_boundary_consistency,
@@ -1081,6 +1082,10 @@ def _lineage_summary(record: dict) -> str | None:
             tail = lineage[-3:]
             prefix = "..." if len(lineage) > len(tail) else ""
             parts.append(f"lineage_tail={prefix}{'->'.join(tail)}")
+    try:
+        parts.extend(lineage_summary_parts(lineage_from_history_record(record)))
+    except ValueError:
+        parts.append("proposal_lineage=unreadable")
     return f"Lineage:       {'; '.join(parts)}"
 
 

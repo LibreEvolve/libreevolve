@@ -79,6 +79,7 @@ from libreevolve.population.sampling import (
     validate_sample_count,
 )
 from libreevolve.population import objective_history as _objective_history
+from libreevolve.core.proposal_lineage import attach_proposal_lineage
 from libreevolve.population import resurfacing as _resurfacing
 from libreevolve.problems.loader import _normalize_metric_schema
 
@@ -582,6 +583,9 @@ class ProgramDatabase:
     def log(self, program: Program) -> None:
         self._validate_program_workspace_limits(program)
         program.metadata = validate_program_metadata(program.metadata)
+        # Persist parent, inspiration, model-lane and LLM-call lineage (#327);
+        # _program_history_record revalidates the metadata with it attached.
+        attach_proposal_lineage(program)
         program.evaluation = validate_program_evaluation(program.evaluation)
         record = _program_history_record(program)
         _validate_history_record_fitness(

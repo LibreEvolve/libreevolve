@@ -64,6 +64,24 @@ def _plain_evaluate(workspace, diff_error):
     return _result(_score_of(workspace))
 
 
+class _TickClock:
+    """A thread-safe fake clock that advances one tick per reading.
+
+    Real monotonic clocks can tick too coarsely (about 15.6 ms on Windows) for
+    a short evaluation to get a non-zero span, and the overlap summary ignores
+    zero-length spans.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._now = 0.0
+
+    def __call__(self) -> float:
+        with self._lock:
+            self._now += 1.0
+            return self._now
+
+
 def _hook_cancel(dispatcher: ControllerEvaluationDispatcher, on_cancel) -> None:
     """Call ``on_cancel`` right after the coordinator cancels any ticket."""
 
@@ -158,7 +176,11 @@ def test_window_concurrency_preserves_submission_order_under_reversed_completion
             later_done.set()
         return result
 
-    window = AsyncEvaluationWindow(evaluate, worker_count=2, queue_capacity=2)
+    # Both spans start before the barrier opens, so on a strictly increasing
+    # clock they overlap whatever the platform's timer resolution.
+    window = AsyncEvaluationWindow(
+        evaluate, worker_count=2, queue_capacity=2, clock=_TickClock()
+    )
     window.submit("cand-a", "a", _workspace("x=0.1\n"), None)
     window.submit("cand-b", "b", _workspace("x=0.2\n"), None)
     released = [(item.candidate_id, item.result.fitness) for item in window.drain()]

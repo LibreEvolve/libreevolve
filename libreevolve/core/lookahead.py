@@ -8,6 +8,13 @@ mutation apply) on the calling thread while candidate evaluations run on a
 worker. Sampling of generation ``g + 1 .. g + W - 1`` can therefore overlap the
 evaluation of generation ``g``.
 
+By default the worker evaluations are dispatched through
+:class:`~libreevolve.core.async_evaluator.AsyncCandidateEvaluationController`
+(``ControllerEvaluationDispatcher``), which wraps that same coordinator and
+adds in-order release validation, interval-overlap telemetry and an
+exactly-once dispatch ledger; ``dispatch=DISPATCH_DIRECT_COORDINATOR`` keeps
+the direct coordinator. Results and admission order are the same either way.
+
 Determinism comes from fixed drain points, never from completion timing:
 
 * before the first proposal of loop generation ``g`` is sampled, every
@@ -42,12 +49,18 @@ Boundaries, stated plainly:
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 import threading
 import time
 from typing import Any
 
+from libreevolve.core.async_evaluation_dispatch import (
+    DISPATCH_ASYNC_CONTROLLER,
+    DISPATCH_DIRECT_COORDINATOR,
+    DISPATCH_MODES,
+    ControllerEvaluationDispatcher,
+)
 from libreevolve.core.async_coordinator import (
     MAX_ASYNC_EVALUATION_QUEUE_CAPACITY,
     STATUS_EVALUATED,
@@ -187,6 +200,18 @@ class _Entry:
     candidate_id: str | None
 
 
+@dataclass(frozen=True)
+class _SpanTag:
+    """Carries the candidate id to the worker next to the real diff error.
+
+    The async controller hands the evaluator a private copy of the workspace,
+    so spans are keyed by candidate id, never by workspace identity.
+    """
+
+    candidate_id: str
+    diff_error: object | None
+
+
 @dataclass
 class _EvaluationSpan:
     order: int
@@ -206,11 +231,18 @@ class CrossGenerationLookahead:
         window: int,
         proposals_per_generation: int,
         clock: Callable[[], float] = time.monotonic,
+        dispatch: str = DISPATCH_ASYNC_CONTROLLER,
+        timeout_sec: float | None = None,
+        restore_state: Mapping[str, Any] | None = None,
     ) -> None:
         if not callable(evaluate):
             raise ValueError("evaluate must be callable")
         if not callable(clock):
             raise ValueError("clock must be callable")
+        if dispatch not in DISPATCH_MODES:
+            raise ValueError(f"dispatch must be one of {DISPATCH_MODES}")
+        if restore_state is not None and dispatch != DISPATCH_ASYNC_CONTROLLER:
+            raise ValueError("restore_state needs the async controller dispatch")
         if (
             isinstance(window, bool)
             or not isinstance(window, int)
@@ -238,16 +270,31 @@ class CrossGenerationLookahead:
         self._capacity = capacity
         self._clock = clock
         self._lock = threading.Lock()
-        self._coordinator = BoundedEvaluationCoordinator(
-            self._timed_evaluate,
-            worker_count=LOOKAHEAD_EVALUATION_WORKERS,
-            queue_capacity=capacity,
-            max_backlog=capacity,
-        )
+        self._dispatch = dispatch
+        self._dispatcher: ControllerEvaluationDispatcher | None = None
+        self._coordinator: Any
+        if dispatch == DISPATCH_ASYNC_CONTROLLER:
+            self._dispatcher = ControllerEvaluationDispatcher(
+                self._timed_evaluate,
+                worker_count=LOOKAHEAD_EVALUATION_WORKERS,
+                queue_capacity=capacity,
+                max_backlog=capacity,
+                timeout_sec=timeout_sec,
+                restore_state=restore_state,
+            )
+            self._coordinator = self._dispatcher
+        else:
+            self._coordinator = BoundedEvaluationCoordinator(
+                self._timed_evaluate,
+                worker_count=LOOKAHEAD_EVALUATION_WORKERS,
+                queue_capacity=capacity,
+                max_backlog=capacity,
+                timeout_sec=timeout_sec,
+            )
         self._pending: deque[_Entry] = deque()
         self._released: dict[str, CompletedEvaluation] = {}
         self._worker_errors: dict[str, Exception] = {}
-        self._spans_by_workspace: dict[int, _EvaluationSpan] = {}
+        self._spans_by_candidate: dict[str, _EvaluationSpan] = {}
         self._evaluation_spans: list[_EvaluationSpan] = []
         self._sampling: dict[int, list[float]] = {}
         self._last_order: int | None = None
@@ -326,20 +373,29 @@ class CrossGenerationLookahead:
             span = _EvaluationSpan(
                 order=order, generation=generation, candidate_id=candidate_id
             )
+            if candidate_id in self._spans_by_candidate:
+                raise ValueError(f"candidate {candidate_id!r} is already pending")
+            # Register the span before dispatch: the worker may start at once.
             with self._lock:
-                self._spans_by_workspace[id(workspace)] = span
+                self._spans_by_candidate[candidate_id] = span
+            try:
+                self._coordinator.submit(
+                    EvaluationJob(
+                        candidate_id=candidate_id,
+                        workspace=workspace,
+                        diff_error=_SpanTag(candidate_id, diff_error),
+                    ),
+                    block=False,
+                )
+            except BaseException:
+                with self._lock:
+                    self._spans_by_candidate.pop(candidate_id, None)
+                raise
+            with self._lock:
                 if len(self._evaluation_spans) < MAX_LOOKAHEAD_INTERVAL_RECORDS:
                     self._evaluation_spans.append(span)
             entry.workspace = workspace
             entry.candidate_id = candidate_id
-            self._coordinator.submit(
-                EvaluationJob(
-                    candidate_id=candidate_id,
-                    workspace=workspace,
-                    diff_error=diff_error,
-                ),
-                block=False,
-            )
             self._worker_submissions += 1
         else:
             self._resolved_without_worker += 1
@@ -389,7 +445,7 @@ class CrossGenerationLookahead:
         completed = self._released.pop(entry.candidate_id)
         self._pending.popleft()
         with self._lock:
-            self._spans_by_workspace.pop(id(entry.workspace), None)
+            self._spans_by_candidate.pop(entry.candidate_id, None)
             error = self._worker_errors.pop(entry.candidate_id, None)
         if completed.status != STATUS_EVALUATED:
             if error is not None:
@@ -408,14 +464,16 @@ class CrossGenerationLookahead:
         )
 
     def _timed_evaluate(
-        self, workspace: CandidateWorkspace, diff_error: object | None
+        self, workspace: CandidateWorkspace, tagged: object | None
     ) -> EvaluationResult:
+        if not isinstance(tagged, _SpanTag):
+            raise RuntimeError("lookahead job is missing its candidate tag")
         with self._lock:
-            span = self._spans_by_workspace.get(id(workspace))
+            span = self._spans_by_candidate.get(tagged.candidate_id)
         if span is not None:
             span.started = self._clock()
         try:
-            return self._evaluate(workspace, diff_error)
+            return self._evaluate(workspace, tagged.diff_error)
         except Exception as exc:
             if span is not None:
                 with self._lock:
@@ -462,7 +520,29 @@ class CrossGenerationLookahead:
             "observed_overlap": overlap["overlapping_pairs"] > 0,
             "cross_generation_overlap": overlap,
             "limitations": list(LOOKAHEAD_LIMITATIONS),
+            **self._dispatch_telemetry(),
         }
+
+    def _dispatch_telemetry(self) -> dict[str, Any]:
+        if self._dispatcher is None:
+            return {}
+        return {"async_candidate_evaluation_controller": self._dispatcher.telemetry()}
+
+    @property
+    def dispatch(self) -> str:
+        return self._dispatch
+
+    def dispatch_ledger(self) -> dict[str, Any] | None:
+        """The exactly-once dispatch ledger (``None`` on the direct path)."""
+        return None if self._dispatcher is None else self._dispatcher.ledger()
+
+    def dispatch_state(self) -> dict[str, Any]:
+        """A resumable dispatch record; refused while candidates are pending."""
+        if self._dispatcher is None:
+            raise RuntimeError("dispatch state needs the async controller dispatch")
+        if self._pending:
+            raise RuntimeError("dispatch state can only be saved once the pipeline is drained")
+        return self._dispatcher.dispatch_state()
 
     def _observed_overlap(self) -> dict[str, Any]:
         with self._lock:

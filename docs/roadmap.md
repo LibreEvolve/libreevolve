@@ -78,11 +78,19 @@ offline tests and the "Available today" lists are updated.
   thread in submission order. Both are tested offline with fake LLMs and the
   local validator. `core/async_evaluator.py` puts an asyncio interface over
   that coordinator (awaiting backpressure, in-order release checks, interval
-  overlap telemetry), and `core/async_sampler.py` runs proposal requests on
-  bounded asyncio workers that each own one LLM, merging results in submission
-  order. Neither is wired into `core/loop.py` yet, so LLM calls stay serial even
-  when `async_llm_sampling` is set. Both are single-process and are tested only
-  with fake samplers and evaluators. `core/evolve_resume.py` lets `evolve()`
+  overlap telemetry). The window and lookahead dispatch their evaluations
+  through it by default (`core/async_evaluation_dispatch.py`, a blocking facade
+  on a private event-loop thread). Offline tests show their results match the
+  direct coordinator path. Their manifest records add the validated
+  controller report and an exactly-once dispatch ledger, which counts work
+  cancelled after it started as uncertain. The ledger can be saved and
+  restored between segments, but `core/loop.py` does not yet save it, charge
+  uncertain work to `RunBudget`, or set an evaluation timeout.
+  `core/async_sampler.py` runs proposal requests on bounded asyncio workers
+  that each own one LLM, merging results in submission order. It is not wired
+  into `core/loop.py` yet, so LLM calls stay serial even when
+  `async_llm_sampling` is set. It is single-process and tested only with fake
+  samplers. `core/evolve_resume.py` lets `evolve()`
   write `core/controller_checkpoint.py` checkpoints at generation boundaries
   and continue a run from one in a new run directory, restoring the archive,
   evaluation cache, RNG, budget and LLM scheduler. Prompt-bandit, plugin and

@@ -59,8 +59,22 @@ ASYNC_EVALUATION_EXECUTION_SCHEMA = "libreevolve.async_candidate_evaluation_exec
 INTERVAL_OVERLAP_SCHEMA = "libreevolve.async_interval_overlap.v1"
 MAX_TELEMETRY_RECORDS = 10_000
 
+# ``submit`` backpressure modes. ``wait`` (the default) awaits both a full queue
+# and a full uncollected backlog. ``wait_for_queue`` awaits queue capacity but
+# raises :class:`QueueFull` at once on a full backlog, which a caller that is
+# itself the only collector must do to avoid deadlock (the coordinator's own
+# blocking ``submit`` contract). ``refuse`` raises on either.
+BACKPRESSURE_WAIT = "wait"
+BACKPRESSURE_WAIT_FOR_QUEUE = "wait_for_queue"
+BACKPRESSURE_REFUSE = "refuse"
+BACKPRESSURE_MODES = (BACKPRESSURE_WAIT, BACKPRESSURE_WAIT_FOR_QUEUE, BACKPRESSURE_REFUSE)
+
 __all__ = [
     "ASYNC_EVALUATION_CONTROLLER_SCHEMA",
+    "BACKPRESSURE_MODES",
+    "BACKPRESSURE_REFUSE",
+    "BACKPRESSURE_WAIT",
+    "BACKPRESSURE_WAIT_FOR_QUEUE",
     "ASYNC_EVALUATION_EXECUTION_SCHEMA",
     "INTERVAL_OVERLAP_SCHEMA",
     "AsyncCandidateEvaluationController",
@@ -271,17 +285,22 @@ class AsyncCandidateEvaluationController:
         except Exception as close_exc:  # noqa: BLE001 - recorded, not raised
             self._close_error = f"{type(close_exc).__name__}: {close_exc}"
 
-    async def aclose(self, *, cancel_pending: bool = False) -> dict[str, Any]:
+    async def aclose(
+        self, *, cancel_pending: bool = False, join_timeout: float | None = 10.0
+    ) -> dict[str, Any]:
         """Stop accepting work, drain workers and return the final report.
 
         Without ``cancel_pending`` queued work is still evaluated. Results that
         were not collected stay collectable with :meth:`collect`.
+        ``join_timeout`` is forwarded to the coordinator's ``close``.
         """
 
         if not self._closed:
             self._closed = True
             self._final_coordinator = await asyncio.to_thread(
-                self._coordinator.close, cancel_pending=cancel_pending
+                self._coordinator.close,
+                cancel_pending=cancel_pending,
+                join_timeout=join_timeout,
             )
             condition = self._ensure_condition()
             async with condition:
@@ -295,11 +314,21 @@ class AsyncCandidateEvaluationController:
 
     # --------------------------------------------------------------- submission
 
-    async def submit(self, job: EvaluationJob) -> EvaluationTicket:
-        """Queue ``job``, awaiting while the queue or uncollected backlog is full."""
+    async def submit(
+        self, job: EvaluationJob, *, backpressure: str = BACKPRESSURE_WAIT
+    ) -> EvaluationTicket:
+        """Queue ``job``, awaiting while the queue or uncollected backlog is full.
+
+        ``backpressure`` selects what a full queue or backlog does (see
+        ``BACKPRESSURE_MODES``); a refused submission raises
+        :class:`~libreevolve.core.async_coordinator.QueueFull` and leaves no
+        trace in the controller.
+        """
 
         if not isinstance(job, EvaluationJob):
             raise ValueError("job must be an EvaluationJob")
+        if backpressure not in BACKPRESSURE_MODES:
+            raise ValueError(f"backpressure must be one of {BACKPRESSURE_MODES}")
         condition = self._ensure_condition()
         waited = False
         async with condition:
@@ -312,6 +341,8 @@ class AsyncCandidateEvaluationController:
                     )
                 if self._pending_admissions() + self._reserved < self._max_backlog:
                     break
+                if backpressure != BACKPRESSURE_WAIT:
+                    raise QueueFull("admission backlog is full; collect results first")
                 waited = True
                 await condition.wait()
             self._reserved += 1
@@ -327,6 +358,8 @@ class AsyncCandidateEvaluationController:
             try:
                 ticket = self._coordinator.submit(internal, block=False)
             except QueueFull:
+                if backpressure == BACKPRESSURE_REFUSE:
+                    raise
                 waited = True
                 ticket = await asyncio.to_thread(self._coordinator.submit, internal, block=True)
         except BaseException:

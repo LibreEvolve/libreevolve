@@ -357,10 +357,33 @@ def _journal_sha(path: Path) -> tuple[str, str, list[str], dict]:
     return digest, payload["rng"]["sha256"], parents, payload["budget"]["counters"]
 
 
+# Floats in the archive snapshot are quantized to this many decimals before
+# hashing. MAP-Elites diversity descriptors are TF-IDF distances computed with
+# NumPy/scikit-learn BLAS, whose last bits differ across platforms (macOS
+# Accelerate, arm64), so a digest of the raw snapshot is only comparable within
+# one process; the cross-platform pin uses this canonical form instead.
+ARCHIVE_FLOAT_DECIMALS = 9
+
+
+def _quantized(value: object) -> object:
+    if isinstance(value, float):
+        return round(value, ARCHIVE_FLOAT_DECIMALS) + 0.0  # also folds -0.0
+    if isinstance(value, dict):
+        return {str(key): _quantized(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_quantized(item) for item in value]
+    return value
+
+
+def _canonical_archive_sha(snapshot: dict) -> str:
+    text = json.dumps(_quantized(snapshot), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 # Pinned from origin/main 82c6fdb3 (before this hook existed) with the same
 # fictional proposer and scorer. Wall-clock fields are not part of the pin.
 GOLDEN_JOURNAL_SHA256 = "e8e1d68048e66ca0254cb75d962ac78ca268c61fb80999bd88c8d35e76fe3d2c"  # pragma: allowlist secret
-GOLDEN_ARCHIVE_STATE_SHA256 = "96b952f153302037018f66288623cdfec673619aa46ad42e5fa1535d44a3455f"  # pragma: allowlist secret
+GOLDEN_CANONICAL_ARCHIVE_SHA256 = "21c6ba05dda6a9cd2dc8952c779afae0650f55b94247844f1acd3cdfbf789989"  # pragma: allowlist secret
 GOLDEN_RNG_SHA256 = "92b50e6dc632b5d7dd859c748c802aa1cecf6a128609fca2357f58c1b6c76404"  # pragma: allowlist secret
 GOLDEN_PARENTS = [
     "candidate-seed-1-762660b8d7feb848",
@@ -409,7 +432,21 @@ def _golden_run(tmp_path: Path, name: str, *, run: bool = True, **kwargs):
         **kwargs,
     )
     report = controller.run() if run else None
-    return controller, report, path, budget
+    return controller, report, path, budget, db
+
+
+@pytest.fixture(scope="module")
+def golden_baseline(tmp_path_factory):
+    """A live default run in this process: the exact (raw-float) reference."""
+
+    controller, report, _, _, db = _golden_run(
+        tmp_path_factory.mktemp("golden-baseline"), "baseline"
+    )
+    return {
+        "fingerprint": controller.run_fingerprint,
+        "archive_state_sha256": report.archive_state_sha256,
+        "archive_state": db.archive_state_snapshot(),
+    }
 
 
 @pytest.mark.parametrize(
@@ -417,16 +454,23 @@ def _golden_run(tmp_path: Path, name: str, *, run: bool = True, **kwargs):
     [{}, {"momentum_backtracking": None}, {"momentum_backtracking": MomentumBacktrackingPolicy()}],
     ids=["omitted", "none", "disabled"],
 )
-def test_default_off_controller_matches_golden_sequence_from_main(tmp_path, kwargs):
-    reference, _, _, _ = _golden_run(tmp_path, "reference", run=False)
-    controller, report, path, budget = _golden_run(tmp_path, "subject", **kwargs)
+def test_default_off_controller_matches_golden_sequence_from_main(
+    tmp_path, kwargs, golden_baseline
+):
+    controller, report, path, budget, db = _golden_run(tmp_path, "subject", **kwargs)
     journal_sha, rng_sha, parents, counters = _journal_sha(path)
     assert parents == GOLDEN_PARENTS
     assert journal_sha == GOLDEN_JOURNAL_SHA256
     assert rng_sha == GOLDEN_RNG_SHA256
     assert counters == budget.consumed_counters()
-    assert controller.run_fingerprint == reference.run_fingerprint
-    assert report.archive_state_sha256 == GOLDEN_ARCHIVE_STATE_SHA256
+    assert controller.run_fingerprint == golden_baseline["fingerprint"]
+    # Exact, raw-float equality with a default run on this platform ...
+    assert report.archive_state_sha256 == golden_baseline["archive_state_sha256"]
+    assert db.archive_state_snapshot() == golden_baseline["archive_state"]
+    # ... and the quantized archive pinned from main, comparable everywhere.
+    assert _canonical_archive_sha(db.archive_state_snapshot()) == (
+        GOLDEN_CANONICAL_ARCHIVE_SHA256
+    )
     assert controller.momentum_backtracking_events == []
 
 

@@ -707,6 +707,27 @@ _ACCOUNTING_KEYS = (
 # modules keep precedence over third-party packages. This is defence in
 # depth for honest evaluators, not a security sandbox: candidate code runs in
 # the same interpreter and can still tamper with it at runtime.
+# Post-exec core-dump suppression for CPU-limited runners (#645). ``execve``
+# resets the Linux dumpable flag to 1, and a ``kernel.core_pattern`` pipe helper
+# (systemd-coredump, apport) is invoked even when ``RLIMIT_CORE`` is 0. Clearing
+# ``PR_SET_DUMPABLE`` in the final interpreter stops the kernel from producing
+# any dump. It only runs when ``RLIMIT_CPU`` is finite, so uncapped runs are
+# unchanged; on other platforms it is a no-op (``RLIMIT_CORE`` still applies).
+_RUNNER_NO_COREDUMP_IF_CPU_LIMITED = (
+    "def _libreevolve_no_coredump_if_cpu_limited():\n"
+    "    import sys as _s\n"
+    "    if not _s.platform.startswith('linux'): return\n"
+    "    try:\n"
+    "        import resource as _r\n"
+    "        if _r.getrlimit(_r.RLIMIT_CPU)[0]==_r.RLIM_INFINITY: return\n"
+    "        import ctypes as _c\n"
+    "        _c.CDLL(None,use_errno=True).prctl(4,0,0,0,0)\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "_libreevolve_no_coredump_if_cpu_limited()\n"
+    "del _libreevolve_no_coredump_if_cpu_limited\n"
+)
+
 _RUNNER_TRUSTED_PATH_PROLOGUE = (
     "import sys,os\n"
     "def _libreevolve_trusted_sys_path():\n"
@@ -753,7 +774,7 @@ _RUNNER_RESULT_PATH_PLACEHOLDER = "<libreevolve-runner-owned-result>"
 # Uses importlib to load validate.py and calls evaluate(code). The evaluator
 # return value is written to a runner-owned result file so stdout/stderr remain
 # diagnostic-only channels.
-_RUNNER = _RUNNER_TRUSTED_PATH_PROLOGUE + (
+_RUNNER = _RUNNER_TRUSTED_PATH_PROLOGUE + _RUNNER_NO_COREDUMP_IF_CPU_LIMITED + (
     "import sys,json,importlib.util,inspect,os,math,builtins,io\n"
     "sys.dont_write_bytecode=True\n"
     "def _install_network_policy():\n"
@@ -917,7 +938,7 @@ _RUNNER = _RUNNER_TRUSTED_PATH_PROLOGUE + (
     "    handle.write(payload)\n"
 )
 
-_EMBEDDED_EVALUATE_RUNNER = _RUNNER_TRUSTED_PATH_PROLOGUE + (
+_EMBEDDED_EVALUATE_RUNNER = _RUNNER_TRUSTED_PATH_PROLOGUE + _RUNNER_NO_COREDUMP_IF_CPU_LIMITED + (
     "import sys,json,importlib.util,inspect,os,math\n"
     "sys.dont_write_bytecode=True\n"
     "def _install_network_policy():\n"
@@ -1110,7 +1131,7 @@ _WINDOWS_VALIDATOR_BOOTSTRAP = (
     "runpy.run_path(script, run_name='__main__')\n"
 )
 
-_PREFLIGHT_RUNNER = (
+_PREFLIGHT_RUNNER = _RUNNER_NO_COREDUMP_IF_CPU_LIMITED + (
     "import sys,json,importlib.util,inspect,os,builtins,io\n"
     "sys.dont_write_bytecode=True\n"
     "def _install_network_policy():\n"

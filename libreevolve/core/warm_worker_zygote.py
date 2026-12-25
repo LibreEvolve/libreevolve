@@ -111,6 +111,13 @@ def _apply_rlimits(limits: dict) -> None:
         if hard != resource.RLIM_INFINITY and hard < h:
             h = hard
         resource.setrlimit(which, (v, h))
+    # Same core-dump suppression as the cold bootstrap (#645): a forked
+    # validator that is CPU or memory limited never writes a core file.
+    if limits and hasattr(resource, "RLIMIT_CORE"):
+        try:
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        except (OSError, ValueError):
+            pass
 
 
 def _set_parent_death_signal() -> None:

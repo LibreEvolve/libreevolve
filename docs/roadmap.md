@@ -138,6 +138,11 @@ offline tests and the "Available today" lists are updated.
   (`core/stage_scheduler.py`). Stages run one at a time in dependency order,
   and a failing stage prunes every stage that has not started yet. See
   [evaluation cascade](evaluation-cascade.md#stage-dependency-graphs).
+- Available today: on POSIX, a validator or policy-governed external command
+  that runs under a CPU or memory limit also gets `RLIMIT_CORE = (0, 0)`. On
+  Linux, CPU-limited evaluator runners also clear the dumpable flag. So a
+  `SIGXCPU` kill or a crash does not write a core file or start a core-dump
+  helper. This does nothing on Windows, which has no core files.
 - Limit: the run-wide `max_evaluator_*` work limits are soft. They stop new
   evaluations, but they do not reserve work before each subprocess.
 - Planned: a hard per-subprocess reservation for those limits, which needs

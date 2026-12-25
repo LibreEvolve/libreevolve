@@ -29,6 +29,33 @@ for clone, install, offline, seed-only and live commands.
 - [Local Ollama route](operations/local-ollama-route.md): configuring an
   explicit loopback Ollama backend; offline-tested only, no live evidence.
 
+## Architecture and configuration
+
+These guides describe what `main` does today and label modules that exist but
+are not yet wired into a run.
+
+- [Architecture](architecture.md): the evolve loop, module map and
+  built-but-unwired components.
+- [Configuration](configuration.md): every `Config` field and default,
+  `config.yaml` rules and CLI flag mapping.
+- [LLM backends](backends.md): built-in backend types, credentials,
+  selection, retries and preview rules.
+- [Plugins](plugins.md): hook contract, built-in plugins and entry-point
+  plugins.
+- [Problem format](problem-format.md): problem directory layout, `metrics.yaml`,
+  the `evaluate` contract, seeds and held-out evidence.
+- [CLI run, resume and export](cli-run-resume-export.md): run flags,
+  checkpoint resume and verified export.
+- [Archive event replay](archive-event-replay.md): read-only archive-state
+  verification from saved events.
+- [Run artifact completeness](run-artifact-completeness.md): the manifest's
+  artifact bundle report and its limits.
+- [External command policy](external-command-policy.md): host-command
+  allowlists for `candidate_runner` stages.
+- [Compute budget](compute-budget.md) and
+  [compute-budget configuration](compute-budget-config.md): accounting
+  primitives and config block, not yet wired into runs.
+
 ## Research
 
 - [EvoTrace source dossier](research/2605-20086/notes.md): trace methods, reported findings and limitations.

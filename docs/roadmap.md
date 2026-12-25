@@ -34,6 +34,10 @@ on `main`.
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
+  Opt-in `alpha export --reference-verify --reference-bundle PATH
+  --reference-entrypoint NAME [--expected-reference-sha256 HEX]` also writes
+  `export_manifest.json` and a fail-closed `export_verification_receipt.v1` from
+  the hash-pinned reference verifier (completed runs only; not a sandbox).
 - Best-artifact export and verified export are bound to the run's validator
   boundary. Invalid, non-admitted or unpinned-validator best programs and
   drifted boundary records are refused with typed reasons, and

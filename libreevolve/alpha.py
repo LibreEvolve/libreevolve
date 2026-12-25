@@ -468,19 +468,137 @@ def report_command(run_dir: Path, output: Path) -> None:
     click.echo("Review independent correctness, run status and usage before using the candidate.")
 
 
+#: Receipt file name inside a ``--reference-verify`` export directory.
+REFERENCE_RECEIPT_NAME = "export_verification_receipt.json"
+_SHA256_HEX = frozenset("0123456789abcdef")
+
+
+def _expected_reference_sha256(_ctx: click.Context, _param: click.Parameter,
+                               value: str | None) -> str | None:
+    """Accept a 64-digit hex reference pin digest; normalize it to lowercase."""
+    if value is None:
+        return None
+    digest = value.strip().lower()
+    if len(digest) != 64 or not set(digest) <= _SHA256_HEX:
+        raise click.BadParameter("must be a 64-digit hexadecimal SHA-256 digest.")
+    return digest
+
+
+def _check_reference_options(reference_verify: bool, reference_bundle: Path | None,
+                             reference_entrypoint: str | None,
+                             expected_reference_sha256: str | None) -> None:
+    """Refuse inconsistent reference flags as usage errors (exit 2), before any write."""
+    if not reference_verify:
+        given = [flag for flag, value in (
+            ("--reference-bundle", reference_bundle),
+            ("--reference-entrypoint", reference_entrypoint),
+            ("--expected-reference-sha256", expected_reference_sha256),
+        ) if value is not None]
+        if given:
+            raise click.UsageError(f"{', '.join(given)} requires --reference-verify.")
+        return
+    missing = [flag for flag, value in (
+        ("--reference-bundle", reference_bundle),
+        ("--reference-entrypoint", reference_entrypoint),
+    ) if value is None]
+    if missing:
+        raise click.UsageError(f"--reference-verify requires {' and '.join(missing)}.")
+    if not reference_entrypoint.isidentifier():
+        raise click.BadParameter("must be a Python identifier.",
+                                 param_hint="--reference-entrypoint")
+
+
+def _reference_export(run_dir: Path, destination: Path, primary: str, code: bytes) -> dict:
+    """Write the ``libreevolve export`` layout for the reviewed candidate.
+
+    Calls :func:`libreevolve.export_verification.export_best_artifact`
+    unchanged, so the run must be completed with a completed best-artifact
+    export. The reference check covers ``best_workspace`` bytes, so the
+    selected candidate must be exactly those bytes. Refusals exit 1 with the
+    same ``export failed [<reason>]`` message as ``libreevolve export``.
+    """
+    from libreevolve.alpha_report import read_exported_primary
+    from libreevolve.cli import _bounded_redacted_cli_text
+    from libreevolve.export_verification import ExportError, export_best_artifact
+
+    try:
+        workspace_code = read_exported_primary(run_dir, primary)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(
+            f"export failed [best_workspace_unreadable]: {_bounded_redacted_cli_text(str(exc), 500)}"
+        ) from exc
+    if workspace_code != code:
+        raise click.ClickException(
+            "export failed [selected_candidate_not_best_workspace]: --reference-verify checks "
+            "the run's best_workspace bytes; the selected candidate differs. Use --source "
+            "workspace or omit --reference-verify."
+        )
+    try:
+        return export_best_artifact(run_dir, destination).manifest
+    except ExportError as exc:
+        raise click.ClickException(
+            f"export failed [{exc.reason}]: {_bounded_redacted_cli_text(str(exc), 500)}"
+        ) from exc
+    except OSError as exc:
+        raise click.ClickException(
+            f"export failed: {_bounded_redacted_cli_text(str(exc), 500)}"
+        ) from exc
+
+
+def _reference_verify(destination: Path, reference_bundle: Path, entrypoint: str,
+                      expected_reference_sha256: str | None) -> dict:
+    """Run ``libreevolve verify-export`` on ``destination`` and return the receipt.
+
+    Invokes the ``verify-export`` command itself (a fresh ``python -I``
+    process), so output and exit codes match it: a failed receipt exits 1
+    and leaves the receipt for inspection; a timeout exits 1 with no receipt.
+    The seed digest is checked against the bundled bin_packing problem.
+    """
+    from libreevolve.alpha_report import BUNDLED_PROBLEM
+    from libreevolve.cli import verify_export_command
+
+    receipt = destination / REFERENCE_RECEIPT_NAME
+    click.get_current_context().invoke(
+        verify_export_command, export_dir=destination, problem_dir=BUNDLED_PROBLEM,
+        reference_root=reference_bundle, entrypoint=entrypoint, verifier="verify.py",
+        expect_reference_digest=expected_reference_sha256, expect_seed_sha256=None,
+        receipt=receipt, timeout_sec=900.0,
+    )
+    return json.loads(receipt.read_text(encoding="utf-8"))
+
+
 @alpha.command("export")
 @click.argument("run_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.argument("destination", type=click.Path(path_type=Path))
 @click.option("--source", type=click.Choice(["auto", "history", "workspace"]), default="auto",
               help="Require an explicit choice if the on-disk export differs from history.")
-def export_command(run_dir: Path, destination: Path, source: str) -> None:
+@click.option("--reference-verify", is_flag=True,
+              help="Also write export_manifest.json and check it with the hash-pinned reference "
+                   "verifier in a fresh process (as `libreevolve verify-export`). Completed runs only.")
+@click.option("--reference-bundle", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              default=None, help="Trusted reference bundle holding verify.py and held-out fixtures.")
+@click.option("--reference-entrypoint", default=None,
+              help="Candidate function the reference verifier calls once per case.")
+@click.option("--expected-reference-sha256", default=None, metavar="HEX",
+              callback=_expected_reference_sha256,
+              help="Fail closed unless the bundle's reference pin digest equals HEX.")
+def export_command(run_dir: Path, destination: Path, source: str,
+                   reference_verify: bool = False, reference_bundle: Path | None = None,
+                   reference_entrypoint: str | None = None,
+                   expected_reference_sha256: str | None = None) -> None:
     """Verify and export a single-file bin-packing candidate from saved history.
 
     Also supports inspectable cancelled runs. Executes candidate code locally.
+    With --reference-verify the run must be completed, and the export also
+    holds export_manifest.json, workspace/, run/ and an
+    export_verification_receipt.v1 receipt; solution.py is written only when
+    that receipt passed.
     """
     from libreevolve.alpha_report import read_exported_primary, verify_candidate
     from libreevolve.core.run_inspection import inspect_run
 
+    _check_reference_options(reference_verify, reference_bundle, reference_entrypoint,
+                             expected_reference_sha256)
     if destination.exists() or destination.is_symlink():
         raise click.ClickException("Export destination exists. Choose a new directory.")
     try:
@@ -512,7 +630,13 @@ def export_command(run_dir: Path, destination: Path, source: str) -> None:
                or verification[split].get("correctness") is not True
                for split in ("training", "holdout")):
             raise ValueError("Independent training/held-out verification did not pass; no export created.")
-        destination.mkdir(parents=False)
+        if reference_verify:
+            # Creates DESTINATION atomically; solution.py follows only a passed receipt.
+            export_manifest = _reference_export(run_dir, destination, primary, code)
+            reference_receipt = _reference_verify(destination, reference_bundle,
+                                                  reference_entrypoint, expected_reference_sha256)
+        else:
+            destination.mkdir(parents=False)
         # Fixed export filename avoids applying historical path names to disk.
         (destination / "solution.py").write_bytes(code)
         history_match = code.replace(b"\r\n", b"\n") == workspace[primary].encode("utf-8").replace(b"\r\n", b"\n")
@@ -520,6 +644,15 @@ def export_command(run_dir: Path, destination: Path, source: str) -> None:
                             source_kind=source_kind, matches_history=history_match,
                             source_runtime_status=inspection.runtime_status,
                             exported_filename="solution.py")
+        if reference_verify:
+            verification["reference_verification"] = {
+                "status": reference_receipt["status"],
+                "receipt": REFERENCE_RECEIPT_NAME,
+                "receipt_schema": reference_receipt["schema"],
+                "export_manifest": "export_manifest.json",
+                "export_manifest_schema": export_manifest["schema"],
+                "pin_digest": (reference_receipt.get("reference") or {}).get("pin_digest"),
+            }
         (destination / "verification.json").write_text(
             json.dumps(verification, indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
@@ -528,3 +661,7 @@ def export_command(run_dir: Path, destination: Path, source: str) -> None:
     click.echo(f"Verified export: {destination / 'solution.py'}")
     click.echo(f"Code SHA-256: {verification['code_sha256']}")
     click.echo(f"Source run: {inspection.runtime_status}")
+    if reference_verify:
+        click.echo(f"Export manifest: {destination / 'export_manifest.json'}")
+        click.echo(f"Reference receipt: {destination / REFERENCE_RECEIPT_NAME} "
+                   f"({reference_receipt['status']})")

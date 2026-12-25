@@ -1,0 +1,3936 @@
+{
+  "schema": "libreevolve.followon_67_problem_audit",
+  "version": 1,
+  "source": {
+    "citation": "B. Georgiev, J. Gomez-Serrano, T. Tao and A. Z. Wagner, Mathematical exploration and discovery at scale",
+    "arxiv": "2511.02864v3",
+    "license": "CC BY 4.0 (paper)",
+    "repository": "https://github.com/google-deepmind/alphaevolve_repository_of_problems",
+    "repository_commit": "git:8f447457957deac61e28bf1676746f0753b3b2f8",
+    "repository_license": "Apache-2.0 (code); pages and notebooks per that repository",
+    "transcription": "Facts were transcribed from the arXiv v3 HTML (Section 6) and the repository pages, status.json and notebook paths at the pinned commit, read on 2026-12-25. Objectives, contracts and notes are paraphrased; no page text, notebook code or table is reproduced. Each sourced value was checked to occur in the cited problem text. A null value is not_applicable (no numeric record for the problem) or unsourced (not found in the cited problem text)."
+  },
+  "notice": "This audit records published claims and what LibreEvolve can check. Reported values are the authors' numbers, not reproduced here. bundled_verified and verifier_only mean a tested LibreEvolve verifier covers an instance of the problem; they do not mean any reported value was verified. Every other entry has no LibreEvolve verifier.",
+  "excluded_pages": [
+    {
+      "page": 68,
+      "duplicate_of": 67,
+      "reason": "The repository has 68 problem pages for 67 problems: page 68 repeats the page 67 title (Logic puzzles) with a placeholder notebook link and no paper link, and status.json does not list it. The paper and repository README both count 67."
+    }
+  ],
+  "problems": [
+    {
+      "id": "ae-math-01",
+      "page": 1,
+      "title": "Kakeya and Nikodym sets in finite fields",
+      "paper": {
+        "problem": "6.1",
+        "section": "6.1"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/1.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/finite_field_kakeya_problem/finite_field_kakeya.ipynb",
+          "repository_path": "experiments/finite_field_kakeya_problem/finite_field_kakeya.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find the smallest possible Kakeya sets (a line in every direction) and Nikodym sets in d-dimensional space over a finite field.",
+        "quantity": "C_6.1^K(d,q), C_6.1^N(d,q)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "Kakeya: d = 3, 4, 5 for primes p = 1 mod 4; Nikodym: d = 3 and d = 2 with q = p^2"
+      },
+      "contract": {
+        "candidate_output": "a program building an explicit point set in F_p^d (or F_q^d) for any given large prime or prime power",
+        "constraints": "Kakeya: contains a full line in every direction; Nikodym: each point x lies on a line contained in the set together with x.",
+        "scoring": "exact",
+        "scoring_note": "Combinatorial set sizes over finite fields, averaged (normalized) over many primes; size formulas proved by Deep Think, one formalized in Lean via AlphaProof."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "d=3: C^K(3,p) <= p^3/4 + 7p^2/8 - 1/8",
+          "citation": "arXiv:2511.02864v3, Problem 6.1"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "d=3: C^K(3,p) <= p^3/4 + 7p^2/8 + O(p)",
+          "citation": "arXiv:2511.02864v3, Problem 6.1"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Generalizer mode. Only lower-order-term gains for Kakeya in d=3,4,5; Nikodym improvement came after humans simplified AlphaEvolve's construction."
+    },
+    {
+      "id": "ae-math-02",
+      "page": 2,
+      "title": "An autocorrelation problem related to Sidon sets",
+      "paper": {
+        "problem": "6.2",
+        "section": "6.2"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/2.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/autocorrelation_problems/autocorrelation_problems.ipynb",
+          "repository_path": "experiments/autocorrelation_problems/autocorrelation_problems.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Make the peak of a nonnegative function's autoconvolution on [-1/2,1/2] as small as possible relative to the squared integral over [-1/4,1/4].",
+        "quantity": "C_6.2",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "step functions with a fixed number of equal pieces on (-1/4,1/4)"
+      },
+      "contract": {
+        "candidate_output": "a nonnegative step function on (-1/4,1/4) with equal-width pieces, given by its heights",
+        "constraints": "Heights must be nonnegative; function supported on (-1/4,1/4) with a fixed partition.",
+        "scoring": "floating_point",
+        "scoring_note": "Ratio computed numerically from the discretized autoconvolution of a step function; no interval certification is described."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "1.5032",
+          "citation": "arXiv:2511.02864v3, Problem 6.2"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "1.50992",
+          "citation": "arXiv:2511.02864v3, Problem 6.2"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Search mode; hint about a Newton-type method led to cubic-backtracking heuristics. A later meta-analysis by Damek Davis could not beat it."
+    },
+    {
+      "id": "ae-math-03",
+      "page": 3,
+      "title": "How much can an autocorrelation of a non-negative function resemble an indicator function?",
+      "paper": {
+        "problem": "6.3",
+        "section": "6.2"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/3.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/autocorrelation_problems/autocorrelation_problems.ipynb",
+          "repository_path": "experiments/autocorrelation_problems/autocorrelation_problems.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Choose a nonnegative function so its autoconvolution comes as close as possible to an indicator, maximizing squared L2 norm over L1 times Linf norms.",
+        "quantity": "C_6.3",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "step function with 50,000 equal parts (headline run)"
+      },
+      "contract": {
+        "candidate_output": "a nonnegative step function with a fixed number of equal-sized pieces, given by its heights",
+        "constraints": "Heights must be nonnegative; equal-width partition with fixed number of parts.",
+        "scoring": "floating_point",
+        "scoring_note": "Norm ratio evaluated numerically on the discretized autoconvolution; AlphaEvolve later used gradient-based optimization. No rigorous certification mentioned."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "former_record",
+        "best": {
+          "state": "sourced",
+          "value": "0.961",
+          "citation": "arXiv:2511.02864v3, Problem 6.3"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "0.88922",
+          "citation": "arXiv:2511.02864v3, Problem 6.3"
+        },
+        "later_best": {
+          "state": "sourced",
+          "value": "0.901564",
+          "citation": "arXiv:2511.02864v3, Problem 6.3"
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "First quick run gave 0.8962; Boyer-Li independently reached 0.901564, then a longer AlphaEvolve run reached 0.961. Authors expect more parts to help."
+    },
+    {
+      "id": "ae-math-04",
+      "page": 4,
+      "title": "An autocorrelation problem with functions that can take negative values",
+      "paper": {
+        "problem": "6.4",
+        "section": "6.2"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/4.html",
+        "notebook": {
+          "url": "https://colab.research.google.com/github/google-deepmind/alphaevolve_results/blob/master/mathematical_results.ipynb",
+          "repository_path": null,
+          "present_at_commit": null
+        }
+      },
+      "objective": {
+        "summary": "Same peak-autoconvolution problem as 6.2 but allowing sign-changing functions on [-1/4,1/4], in two variants (absolute value inside or outside the max).",
+        "quantity": "C_6.4, C'_6.4",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "a real-valued (possibly negative) step function on [-1/4,1/4] given by its heights",
+        "constraints": "Function supported on [-1/4,1/4]; equal-width step pieces; values may be negative.",
+        "scoring": "floating_point",
+        "scoring_note": "Same numerical step-function evaluation as the other autocorrelation problems; no rigorous verification described."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "C_6.4 <= 1.4688 (C'_6.4 <= 1.4557)",
+          "citation": "arXiv:2511.02864v3, Problem 6.4"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "C_6.4 <= 1.4993 (C'_6.4 <= 1.45810)",
+          "citation": "arXiv:2511.02864v3, Problem 6.4"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Both variants improved in a quick experiment."
+    },
+    {
+      "id": "ae-math-05",
+      "page": 5,
+      "title": "Erdős minimum overlap problem",
+      "paper": {
+        "problem": "6.5",
+        "section": "6.2"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/5.html",
+        "notebook": {
+          "url": "https://colab.research.google.com/github/google-deepmind/alphaevolve_results/blob/master/mathematical_results.ipynb",
+          "repository_path": null,
+          "present_at_commit": null
+        }
+      },
+      "objective": {
+        "summary": "Erdos minimum overlap: choose f with values in [0,1], g = 1 - f, unit mass, making the largest shifted correlation of f and g as small as possible.",
+        "quantity": "C_6.5",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "a step function f on [-1,1] with values in [0,1] (g = 1 - f)",
+        "constraints": "0 <= f <= 1 on [-1,1], f + g = 1 there, integral of f equals 1, both zero outside [-1,1].",
+        "scoring": "floating_point",
+        "scoring_note": "Supremum over shifts of a correlation integral computed numerically for a step function; no exact certification mentioned."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "0.380924",
+          "citation": "arXiv:2511.02864v3, Problem 6.5"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "0.3809268534330870",
+          "citation": "arXiv:2511.02864v3, Problem 6.5"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Tiny improvement over Haugland's step construction."
+    },
+    {
+      "id": "ae-math-06",
+      "page": 6,
+      "title": "An autocorrelation problem related to difference bases",
+      "paper": {
+        "problem": "6.6",
+        "section": "6.2"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/6.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/autocorrelation_difference_bases/autocorrelation_difference_bases.ipynb",
+          "repository_path": "experiments/autocorrelation_difference_bases/autocorrelation_difference_bases.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find integrable functions whose autocorrelation stays large for every shift in [0,1] relative to the squared L1 norm.",
+        "quantity": "C_6.6",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "an explicit mathematical function (arbitrary formula), plus scores of thousands of transformed variants",
+        "constraints": "Function must be integrable; the minimum over shifts 0 <= t <= 1 of its autocorrelation is compared with squared L1 norm.",
+        "scoring": "floating_point",
+        "scoring_note": "Numerical integration was used, and AlphaEvolve exploited it with highly irregular functions that received impossibly high scores."
+      },
+      "reported": {
+        "outcome": "worse",
+        "repository_status": "worse_than_record",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "0.37",
+          "citation": "arXiv:2511.02864v3, Problem 6.6"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Very first problem tried, before search mode existed; did not do well. Authors suggest bounded fixed-width step functions in search mode next time."
+    },
+    {
+      "id": "ae-math-07",
+      "page": 7,
+      "title": "Difference Bases",
+      "paper": {
+        "problem": "6.7",
+        "section": "6.3"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/7.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/difference_bases/difference_bases.ipynb",
+          "repository_path": "experiments/difference_bases/difference_bases.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find an integer n and a small difference basis for {1..n}, minimizing squared basis size divided by n.",
+        "quantity": "C_6.7",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "single n with an explicit difference set (Singer-based)"
+      },
+      "contract": {
+        "candidate_output": "an integer n together with a set of integers whose pairwise differences cover 1..n",
+        "constraints": "Every integer 1..n must be a difference of two set elements.",
+        "scoring": "exact",
+        "scoring_note": "Coverage of all differences is an integer check and the score is a rational number."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "2.6390",
+          "citation": "arXiv:2511.02864v3, Problem 6.7"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "2.6571",
+          "citation": "arXiv:2511.02864v3, Problem 6.7"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Unaided AlphaEvolve failed; success required showing it code for Singer difference sets. Problem was suggested by a Gemini literature-search pipeline."
+    },
+    {
+      "id": "ae-math-08",
+      "page": 8,
+      "title": "Kissing numbers",
+      "paper": {
+        "problem": "6.8",
+        "section": "6.4"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/8.html",
+        "notebook": {
+          "url": "https://colab.research.google.com/github/google-deepmind/alphaevolve_results/blob/master/mathematical_results.ipynb",
+          "repository_path": null,
+          "present_at_commit": null
+        }
+      },
+      "objective": {
+        "summary": "Place as many non-overlapping unit spheres as possible touching a central unit sphere in n dimensions.",
+        "quantity": "C_6.8(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "n = 11 (improved); lower dimensions matched"
+      },
+      "contract": {
+        "candidate_output": "a fixed number of vectors in R^n giving directions of sphere centers at distance 2",
+        "constraints": "All pairs of centers must be at distance at least 2 (no overlaps).",
+        "scoring": "mixed",
+        "scoring_note": "Floating-point overlap-penalty loss; a loss below about 1e-20 was then turned into an exact configuration by a mathematical argument."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "n=11: C(11) >= 593",
+          "citation": "arXiv:2511.02864v3, Problem 6.8"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "n=11: C(11) >= 592",
+          "citation": "arXiv:2511.02864v3, Problem 6.8"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "verifier_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [
+          "libreevolve/problems/benchmarks/geometry_validators.py::verify_kissing_benchmark"
+        ],
+        "tests": [
+          "tests/benchmarks/test_geometry_validators.py::test_d11_root_seed_is_valid_and_below_targets",
+          "tests/benchmarks/test_geometry_validators.py::test_extra_point_too_close_is_rejected"
+        ],
+        "scope": "Dimension 11 only (from arXiv:2506.13131 Appendix B), exact rational angle check. No 593-point configuration is shipped or checked."
+      },
+      "notes": "No framework for upper bounds was used. Table marks matched results in other dimensions."
+    },
+    {
+      "id": "ae-math-09",
+      "page": 9,
+      "title": "Kakeya needle problem",
+      "paper": {
+        "problem": "6.9",
+        "section": "6.5"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/9.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/kakeya_needle_2d/kakeya_needle_2d.ipynb",
+          "repository_path": "experiments/kakeya_needle_2d/kakeya_needle_2d.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Place n thin triangles (or parallelograms) of all slopes j/n by choosing horizontal offsets so their union area is minimal; also maximize a Cauchy-Schwarz-type score.",
+        "quantity": "C_6.9^T(n), C_6.9^P(n), S_6.9^T(n), S_6.9^P(n)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "n = 16, 32, 64 shown; generalizer runs averaged over small and large n"
+      },
+      "contract": {
+        "candidate_output": "a program that, given n, returns real offsets x_1, ..., x_n positioning the triangles or parallelograms",
+        "constraints": "Shapes are fixed by n and index j; only the real horizontal offsets are free.",
+        "scoring": "floating_point",
+        "scoring_note": "Union areas computed with shapely, cross-checked by Monte Carlo or dense-mesh sampling; no exact certification."
+      },
+      "reported": {
+        "outcome": "mixed",
+        "repository_status": "world_record",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Area constructions give upper bounds on C, score constructions lower bounds on S. Beat Keich baseline for fixed n; generalizer programs needed Keich hint."
+    },
+    {
+      "id": "ae-math-10",
+      "page": 10,
+      "title": "3D Kakeya problem",
+      "paper": {
+        "problem": "6.10",
+        "section": "6.5"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/10.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/kakeya_needle_3d/kakeya_needle_3d.ipynb",
+          "repository_path": "experiments/kakeya_needle_3d/kakeya_needle_3d.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Position n^2 thin prisms in three dimensions, one per direction pair (j,k), by choosing planar offsets so the union volume is minimal.",
+        "quantity": "C_6.10(n)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "n <= 64 (examples n = 8, 16)"
+      },
+      "contract": {
+        "candidate_output": "real offsets (x_{j,k}, y_{j,k}) placing each of the n^2 prisms",
+        "constraints": "Prism shapes fixed by n, j, k; only the base offsets are free.",
+        "scoring": "floating_point",
+        "scoring_note": "Volume estimated by dense Monte Carlo sampling in JAX on GPUs; an approximation, not a rigorous bound."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Improvements are relative to Keich-style constructions for n <= 64; no asymptotic result. Search mode without hints."
+    },
+    {
+      "id": "ae-math-11",
+      "page": 11,
+      "title": "Uncertainty principle",
+      "paper": {
+        "problem": "6.11",
+        "section": "6.6"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/11.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/sphere_packing_uncertainty_principles/sphere_packing_uncertainty_principles.ipynb",
+          "repository_path": "experiments/sphere_packing_uncertainty_principles/sphere_packing_uncertainty_principles.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Build an even, Fourier-self-dual test function vanishing at 0 whose last sign change is as close to the origin as possible.",
+        "quantity": "C_6.11",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "Hermite: 3 terms; Laguerre double roots: k = 6 to 12"
+      },
+      "contract": {
+        "candidate_output": "coefficients of a Hermite-polynomial combination, or positions of prescribed double roots for a Laguerre-polynomial form, times a Gaussian",
+        "constraints": "f equals its Fourier transform, f(0) = 0, built from the polynomial Fourier eigenbasis times a Gaussian.",
+        "scoring": "mixed",
+        "scoring_note": "Last sign change estimated by a fast leaky floating-point verifier and a slower, more reliable rational-arithmetic verifier."
+      },
+      "reported": {
+        "outcome": "worse",
+        "repository_status": "worse_than_record",
+        "best": {
+          "state": "sourced",
+          "value": "k=12: 0.321591",
+          "citation": "arXiv:2511.02864v3, Problem 6.11"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "0.32831 (published)",
+          "citation": "arXiv:2511.02864v3, Problem 6.11"
+        },
+        "later_best": {
+          "state": "sourced",
+          "value": "0.3102 (announced, unpublished)",
+          "citation": "arXiv:2511.02864v3, Problem 6.11"
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Beats the published 0.32831 bound but not the unpublished, announced 0.3102 result; that extremizer seems non-analytic."
+    },
+    {
+      "id": "ae-math-12",
+      "page": 12,
+      "title": "Sphere Packing",
+      "paper": {
+        "problem": "6.12",
+        "section": "6.6"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/12.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/sphere_packing_uncertainty_principles/sphere_packing_uncertainty_principles.ipynb",
+          "repository_path": "experiments/sphere_packing_uncertainty_principles/sphere_packing_uncertainty_principles.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Determine the highest density achievable by packings of n-dimensional space with unit balls.",
+        "quantity": "C_6.12(n)",
+        "direction": "other",
+        "bound_side": "not_a_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "none directly; experiments target the linear-programming bound of Problem 6.13",
+        "constraints": "Balls in the packing must not overlap.",
+        "scoring": "unspecified",
+        "scoring_note": "No experiment is reported directly for this problem."
+      },
+      "reported": {
+        "outcome": "unclear",
+        "repository_status": null,
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "No LibreEvolve verifier or bundled problem."
+      },
+      "notes": "Definition only; AlphaEvolve work on packing bounds appears under the linear-programming bound (6.13)."
+    },
+    {
+      "id": "ae-math-13",
+      "page": 13,
+      "title": "A Linear Programming Bound",
+      "paper": {
+        "problem": "6.13",
+        "section": "6.6"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/13.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/sphere_packing_uncertainty_principles/sphere_packing_uncertainty_principles.ipynb",
+          "repository_path": "experiments/sphere_packing_uncertainty_principles/sphere_packing_uncertainty_principles.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Minimize the Cohn-Elkies linear-programming quantity, giving upper bounds on sphere packing density, by finding suitable auxiliary functions.",
+        "quantity": "C_6.13(n)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "lower and higher dimensions (specific n shown only in a figure)"
+      },
+      "contract": {
+        "candidate_output": "real coefficients of odd-index Laguerre polynomials times a Gaussian, with chosen single and double root locations",
+        "constraints": "Fourier transform nonnegative everywhere; f nonpositive beyond radius r; f continuous, integrable, not identically zero.",
+        "scoring": "mixed",
+        "scoring_note": "Optimization in floating point, but the verifier needed extended-precision and rational arithmetic to check sign conditions."
+      },
+      "reported": {
+        "outcome": "mixed",
+        "repository_status": null,
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Matched Cohn-Elkies baselines to about 4 digits in low dimensions and beat those baselines in higher dimensions; no new state of the art."
+    },
+    {
+      "id": "ae-math-14",
+      "page": 14,
+      "title": "Hausdorff-Young Inequality",
+      "paper": {
+        "problem": "6.14",
+        "section": "6.7"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/14.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/classical_inequalities/classical_inequalities.ipynb",
+          "repository_path": "experiments/classical_inequalities/classical_inequalities.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Recover the sharp Hausdorff-Young constant by finding a function maximizing the ratio of its Fourier transform's dual-exponent norm to its p-norm.",
+        "quantity": "C_6.14(p)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "p = 1 + k/10 for k = 1..10"
+      },
+      "contract": {
+        "candidate_output": "code for a real function f on the real line",
+        "constraints": "Function is truncated and discretized into a step function with parameters chosen by setup or AlphaEvolve.",
+        "scoring": "floating_point",
+        "scoring_note": "Ratio estimated from a truncated step approximation; Fourier norm computed by Gaussian quadrature."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Benchmark with known answer; Gaussian extremizer guessed immediately or within two iterations, likely recognized from the literature."
+    },
+    {
+      "id": "ae-math-15",
+      "page": 15,
+      "title": "Gagliardo-Nirenberg Inequality",
+      "paper": {
+        "problem": "6.15",
+        "section": "6.7"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/15.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/classical_inequalities/classical_inequalities.ipynb",
+          "repository_path": "experiments/classical_inequalities/classical_inequalities.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find the best constants in the one-dimensional Gagliardo-Nirenberg interpolation inequality for general exponent and derivative parameters.",
+        "quantity": "C_6.15(j,p,q,r,m)",
+        "direction": "other",
+        "bound_side": "not_a_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "none directly; experiments use the special case in Problem 6.16",
+        "constraints": "Parameters must satisfy the scaling relation and j/m <= theta < 1.",
+        "scoring": "unspecified",
+        "scoring_note": "No experiment is reported for the general problem."
+      },
+      "reported": {
+        "outcome": "unclear",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "No LibreEvolve verifier or bundled problem."
+      },
+      "notes": "Only the reduced special case (6.16) was tested."
+    },
+    {
+      "id": "ae-math-16",
+      "page": 16,
+      "title": "Special Case of Gagliardo-Nirenberg Inequality",
+      "paper": {
+        "problem": "6.16",
+        "section": "6.7"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/16.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/classical_inequalities/classical_inequalities.ipynb",
+          "repository_path": "experiments/classical_inequalities/classical_inequalities.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find a function maximizing a Gagliardo-Nirenberg-type quotient of its Lp norm against its L2 norm and derivative L2 norm.",
+        "quantity": "C_6.16(p)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "several p in (2, 10]"
+      },
+      "contract": {
+        "candidate_output": "a real function on the real line that can be evaluated at any point",
+        "constraints": "Smooth, rapidly decaying, not identically zero.",
+        "scoring": "floating_point",
+        "scoring_note": "Quotient evaluated after approximating the candidate by piecewise linear splines."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Known hyperbolic-secant extremizer found within at most two iterations."
+    },
+    {
+      "id": "ae-math-17",
+      "page": 17,
+      "title": "Young's Convolution Inequality",
+      "paper": {
+        "problem": "6.17",
+        "section": "6.7"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/17.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/classical_inequalities/classical_inequalities.ipynb",
+          "repository_path": "experiments/classical_inequalities/classical_inequalities.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find two functions maximizing the Young convolution ratio of the r-norm of their convolution over the product of their p- and q-norms.",
+        "quantity": "C_6.17(p,q,r)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "two real functions f and g",
+        "constraints": "Exponents satisfy 1/r + 1 = 1/p + 1/q; functions nonzero.",
+        "scoring": "floating_point",
+        "scoring_note": "Same step-function discretization as the Hausdorff-Young setup."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Consistently proposed Gaussians, then tuned parameters by gradient descent to reach the optimal coupling."
+    },
+    {
+      "id": "ae-math-18",
+      "page": 18,
+      "title": "Hardy-Littlewood Maximal Inequality",
+      "paper": {
+        "problem": "6.18",
+        "section": "6.7"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/18.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/classical_inequalities/classical_inequalities.ipynb",
+          "repository_path": "experiments/classical_inequalities/classical_inequalities.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find interval configurations maximizing the discrete Hardy-Littlewood maximal ratio of union length to twice the total weight.",
+        "quantity": "C_6.18",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "two sequences: increasing reals y_1 < ... < y_n and positive weights k_1, ..., k_n",
+        "constraints": "y strictly increasing; all k positive.",
+        "scoring": "floating_point",
+        "scoring_note": "Ratio of union length of intervals to weights computed numerically; no rigorous certification discussed."
+      },
+      "reported": {
+        "outcome": "worse",
+        "repository_status": "worse_than_record",
+        "best": {
+          "state": "sourced",
+          "value": "1.5080",
+          "citation": "arXiv:2511.02864v3, Problem 6.18"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "1.5675208 (exact known value)",
+          "citation": "arXiv:2511.02864v3, Problem 6.18"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Constant known exactly; search mode passed 3/2 but not the true value. Generalizer got 3/2, and about 1.533 with hints."
+    },
+    {
+      "id": "ae-math-19",
+      "page": 19,
+      "title": "The Ovals Problem",
+      "paper": {
+        "problem": "6.19",
+        "section": "6.8"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/19.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/ovals_problem/ovals_problem.ipynb",
+          "repository_path": "experiments/ovals_problem/ovals_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find a closed convex curve of length 2pi minimizing the lowest eigenvalue of a Schrodinger operator whose potential is squared curvature.",
+        "quantity": "C_6.19",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "three sequences of reals serving as spline interpolation points for the two curve coordinates and the test function phi",
+        "constraints": "Closed curve parametrized by arclength with length 2pi; phi normalized in L2.",
+        "scoring": "floating_point",
+        "scoring_note": "Energy integral approximated with quadratures, splines and interpolation in JAX and scipy."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "sourced",
+          "value": "1 (unit circle)",
+          "citation": "arXiv:2511.02864v3, Problem 6.19"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "1 (unit circle)",
+          "citation": "arXiv:2511.02864v3, Problem 6.19"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Recovered the circle with constant phi; did not find the other known family of optimal ovals."
+    },
+    {
+      "id": "ae-math-20",
+      "page": 20,
+      "title": "Sendov's Conjecture",
+      "paper": {
+        "problem": "6.20",
+        "section": "6.9"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/20.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/sendov_conjecture/sendov_conjecture.ipynb",
+          "repository_path": "experiments/sendov_conjecture/sendov_conjecture.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Test Sendov's conjecture: choose roots in the unit disk to maximize the largest distance from a root to its nearest critical point.",
+        "quantity": "C_6.20(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "a set of n complex roots",
+        "constraints": "Roots inside the closed unit disk; outside roots are projected onto the unit circle.",
+        "scoring": "floating_point",
+        "scoring_note": "Critical points computed with numpy polynomial root-finding; distances in floating point."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": null,
+        "best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Rediscovered z^n - e^{i theta} extremizers and near-maximizers like z^n - z; no new maximizers found."
+    },
+    {
+      "id": "ae-math-21",
+      "page": 21,
+      "title": "Schmeisser's Conjecture",
+      "paper": {
+        "problem": "6.21",
+        "section": "6.9"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/21.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/schmeisser_conjecture/schmeisser_conjecture.ipynb",
+          "repository_path": "experiments/schmeisser_conjecture/schmeisser_conjecture.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Search for a counterexample to Schmeisser's conjecture: roots in the disk whose convex-hull points are far from all critical points.",
+        "quantity": "C_6.21(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "a set of n complex roots in the unit disk",
+        "constraints": "Roots in the unit disk; tested hull points are fixed convex combinations of roots.",
+        "scoring": "floating_point",
+        "scoring_note": "Distances from sampled convex-hull points to numerically computed critical points."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": null,
+        "best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "No counterexample found; best constructions had roots and critical points near the boundary."
+    },
+    {
+      "id": "ae-math-22",
+      "page": 22,
+      "title": "Borcea's Conjecture",
+      "paper": {
+        "problem": "6.22",
+        "section": "6.9"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/22.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/borcea_conjecture/borcea_conjecture.ipynb",
+          "repository_path": "experiments/borcea_conjecture/borcea_conjecture.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Search for a counterexample to Borcea's conjecture (p = 1): zeros with bounded mean modulus but a zero far from every critical point.",
+        "quantity": "C_6.22(p,n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "p = 1"
+      },
+      "contract": {
+        "candidate_output": "a set of n complex polynomial zeros",
+        "constraints": "Average of |z_i|^p over the zeros at most 1.",
+        "scoring": "floating_point",
+        "scoring_note": "Same numerical root and critical-point computation as the Sendov experiments."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": null,
+        "best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Kept proposing z^n - n z and z^n - n z^(n-1) types despite similarity penalties; no counterexample."
+    },
+    {
+      "id": "ae-math-23",
+      "page": 23,
+      "title": "Smale's Problem",
+      "paper": {
+        "problem": "6.23",
+        "section": "6.9"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/23.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/smale_problem/smale_problem.ipynb",
+          "repository_path": "experiments/smale_problem/smale_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find degree-n polynomials whose worst-case ratio of secant slope to a critical point versus derivative magnitude is large, ideally exceeding Smale's conjectured value 1-1/n.",
+        "quantity": "C_6.23(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "n = 12 shown in figures"
+      },
+      "contract": {
+        "candidate_output": "The roots of a degree-n complex polynomial.",
+        "constraints": "Polynomial of degree n; test points z must have nonzero derivative; compare against the best critical point.",
+        "scoring": "floating_point",
+        "scoring_note": "Polynomial evaluated numerically on a two-dimensional grid of sample points z; no exact certification described."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "1 - 1/n (recovered z^n - n z)",
+          "citation": "arXiv:2511.02864v3, Problem 6.23"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "1 - 1/n",
+          "citation": "arXiv:2511.02864v3, Problem 6.23"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Recovered the z^n - nz extremizer plus other similar-score examples; no counterexample to Smale's conjecture."
+    },
+    {
+      "id": "ae-math-24",
+      "page": 24,
+      "title": "de Bruin-Sharma Problem",
+      "paper": {
+        "problem": "6.24",
+        "section": "6.9"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/24.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/de_bruijn_sharma_problem/de_bruijn_sharma_problem.ipynb",
+          "repository_path": "experiments/de_bruijn_sharma_problem/de_bruijn_sharma_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Determine the feasible region of coefficient pairs (alpha, beta) for a quartic critical-point inequality by exhibiting polynomials that rule out half-planes, shrinking the surviving area.",
+        "quantity": "Omega_6.24(n)",
+        "direction": "minimize",
+        "bound_side": "not_a_bound",
+        "parameters": "general n >= 4, odd and even"
+      },
+      "contract": {
+        "candidate_output": "Degree-n polynomials (roots summing to zero) that each exclude a half-plane of (alpha, beta) pairs.",
+        "constraints": "Roots must sum to zero; region restricted to the unit square; score is minus the surviving area.",
+        "scoring": "floating_point",
+        "scoring_note": "Critical points and areas computed numerically; intercepts were numerically indicated, then proved rigorously by a later human paper."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "x-intercept (n^3-2n^2+3n-14)/(n(n^2+3)) for odd n",
+          "citation": "arXiv:2511.02864v3, Problem 6.24"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "x-intercept (n-2)/n (authors' initial belief)",
+          "citation": "arXiv:2511.02864v3, Problem 6.24"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Set-valued target, outer approximation of Omega. Exposed an oversight by the authors; resulting conjectured inequalities later proved by Tang."
+    },
+    {
+      "id": "ae-math-25",
+      "page": 25,
+      "title": "Crouzeix's Conjecture",
+      "paper": {
+        "problem": "6.25",
+        "section": "6.10"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/25.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/crouzeix_conjecture/crouzeix_conjecture.ipynb",
+          "repository_path": "experiments/crouzeix_conjecture/crouzeix_conjecture.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Search for a matrix and polynomial whose operator-norm ratio to the polynomial's maximum on the numerical range exceeds 2, disproving Crouzeix's conjecture.",
+        "quantity": "C_6.25",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "matrices of several sizes"
+      },
+      "contract": {
+        "candidate_output": "A complex square matrix A together with a polynomial p.",
+        "constraints": "Ratio of ||p(A)|| to the supremum of |p| over the numerical range W(A).",
+        "scoring": "floating_point",
+        "scoring_note": "Numerical range boundary computed via top eigenvectors of rotated Hermitian parts at sampled angles (Kippenhahn-Johnson); numerical only."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "2",
+          "citation": "arXiv:2511.02864v3, Problem 6.25"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "2 <= C_6.25 <= 1 + sqrt(2)",
+          "citation": "arXiv:2511.02864v3, Problem 6.25"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "No counterexample found; only reached the conjectured value 2."
+    },
+    {
+      "id": "ae-math-26",
+      "page": 26,
+      "title": "Sidorenko's Conjecture",
+      "paper": {
+        "problem": "6.26",
+        "section": "6.11"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/26.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/sidorenko_conjecture/sidorenko_conjecture.ipynb",
+          "repository_path": "experiments/sidorenko_conjecture/sidorenko_conjecture.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Search for a graphon violating Sidorenko's inequality for the smallest unresolved bipartite graph, K_{5,5} minus a 10-cycle.",
+        "quantity": "C_6.26(H)",
+        "direction": "other",
+        "bound_side": "lower_bound",
+        "parameters": "H = K_{5,5} minus a 10-cycle"
+      },
+      "contract": {
+        "candidate_output": "A symmetric measurable function W from the unit square to [0,1] (a graphon).",
+        "constraints": "Symmetric, values in [0,1]; penalty added for graphons near constant, since constants give equality.",
+        "scoring": "floating_point",
+        "scoring_note": "Homomorphism densities are integrals evaluated numerically; no certification discussed."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": null,
+        "best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "|E(H)| (constant graphon)",
+          "citation": "arXiv:2511.02864v3, Problem 6.26"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Counterexample hunt; no violation found despite several attempts."
+    },
+    {
+      "id": "ae-math-27",
+      "page": 27,
+      "title": "The Prime Number Theorem",
+      "paper": {
+        "problem": "6.27",
+        "section": "6.12"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/27.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/prime_number_theorem/prime_number_theorem.ipynb",
+          "repository_path": "experiments/prime_number_theorem/prime_number_theorem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Construct a finitely supported weight function giving the strongest Chebyshev-type elementary lower bound on liminf of pi(x) log x / x.",
+        "quantity": "C_6.27^-",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "A partial (finitely supported) function on the natural numbers, i.e. a weight nu.",
+        "constraints": "Sum of nu(n)/n equals zero; floor-weighted partial sums bounded above by lambda for all x >= 1.",
+        "scoring": "unspecified",
+        "scoring_note": "A hidden evaluation function was used; the paper does not describe its numerical precision."
+      },
+      "reported": {
+        "outcome": "worse",
+        "repository_status": "worse_than_record",
+        "best": {
+          "state": "sourced",
+          "value": "0.938",
+          "citation": "arXiv:2511.02864v3, Problem 6.27"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "0.992619 (Sylvester)",
+          "citation": "arXiv:2511.02864v3, Problem 6.27"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "No LibreEvolve verifier or bundled problem."
+      },
+      "notes": "Blind setup: problem not disclosed to AlphaEvolve; it rediscovered Mobius-function truncations."
+    },
+    {
+      "id": "ae-math-28",
+      "page": 28,
+      "title": "Golay's Merit Factor",
+      "paper": {
+        "problem": "6.28",
+        "section": "6.13"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/28.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/flat_polynomials/flat_polynomials.ipynb",
+          "repository_path": "experiments/flat_polynomials/flat_polynomials.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find +-1 coefficient polynomials that are as flat as possible on the unit circle: large minimum modulus and, separately, small maximum modulus, normalized by sqrt(n+1).",
+        "quantity": "C_6.28^-(n), C_6.28^+(n)",
+        "direction": "other",
+        "bound_side": "both",
+        "parameters": "n up to 100"
+      },
+      "contract": {
+        "candidate_output": "A sequence of n+1 coefficients, each +1 or -1.",
+        "constraints": "Coefficients restricted to +-1; degree n.",
+        "scoring": "floating_point",
+        "scoring_note": "Modulus sampled on a discrete mesh of the circle; accuracy depends on mesh size, results rechecked on finer meshes afterward."
+      },
+      "reported": {
+        "outcome": "worse",
+        "repository_status": "worse_than_record",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "lim C^+(n) ~ 1.27 (Odlyzko numerics)",
+          "citation": "arXiv:2511.02864v3, Problem 6.28"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Two experiments: maximize C^- lower bounds, minimize C^+ upper bounds. Comparable to literature up to n ~ 40, deteriorating for larger n."
+    },
+    {
+      "id": "ae-math-29",
+      "page": 29,
+      "title": "Block Stacking Problem",
+      "paper": {
+        "problem": "6.29",
+        "section": "6.14"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/29.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/block_stacking_problem/block_stacking_problem.ipynb",
+          "repository_path": "experiments/block_stacking_problem/block_stacking_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Produce a general rule giving block positions that maximize the overhang of a stable stack of n unit blocks.",
+        "quantity": "C_6.29(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "general n (generalizer mode)"
+      },
+      "contract": {
+        "candidate_output": "A program that, for integer n, returns an array of n real block positions.",
+        "constraints": "Each suffix's average center must lie within the supporting block, with strict inequalities enforced via a float tolerance.",
+        "scoring": "floating_point",
+        "scoring_note": "Python scorer checks inequalities with FLOAT_TOLERANCE; solution backs off by twice the tolerance."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "sourced",
+          "value": "H_n/2 (harmonic formula, minus tolerance)",
+          "citation": "arXiv:2511.02864v3, Problem 6.29"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "H_n/2",
+          "citation": "arXiv:2511.02864v3, Problem 6.29"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Generalizer mode with obfuscated prompt; recovered the harmonic-number formula within one or two iterations."
+    },
+    {
+      "id": "ae-math-30",
+      "page": 30,
+      "title": "The Arithmetic Kakeya Conjecture",
+      "paper": {
+        "problem": "6.30",
+        "section": "6.15"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/30.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/arithmetic_kakeya_conjecture/arithmetic_kakeya_conjecture.ipynb",
+          "repository_path": "experiments/arithmetic_kakeya_conjecture/arithmetic_kakeya_conjecture.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find joint distributions of two discrete random variables making the entropy of one projection large relative to the maximum entropy of several other projections.",
+        "quantity": "C_6.30({r_1..r_k}; r_inf)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "slopes {0,1,inf};-1 and {0,1,2,inf};-1; later hundreds of slope sets"
+      },
+      "contract": {
+        "candidate_output": "A finitely supported joint probability distribution of integer-valued random variables (X, Y).",
+        "constraints": "Valid probability distribution on a finite grid; projection along r_inf typically injective on the support.",
+        "scoring": "floating_point",
+        "scoring_note": "Score is a ratio of Shannon entropies computed numerically; no interval verification mentioned."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "{0,1,2,inf};-1: 1.668",
+          "citation": "arXiv:2511.02864v3, Problem 6.30"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "{0,1,2,inf};-1: 1.61226",
+          "citation": "arXiv:2511.02864v3, Problem 6.30"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "First bound improved only in the eighth decimal. Gaussian-like outputs inspired a rigorous asymptotic proved by the authors."
+    },
+    {
+      "id": "ae-math-31",
+      "page": 31,
+      "title": "Furstenberg-Sárközy Problem",
+      "paper": {
+        "problem": "6.31",
+        "section": "6.16"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/31.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/furstenberg_sarkozy_problem/furstenberg_sarkozy_problem.ipynb",
+          "repository_path": "experiments/furstenberg_sarkozy_problem/furstenberg_sarkozy_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find a large subset of a cyclic group of square-free order whose pairwise differences avoid k-th powers, feeding lower bounds on Sarkozy-type set sizes.",
+        "quantity": "C_6.31(k, Z/mZ)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "k = 2, 3"
+      },
+      "contract": {
+        "candidate_output": "A square-free modulus m and a subset of Z/mZ.",
+        "constraints": "No two elements may differ by a perfect k-th power modulo m.",
+        "scoring": "exact",
+        "scoring_note": "Membership and difference checks in a finite cyclic group are integer computations."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "k=2: 12 elements mod 205; k=3: 14 elements mod 91",
+          "citation": "arXiv:2511.02864v3, Problem 6.31"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "k=2: exponent 0.733412 (12-subset of Z/205Z)",
+          "citation": "arXiv:2511.02864v3, Problem 6.31"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Prior clique searches showed these optimal for m <= 733; AlphaEvolve reproduced them quickly."
+    },
+    {
+      "id": "ae-math-32",
+      "page": 32,
+      "title": "Spherical Designs",
+      "paper": {
+        "problem": "6.32",
+        "section": "6.17"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/32.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/spherical_t_designs/spherical_t_designs.ipynb",
+          "repository_path": "experiments/spherical_t_designs/spherical_t_designs.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find small point sets on the sphere that form spherical t-designs, minimizing a Gegenbauer-based error that vanishes exactly on designs.",
+        "quantity": "C_6.32(d,t)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "d = 1 (all t); d = 2 with t = 15, 19, 21"
+      },
+      "contract": {
+        "candidate_output": "N points on the d-dimensional unit sphere.",
+        "constraints": "Design error (sum of Gegenbauer terms up to degree t) must fall below 1e-8.",
+        "scoring": "floating_point",
+        "scoring_note": "Accepted when error below 1e-8; candidates are only high-precision approximations, rigorous Arb/FLINT certification left for future work."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "d=2, t=19: sizes 198-204; t=21: 234, 236",
+          "citation": "arXiv:2511.02864v3, Problem 6.32"
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Uncertified numerical candidates; t=15 sizes were new but did not beat the literature."
+    },
+    {
+      "id": "ae-math-33",
+      "page": 33,
+      "title": "The Thomson Problem",
+      "paper": {
+        "problem": "6.33",
+        "section": "6.18"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/33.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/thomson_problem/thomson_problem.ipynb",
+          "repository_path": "experiments/thomson_problem/thomson_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Place N points on the unit sphere to minimize total Coulomb (inverse-distance) energy.",
+        "quantity": "C_6.33(N)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "N up to 300 (table: 5, 10, 282, 292, 306); generalizer over N up to 500"
+      },
+      "contract": {
+        "candidate_output": "N points on the unit sphere in R^3.",
+        "constraints": "Points must lie on the unit sphere.",
+        "scoring": "floating_point",
+        "scoring_note": "Energy computed in floating point; matches benchmarks to about 1e-8."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "N=306: 43862.569780796766",
+          "citation": "arXiv:2511.02864v3, Problem 6.33"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "N=306: 43862.569780797",
+          "citation": "arXiv:2511.02864v3, Problem 6.33"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Also generalizer mode producing fast programs averaged over many N; programs rely on gradient-style refinement."
+    },
+    {
+      "id": "ae-math-34",
+      "page": 34,
+      "title": "Tammes problem",
+      "paper": {
+        "problem": "6.34",
+        "section": "6.18"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/34.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/tammes_problem/tammes_problem.ipynb",
+          "repository_path": "experiments/tammes_problem/tammes_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Place N points on the unit sphere to maximize the smallest pairwise distance.",
+        "quantity": "C_6.34(N)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "N = 3, 7, 12, 25, 32, 50, 100, 200"
+      },
+      "contract": {
+        "candidate_output": "N points on the unit sphere in R^3.",
+        "constraints": "Points must lie on the unit sphere.",
+        "scoring": "floating_point",
+        "scoring_note": "Minimum distance evaluated numerically; no certification described."
+      },
+      "reported": {
+        "outcome": "mixed",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "N=50: 0.513472033",
+          "citation": "arXiv:2511.02864v3, Problem 6.34"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "N=50: 0.513472085",
+          "citation": "arXiv:2511.02864v3, Problem 6.34"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "verifier_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [
+          "libreevolve/problems/benchmarks/combinatorial_geometry.py::verify_spherical_code"
+        ],
+        "tests": [
+          "tests/benchmarks/test_combinatorial_geometry.py::test_octahedron_is_a_valid_spherical_code",
+          "tests/benchmarks/test_combinatorial_geometry.py::test_duplicate_direction_is_degenerate"
+        ],
+        "scope": "Generic spherical-code verifier (minimum angular separation); d = 3 is the Tammes problem. No benchmark instance or reported configuration is registered."
+      },
+      "notes": "Matched known optima for small N, slightly worse for larger N. Table caption calls these upper bounds, though constructions of a maximum give lower bounds."
+    },
+    {
+      "id": "ae-math-35",
+      "page": 35,
+      "title": "Packing in a dilate",
+      "paper": {
+        "problem": "6.35",
+        "section": "6.19"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/35.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/packing_unit_cubes/packing_unit_cubes.ipynb",
+          "repository_path": "experiments/packing_unit_cubes/packing_unit_cubes.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Pack n congruent copies of a shape inside an enlarged copy of that shape, minimizing the enlargement factor.",
+        "quantity": "C_6.35(n,P)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "dozens of n, P; hexagons n = 11, 12; unit cubes n = 9-12"
+      },
+      "contract": {
+        "candidate_output": "Placements (positions and orientations) of n copies of a polygon or polytope.",
+        "constraints": "Copies must have disjoint interiors and fit inside the scaled outer copy with fixed orientation.",
+        "scoring": "floating_point",
+        "scoring_note": "Scale found by binary search plus an overlap-area penalty; numerical geometry with no exact verification stated."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "cube n=11: 2.894531",
+          "citation": "arXiv:2511.02864v3, Problem 6.35"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "cube n=11: 2.912096",
+          "citation": "arXiv:2511.02864v3, Problem 6.35"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Hexagon n=11, 12 records (3.931, 3.942) improved, then refined by Schellhorn; AlphaEvolve missed obvious symmetry."
+    },
+    {
+      "id": "ae-math-36",
+      "page": 36,
+      "title": "Circle packing in a square / rectangle",
+      "paper": {
+        "problem": "6.36",
+        "section": "6.19"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/36.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/packing_circles_max_sum_of_radii/packing_circles_max_sum_of_radii.ipynb",
+          "repository_path": "experiments/packing_circles_max_sum_of_radii/packing_circles_max_sum_of_radii.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Place n disjoint disks in a unit square, or a rectangle of perimeter 4, maximizing the sum of their radii.",
+        "quantity": "C_6.36(n), C'_6.36(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "n = 21, 26, 32"
+      },
+      "contract": {
+        "candidate_output": "Centers and radii of n disks (and rectangle shape for the perimeter variant).",
+        "constraints": "Disks pairwise disjoint and contained in the square or perimeter-4 rectangle.",
+        "scoring": "floating_point",
+        "scoring_note": "Continuous numerical optimization; gains described as largely a matter of compute and decimal precision."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "former_record",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "bundled_verified",
+        "problem_dir": "libreevolve/problems/examples/circle_packing",
+        "benchmark": "circle_packing",
+        "verifiers": [
+          "libreevolve/problems/benchmarks/geometry_validators.py::verify_circle_packing_benchmark"
+        ],
+        "tests": [
+          "tests/core/test_circle_packing_example.py::test_seed_is_valid_and_scores_exact_sum_of_radii",
+          "tests/core/test_circle_packing_example.py::test_overlap_is_rejected",
+          "tests/test_cli_full_scope.py::test_benchmark_verify_scores_bundled_seed_with_receipt",
+          "tests/benchmarks/test_geometry_validators.py::test_registered_benchmarks_are_n26_and_n32_unit_square"
+        ],
+        "scope": "Unit square only: the bundled problem and benchmark fix n = 26; the offline verifier also registers n = 32. Rectangles of perimeter 4 are not covered. No reported value is reproduced; the bundled seed scores far below it."
+      },
+      "notes": "Published truncated construction was later refined by others; a brief new AlphaEvolve run surpassed those refinements. The paper section gives no number for n = 26; LibreEvolve registers the arXiv:2506.13131 Appendix B targets instead."
+    },
+    {
+      "id": "ae-math-37",
+      "page": 37,
+      "title": "The hypergraph Turán number of the tetrahedron",
+      "paper": {
+        "problem": "6.37",
+        "section": "6.20"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/37.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/hypergraph_turan_tetrahedron/hypergraph_turan_tetrahedron.ipynb",
+          "repository_path": "experiments/hypergraph_turan_tetrahedron/hypergraph_turan_tetrahedron.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find weighted 3-uniform hypergraphs without a tetrahedron whose blow-up edge density beats 5/9, the conjectured Turan density.",
+        "quantity": "C_6.37",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "n = 10, 15, 20, 25, 30"
+      },
+      "contract": {
+        "candidate_output": "A 3-uniform hypergraph on n vertices (loops allowed) with nonnegative vertex weights summing to 1.",
+        "constraints": "Must contain no copy of K_4^(3); weights nonnegative and sum to one.",
+        "scoring": "unspecified",
+        "scoring_note": "Score is a weighted edge polynomial; the paper does not state the arithmetic used."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "5/9",
+          "citation": "arXiv:2511.02864v3, Problem 6.37"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "5/9",
+          "citation": "arXiv:2511.02864v3, Problem 6.37"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "No LibreEvolve verifier or bundled problem."
+      },
+      "notes": "Found the classical 5/9 construction within about one evolution step; nothing better."
+    },
+    {
+      "id": "ae-math-38",
+      "page": 38,
+      "title": "Factoring N! into N numbers",
+      "paper": {
+        "problem": "6.38",
+        "section": "6.21"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/38.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/factoring_n_factorial/factoring_n_factorial.ipynb",
+          "repository_path": "experiments/factoring_n_factorial/factoring_n_factorial.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Split N! into N factors so that the smallest factor is as large as possible.",
+        "quantity": "C_6.38(N)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "80 <= N <= 600"
+      },
+      "contract": {
+        "candidate_output": "A factorization of N! into N integer factors.",
+        "constraints": "Factors multiply exactly to N!; score is the minimum factor.",
+        "scoring": "exact",
+        "scoring_note": "Integer factorization checks are exact; optimal values later certified by integer programming."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "former_record",
+        "best": {
+          "state": "sourced",
+          "value": "N=300: 89",
+          "citation": "arXiv:2511.02864v3, Problem 6.38"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "N=300: 88 (Sutherland benchmark)",
+          "citation": "arXiv:2511.02864v3, Problem 6.38"
+        },
+        "later_best": {
+          "state": "sourced",
+          "value": "N=300: 90 (exact, integer programming)",
+          "citation": "arXiv:2511.02864v3, Problem 6.38"
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Improved over the benchmark at several N, starting from Sutherland's code; later exact computation often exceeded AlphaEvolve's values."
+    },
+    {
+      "id": "ae-math-39",
+      "page": 39,
+      "title": "Beat the average game",
+      "paper": {
+        "problem": "6.39",
+        "section": "6.22"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/39.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/beat_the_average_game/beat_the_average_game.ipynb",
+          "repository_path": "experiments/beat_the_average_game/beat_the_average_game.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Choose a distribution on nonnegative reals maximizing the chance that twice one sample exceeds the sum of three other independent samples.",
+        "quantity": "C_6.39",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "A discrete probability measure given as weights c_i on grid points.",
+        "constraints": "Weights nonnegative and summing to one, supported on [0, infinity).",
+        "scoring": "floating_point",
+        "scoring_note": "Probability computed numerically via convolution of the discrete weights."
+      },
+      "reported": {
+        "outcome": "worse",
+        "repository_status": "worse_than_record",
+        "best": {
+          "state": "sourced",
+          "value": "0.389",
+          "citation": "arXiv:2511.02864v3, Problem 6.39"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "0.400695 (Bellec-Fritz)",
+          "citation": "arXiv:2511.02864v3, Problem 6.39"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Few hours, no hints; beat the earlier 0.367 bound but not Bellec-Fritz. Sparse optimal measures suggested structure."
+    },
+    {
+      "id": "ae-math-40",
+      "page": 40,
+      "title": "Erdős discrepancy problem",
+      "paper": {
+        "problem": "6.40",
+        "section": "6.23"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/40.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/erdos_discrepancy_problem/erdos_discrepancy_problem.ipynb",
+          "repository_path": "experiments/erdos_discrepancy_problem/erdos_discrepancy_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Build the longest +-1 sequence whose sums along every homogeneous progression stay within discrepancy 2.",
+        "quantity": "C_6.40(D)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "D = 2"
+      },
+      "contract": {
+        "candidate_output": "A finite sequence of +1/-1 signs.",
+        "constraints": "All homogeneous progression partial sums must have absolute value at most 2.",
+        "scoring": "exact",
+        "scoring_note": "Integer partial sums checked exactly; score adds a rational fraction of violating progressions."
+      },
+      "reported": {
+        "outcome": "worse",
+        "repository_status": "worse_than_record",
+        "best": {
+          "state": "sourced",
+          "value": "380",
+          "citation": "arXiv:2511.02864v3, Problem 6.40"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "1160 (exact value)",
+          "citation": "arXiv:2511.02864v3, Problem 6.40"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "No hints reached 200; multiplicativity hint reached 380; far from optimum 1160."
+    },
+    {
+      "id": "ae-math-41",
+      "page": 41,
+      "title": "Points on sphere maximizing the volume",
+      "paper": {
+        "problem": "6.41",
+        "section": "6.24"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/41.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/points_on_sphere_max_volume/points_on_sphere_max_volume.ipynb",
+          "repository_path": "experiments/points_on_sphere_max_volume/points_on_sphere_max_volume.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Place n points on the unit sphere so the polyhedron they span has maximum volume.",
+        "quantity": "C_6.41(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "first ~60 entries of Sloane's table"
+      },
+      "contract": {
+        "candidate_output": "n points on the unit sphere.",
+        "constraints": "Vertices lie on the unit sphere; volume computed from tetrahedral decomposition.",
+        "scoring": "floating_point",
+        "scoring_note": "Volume evaluated numerically; compared against 13-digit reference values."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "matched ~60 Sloane records to 13 digits",
+          "citation": "arXiv:2511.02864v3, Problem 6.41"
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "No improvements; remaining ~70 cases not attempted."
+    },
+    {
+      "id": "ae-math-42",
+      "page": 42,
+      "title": "Sum-difference problem I",
+      "paper": {
+        "problem": "6.42",
+        "section": "6.25"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/42.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/sums_differences_problems/sums_differences_problems.ipynb",
+          "repository_path": "experiments/sums_differences_problems/sums_differences_problems.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find a finite integer set whose sumset is large compared to its difference set, maximizing the log-ratio exponent.",
+        "quantity": "C_6.42",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "A finite set of integers A.",
+        "constraints": "Nonempty finite set; score is log(|A+A|/|A|) / log(|A-A|/|A|).",
+        "scoring": "exact",
+        "scoring_note": "Sumset and difference-set sizes are exact integer counts."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "1.1219",
+          "citation": "arXiv:2511.02864v3, Problem 6.42"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "1.059793",
+          "citation": "arXiv:2511.02864v3, Problem 6.42"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "No human hints; construction is an interval plus scattered extra elements; likely improvable."
+    },
+    {
+      "id": "ae-math-43",
+      "page": 43,
+      "title": "Sum-difference problem II",
+      "paper": {
+        "problem": "6.43",
+        "section": "6.25"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/43.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/sum_difference_problem_ii/sum_difference_problem_ii.ipynb",
+          "repository_path": "experiments/sum_difference_problem_ii/sum_difference_problem_ii.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find a finite integer set with difference set large relative to sumset, maximizing the exponent in |A-A| <= |A+A|^C.",
+        "quantity": "C_6.43",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "A finite set of integers A.",
+        "constraints": "Nonempty finite set; score is log|A-A| / log|A+A|.",
+        "scoring": "exact",
+        "scoring_note": "Set sizes computed exactly by integer arithmetic."
+      },
+      "reported": {
+        "outcome": "worse",
+        "repository_status": "worse_than_record",
+        "best": {
+          "state": "sourced",
+          "value": "about 1.21",
+          "citation": "arXiv:2511.02864v3, Problem 6.43"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "1.2715",
+          "citation": "arXiv:2511.02864v3, Problem 6.43"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Failed to rediscover the high-dimensional simplex construction within a few hours."
+    },
+    {
+      "id": "ae-math-44",
+      "page": 44,
+      "title": "Sum-difference problem III",
+      "paper": {
+        "problem": "6.44",
+        "section": "6.25"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/44.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/sums_differences_problems/sums_differences_problems.ipynb",
+          "repository_path": "experiments/sums_differences_problems/sums_differences_problems.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find a set of nonnegative integers with zero maximizing an exponent formula combining difference-set versus sumset sizes and the set's span.",
+        "quantity": "C_6.44",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "A finite set U of nonnegative integers containing 0.",
+        "constraints": "|U-U| must not exceed 2 max U + 1; formula bound cannot exceed 5/4.",
+        "scoring": "exact",
+        "scoring_note": "Sumset and difference-set cardinalities are exact integer counts."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "former_record",
+        "best": {
+          "state": "sourced",
+          "value": "1.1584 (set of 54265 integers)",
+          "citation": "arXiv:2511.02864v3, Problem 6.44"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "1.14465",
+          "citation": "arXiv:2511.02864v3, Problem 6.44"
+        },
+        "later_best": {
+          "state": "sourced",
+          "value": "1.173077",
+          "citation": "arXiv:2511.02864v3, Problem 6.44"
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "First found 1.1479 with 2003 integers; later improved by others to 1.173050 then 1.173077."
+    },
+    {
+      "id": "ae-math-45",
+      "page": 45,
+      "title": "Sum-product problems",
+      "paper": {
+        "problem": "6.45",
+        "section": "6.26"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/45.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/finite_field_sum_product_problem/finite_field_sum_product_problem.ipynb",
+          "repository_path": "experiments/finite_field_sum_product_problem/finite_field_sum_product_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find an N-element subset of the prime field F_p, N about sqrt(p), keeping the larger of its sumset and product set as small as possible.",
+        "quantity": "C_6.45(F_p,N)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "N = floor(sqrt(p)), several primes; regime p ~ 10^9"
+      },
+      "contract": {
+        "candidate_output": "a program producing, for a given prime p, a subset of F_p of size floor(sqrt(p))",
+        "constraints": "Set must have the prescribed cardinality inside F_p; score averaged over several primes to reward generalizable constructions.",
+        "scoring": "exact",
+        "scoring_note": "Sumset and product set sizes are exact finite-field counts; the averaged log-ratio score is only a normalization."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "N^(3/2)",
+          "citation": "arXiv:2511.02864v3, Problem 6.45"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "C(F_p,N) <~ N^(3/2)",
+          "citation": "arXiv:2511.02864v3, Problem 6.45"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Slightly-below-N^(3/2) examples near p~10^9 came from Gaussian-integer smooth-number sets; authors judge this a small-size artifact, not an asymptotic improvement."
+    },
+    {
+      "id": "ae-math-46",
+      "page": 46,
+      "title": "Minimal triangle density in graphs",
+      "paper": {
+        "problem": "6.46",
+        "section": "6.27"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/46.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/edges_vs_triangles/edges_vs_triangles.ipynb",
+          "repository_path": "experiments/edges_vs_triangles/edges_vs_triangles.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Trace the minimal possible triangle density as a function of edge density by proposing graphs whose density pairs lie as low as possible.",
+        "quantity": "C_6.46(rho)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "100 rank-1 step graphons covering all rho in [0,1]"
+      },
+      "contract": {
+        "candidate_output": "100 lists of real numbers, each defining a rank-one step-function graphon",
+        "constraints": "Each graphon yields an (edge density, triangle density) point; the upper envelope uses flat-left and slope-3-right Lipschitz extensions.",
+        "scoring": "floating_point",
+        "scoring_note": "Densities and the area under the envelope are computed numerically from real-valued graphons."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Initial linear-interpolation score was exploited (area below the true optimum) due to non-convexity; fixed with Lipschitz envelope; converged to Razborov's curve. Problem kept hidden from AlphaEvolve."
+    },
+    {
+      "id": "ae-math-47",
+      "page": 47,
+      "title": "Matrix multiplications and AM-GM inequalities",
+      "paper": {
+        "problem": "6.47",
+        "section": "6.28"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/47.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/matrix_multiplication_amgm/matrix_multiplication_amgm.ipynb",
+          "repository_path": "experiments/matrix_multiplication_amgm/matrix_multiplication_amgm.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Search for PSD matrices and a unitarily invariant norm making the with-replacement averaged product norm smaller than the distinct-index average, refuting Duchi's conjecture.",
+        "quantity": "C_6.47(n,m,d)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "(n,m,d) in 14 triples with m = 4,5,6, d = 3..5, n = 4..7; Schatten 1,2,3,inf and Ky Fan 2,3 norms"
+      },
+      "contract": {
+        "candidate_output": "n positive-semidefinite d x d matrices (for a chosen unitarily invariant norm)",
+        "constraints": "Matrices must be positive semidefinite; ratio uses all index tuples versus tuples with distinct indices.",
+        "scoring": "floating_point",
+        "scoring_note": "Ratio of sums of matrix norms evaluated numerically; no rigorous certification mentioned."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "C_6.47(n,m,d) <= 1",
+          "citation": "arXiv:2511.02864v3, Problem 6.47"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "C_6.47(n,m,d) <= 1 (identity matrices)",
+          "citation": "arXiv:2511.02864v3, Problem 6.47"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Conjecture-testing: no counterexample to Duchi's conjecture found; only the trivial bound 1 attained."
+    },
+    {
+      "id": "ae-math-48",
+      "page": 48,
+      "title": "Heilbronn problem in a fixed bounding box",
+      "paper": {
+        "problem": "6.48",
+        "section": "6.29"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/48.html",
+        "notebook": {
+          "url": "https://colab.research.google.com/github/google-deepmind/alphaevolve_results/blob/master/mathematical_results.ipynb",
+          "repository_path": null,
+          "present_at_commit": null
+        }
+      },
+      "objective": {
+        "summary": "Place n points in a fixed convex region so the smallest triangle they form has as large an area as possible, relative to the region.",
+        "quantity": "C_6.48(n,K)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "many n and K; unit square; unit-area equilateral triangle with n = 11"
+      },
+      "contract": {
+        "candidate_output": "n points in the plane (projected onto K's boundary if outside)",
+        "constraints": "Points must lie in the convex body K; points outside are projected onto its boundary.",
+        "scoring": "floating_point",
+        "scoring_note": "Score is the numerically computed minimum triangle area; no exact certification described."
+      },
+      "reported": {
+        "outcome": "mixed",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "n=11, unit-area triangle: 0.0365",
+          "citation": "arXiv:2511.02864v3, Problem 6.48 (figure caption printed after Problem 6.49)"
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "verifier_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [
+          "libreevolve/problems/benchmarks/combinatorial_geometry.py::verify_heilbronn"
+        ],
+        "tests": [
+          "tests/benchmarks/test_combinatorial_geometry.py::test_triangle_domain_normalizes_by_domain_area",
+          "tests/benchmarks/test_combinatorial_geometry.py::test_instances_cover_n_11_to_14_for_each_domain"
+        ],
+        "scope": "Exact Heilbronn verifier for the unit square and unit triangle, n = 11..14. Only simple baselines are checked; no reported configuration is reproduced."
+      },
+      "notes": "No unit-square records beaten; improvement for n=11 in an equilateral triangle (min area 0.0365 per figure caption located in the 6.49 text file)."
+    },
+    {
+      "id": "ae-math-49",
+      "page": 49,
+      "title": "Heilbronn problem in an arbitrary convex bounding box",
+      "paper": {
+        "problem": "6.49",
+        "section": "6.29"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/49.html",
+        "notebook": {
+          "url": "https://colab.research.google.com/github/google-deepmind/alphaevolve_results/blob/master/mathematical_results.ipynb",
+          "repository_path": null,
+          "present_at_commit": null
+        }
+      },
+      "objective": {
+        "summary": "Place n points so the smallest triangle among them is as large as possible relative to the area of their convex hull.",
+        "quantity": "C_6.49(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "n <= 14; improvements at n = 13, 14"
+      },
+      "contract": {
+        "candidate_output": "n points in the plane",
+        "constraints": "Smallest-triangle area normalized by the area of the points' convex hull.",
+        "scoring": "floating_point",
+        "scoring_note": "Same numerical minimum-triangle-area setup as the fixed-box variant; no rigorous verification described."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "n=13: 0.0309",
+          "citation": "arXiv:2511.02864v3, Problem 6.49"
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "verifier_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [
+          "libreevolve/problems/benchmarks/combinatorial_geometry.py::verify_heilbronn"
+        ],
+        "tests": [
+          "tests/benchmarks/test_combinatorial_geometry.py::test_convex_hull_domain_is_scale_invariant",
+          "tests/benchmarks/test_combinatorial_geometry.py::test_instances_cover_n_11_to_14_for_each_domain"
+        ],
+        "scope": "Exact Heilbronn verifier with the convex hull of the points as the domain, n = 11..14. Only simple baselines are checked; no reported configuration is reproduced."
+      },
+      "notes": "Matched numerical candidates for n <= 12; beat Cantrell for n=13 and n=14 (0.0278)."
+    },
+    {
+      "id": "ae-math-50",
+      "page": 50,
+      "title": "Max to min ratios",
+      "paper": {
+        "problem": "6.50",
+        "section": "6.30"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/50.html",
+        "notebook": {
+          "url": "https://colab.research.google.com/github/google-deepmind/alphaevolve_results/blob/master/mathematical_results.ipynb",
+          "repository_path": null,
+          "present_at_commit": null
+        }
+      },
+      "objective": {
+        "summary": "Arrange n distinct points in d-dimensional space to make the ratio of largest to smallest pairwise distance as small as possible.",
+        "quantity": "C_6.50(d,n)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "several (d,n) pairs jointly; improvements at (2,16) and (3,14)"
+      },
+      "contract": {
+        "candidate_output": "n distinct points in R^d",
+        "constraints": "Points must be distinct; score is maximum over minimum pairwise distance.",
+        "scoring": "floating_point",
+        "scoring_note": "Distance ratio evaluated numerically; no interval verification mentioned."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "(2,16): sqrt(12.889266112)",
+          "citation": "arXiv:2511.02864v3, Problem 6.50"
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Matched most known values in a few-hour run; the (3,14) value sqrt(4.165849767) was later improved by others (no number given)."
+    },
+    {
+      "id": "ae-math-51",
+      "page": 51,
+      "title": "Erdős–Gyárfás conjecture",
+      "paper": {
+        "problem": "6.51",
+        "section": "6.31"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/51.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/erdos_gyarfas_conjecture/erdos_gyarfas_conjecture.ipynb",
+          "repository_path": "experiments/erdos_gyarfas_conjecture/erdos_gyarfas_conjecture.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Seek a graph of minimum degree at least three containing no cycle whose length is a power of two.",
+        "quantity": null,
+        "direction": "other",
+        "bound_side": "not_a_bound",
+        "parameters": "graphs up to 40 vertices"
+      },
+      "contract": {
+        "candidate_output": "a finite graph",
+        "constraints": "Minimum degree at least 3 (penalized otherwise); counterexample needs zero cycles of length 2^k, k >= 2.",
+        "scoring": "exact",
+        "scoring_note": "Degree checks and DFS cycle counts are combinatorial integer computations."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": null,
+        "best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Score negative unless counterexample; AlphaEvolve devised its own edge-deletion heuristics; no counterexample found."
+    },
+    {
+      "id": "ae-math-52",
+      "page": 52,
+      "title": "Erdős squarefree problem",
+      "paper": {
+        "problem": "6.52",
+        "section": "6.32"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/52.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/erdos_squarefree_problem/erdos_squarefree_problem.ipynb",
+          "repository_path": "experiments/erdos_squarefree_problem/erdos_squarefree_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Choose as many integers from 1..N as possible such that every pairwise product plus one has a square factor.",
+        "quantity": "C_6.52(N)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "a subset A of {1,...,N}",
+        "constraints": "For all a, b in A, ab+1 must not be squarefree; violations subtracted from density |A|/N.",
+        "scoring": "exact",
+        "scoring_note": "Squarefreeness of integers is an exact arithmetic check."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": null,
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "ceil((N-7)/25)",
+          "citation": "arXiv:2511.02864v3, Problem 6.52"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Rediscovered the 7 mod 25 construction, no improvement; another paper later proved this lower bound sharp for large N."
+    },
+    {
+      "id": "ae-math-53",
+      "page": 53,
+      "title": "Equidistant points in convex polygons",
+      "paper": {
+        "problem": "6.53",
+        "section": "6.33"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/53.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/equidistant_points_in_convex_polygons/Equidistant_points_in_convex_polygons.ipynb",
+          "repository_path": "experiments/equidistant_points_in_convex_polygons/Equidistant_points_in_convex_polygons.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Build a convex polygon in which every vertex has four other vertices at a common distance, disproving Erdos's question.",
+        "quantity": null,
+        "direction": "other",
+        "bound_side": "not_a_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "vertices of a convex polygon",
+        "constraints": "Convexity; diameter normalized to 1; score penalizes short sides to block degenerate near-coincident points.",
+        "scoring": "floating_point",
+        "scoring_note": "Relative equidistance error computed numerically, divided by squared minimum side length."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": null,
+        "best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Found polygons where each vertex has 3 equidistant others, but not 4; no counterexample."
+    },
+    {
+      "id": "ae-math-54",
+      "page": 54,
+      "title": "Pairwise touching cylinders",
+      "paper": {
+        "problem": "6.54",
+        "section": "6.34"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/54.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/kissing_cylinders/kissing_cylinders.ipynb",
+          "repository_path": "experiments/kissing_cylinders/kissing_cylinders.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Position unit-radius infinite cylinders so each pair touches, i.e. all axis distances equal two.",
+        "quantity": null,
+        "direction": "minimize",
+        "bound_side": "not_a_bound",
+        "parameters": "n = 7, 8; unequal radii n = 9"
+      },
+      "contract": {
+        "candidate_output": "axis lines (position and direction) for n cylinders",
+        "constraints": "Pairwise axis distances should equal 2; contact points must lie in the cube [0,100]^3 to avoid near-parallel tricks.",
+        "scoring": "floating_point",
+        "scoring_note": "Sum of squared deviations is a numerical loss; rigorous proof would need extra techniques."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "sourced",
+          "value": "n=7: loss O(10^-23)",
+          "citation": "arXiv:2511.02864v3, Problem 6.54"
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Recovered known 7-cylinder existence in two hours; n=8 stuck at loss 0.003, suggesting 7 is optimal."
+    },
+    {
+      "id": "ae-math-55",
+      "page": 55,
+      "title": "Erdős squares in a square problem",
+      "paper": {
+        "problem": "6.55",
+        "section": "6.35"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/55.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/erdos_squares_in_a_square/erdos_squares_in_a_square.ipynb",
+          "repository_path": "experiments/erdos_squares_in_a_square/erdos_squares_in_a_square.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Fit n non-overlapping squares inside the unit square to maximize the total of their side lengths.",
+        "quantity": "C_6.55(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "n in {10, 12, 14, 17, 26, 37, 50} and some larger n"
+      },
+      "contract": {
+        "candidate_output": "n squares given by center, rotation angle and side length",
+        "constraints": "Squares must lie inside the unit square with pairwise disjoint interiors; invalid gets minus infinity.",
+        "scoring": "floating_point",
+        "scoring_note": "Containment and overlap checked numerically on real coordinates and angles."
+      },
+      "reported": {
+        "outcome": "mixed",
+        "repository_status": null,
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Matched best known for the listed n but failed to find them for some larger n; not pursued further."
+    },
+    {
+      "id": "ae-math-56",
+      "page": 56,
+      "title": "Good asymptotic constructions of Szemerédi--Trotter",
+      "paper": {
+        "problem": "6.56",
+        "section": "6.36"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/56.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/szemeredi_trotter_constructions/szemeredi_trotter_constructions.ipynb",
+          "repository_path": "experiments/szemeredi_trotter_constructions/szemeredi_trotter_constructions.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Choose n points and m lines in the plane to make the number of point-line incidences as large as possible.",
+        "quantity": "C_6.56(n,m)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "n integer lattice points and m lines with rational slope and intercept",
+        "constraints": "Points restricted to Z^2 and lines to rational parameters so incidences can be decided exactly.",
+        "scoring": "exact",
+        "scoring_note": "Lattice/rational restriction avoids floating-point incidence testing."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": null,
+        "best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Generalizer mode; rediscovered grid constructions with greedy rich lines; preliminary, ongoing."
+    },
+    {
+      "id": "ae-math-57",
+      "page": 57,
+      "title": "Rudin problem for polynomials",
+      "paper": {
+        "problem": "6.57",
+        "section": "6.37"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/57.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/rudin_problem/rudin_problem.ipynb",
+          "repository_path": "experiments/rudin_problem/rudin_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find degree-l real spherical harmonics on the 2-sphere whose L4 to L2 norm ratio is as small as possible.",
+        "quantity": "C_6.57^4(d,D)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "d = 2 (S^2), degrees up to 30"
+      },
+      "contract": {
+        "candidate_output": "2l+1 coefficients c_m for the Y_l^m basis satisfying the reality conjugacy condition",
+        "constraints": "Coefficients must obey conj(c_m) = (-1)^m c_{-m} so the harmonic is real.",
+        "scoring": "floating_point",
+        "scoring_note": "L4 norm computed from a closed-form Wigner 3-j expansion via sympy rather than quadrature, but with real-valued coefficients."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": null,
+        "best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Paper defines C as a maximum yet the figure states minimization of L4; bound side follows the minimization. Preliminary results only."
+    },
+    {
+      "id": "ae-math-58",
+      "page": 58,
+      "title": "Erdős--Szekeres Happy Ending problem",
+      "paper": {
+        "problem": "6.58",
+        "section": "6.38"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/58.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/erdos_szekeres_happy_ending_problem/erdos_szekeres_happy_ending_problem.ipynb",
+          "repository_path": "experiments/erdos_szekeres_happy_ending_problem/erdos_szekeres_happy_ending_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Place 2^(k-2)+1 points in general position with as few convex k-gons as possible, hoping for none.",
+        "quantity": "C_6.58(k)",
+        "direction": "minimize",
+        "bound_side": "lower_bound",
+        "parameters": "k <= 8"
+      },
+      "contract": {
+        "candidate_output": "a set of points in the plane",
+        "constraints": "General position enforced: too-close points or near-degenerate triangles receive minus infinity.",
+        "scoring": "floating_point",
+        "scoring_note": "Real coordinates with numerical closeness and small-area thresholds guarding against floating-point issues."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": null,
+        "best": {
+          "state": "sourced",
+          "value": "2^(k-2) points, no convex k-gon (k<=8)",
+          "citation": "arXiv:2511.02864v3, Problem 6.58"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "C(k) >= 2^(k-2)+1",
+          "citation": "arXiv:2511.02864v3, Problem 6.58"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "With 2^(k-2)+1 points it always left exactly one convex k-gon; no improvement to the lower bound."
+    },
+    {
+      "id": "ae-math-59",
+      "page": 59,
+      "title": "Subsets of the grid with no isosceles triangles",
+      "paper": {
+        "problem": "6.59",
+        "section": "6.39"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/59.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/subsets_of_the_grid_with_no_isosceles_triangles/subsets_of_the_grid_with_no_isosceles_triangles.ipynb",
+          "repository_path": "experiments/subsets_of_the_grid_with_no_isosceles_triangles/subsets_of_the_grid_with_no_isosceles_triangles.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Select as many points as possible from the n by n grid with no three forming an isosceles (possibly degenerate) triangle.",
+        "quantity": "C_6.59(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "n = 64, 100"
+      },
+      "contract": {
+        "candidate_output": "a subset of the grid {1..n}^2",
+        "constraints": "No distinct a, b, c in the set with |a-b| = |b-c|.",
+        "scoring": "exact",
+        "scoring_note": "Integer grid points; squared distances compared exactly."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "n=64: 112",
+          "citation": "arXiv:2511.02864v3, Problem 6.59"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "n=64: 110",
+          "citation": "arXiv:2511.02864v3, Problem 6.59"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Used human hints about near four-fold symmetry; also n=100 improved from 160 to 164."
+    },
+    {
+      "id": "ae-math-60",
+      "page": 60,
+      "title": "The no 5 on a sphere problem",
+      "paper": {
+        "problem": "6.60",
+        "section": "6.40"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/60.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/no_5_on_a_sphere/no_5_on_a_sphere.ipynb",
+          "repository_path": "experiments/no_5_on_a_sphere/no_5_on_a_sphere.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Choose as many points of the n x n x n integer grid as possible with no five on a common sphere or plane.",
+        "quantity": "C_6.60(n)",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "n = 7..12"
+      },
+      "contract": {
+        "candidate_output": "a subset of {1..n}^3",
+        "constraints": "No five chosen points may be cospherical or coplanar.",
+        "scoring": "exact",
+        "scoring_note": "Integer points; cosphericity/coplanarity are exact determinant tests."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "C(10) >= 28",
+          "citation": "arXiv:2511.02864v3, Problem 6.60"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "C(10) >= 27",
+          "citation": "arXiv:2511.02864v3, Problem 6.60"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Improved n=7..10 by one each; new bounds for n=11 (31), 12 (33); CPU-only, gains from exotic local search."
+    },
+    {
+      "id": "ae-math-61",
+      "page": 61,
+      "title": "The Ring Loading Problem",
+      "paper": {
+        "problem": "6.61",
+        "section": "6.41"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/61.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/ring_loading_problem/ring_loading_problem.ipynb",
+          "repository_path": "experiments/ring_loading_problem/ring_loading_problem.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find sequences u, v with u_i+v_i <= 1 forcing every sign choice to have large ring-loading discrepancy.",
+        "quantity": "C_6.61",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": "m = 15"
+      },
+      "contract": {
+        "candidate_output": "two sequences of nonnegative reals u_1..u_m and v_1..v_m",
+        "constraints": "u_i + v_i <= 1, entries nonnegative; score is the minimum discrepancy over all 2^m choices.",
+        "scoring": "unspecified",
+        "scoring_note": "Brute-force over all 2^m assignments; paper does not state arithmetic precision or certification."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "1.119",
+          "citation": "arXiv:2511.02864v3, Problem 6.61"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "11/10",
+          "citation": "arXiv:2511.02864v3, Problem 6.61"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "No LibreEvolve verifier or bundled problem."
+      },
+      "notes": "Score function code supplied by an external contributor; effort reduced to hours."
+    },
+    {
+      "id": "ae-math-62",
+      "page": 62,
+      "title": "The moving sofa problem",
+      "paper": {
+        "problem": "6.62",
+        "section": "6.42"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/62.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/the_2d_moving_sofa/the_2d_moving_sofa.ipynb",
+          "repository_path": "experiments/the_2d_moving_sofa/the_2d_moving_sofa.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find the largest-area planar sofa that can be moved around a unit-width right-angle corridor corner.",
+        "quantity": "C_6.62",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "a motion path; the sofa is what survives in the corridor throughout",
+        "constraints": "Shape must stay within the L-shaped unit corridor along the whole path.",
+        "scoring": "floating_point",
+        "scoring_note": "Area of the carved sofa computed numerically; paper stresses care was needed for rigorous bounds."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "sourced",
+          "value": "within 0.02% of the Gerver sofa",
+          "citation": "arXiv:2511.02864v3, Problem 6.62 (discussion printed after Problem 6.64)"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "2.2195",
+          "citation": "arXiv:2511.02864v3, Problem 6.62"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Recovered Gerver's (proved optimal) sofa within 0.02% (stated in the 6.64 text file)."
+    },
+    {
+      "id": "ae-math-63",
+      "page": 63,
+      "title": "The ambidextrous moving sofa problem",
+      "paper": {
+        "problem": "6.63",
+        "section": "6.42"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/63.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/the_2d_moving_sofa/the_2d_moving_sofa.ipynb",
+          "repository_path": "experiments/the_2d_moving_sofa/the_2d_moving_sofa.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find the largest-area planar shape that can negotiate both left- and right-turning unit-width corners.",
+        "quantity": "C_6.63",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "a motion path; the shape is what survives in both corridors",
+        "constraints": "Shape must remain in the corridors for both left and right turns.",
+        "scoring": "floating_point",
+        "scoring_note": "Area computed numerically from the carved shape; see shared sofa setup."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "sourced",
+          "value": "within 1.5% of the Romik sofa",
+          "citation": "arXiv:2511.02864v3, Problem 6.63 (discussion printed after Problem 6.64)"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "1.6449",
+          "citation": "arXiv:2511.02864v3, Problem 6.63"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Reached within 1.5% of Romik's sofa when stopped (stated in the 6.64 text file)."
+    },
+    {
+      "id": "ae-math-64",
+      "page": 64,
+      "title": "The three-dimensional moving sofa problem with two perpendicular turns",
+      "paper": {
+        "problem": "6.64",
+        "section": "6.42"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/64.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/the_3d_moving_sofa/the_3d_moving_sofa.ipynb",
+          "repository_path": "experiments/the_3d_moving_sofa/the_3d_moving_sofa.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Find the largest-volume solid that can travel through a 3D corridor with two perpendicular turns in different planes.",
+        "quantity": "C_6.64",
+        "direction": "maximize",
+        "bound_side": "lower_bound",
+        "parameters": null
+      },
+      "contract": {
+        "candidate_output": "a path of small translations and rotations through the corridor",
+        "constraints": "Sofa is the point-cloud region staying inside the snake corridor for the entire path.",
+        "scoring": "mixed",
+        "scoring_note": "Point-cloud carving with rigorous checking of which cells stay inside, giving certified lower bound versus estimate."
+      },
+      "reported": {
+        "outcome": "improved",
+        "repository_status": "world_record",
+        "best": {
+          "state": "sourced",
+          "value": "1.81 (rigorous), est. 1.84",
+          "citation": "arXiv:2511.02864v3, Problem 6.64"
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "1.7699",
+          "citation": "arXiv:2511.02864v3, Problem 6.64"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Prior candidate volumes were themselves numerical estimates; mesh libraries were abandoned due to error accumulation."
+    },
+    {
+      "id": "ae-math-65",
+      "page": 65,
+      "title": "Variant of IMO 2025, Problem 6",
+      "paper": {
+        "problem": "6.65",
+        "section": "6.43"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/65.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/imo_2025_p6/imo_2025_p6.ipynb",
+          "repository_path": "experiments/imo_2025_p6/imo_2025_p6.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Tile an n by n grid with as few rectangles as possible so every row and column keeps exactly one uncovered cell.",
+        "quantity": "C_6.65(n)",
+        "direction": "minimize",
+        "bound_side": "upper_bound",
+        "parameters": "perfect-square n (evaluated over many sizes)"
+      },
+      "contract": {
+        "candidate_output": "a program search_for_best_tiling(n) returning a set of grid-aligned rectangles",
+        "constraints": "No overlaps (infinite penalty); each row and column must have exactly one uncovered square, else penalty.",
+        "scoring": "exact",
+        "scoring_note": "Integer grid tilings; tile counts and coverage checked combinatorially."
+      },
+      "reported": {
+        "outcome": "matched",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "unsourced",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "sourced",
+          "value": "ceil(n + 2 sqrt(n) - 3)",
+          "citation": "arXiv:2511.02864v3, Problem 6.65"
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Generalizer mode; optimal on all perfect squares, inconsistent on other n since only squares were scored."
+    },
+    {
+      "id": "ae-math-66",
+      "page": 66,
+      "title": "The function guessing game",
+      "paper": {
+        "problem": "44.1",
+        "section": "6.44"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/66.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/function_guessing_game/function_guessing_game.ipynb",
+          "repository_path": "experiments/function_guessing_game/function_guessing_game.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Evolve a program that identifies hidden real functions while spending as little as possible on evaluations and LLM queries, maximizing net reward.",
+        "quantity": null,
+        "direction": "maximize",
+        "bound_side": "not_a_bound",
+        "parameters": "about a hundred hidden functions in a curriculum"
+      },
+      "contract": {
+        "candidate_output": "code that queries function values, an oracle LLM and a helper LLM, then outputs a guessed function",
+        "constraints": "Guess correct if L1 error below threshold; game ends after five wrong guesses; queries cost currency.",
+        "scoring": "floating_point",
+        "scoring_note": "Correctness judged by a numerical L1-distance threshold; rewards depend on noisy cheap-LLM answers."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": null,
+        "best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "contract_only",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+      },
+      "notes": "Programs exploited a cheap oracle to leak functions; restricted to yes/no. Beat no-LLM baselines but unreliable."
+    },
+    {
+      "id": "ae-math-67",
+      "page": 67,
+      "title": "Logic puzzles",
+      "paper": {
+        "problem": "44.2",
+        "section": "6.44"
+      },
+      "sources": {
+        "page_url": "https://google-deepmind.github.io/alphaevolve_repository_of_problems/problems/67.html",
+        "notebook": {
+          "url": "https://github.com/google-deepmind/alphaevolve_repository_of_problems/blob/main/experiments/logic_puzzles/logic_puzzles.ipynb",
+          "repository_path": "experiments/logic_puzzles/logic_puzzles.ipynb",
+          "present_at_commit": true
+        }
+      },
+      "objective": {
+        "summary": "Evolve a two-question strategy, posed to LLM-simulated guards, that wins the most money in a new truth/lie door puzzle.",
+        "quantity": null,
+        "direction": "maximize",
+        "bound_side": "not_a_bound",
+        "parameters": "36 guard and door permutations"
+      },
+      "contract": {
+        "candidate_output": "a program issuing two English yes/no questions to chosen guards and then opening a door",
+        "constraints": "Only two yes/no questions; second may depend on first answer; guards follow angel/devil/gatekeeper rules.",
+        "scoring": "unspecified",
+        "scoring_note": "Average payout over simulated trials with cheap LLMs acting as guards; noisy, non-numerical evaluation."
+      },
+      "reported": {
+        "outcome": "qualitative",
+        "repository_status": "matched_optimal",
+        "best": {
+          "state": "sourced",
+          "value": "$110 average (perfect)",
+          "citation": "arXiv:2511.02864v3, Section 44.2"
+        },
+        "previous_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        },
+        "later_best": {
+          "state": "not_applicable",
+          "value": null,
+          "citation": null
+        }
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "problem_dir": null,
+        "benchmark": null,
+        "verifiers": [],
+        "tests": [],
+        "scope": "No LibreEvolve verifier or bundled problem."
+      },
+      "notes": "Logically perfect strategy only earned $83 due to guard LLM errors; AlphaEvolve then rephrased and ultimately prompt-injected the guards."
+    }
+  ]
+}

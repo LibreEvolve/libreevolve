@@ -1347,6 +1347,13 @@ class ExternalCommandPolicyRuntime:
                 resource.setrlimit(resource.RLIMIT_CPU, (int(cpu_seconds), int(cpu_seconds)))
             if memory_bytes is not None and hasattr(resource, "RLIMIT_AS"):
                 resource.setrlimit(resource.RLIMIT_AS, (int(memory_bytes), int(memory_bytes)))
+            # A CPU- or memory-limited child must never leave a core file
+            # behind when it is killed by SIGXCPU or crashes (#645).
+            if hasattr(resource, "RLIMIT_CORE"):
+                try:
+                    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+                except (OSError, ValueError):
+                    pass
 
         kwargs["preexec_fn"] = preexec
 

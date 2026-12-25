@@ -2767,7 +2767,11 @@ def _compute_limit_reason(limit_name: str) -> str:
 
 # POSIX launch bootstrap: lower rlimits in a fresh interpreter, then exec the
 # real command.  Unlike ``preexec_fn`` this is safe in threaded parents.  The
-# limits only ever tighten an existing hard limit.
+# limits only ever tighten an existing hard limit.  Whenever any limit is
+# applied the bootstrap also sets ``RLIMIT_CORE`` to ``(0, 0)`` so a child
+# killed by ``SIGXCPU`` (or crashing with ``SIGSEGV``/``SIGABRT``) never
+# writes a core file into its working directory (#645).  Lowering to zero is
+# always permitted; a platform that still refuses it keeps the launch going.
 POSIX_RLIMIT_BOOTSTRAP = (
     "import json,os,resource,sys\n"
     "_limits=json.loads(sys.argv[1])\n"
@@ -2779,6 +2783,9 @@ POSIX_RLIMIT_BOOTSTRAP = (
     "    _h=_v+1 if _name=='RLIMIT_CPU' else _v\n"
     "    if _hard!=resource.RLIM_INFINITY and _hard<_h: _h=_hard\n"
     "    resource.setrlimit(_which,(_v,_h))\n"
+    "if _limits and hasattr(resource,'RLIMIT_CORE'):\n"
+    "    try: resource.setrlimit(resource.RLIMIT_CORE,(0,0))\n"
+    "    except (OSError,ValueError): pass\n"
     "os.execvp(sys.argv[2],sys.argv[2:])\n"
 )
 

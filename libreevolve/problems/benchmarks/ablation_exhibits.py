@@ -209,12 +209,13 @@ def render_panel_svg(results: Mapping[str, Any], target: Mapping[str, Any],
     values = [v for s in series if s["plotted"] for _, mean, std, _ in s["points"] if mean is not None
               for v in (mean - (std or 0.0), mean + (std or 0.0))]
     lo, hi = _y_domain(values)
+    title = f"Ablation curves - {target['target_id']} ({target['target_family']})"
     out = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{_W}" height="{_H}" '
         f'viewBox="0 0 {_W} {_H}" font-family="sans-serif" font-size="12">',
         f'<rect x="0" y="0" width="{_W}" height="{_H}" fill="#ffffff"/>',
         f'<text x="{_LEFT}" y="22" font-size="15" font-weight="bold">'
-        f'{escape(f"Ablation curves - {target["target_id"]} ({target["target_family"]})")}</text>',
+        f'{escape(title)}</text>',
         f'<rect x="{_LEFT}" y="32" width="{_W - _LEFT - 10}" height="22" '
         f'fill="{"#fde2e1" if warning else "#e6f4ea"}" stroke="{"#c0392b" if warning else "#2e7d32"}"/>',
         f'<text x="{_LEFT + 6}" y="47" font-weight="bold" fill="{"#c0392b" if warning else "#2e7d32"}">'

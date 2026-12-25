@@ -403,15 +403,48 @@ class ProviderCancelToken:
             self.closer_errors.append(redact_provider_text(type(exc).__name__))
 
 
+def force_close_socket(sock: socket.socket) -> bool:
+    """Abort every blocked read on ``sock`` and really close its OS handle.
+
+    ``sock.close()`` alone is not enough: while a ``sock.makefile()`` reader
+    is alive (``http.client`` responses hold one), the socket's ``_io_refs``
+    count is non-zero and ``close()`` defers the real ``close``/``closesocket``
+    call. POSIX ``shutdown()`` wakes a thread blocked in ``recv()``, but on
+    Winsock it does not, so a deferred close leaves the reader blocked.
+
+    The same steps run on every platform, so POSIX CI exercises the Windows
+    path: ``shutdown()`` (which wakes the reader on POSIX), then ``detach()``,
+    which marks the Python object closed and gives the handle to us whatever
+    ``_io_refs`` is, then ``socket.close(handle)``, the real ``close`` or
+    ``closesocket``. On Windows it is that real close that aborts the pending
+    ``recv()``. Later reads through the makefile reader fail with an
+    ``OSError``, because the object no longer owns a handle, so a reused
+    descriptor number is never touched.
+
+    Returns ``True`` if this call closed an OS handle.
+    """
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        handle = sock.detach()
+    except OSError:
+        return False
+    if handle is None or handle < 0:
+        return False
+    try:
+        socket.close(handle)
+    except OSError:
+        return False
+    return True
+
+
 def socket_closer(sock: socket.socket) -> Closer:
-    """Closer that unblocks a ``recv`` in another thread, then closes ``sock``."""
+    """Closer that aborts reads blocked on ``sock`` and closes its handle."""
 
     def close() -> None:
-        try:
-            sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        sock.close()
+        force_close_socket(sock)
 
     return close
 
@@ -431,8 +464,13 @@ def http_connection_closer(conn: http.client.HTTPConnection) -> Closer:
 
     def close() -> None:
         if sock is not None:
-            socket_closer(sock)()
-        conn.close()
+            # Only the handle: ``conn.close()`` may close a live response,
+            # which takes the buffered reader's lock and so could block this
+            # aborting thread behind the very read it is trying to abort. The
+            # worker closes ``conn`` itself once its read fails.
+            force_close_socket(sock)
+        else:
+            conn.close()
 
     return close
 

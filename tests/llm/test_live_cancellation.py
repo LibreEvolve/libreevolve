@@ -35,6 +35,7 @@ from libreevolve.llm.live_cancellation import (
     call_with_bounded_retries,
     classify_provider_exception,
     consume_sse_text_stream,
+    force_close_socket,
     http_connection_closer,
     object_closer,
     redact_provider_text,
@@ -874,3 +875,94 @@ def test_successful_call_outcome_has_no_reason():
 def test_outcome_rejects_inconsistent_completion_and_reason(completed, reason):
     with pytest.raises(ValueError):
         CancellableCallOutcome(completed=completed, reason=reason, worker_joined=True, elapsed_sec=0.0)
+
+
+# ---------------------------------------------------------------------------
+# Real handle close while a makefile() reader holds _io_refs (Windows regression)
+
+
+class FakeSocket:
+    def __init__(self, *, handle: int = 123, detach_error: bool = False, shutdown_error: bool = False) -> None:
+        self.calls: list[str] = []
+        self.handle = handle
+        self.detach_error = detach_error
+        self.shutdown_error = shutdown_error
+
+    def shutdown(self, _how: int) -> None:
+        self.calls.append("shutdown")
+        if self.shutdown_error:
+            raise OSError("not connected")
+
+    def detach(self) -> int:
+        self.calls.append("detach")
+        if self.detach_error:
+            raise OSError("bad handle")
+        return self.handle
+
+    def close(self) -> None:  # pragma: no cover - must never be relied on
+        self.calls.append("close")
+
+
+def test_force_close_detaches_and_closes_raw_handle(monkeypatch):
+    closed: list[int] = []
+    monkeypatch.setattr(socket, "close", closed.append)
+    fake = FakeSocket(shutdown_error=True)
+    assert force_close_socket(fake) is True  # type: ignore[arg-type]
+    # shutdown first (wakes POSIX readers), then the real close of the handle,
+    # never the deferred socket.close().
+    assert fake.calls == ["shutdown", "detach"]
+    assert closed == [123]
+
+
+@pytest.mark.parametrize("fake", [FakeSocket(detach_error=True), FakeSocket(handle=-1)])
+def test_force_close_skips_already_released_handle(monkeypatch, fake):
+    closed: list[int] = []
+    monkeypatch.setattr(socket, "close", closed.append)
+    assert force_close_socket(fake) is False  # type: ignore[arg-type]
+    assert closed == []
+
+
+def test_plain_close_is_deferred_while_makefile_reader_is_alive():
+    """Root cause of the Windows hang: ``close()`` keeps the handle open."""
+    a, b = socket.socketpair()
+    reader = a.makefile("rb")
+    try:
+        a.close()
+        assert a.fileno() != -1  # the OS handle is still open
+    finally:
+        reader.close()  # drops the last _io_ref, which performs the real close
+        b.close()
+    assert a.fileno() == -1
+
+
+def test_force_close_wakes_reader_blocked_in_makefile_and_releases_handle():
+    a, b = socket.socketpair()
+    reader = a.makefile("rb")
+    entered = threading.Event()
+    results: list[object] = []
+
+    def read() -> None:
+        entered.set()
+        try:
+            results.append(reader.readline())
+        except OSError as exc:
+            results.append(exc)
+
+    thread = threading.Thread(target=read)
+    thread.start()
+    try:
+        assert entered.wait(WAIT)
+        assert force_close_socket(a) is True
+        thread.join(WAIT)
+        assert not thread.is_alive()
+        assert a.fileno() == -1  # really closed despite the live reader
+        assert results and (results[0] == b"" or isinstance(results[0], OSError))
+        # Reads through the stale reader fail instead of touching a reused handle.
+        with pytest.raises((OSError, ValueError)):
+            reader.read(1)
+    finally:
+        b.close()
+        try:
+            reader.close()
+        except OSError:
+            pass

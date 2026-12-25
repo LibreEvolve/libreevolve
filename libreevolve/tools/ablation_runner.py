@@ -37,9 +37,14 @@ mirror (:data:`BEST_OF_N_NEUTRAL_SETTINGS`) are refused before the first call.
 
 Spend is what a run actually used: the loop's ``runtime.consumed`` counters
 (a cached evaluation replay is not an evaluation) or Best-of-N's budget
-counters, read even when the run fails. A seed is paired in a comparison only
-when both runs completed with a valid score and spent the same LLM calls and
-provider attempts; any other pair is listed as excluded with a typed reason.
+counters, read even when the run fails. Pairing is *equal provider spend with
+equal caps*: a seed is paired only when both runs completed with a valid score
+under identical hard limits and spent the same LLM calls and provider
+attempts; any other pair is listed as excluded with a typed reason. Evaluation
+use is not required to match (a cached duplicate is not a new evaluation), so
+it is reported separately per arm and per pair. ``--plan-only`` runs the same
+pre-spend checks as execution (:func:`prepare_ablation`), including Config
+validation of every run.
 
 Every attempted run is reported, including failed and invalid runs. Search
 statistics use public-partition scores only; held-out scores supplied by an
@@ -982,13 +987,34 @@ def _default_evaluator(problem: Any, config: Any) -> CandidateEvaluator:
 # Orchestration
 
 
-def run_ablation(spec: AblationSpec, problem: Any, executor: ArmExecutor, *,
-                 output_dir: str | Path, seed_public_score: float | None = None) -> dict[str, Any]:
-    """Plan, verify and execute every arm x seed, then build the report.
+@dataclass(frozen=True)
+class PreparedAblation:
+    """Everything checked before spending: plans, providers, built configs, budget."""
 
-    Every refusal (spec, providers, unequal or unsupported limits) happens
-    before the first executor call, so nothing is spent on a run that could
-    not be compared.
+    plans: list[ArmPlan]
+    providers: dict[str, list[dict]]
+    configs: dict[str, list[Any]]
+    budget: dict[str, Any]
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            'arms': [p.to_json() for p in self.plans],
+            'providers': _json_safe(self.providers),
+            'budget_verification': _json_safe(self.budget),
+            'runs_planned': [
+                {'arm': arm, 'seed': cfg.seed, 'run_id': cfg.run_id}
+                for arm, per_seed in self.configs.items() for cfg in per_seed
+            ],
+        }
+
+
+def prepare_ablation(spec: AblationSpec, problem: Any, *,
+                     output_dir: str | Path) -> PreparedAblation:
+    """Run every pre-spend check; ``--plan-only`` and execution share it.
+
+    Builds and validates each run's ``Config`` (so an invalid value such as
+    ``max_generations=-1`` is refused here), classifies providers, refuses
+    unsupported Best-of-N settings and verifies equal budgets. Spends nothing.
     """
     plans = plan_arms(spec)
     providers = check_providers(spec, plans)
@@ -1009,12 +1035,26 @@ def run_ablation(spec: AblationSpec, problem: Any, executor: ArmExecutor, *,
         configs[plan.name] = per_seed
         identities[plan.name] = evaluator_identity(problem, per_seed[0])
     budget = verify_equal_budget(spec, configs, identities)
+    return PreparedAblation(plans, providers, configs, budget)
+
+
+def run_ablation(spec: AblationSpec, problem: Any, executor: ArmExecutor, *,
+                 output_dir: str | Path, seed_public_score: float | None = None) -> dict[str, Any]:
+    """Plan, verify and execute every arm x seed, then build the report.
+
+    Every refusal (spec, config validation, providers, unequal or unsupported
+    limits) happens in :func:`prepare_ablation`, before the first executor
+    call, so nothing is spent on a run that could not be compared.
+    """
+    prepared = prepare_ablation(spec, problem, output_dir=output_dir)
     offline_fixture = getattr(executor, 'offline_fixture', None)
     if type(offline_fixture) is not bool:
         raise AblationSpecError('executor must declare offline_fixture as a bool')
     records: list[RunRecord] = []
-    for plan in runnable:
-        for config in configs[plan.name]:
+    for plan in prepared.plans:
+        if not plan.runnable:
+            continue
+        for config in prepared.configs[plan.name]:
             started = time.monotonic()
             try:
                 record = executor.run(plan, config.seed, config)
@@ -1027,8 +1067,8 @@ def run_ablation(spec: AblationSpec, problem: Any, executor: ArmExecutor, *,
                     error=_bounded(f'{type(exc).__name__}: {exc}'))
             record.elapsed_sec = round(time.monotonic() - started, 6)
             records.append(record)
-    return build_report(spec, plans, records, budget=budget, providers=providers,
-                        seed_public_score=seed_public_score)
+    return build_report(spec, prepared.plans, records, budget=prepared.budget,
+                        providers=prepared.providers, seed_public_score=seed_public_score)
 
 
 def build_report(spec: AblationSpec, plans: Sequence[ArmPlan], records: Sequence[RunRecord], *,
@@ -1073,6 +1113,10 @@ def build_report(spec: AblationSpec, plans: Sequence[ArmPlan], records: Sequence
             'final_public_score': summarize([r.best_public_score for r in done
                                              if r.best_public_score is not None]),
             'sample_efficiency_curve': _curve(done, spec.max_evaluations),
+            'actual_evaluation_use': {
+                name: _summarize_with_range([float(getattr(r, name)) for r in done])
+                for name in _EVALUATION_FIELDS
+            },
             'actual_spend_all_attempts': {
                 name: summarize([float(getattr(r, name)) for r in mine
                                  if r.invalid_reason != REASON_INVALID_COUNT])
@@ -1113,9 +1157,7 @@ def build_report(spec: AblationSpec, plans: Sequence[ArmPlan], records: Sequence
         'seed_public_score_source': seed_source,
         'arms': arms,
         'comparisons': comparisons,
-        'pairing_rule': ('a seed is paired only when both runs completed with a valid score '
-                         'and spent the same llm calls and provider attempts; evaluator '
-                         'spend is reported per run'),
+        'pairing_rule': PAIRING_RULE,
         'post_search_held_out': {
             'note': 'Computed after search; never used for search, curves or stopping.',
             'arms': held_out,
@@ -1129,12 +1171,21 @@ def build_report(spec: AblationSpec, plans: Sequence[ArmPlan], records: Sequence
 
 
 _SPEND_FIELDS = ('llm_calls_used', 'provider_attempts_used')
+_EVALUATION_FIELDS = ('evaluations_used', 'evaluation_cache_hits',
+                      'evaluator_subprocess_attempts_used')
+PAIRING_RULE = (
+    'equal provider spend with equal caps: a seed is paired only when both runs completed '
+    'with a valid score under identical hard limits and spent the same LLM calls and '
+    'provider attempts. Evaluation use is NOT required to match (a cached duplicate '
+    'proposal is not a new evaluation), so it is reported separately per arm and per pair.'
+)
 
 
 def _paired(arm: Mapping[int, RunRecord], baseline: Mapping[int, RunRecord],
             seeds: Sequence[int]) -> dict[str, Any]:
     diffs: dict[int, float] = {}
     excluded = []
+    evaluation_use: list[dict[str, Any]] = []
     for seed in seeds:
         a, b = arm.get(seed), baseline.get(seed)
         if a is None or b is None or a.best_public_score is None or b.best_public_score is None:
@@ -1143,9 +1194,18 @@ def _paired(arm: Mapping[int, RunRecord], baseline: Mapping[int, RunRecord],
             excluded.append({'seed': seed, 'reason': REASON_UNEQUAL_ACTUAL_SPEND})
         else:
             diffs[seed] = a.best_public_score - b.best_public_score
+            evaluation_use.append({
+                'seed': seed,
+                'arm': {f: getattr(a, f) for f in _EVALUATION_FIELDS},
+                'baseline': {f: getattr(b, f) for f in _EVALUATION_FIELDS},
+                'evaluations_equal': a.evaluations_used == b.evaluations_used,
+            })
     result = summarize(list(diffs.values()))
     result['paired_seeds'] = sorted(diffs)
     result['excluded'] = excluded
+    result['paired_evaluation_use'] = evaluation_use
+    result['pairs_with_unequal_evaluations'] = sum(
+        not e['evaluations_equal'] for e in evaluation_use)
     return result
 
 
@@ -1205,6 +1265,13 @@ def summarize(values: Sequence[float]) -> dict[str, Any]:
             'ci95_low': _r(mean - half), 'ci95_high': _r(mean + half)}
 
 
+def _summarize_with_range(values: Sequence[float]) -> dict[str, Any]:
+    result = summarize(values)
+    result['min'] = min(values) if values else None
+    result['max'] = max(values) if values else None
+    return result
+
+
 def paired_difference(arm: Mapping[int, float], baseline: Mapping[int, float]) -> dict[str, Any]:
     """Seed-paired ``arm - baseline`` summary over seeds both completed."""
     common = sorted(set(arm) & set(baseline))
@@ -1249,11 +1316,24 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             f'{_fmt(s["mean"])} | {_fmt(s["std"])} | {_ci(s)} |')
     for key, table in report['comparisons'].items():
         lines += ['', f'## Difference {key.replace("_", " ")}', '',
-                  '| Arm | n | Mean diff | 95% CI | Excluded seeds |', '|---|---|---|---|---|']
+                  '| Arm | n | Mean diff | 95% CI | Pairs with unequal evaluations | Excluded seeds |',
+                  '|---|---|---|---|---|---|']
         for name, s in table.items():
             excluded = ', '.join(f'{e["seed"]} ({e["reason"]})' for e in s.get('excluded', []))
-            lines.append(f'| {name} | {s["n"]} | {_fmt(s["mean"])} | {_ci(s)} | {excluded or "-"} |')
+            unequal = s.get('pairs_with_unequal_evaluations', '-')
+            lines.append(f'| {name} | {s["n"]} | {_fmt(s["mean"])} | {_ci(s)} | {unequal} | '
+                         f'{excluded or "-"} |')
     executed = [n for n, a in report['arms'].items() if a['executed']]
+    lines += ['', '## Actual evaluation use (completed runs; not part of the pairing rule)', '',
+              '| Arm | Evaluations mean | Evaluations range | Cache hits mean | '
+              'Subprocess attempts mean |', '|---|---|---|---|---|']
+    for name in executed:
+        use = report['arms'][name]['actual_evaluation_use']
+        ev = use['evaluations_used']
+        span = '-' if ev['n'] == 0 else f'{_fmt(ev["min"])}-{_fmt(ev["max"])}'
+        lines.append(f'| {name} | {_fmt(ev["mean"])} | {span} | '
+                     f'{_fmt(use["evaluation_cache_hits"]["mean"])} | '
+                     f'{_fmt(use["evaluator_subprocess_attempts_used"]["mean"])} |')
     lines += ['', '## Sample-efficiency curves (mean best-so-far public score)', '',
               '| Evaluation | ' + ' | '.join(executed) + ' |',
               '|---' * (len(executed) + 1) + '|']
@@ -1403,10 +1483,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         from libreevolve.problems.loader import load_problem
         problem = load_problem(args.problem)
         if args.plan_only:
-            plans = plan_arms(spec)
-            providers = check_providers(spec, plans)
-            print(json.dumps({'arms': [p.to_json() for p in plans], 'providers': providers},
-                             indent=2, sort_keys=True))
+            prepared = prepare_ablation(spec, problem, output_dir=args.output_dir)
+            print(json.dumps(prepared.to_json(), indent=2, sort_keys=True))
             return 0
         report = run_ablation(spec, problem, LoopArmExecutor(problem, offline_fixture=False),
                               output_dir=args.output_dir)

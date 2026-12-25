@@ -248,3 +248,84 @@ def test_failed_records_are_kept_even_with_bad_counts():
     assert run['status'] == ar.STATUS_INVALID
     assert run['invalid_reason'] == ar.REASON_INVALID_COUNT
     assert 'boom' in run['error']
+
+
+# ------------------------------------------------- 00:15 UTC review of #632
+
+
+@pytest.mark.parametrize('bad', [{'max_generations': -1}, {'eval_timeout_sec': -1.0},
+                                 {'max_llm_provider_attempts': None}])
+def test_plan_only_runs_the_same_config_validation_as_execution(tmp_path, monkeypatch, capsys,
+                                                                bad):
+    import libreevolve.problems.loader as loader
+    monkeypatch.setattr(loader, 'load_problem', lambda path: _problem(tmp_path))
+    spec_path = tmp_path / 'spec.json'
+    base = {'backends': [FAKE], 'mutation_mode': 'diff', 'max_generations': 3, **bad}
+    spec_path.write_text(json.dumps({
+        'kind': ar.SPEC_KIND, 'base_config': base, 'seeds': [1],
+        'max_llm_calls': 3, 'max_evaluations': 4, 'arms': ['full', 'no_evolution'],
+    }), encoding='utf-8')
+    tracker = _SpendTracker()
+    spec = ar.parse_spec(json.loads(spec_path.read_text(encoding='utf-8')))
+    with pytest.raises(ValueError) as from_run:
+        ar.run_ablation(spec, _problem(tmp_path), tracker, output_dir=tmp_path / 'run')
+    assert tracker.calls == []
+    with pytest.raises(ValueError) as from_plan:
+        ar.prepare_ablation(spec, _problem(tmp_path), output_dir=tmp_path / 'plan')
+    assert str(from_plan.value) == str(from_run.value)
+    code = ar.main([str(spec_path), '--problem', str(tmp_path / 'toy_problem'),
+                    '--output-dir', str(tmp_path / 'o'), '--plan-only'])
+    captured = capsys.readouterr()
+    assert code == 1 and 'ablation runner refused' in captured.err
+    assert captured.out == ''
+
+
+def test_plan_only_reports_verified_budget_for_a_valid_spec(tmp_path, monkeypatch, capsys):
+    import libreevolve.problems.loader as loader
+    monkeypatch.setattr(loader, 'load_problem', lambda path: _problem(tmp_path))
+    spec_path = tmp_path / 'spec.json'
+    spec_path.write_text(json.dumps(_spec(seeds=(1, 2)).to_json()), encoding='utf-8')
+    assert ar.main([str(spec_path), '--problem', str(tmp_path / 'toy_problem'),
+                    '--output-dir', str(tmp_path / 'o'), '--plan-only']) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out['budget_verification']['arms_verified'] == ['full', 'no_evolution']
+    assert out['budget_verification']['shared_hard_limits']['max_generations'] == 3
+    assert len(out['runs_planned']) == 4
+    assert not (tmp_path / 'o').exists()
+
+
+def test_pairing_is_equal_provider_spend_and_reports_evaluation_use(tmp_path):
+    spec = _spec()
+    plans = {p.name: p for p in ar.plan_arms(spec)}
+    # Same provider spend; Best-of-N's duplicate proposal was a cache hit.
+    full = _record(plans['full'], llm_calls_used=3, provider_attempts_used=3,
+                   evaluations_used=3, evaluator_subprocess_attempts_used=2,
+                   best_so_far=[0.25, 1.0, 1.0], best_public_score=1.0)
+    bon = _record(plans['no_evolution'], llm_calls_used=3, provider_attempts_used=3,
+                  evaluations_used=2, evaluation_cache_hits=1,
+                  evaluator_subprocess_attempts_used=2, best_so_far=[0.25, 1.0],
+                  best_public_score=1.0, prompt_sha256s=['p'] * 3)
+    report = ar.build_report(spec, list(plans.values()), [full, bon], budget=_budget(),
+                             providers={})
+    assert report['pairing_rule'].startswith('equal provider spend with equal caps')
+    assert 'NOT required to match' in report['pairing_rule']
+    pair = report['comparisons']['vs_no_evolution']['full']
+    assert pair['paired_seeds'] == [7] and pair['pairs_with_unequal_evaluations'] == 1
+    assert pair['paired_evaluation_use'] == [{
+        'seed': 7,
+        'arm': {'evaluations_used': 3, 'evaluation_cache_hits': 0,
+                'evaluator_subprocess_attempts_used': 2},
+        'baseline': {'evaluations_used': 2, 'evaluation_cache_hits': 1,
+                     'evaluator_subprocess_attempts_used': 2},
+        'evaluations_equal': False,
+    }]
+    use = report['arms']
+    assert use['full']['actual_evaluation_use']['evaluations_used']['mean'] == 3.0
+    assert use['no_evolution']['actual_evaluation_use']['evaluations_used']['mean'] == 2.0
+    assert use['no_evolution']['actual_evaluation_use']['evaluation_cache_hits']['max'] == 1.0
+    md = ar.render_markdown(report)
+    assert 'equal provider spend with equal caps' in md
+    assert '## Actual evaluation use' in md
+    assert '| full | 3 | 3-3 | 0 | 2 |' in md
+    assert '| no_evolution | 2 | 2-2 | 1 | 2 |' in md
+    assert 'Pairs with unequal evaluations' in md

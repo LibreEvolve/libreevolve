@@ -268,6 +268,18 @@ def _build_config(
     ):
         if value is not None:
             effective[name] = value
+    if "prompt_format_options" in effective:
+        from libreevolve.core.prompt_variants import (
+            PromptVariantError,
+            resolve_prompt_alternative_sources,
+        )
+
+        try:
+            effective["prompt_format_options"] = resolve_prompt_alternative_sources(
+                effective["prompt_format_options"], problem.problem_dir
+            )
+        except PromptVariantError as exc:
+            raise ConfigError(str(exc)) from exc
     effective["problem_name"] = "unnamed"
     config = Config(**effective)
     config.problem_name = problem.name

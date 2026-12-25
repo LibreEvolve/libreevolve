@@ -14,6 +14,14 @@ from typing import TYPE_CHECKING
 
 from libreevolve.core.candidate import MUTATION_MODES, normalize_candidate_path
 from libreevolve.core.evidence_partition import held_out_metric_names
+from libreevolve.core.prompt_variants import (
+    PROMPT_ALTERNATIVE_SELECTION_SCHEMA,
+    selection_record as _prompt_alternative_selection_record,
+    validate_alternative_weight as _validate_prompt_alternative_weight,
+    validate_alternative_weights as _validate_prompt_alternative_weights,
+    verify_alternative_provenance as _verify_prompt_alternative_provenance,
+    weighted_choice_index as _weighted_prompt_alternative_index,
+)
 from libreevolve.core.prompt_guards import (
     ILLUSTRATIVE_MUTATION_EXAMPLE,
     HoldoutLeakGuard,
@@ -3047,6 +3055,10 @@ def validate_prompt_format_options(options: object) -> dict[str, list[dict[str, 
                     raw_alternative,
                 )
             )
+        _validate_prompt_alternative_weights(
+            f"prompt_format_options[{raw_name!r}]",
+            [alternative["weight"] for alternative in alternatives],
+        )
         normalized[raw_name] = alternatives
     return normalized
 
@@ -3056,7 +3068,11 @@ def _validate_prompt_format_alternative(label: str, value: object) -> dict[str, 
         text = value
         weight = 1.0
     elif isinstance(value, Mapping):
-        unsupported = [key for key in value if key not in {"text", "weight"}]
+        unsupported = [
+            key
+            for key in value
+            if key not in {"text", "weight", "source_path", "source_sha256"}
+        ]
         if unsupported:
             formatted = ", ".join(sorted(repr(key) for key in unsupported))
             raise PromptTemplateError(f"{label} has unsupported fields [{formatted}]")
@@ -3064,6 +3080,10 @@ def _validate_prompt_format_alternative(label: str, value: object) -> dict[str, 
             raise PromptTemplateError(f"{label}.text is required")
         text = value["text"]
         weight = value.get("weight", 1.0)
+        if ("source_path" in value) != ("source_sha256" in value):
+            raise PromptTemplateError(
+                f"{label} must declare source_path and source_sha256 together"
+            )
     else:
         raise PromptTemplateError(f"{label} must be a string or mapping")
     if not isinstance(text, str) or not text:
@@ -3071,12 +3091,17 @@ def _validate_prompt_format_alternative(label: str, value: object) -> dict[str, 
     if "[[prompt:" in text:
         raise PromptTemplateError(f"{label}.text must not contain nested prompt markers")
     validate_prompt_template_fragment(text)
-    if isinstance(weight, bool) or not isinstance(weight, (int, float)):
-        raise PromptTemplateError(f"{label}.weight must be a positive finite number")
-    numeric_weight = float(weight)
-    if not math.isfinite(numeric_weight) or numeric_weight <= 0:
-        raise PromptTemplateError(f"{label}.weight must be a positive finite number")
-    return {"text": text, "weight": numeric_weight}
+    numeric_weight = _validate_prompt_alternative_weight(f"{label}.weight", weight)
+    normalized: dict[str, object] = {"text": text, "weight": numeric_weight}
+    if isinstance(value, Mapping) and "source_path" in value:
+        source_path = value["source_path"]
+        if not isinstance(source_path, str) or not source_path:
+            raise PromptTemplateError(f"{label}.source_path must be a non-empty string")
+        normalized["source_path"] = source_path
+        normalized["source_sha256"] = _verify_prompt_alternative_provenance(
+            label, text, value["source_sha256"]
+        )
+    return normalized
 
 
 def validate_prompt_format_markers(template: str, options: object) -> None:
@@ -3122,18 +3147,17 @@ def render_prompt_format_options(
         text = str(alternative["text"])
         selected[name] = {"text": text}
         selections.append(
-            {
-                "name": name,
-                "choice_index": index,
-                "weight": alternative["weight"],
-                "weight_source": (
+            _prompt_alternative_selection_record(
+                name,
+                alternatives,
+                index,
+                weight_source=(
                     "prompt_context_policy"
                     if name in overrides
                     else "prompt_format_options"
                 ),
-                "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                "occurrences": names.count(name),
-            }
+                occurrences=names.count(name),
+            )
         )
 
     def replace(match: re.Match[str]) -> str:
@@ -3143,6 +3167,7 @@ def render_prompt_format_options(
         "enabled": True,
         "marker_syntax": "[[prompt:name]]",
         "selection_policy": "weighted_run_rng_reuse_by_marker_name",
+        "selection_schema": PROMPT_ALTERNATIVE_SELECTION_SCHEMA,
         "weight_override_names": sorted(overrides),
         "selections": selections,
     }
@@ -3171,14 +3196,10 @@ def _weighted_prompt_format_choice(
     alternatives: list[dict[str, object]],
     rng: random.Random,
 ) -> tuple[int, dict[str, object]]:
-    total = sum(float(item["weight"]) for item in alternatives)
-    threshold = rng.random() * total
-    cumulative = 0.0
-    for index, alternative in enumerate(alternatives):
-        cumulative += float(alternative["weight"])
-        if threshold < cumulative:
-            return index, alternative
-    return len(alternatives) - 1, alternatives[-1]
+    index = _weighted_prompt_alternative_index(
+        [float(item["weight"]) for item in alternatives], rng
+    )
+    return index, alternatives[index]
 
 
 def validate_direct_task_description(value: object) -> str:

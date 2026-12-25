@@ -397,6 +397,26 @@ def _usage(run_dir: Path, manifest: dict, issues: list) -> dict:
     return result
 
 
+def read_exported_primary(run_dir: Path, primary: str) -> bytes:
+    """Read ``best_workspace/<primary>`` of a run, confined to the run directory.
+
+    Shared by ``alpha report`` and ``alpha export`` so both review the same
+    bytes under the same containment and size rules. Raises ``ValueError``
+    for a path that escapes the run or exceeds :data:`MAX_SOURCE_BYTES`, and
+    ``OSError`` when it cannot be read.
+    """
+    run_dir = Path(run_dir)
+    candidate = run_dir / "best_workspace" / primary
+    candidate.resolve().relative_to(run_dir.resolve())
+    return _bytes(candidate)
+
+
+def _verify_splits(raw: bytes, validator: bytes) -> dict:
+    """Training and held-out verification of ``raw``, each in a fresh worker."""
+    return {"training": _verify(raw, validator, "evaluate"),
+            "holdout": _verify(raw, validator, "evaluate_holdout")}
+
+
 def verify_candidate(code: str | bytes) -> dict:
     """Verify frozen primary text with the bundled validator in two workers.
 
@@ -410,9 +430,7 @@ def verify_candidate(code: str | bytes) -> dict:
         raise ValueError("Candidate must be UTF-8 text of at most 1000000 bytes")
     validator = _bytes(BUNDLED_PROBLEM / "validate.py")
     return {"code": raw.decode("utf-8"), "code_sha256": _sha(raw),
-            "validator_sha256": _sha(validator),
-            "training": _verify(raw, validator, "evaluate"),
-            "holdout": _verify(raw, validator, "evaluate_holdout")}
+            "validator_sha256": _sha(validator), **_verify_splits(raw, validator)}
 
 
 def build_report(run_dir: Path) -> dict:
@@ -457,8 +475,7 @@ def build_report(run_dir: Path) -> dict:
 
     def evaluate(raw, path):
         return {"path": path, "code_sha256": _sha(raw), "code": raw.decode("utf-8"),
-                "training": _verify(raw, validator, "evaluate"),
-                "holdout": _verify(raw, validator, "evaluate_holdout")}
+                **_verify_splits(raw, validator)}
 
     try:
         report["baseline"] = evaluate(baseline, "bundled/initial_programs/seed.py")
@@ -477,10 +494,7 @@ def build_report(run_dir: Path) -> dict:
             primary = best_record["primary_file"]
         if not isinstance(primary, str) or primary != "seed.py":
             raise ValueError("Alpha bin_packing verification requires primary seed.py")
-        workspace = run_dir / "best_workspace"
-        candidate = workspace / primary
-        candidate.resolve().relative_to(run_dir.resolve())
-        raw = _bytes(candidate)
+        raw = read_exported_primary(run_dir, primary)
         report["export_status"] = "present"
         report["best"] = evaluate(raw, "best_workspace/" + primary)
         report["search_outcome"] = ("Selected export is unchanged from the bundled seed."

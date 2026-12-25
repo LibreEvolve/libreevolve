@@ -481,3 +481,81 @@ def _remove_best_artifact_temp(path: Path) -> None:
         shutil.rmtree(path)
     elif path.exists():
         path.unlink()
+
+
+#: Reasons :func:`require_completed_best_artifact_export` refuses a run.
+BEST_ARTIFACT_EXPORT_STATUS_REASONS = (
+    "manifest_missing",
+    "manifest_unreadable",
+    "export_not_finalized",
+    "export_failed",
+)
+
+
+class BestArtifactExportStatusError(BestArtifactExportError):
+    """A run's manifest does not record a completed best-artifact export.
+
+    A :class:`BestArtifactExportError`, so ``except BestArtifactExportError``
+    covers both a failed write and a run whose saved record says the export
+    failed or never finished. ``reason`` is one of
+    :data:`BEST_ARTIFACT_EXPORT_STATUS_REASONS`; ``record`` is the manifest's
+    ``runtime.best_artifact_export`` mapping (empty when there is none).
+    """
+
+    def __init__(self, reason: str, message: str, *, record: dict | None = None) -> None:
+        if reason not in BEST_ARTIFACT_EXPORT_STATUS_REASONS:
+            raise ValueError(f"unknown best-artifact export status reason: {reason!r}")
+        record = dict(record or {})
+        self.reason = reason
+        self.record = record
+        self.original_error_type = str(record.get("error_type") or reason)
+        self.original_error = _bounded_redacted_text(str(record.get("error", "")))
+        self.rollback_errors = []
+        self.cleanup_errors = []
+        self.preserved_paths = ()
+        OSError.__init__(self, _bounded_redacted_text(message))
+
+    def to_manifest_record(self) -> dict:
+        record = super().to_manifest_record()
+        record["reason"] = self.reason
+        return record
+
+
+def require_completed_best_artifact_export(run_dir: Path) -> dict:
+    """Return the run's completed ``runtime.best_artifact_export`` record.
+
+    Raises :class:`BestArtifactExportStatusError` when ``manifest.json`` is
+    missing or unreadable, when the record is absent or not finalized, or when
+    it says the export failed. Reads only; never writes the run.
+    """
+
+    run_dir = Path(run_dir)
+    manifest_path = run_dir / "manifest.json"
+    not_finalized = (
+        f"Best artifact export was not finalized. Inspect saved state in {run_dir}."
+    )
+    if not manifest_path.exists():
+        raise BestArtifactExportStatusError("manifest_missing", not_finalized)
+    try:
+        manifest = load_strict_json_object(manifest_path, source="manifest.json")
+    except (OSError, ValueError) as exc:
+        detail = f"manifest read failed: {_bounded_redacted_text(str(exc))}"
+        raise BestArtifactExportStatusError(
+            "manifest_unreadable",
+            f"Best artifact export failed: {detail}",
+            record={"status": "failed", "error": detail},
+        ) from exc
+    runtime = manifest.get("runtime")
+    record = runtime.get("best_artifact_export") if isinstance(runtime, dict) else None
+    if not isinstance(record, dict) or record.get("status") not in {"completed", "failed"}:
+        raise BestArtifactExportStatusError(
+            "export_not_finalized",
+            not_finalized,
+            record=record if isinstance(record, dict) else None,
+        )
+    if record["status"] == "failed":
+        message = _bounded_redacted_text(str(record.get("error", "")))
+        raise BestArtifactExportStatusError(
+            "export_failed", f"Best artifact export failed: {message}", record=record
+        )
+    return record

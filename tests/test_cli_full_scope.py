@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from libreevolve import cli_benchmarks as bench
-from libreevolve.cli import EXIT_FEATURE_UNAVAILABLE, EXIT_VERIFICATION_FAILED, cli
+from libreevolve.cli import EXIT_VERIFICATION_FAILED, cli
 
 INIT_PROBLEMS = ("circle_packing", "matrix_multiplication", "sorting", "workspace_math")
 LOOPBACK = "http://127.0.0.1:11434"
@@ -200,18 +200,19 @@ def test_doctor_reports_broken_problem(tmp_path):
 # -------------------------------------------------------------------- resume
 
 
-def test_resume_fails_closed_and_touches_nothing(tmp_path):
+def test_resume_requires_problem_and_run_name_and_touches_nothing(tmp_path):
+    # #254 wired resume to evolve(resume_from=...); its offline behaviour is
+    # covered in tests/test_cli.py. Without --problem/--run-name it is a usage
+    # error that reads and writes nothing.
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (run_dir / "manifest.json").write_text("{}", encoding="utf-8")
     before = {p.name: p.read_bytes() for p in run_dir.iterdir()}
     result = CliRunner().invoke(cli, ["resume", str(run_dir)])
-    assert result.exit_code == EXIT_FEATURE_UNAVAILABLE
-    assert "not available in this build" in result.output
-    assert "no crash recovery is claimed" in result.output
+    assert result.exit_code == 2
     assert {p.name: p.read_bytes() for p in run_dir.iterdir()} == before
     missing = CliRunner().invoke(cli, ["resume", str(tmp_path / "absent")])
-    assert missing.exit_code == EXIT_FEATURE_UNAVAILABLE
+    assert missing.exit_code == 2
     assert not (tmp_path / "absent").exists()
 
 

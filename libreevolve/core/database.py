@@ -24,6 +24,7 @@ from libreevolve.core.jsonl import StrictJsonlError, append_quarantine_record, a
 from libreevolve.core.redaction import redact_sensitive_text, redaction_policy_record
 from libreevolve.offline_profile_lint import run_profile_manifest_record
 from libreevolve.population.candidate_status import (
+    CANDIDATE_STATUS_RUNTIME_SCHEMA,
     CandidateStatus,
     CandidateStatusLedger,
     CandidateStatusPolicy,
@@ -554,6 +555,22 @@ class ProgramDatabase:
     def candidate_status_snapshot(self) -> dict:
         """Restorable ledger; pass it back as ``candidate_status_snapshot``."""
         return self._candidate_statuses.snapshot()
+
+    def candidate_status_runtime_record(self) -> dict | None:
+        """Manifest summary of the ledger; ``None`` under the default policy.
+
+        The default policy writes nothing so default manifests stay
+        byte-identical to runs from before the policy existed.
+        """
+        if self._candidate_status_policy.is_default:
+            return None
+        return {
+            "schema": CANDIDATE_STATUS_RUNTIME_SCHEMA,
+            "policy": self._candidate_status_policy.to_record(),
+            "counts": self._candidate_statuses.counts(),
+            "diagnostic_program_ids": list(self._diagnostic_programs),
+            "ledger": self._candidate_statuses.snapshot(),
+        }
 
     def diagnostic_programs(self) -> list[Program]:
         """Invalid programs kept for lineage under ``diagnostic`` retention.

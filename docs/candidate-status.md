@@ -47,6 +47,24 @@ were captured from `main` before the change.
 written under a different policy is refused.
 
 The frozen `libreevolve.archive_event.v1` admission row and the history
-record do not change. The ledger is separate. The run loop does not yet
-persist it in the checkpoint. Until it does, a resumed run starts a new
-ledger.
+record do not change. The ledger is separate.
+
+## In a run
+
+With a non-default policy, `evolve()` writes `runtime.candidate_status`
+(`libreevolve.candidate_status_runtime.v1`) to `manifest.json`: the policy,
+reason counts, the diagnostic program ids and the full ledger. The default
+policy writes nothing, so default manifests do not change.
+
+A resume re-admits the checkpoint's programs in journal order, which
+rebuilds the ledger and the diagnostic store. When the source manifest
+holds a ledger, `load_evolve_resume_bundle` validates it (a malformed one
+fails with `candidate_status_unreadable`). After the replay, every program
+in both ledgers must have the same statuses, or the resume stops with
+`candidate_status_mismatch`. That check runs after the replay, so the new
+run directory has already been created when it fails.
+`runtime.evolve_resume.candidate_status_replay` reports `verified`,
+`not_replayed` (admitted after the checkpoint), `unverified` (admitted after
+the source manifest was written) and `mismatched` counts. A policy change
+cannot reach this check: the resume fingerprint covers both config fields,
+so a changed policy is refused before anything is written.

@@ -67,6 +67,11 @@ from libreevolve.core.evolve_resume import (
     validate_resume_options,
 )
 from libreevolve.core.async_coordinator import STATUS_EVALUATED
+from libreevolve.population.candidate_status import (
+    CandidateStatusError,
+    CandidateStatusLedger,
+    compare_replayed_ledger,
+)
 from libreevolve.core.controller_checkpoint import restore_rng_state
 from libreevolve.core.evaluation_window import (
     ASYNC_EVALUATION_WINDOW_SCHEMA,
@@ -296,6 +301,30 @@ def _reserved_llm_request_calls(llm: object | None, budget: RunBudget) -> int:
     if budget.max_llm_calls is None:
         return max(1, int(attempts))
     return max(0, min(int(attempts), budget.max_llm_calls - budget.llm_calls))
+
+
+def _verify_resumed_candidate_statuses(
+    db: ProgramDatabase, resume_from: EvolveResumeBundle
+) -> dict | None:
+    """Check replayed admissions against the source run's status ledger (#325).
+
+    Re-admitting the checkpoint's programs rebuilds the ledger; a source run
+    with a non-default policy recorded its own, and the two must agree.
+    """
+    if resume_from.candidate_status_ledger is None:
+        return None
+    policy = db.candidate_status_policy
+    try:
+        source = CandidateStatusLedger.restore(
+            resume_from.candidate_status_ledger, policy
+        )
+        replayed = CandidateStatusLedger.restore(db.candidate_status_snapshot(), policy)
+        return compare_replayed_ledger(source, replayed)
+    except CandidateStatusError as exc:
+        raise EvolveResumeError(
+            f"resumed candidate statuses disagree with the source run: {exc}",
+            code="candidate_status_mismatch",
+        ) from exc
 
 
 def _charge_uncertain_resume_work(budget: RunBudget, charges: Mapping[str, int]) -> None:
@@ -926,6 +955,9 @@ def evolve(
             ][-_MAX_FAILURES:]
             restore_rng_state(run_rng, resume_from.checkpoint.rng_state)
             best = db.best()
+            candidate_status_replay = _verify_resumed_candidate_statuses(
+                db, resume_from
+            )
             orchestration["evolve_resume"] = resume_from.runtime_record(
                 llm_scheduler_restored=(
                     llm_scheduler_resume_status == _LLM_SCHEDULER_RESUME_STATUS_RESTORED
@@ -933,6 +965,10 @@ def evolve(
                 evaluation_cache_entries_restored=cache_entries_restored,
                 migration_rounds_replayed=migration_rounds_replayed,
             )
+            if candidate_status_replay is not None:
+                orchestration["evolve_resume"][
+                    "candidate_status_replay"
+                ] = candidate_status_replay
 
         proposal_count = config.proposals_per_generation
         seed_validation_report = _seed_validation_report(
@@ -2732,6 +2768,11 @@ def _attach_runtime_summaries(
     )
     if getattr(db, "shinka_sampling_enabled", False) is True:
         runtime["shinka_sampling"] = db.shinka_sampling_statistics()
+    candidate_status_record = getattr(db, "candidate_status_runtime_record", None)
+    if callable(candidate_status_record):
+        record = candidate_status_record()
+        if record is not None:
+            runtime["candidate_status"] = record
 
 
 def _runtime_llm_scheduler_state(

@@ -185,6 +185,35 @@ a run that reused one evaluation. Candidates evaluated themselves, and
 proposals with a diff error, carry no lineage record. No cache record format
 changes.
 
+## Proposal lineage
+
+Every program that `ProgramDatabase.log()` writes to `history.jsonl` carries
+`metadata.proposal_lineage` (`libreevolve.proposal_lineage.v1`). The record
+normalizes evidence the loop already captured for the proposal:
+
+- `parent_id`, `ancestor_ids`, `root_seed_id`, and the seed's pinned workspace
+  digest (`seed_digest`, on seed rows);
+- `inspirations`: the sampled inspiration ids in sampled order, each with its
+  `order`, `role` and whether the prompt rendered it;
+- `calls`: one entry per LLM call, with its `llm_calls.jsonl` id, backend,
+  model id, model lane (#631 classification), scheduler strategy, status and
+  request digest (`prompt_sha256`); `llm_call_ids` lists the ids;
+- `prompt_program_id`, `prompt_sha256` and `template_selection`, which holds
+  the mutation instruction variant and any declared prompt alternative
+  choices that were recorded.
+
+The key sits inside `metadata`, so the frozen `libreevolve.history.program.v1`
+field set does not change. Runs saved without it still load:
+`libreevolve.core.proposal_lineage.read_run_lineage(run_dir)` derives the same
+record from the underlying metadata and marks it `source = "derived"`. Its
+`RunLineage` answers `get`, `ancestry`, `children`, `inspired` and
+`chain_record` queries, and `check()` reports programs whose lineage is
+incomplete or disagrees with `history.jsonl` or `llm_calls.jsonl`. `show`
+adds inspirations, models, lanes, prompt program and call ids to its
+`Lineage:` line. These checks compare saved records with each other. They do
+not show that a remote call happened as logged. LLM failures and prompt-leak
+rejections write no program, so they have no lineage record.
+
 ## Prompt guard records
 
 A `failure_history.jsonl` row, and the candidate's `metadata` in

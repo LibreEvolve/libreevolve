@@ -131,6 +131,11 @@ offline tests and the "Available today" lists are updated.
   `crossover_probability`, default 0.0) that picks a seeded, distant second
   parent from another MAP-Elites cell or island and falls back to point
   mutation with a typed reason.
+- Available today, not yet wired into the loop: `core/operator_selector.py`
+  tracks per-operator outcome counts and chooses an operator family
+  (diff, full, block_targeted, opt-in crossover, topology) per lineage or phase.
+  It switches a parent away from diff after repeated diff failures, and its
+  default reproduces the static diff/full heuristic (#365).
 - Planned: further edit strategies and policies for choosing between them.
 
 ### 4. Prompt Evolution

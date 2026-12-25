@@ -1057,6 +1057,41 @@ def _require_descriptor_metadata_path(name: str, value: object) -> str:
     return ".".join(parts)
 
 
+# Run-wide evaluator work limits that are compared with counters the loop
+# updates only after an evaluation finishes. They decide whether another
+# evaluation may start; they do not reserve work before each subprocess.
+SOFT_EVALUATOR_WORK_LIMITS: tuple[str, ...] = (
+    "max_evaluator_seconds",
+    "max_evaluator_subprocess_attempts",
+    "max_evaluator_stage_samples",
+    "max_evaluator_retry_attempts",
+    "max_evaluator_timeouts",
+    "max_evaluator_sample_budget_exhaustions",
+    "max_evaluator_stage_budget_exhaustions",
+)
+
+
+def soft_evaluator_work_limit_notice(config: "Config") -> str | None:
+    """Explain the soft semantics of any configured evaluator work limit.
+
+    Returns ``None`` when none of :data:`SOFT_EVALUATOR_WORK_LIMITS` is set.
+    """
+
+    configured = [
+        name for name in SOFT_EVALUATOR_WORK_LIMITS
+        if getattr(config, name, None) is not None
+    ]
+    if not configured:
+        return None
+    return (
+        "Note: " + ", ".join(configured) + " "
+        + ("is a soft limit" if len(configured) == 1 else "are soft limits")
+        + ": checked before each new evaluation, not before each subprocess. "
+        "An evaluation that starts under the limit runs its whole stage cascade, "
+        "so physical launches can exceed the limit by up to one evaluation."
+    )
+
+
 def _validate_eval_stages(stages: object) -> None:
     if not isinstance(stages, list):
         raise ConfigError("eval_stages must be a list of mappings")
@@ -1257,19 +1292,15 @@ def _validate_eval_stages(stages: object) -> None:
                 "eval_stages difficulty_or_scale/test_set provenance must be "
                 "configured for every stage"
             )
-        if any(
-            current <= previous
-            for previous, current in zip(provenance_levels, provenance_levels[1:])
-        ):
-            raise ConfigError(
-                "eval_stages difficulty_or_scale.level values must be strictly "
-                "increasing"
-            )
     # Dependency graph checks (cycles, unknown or self dependencies) fail
     # closed at load with typed StageGraphError subclasses of ConfigError.
     from libreevolve.core.stage_scheduler import StageGraph
 
-    StageGraph.from_stage_specs(stages)
+    graph = StageGraph.from_stage_specs(stages)
+    if provenance_levels:
+        # Cheaper stages must run first in the order the scheduler actually
+        # executes them, which for a depends_on graph is not declaration order.
+        graph.require_increasing_levels(provenance_levels)
 
 
 def _validate_stage_difficulty_or_scale(label: str, value: object) -> int:

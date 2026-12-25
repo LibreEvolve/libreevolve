@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 import tempfile
@@ -13,7 +14,13 @@ import pytest
 import libreevolve.core.evaluator as ev
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.compute_budget import EvaluatorResourceBudget, EvaluatorResourceCaps
-from libreevolve.core.config import ConfigError, _validate_eval_stages
+from libreevolve.core.config import (
+    SOFT_EVALUATOR_WORK_LIMITS,
+    Config,
+    ConfigError,
+    _validate_eval_stages,
+    soft_evaluator_work_limit_notice,
+)
 from libreevolve.core.evaluator import CascadeEvaluator, EvaluationResult, EvaluationStageResult
 from libreevolve.core.stage_scheduler import (
     PRUNE_CANDIDATE_REJECTED,
@@ -24,6 +31,7 @@ from libreevolve.core.stage_scheduler import (
     StageGraphDependencyTypeError,
     StageGraphDuplicateNameError,
     StageGraphError,
+    StageGraphLevelOrderError,
     StageGraphSelfLoopError,
     StageGraphUnknownDependencyError,
     StageScheduler,
@@ -574,3 +582,177 @@ def test_explicit_chain_dag_matches_linear_cascade(problem, monkeypatch, scenari
     expected_pruned = 3 - len(linear.metadata["configured_stage_results"])
     assert schedule["upstream_pruned_count"] == expected_pruned
     assert schedule["speculative_pruned_count"] == 0
+
+
+# --- difficulty levels follow the actual execution order ------------------------
+
+
+def _leveled_dag(levels: dict[str, int]) -> list[dict]:
+    """final(gate, side), gate(smoke), side(smoke), smoke() in that declaration order."""
+
+    def stage(name: str, depends_on: list[str]) -> dict:
+        return {
+            "name": name,
+            "depends_on": depends_on,
+            "mode": "embedded_evaluate",
+            "eval_inputs": {"case": name},
+            "difficulty_or_scale": {
+                "label": name, "level": levels[name], "rationale": "fixture",
+            },
+            "test_set": {"id": name, "source": "eval_inputs"},
+        }
+
+    return [
+        stage("final", ["gate", "side"]),
+        stage("gate", ["smoke"]),
+        stage("side", ["smoke"]),
+        stage("smoke", []),
+    ]
+
+
+def test_execution_order_of_the_level_fixture_is_smoke_gate_side_final():
+    graph = StageGraph.from_stage_specs(_leveled_dag(
+        {"final": 1, "gate": 2, "side": 3, "smoke": 4}
+    ))
+    assert graph.order == ("smoke", "gate", "side", "final")
+
+
+def test_levels_increasing_in_declaration_but_not_execution_order_are_rejected(problem):
+    stages = _leveled_dag({"final": 1, "gate": 2, "side": 3, "smoke": 4})
+    with pytest.raises(StageGraphLevelOrderError, match="execution order") as info:
+        _validate_eval_stages(stages)
+    assert (info.value.previous, info.value.current) == ("smoke", "gate")
+    with pytest.raises(ConfigError, match="execution order"):
+        CascadeEvaluator(problem, stages=stages)
+
+
+def test_levels_increasing_in_execution_order_are_accepted(problem):
+    stages = _leveled_dag({"final": 4, "gate": 2, "side": 3, "smoke": 1})
+    _validate_eval_stages(stages)
+    CascadeEvaluator(problem, stages=stages)
+
+
+def test_equal_levels_on_parallel_branches_are_rejected():
+    stages = _leveled_dag({"final": 4, "gate": 2, "side": 2, "smoke": 1})
+    with pytest.raises(ConfigError, match="strictly increasing"):
+        _validate_eval_stages(stages)
+
+
+def test_linear_level_rule_is_unchanged():
+    stages = _leveled_dag({"final": 4, "gate": 3, "side": 2, "smoke": 1})
+    for stage in stages:
+        del stage["depends_on"]
+    with pytest.raises(ConfigError, match="strictly increasing"):
+        _validate_eval_stages(stages)
+    stages.reverse()
+    _validate_eval_stages(stages)
+
+
+# --- evaluator work limits are soft (checked between evaluations) ---------------
+
+
+def _launch_logging_problem(tmp_path: Path) -> tuple[Problem, Path]:
+    problem_dir = tmp_path / "problem"
+    problem_dir.mkdir()
+    log = tmp_path / "launches.txt"
+    (problem_dir / "validate.py").write_text(
+        "def evaluate(code, workspace, stage):\n"
+        f"    with open({str(log)!r}, 'a', encoding='utf-8') as handle:\n"
+        "        handle.write(stage['name'] + '\\n')\n"
+        "    return {'score': 0.5, 'is_valid': True}\n",
+        encoding="utf-8",
+    )
+    return (
+        Problem(
+            name="limits",
+            task_description="t",
+            metrics=[{"name": "score", "primary": True, "bounds": [0.0, 1.0]}],
+            primary_metric="score",
+            primary_bounds=(0.0, 1.0),
+            validate_path=problem_dir / "validate.py",
+            initial_programs=["x=1\n"],
+            problem_dir=problem_dir,
+        ),
+        log,
+    )
+
+
+@pytest.mark.parametrize("graph", ["linear", "dag"])
+def test_evaluator_work_limits_stop_new_evaluations_but_do_not_cut_one_short(
+    tmp_path, monkeypatch, graph
+):
+    import libreevolve.core.loop as loop_module
+
+    def no_provider(*args, **kwargs):
+        pytest.fail("the limit test must not build an LLM")
+
+    monkeypatch.setattr(loop_module, "build_llm", no_provider)
+    problem, log = _launch_logging_problem(tmp_path)
+    stages = [{"name": name} for name in ("a", "b", "c", "d")]
+    if graph == "dag":
+        stages[0]["depends_on"] = []
+        stages[1]["depends_on"] = ["a"]
+        stages[2]["depends_on"] = ["a"]
+        stages[3]["depends_on"] = ["b", "c"]
+    config = Config(
+        max_generations=0,
+        mutation_mode="diff",
+        log_dir=str(tmp_path / "runs"),
+        problem_name="limits",
+        eval_stages=stages,
+        max_evaluator_subprocess_attempts=2,
+        max_evaluator_stage_samples=2,
+    )
+    loop_module.evolve(problem, config)
+
+    launches = log.read_text(encoding="utf-8").split()
+    runtime = json.loads(
+        (tmp_path / "runs" / "limits" / "manifest.json").read_text(encoding="utf-8")
+    )["runtime"]
+    # Soft contract: the seed evaluation started under the limit, so its whole
+    # four-stage cascade ran. Every physical launch is recorded, and the limit
+    # then stops the run before any further evaluation.
+    assert launches == ["a", "b", "c", "d"]
+    assert runtime["consumed"]["evaluator_subprocess_attempts"] == len(launches)
+    assert runtime["consumed"]["evaluator_stage_samples"] == len(launches)
+    assert runtime["stop_reason"] == "max_evaluator_subprocess_attempts"
+
+
+def test_soft_limit_notice_names_every_configured_soft_limit():
+    assert soft_evaluator_work_limit_notice(Config()) is None
+    assert soft_evaluator_work_limit_notice(Config(max_evaluations=3)) is None
+    one = soft_evaluator_work_limit_notice(Config(max_evaluator_stage_samples=2))
+    assert one is not None and "max_evaluator_stage_samples is a soft limit" in one
+    both = soft_evaluator_work_limit_notice(
+        Config(max_evaluator_subprocess_attempts=2, max_evaluator_stage_samples=2)
+    )
+    assert both is not None and "are soft limits" in both
+    assert "not before each subprocess" in both
+
+
+def test_soft_limit_list_covers_every_evaluator_run_limit():
+    evaluator_limits = {
+        field.name for field in dataclasses.fields(Config)
+        if field.name.startswith("max_evaluator_")
+    }
+    assert set(SOFT_EVALUATOR_WORK_LIMITS) == evaluator_limits
+
+
+@pytest.mark.parametrize("graph", ["linear", "dag"])
+def test_resource_budget_max_attempts_is_a_hard_pre_spawn_cap(tmp_path, graph):
+    problem, log = _launch_logging_problem(tmp_path)
+    stages = [{"name": name} for name in ("a", "b", "c", "d")]
+    if graph == "dag":
+        stages[0]["depends_on"] = []
+        stages[1]["depends_on"] = ["a"]
+        stages[2]["depends_on"] = ["a"]
+        stages[3]["depends_on"] = ["b", "c"]
+    budget = EvaluatorResourceBudget(EvaluatorResourceCaps(max_attempts=2))
+    result = CascadeEvaluator(problem, stages=stages, resource_budget=budget).evaluate(
+        "x = 1\n", None
+    )
+    assert log.read_text(encoding="utf-8").split() == ["a", "b"]
+    assert result.error == "resource_budget_exhausted"
+    assert result.metadata["cascade_exit"]["category"] == "budget_exhausted"
+    assert result.metadata["cascade_exit"]["stage"] == "c"
+    assert ev.evaluation_accounting(result)["subprocess_attempts"] == 2

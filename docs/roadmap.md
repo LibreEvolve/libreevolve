@@ -130,6 +130,15 @@ offline tests and the "Available today" lists are updated.
   fresh-subprocess candidate verification on named training and held-out cases
   (`alpha_verify_worker.py`). Local subprocess execution has host access and is
   not a security sandbox.
+- Available today: optional `depends_on` stage graphs
+  (`core/stage_scheduler.py`). Stages run one at a time in dependency order,
+  and a failing stage prunes every stage that has not started yet. See
+  [evaluation cascade](evaluation-cascade.md#stage-dependency-graphs).
+- Limit: the run-wide `max_evaluator_*` work limits are soft. They stop new
+  evaluations, but they do not reserve work before each subprocess.
+- Planned: a hard per-subprocess reservation for those limits, which needs
+  the search loop to pass its remaining allowance into the evaluator. Also
+  planned: overlapping stages across candidates.
 - Planned: optional container or VM isolation. It will be described as an
   option with its own limits, never assumed to make untrusted code safe.
 

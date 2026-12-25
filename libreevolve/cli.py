@@ -70,6 +70,10 @@ def run(problem_dir, max_generations, max_evaluations, max_runtime_seconds,
     run_dir = Path(config.log_dir) / config.problem_name
     click.echo(f"Running {config.max_generations} generations on '{config.problem_name}'...")
     click.echo(f"Run artifacts: {run_dir}. Press Ctrl+C to cancel.")
+    from libreevolve.core.config import soft_evaluator_work_limit_notice
+    limit_notice = soft_evaluator_work_limit_notice(config)
+    if limit_notice:
+        click.echo(limit_notice)
     from libreevolve.alpha_progress import observe_progress
     try:
         with observe_progress(run_dir, progress):

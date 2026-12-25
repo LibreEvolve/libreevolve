@@ -13,6 +13,9 @@ Two things live here so that ``libreevolve/cli.py`` stays a thin command layer:
   ``reference_score``). :func:`verify_benchmark` stages that verifier into a
   fresh, hash-pinned reference bundle outside the candidate, then scores a
   candidate through :func:`libreevolve.core.reference_verifier.run_reference_verification`.
+  :class:`BenchmarkVerdict` accepts a candidate only when the verifier's
+  validity check *and* the benchmark's declared score threshold both pass, so
+  a valid candidate that answers nothing correctly is never accepted.
 
 Honesty boundary: the reference verifier and the candidate run as local
 subprocesses of the same user. That is **not a security sandbox**. A receipt
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from importlib.resources import files
+import math
 import os
 from pathlib import Path
 import shutil
@@ -54,6 +58,11 @@ class CliProblemError(ValueError):
     """A bundled problem name, destination or candidate is not usable."""
 
 
+#: Schema of the ``benchmark verify --json`` envelope. The embedded
+#: ``reference_verification`` record is the frozen v2 format, unchanged.
+BENCHMARK_VERDICT_SCHEMA = "libreevolve.cli_benchmark_verdict.v1"
+
+
 @dataclass(frozen=True)
 class BenchmarkSpec:
     """A bundled problem whose validator doubles as a reference verifier.
@@ -62,13 +71,33 @@ class BenchmarkSpec:
     reference verifier reads from its bundle root; they are copied into the
     pinned bundle next to the verifier. ``entrypoint`` is the function the
     candidate process calls once per reference case.
+
+    Acceptance needs validity *and* quality, checked independently: the
+    verifier's ``score`` must reach ``min_score`` (``>=`` when
+    ``min_score_inclusive``, else ``>``). ``quality_rule`` says in words what
+    the threshold means for this benchmark.
     """
 
     name: str
     problem: str
     entrypoint: str
     description: str
+    min_score: float
+    min_score_inclusive: bool
+    quality_rule: str
     fixture_dirs: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.min_score):
+            raise ValueError("min_score must be finite")
+        if not self.min_score_inclusive and self.min_score < 0:
+            raise ValueError("an exclusive threshold must be >= 0")
+        if self.min_score_inclusive and self.min_score <= 0:
+            raise ValueError("an inclusive threshold must be > 0")
+
+    @property
+    def threshold_text(self) -> str:
+        return f"score {'>=' if self.min_score_inclusive else '>'} {self.min_score:g}"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -77,6 +106,12 @@ class BenchmarkSpec:
             "entrypoint": self.entrypoint,
             "description": self.description,
             "fixture_dirs": list(self.fixture_dirs),
+            "quality_threshold": {
+                "metric": "score",
+                "min_score": self.min_score,
+                "inclusive": self.min_score_inclusive,
+                "rule": self.quality_rule,
+            },
         }
 
 
@@ -84,29 +119,91 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
     BenchmarkSpec(
         "circle_packing", "circle_packing", "solve",
         "26 disjoint circles in the unit square; exact rational checks.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="sum of radii must be positive",
     ),
     BenchmarkSpec(
         "matrix_multiplication", "matrix_multiplication", "solve",
         "2x2 matrix multiplication rank decomposition; exact tensor check.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="inverse rank must be positive (an exact decomposition of finite rank)",
         fixture_dirs=("fixtures",),
     ),
     BenchmarkSpec(
         "sorting", "sorting", "sort_list",
         "Sort fixed integer lists; correctness on every case.",
+        min_score=1.0, min_score_inclusive=True,
+        quality_rule="every reference case must be sorted correctly (accuracy 1.0)",
     ),
     BenchmarkSpec(
         "sorting_network_8", "sorting_network_8", "network",
         "8-wire sorting network; 0-1 principle check, size and depth.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="network score must be positive",
     ),
     BenchmarkSpec(
         "sorting_network_9", "sorting_network_9", "network",
         "9-wire sorting network; 0-1 principle check, size and depth.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="network score must be positive",
     ),
     BenchmarkSpec(
         "workspace_math", "workspace_math", "solve",
         "Multi-file workspace; every reference case must return its answer.",
+        min_score=1.0, min_score_inclusive=True,
+        quality_rule="every reference case must return the expected answer",
     ),
 )
+
+
+@dataclass(frozen=True)
+class BenchmarkVerdict:
+    """CLI acceptance: verifier validity and benchmark quality, both required."""
+
+    benchmark: BenchmarkSpec
+    result: ReferenceVerificationResult
+
+    @property
+    def validity_passed(self) -> bool:
+        """Completed, valid and execution-bound, per the reference verifier."""
+        return self.result.passed
+
+    @property
+    def quality_passed(self) -> bool:
+        score = self.result.score
+        if score is None or not math.isfinite(score):
+            return False
+        if self.benchmark.min_score_inclusive:
+            return score >= self.benchmark.min_score
+        return score > self.benchmark.min_score
+
+    @property
+    def accepted(self) -> bool:
+        return self.validity_passed and self.quality_passed
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": BENCHMARK_VERDICT_SCHEMA,
+            "benchmark": self.benchmark.name,
+            "accepted": self.accepted,
+            "validity": {
+                "passed": self.validity_passed,
+                "status": self.result.status,
+                "reason": self.result.reason,
+                "is_valid": self.result.is_valid,
+                "case_count": self.result.case_count,
+            },
+            "quality": {
+                "passed": self.quality_passed,
+                "metric": "score",
+                "observed": self.result.score,
+                "min_score": self.benchmark.min_score,
+                "inclusive": self.benchmark.min_score_inclusive,
+                "rule": self.benchmark.quality_rule,
+            },
+            "receipt_digest": self.result.receipt_digest,
+            "reference_verification": self.result.to_dict(),
+        }
 
 
 def benchmark_names() -> tuple[str, ...]:
@@ -353,7 +450,9 @@ def verify_benchmark(
 
 __all__ = [
     "BENCHMARKS",
+    "BENCHMARK_VERDICT_SCHEMA",
     "BenchmarkSpec",
+    "BenchmarkVerdict",
     "CliProblemError",
     "PreflightReport",
     "REFERENCE_VERIFIER_NAME",

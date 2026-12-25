@@ -31,7 +31,7 @@ register_alpha(cli)
 
 #: Exit status of a command this build does not offer yet (fails closed).
 EXIT_FEATURE_UNAVAILABLE = 3
-#: Exit status of ``benchmark verify`` when the reference verifier did not pass.
+#: Exit status of ``benchmark verify`` when validity or quality did not pass.
 EXIT_VERIFICATION_FAILED = 1
 
 _RESUME_UNAVAILABLE_MESSAGE = (
@@ -143,7 +143,11 @@ def benchmark_list(as_json: bool) -> None:
         click.echo(json.dumps(specs, indent=2, sort_keys=True))
         return
     for spec in specs:
-        click.echo(f"{spec['name']}: entrypoint={spec['entrypoint']} - {spec['description']}")
+        rule = spec["quality_threshold"]["rule"]
+        click.echo(
+            f"{spec['name']}: entrypoint={spec['entrypoint']} - {spec['description']} "
+            f"Acceptance: valid and {rule}."
+        )
 
 
 @benchmark_group.command("verify")
@@ -167,8 +171,10 @@ def benchmark_verify(name, candidate, primary_file, entrypoint, reference_bundle
                      timeout_sec, as_json) -> None:
     """Score a candidate with a hash-pinned reference verifier and print its receipt.
 
-    Exits non-zero unless the result is completed, valid and execution-bound.
-    A verifier that returns no cases is refused (reference_cases_empty).
+    Acceptance needs validity (completed, valid, execution-bound) and quality
+    (the benchmark's declared score threshold), checked independently; exits
+    non-zero unless both pass. A verifier that returns no cases is refused
+    (reference_cases_empty).
     """
     from libreevolve import cli_benchmarks as _bench
 
@@ -189,9 +195,9 @@ def benchmark_verify(name, candidate, primary_file, entrypoint, reference_bundle
         )
     except (OSError, ValueError) as exc:
         raise click.ClickException(redact_sensitive_text(str(exc))) from exc
-    record = result.to_dict()
+    verdict = _bench.BenchmarkVerdict(spec, result)
     if as_json:
-        click.echo(json.dumps(record, indent=2, sort_keys=True, allow_nan=False))
+        click.echo(json.dumps(verdict.to_dict(), indent=2, sort_keys=True, allow_nan=False))
     else:
         click.echo(f"Benchmark:      {spec.name} (candidate: {label})")
         click.echo(f"Status:         {result.status}")
@@ -199,13 +205,19 @@ def benchmark_verify(name, candidate, primary_file, entrypoint, reference_bundle
             click.echo(f"Reason:         {result.reason}")
         if result.detail:
             click.echo(f"Detail:         {_bounded_redacted_cli_text(result.detail, 500)}")
-        click.echo(f"Valid:          {result.is_valid}")
-        click.echo(f"Score:          {result.score}")
         click.echo(f"Cases:          {result.case_count}")
+        click.echo(
+            f"Validity:       {'passed' if verdict.validity_passed else 'failed'} "
+            f"(is_valid={result.is_valid}, execution-bound={result.execution_bound})"
+        )
+        click.echo(
+            f"Quality:        {'passed' if verdict.quality_passed else 'failed'} "
+            f"(score={result.score}; requires {spec.threshold_text}: {spec.quality_rule})"
+        )
+        click.echo(f"Accepted:       {verdict.accepted}")
         click.echo(f"Receipt digest: {result.receipt_digest}")
-        click.echo(f"Acceptance usable: {result.passed}")
         click.echo("Boundary: local host subprocesses; not a security sandbox.")
-    if not result.passed:
+    if not verdict.accepted:
         raise click.exceptions.Exit(EXIT_VERIFICATION_FAILED)
 
 

@@ -6,6 +6,7 @@ verification runs local subprocesses only (not a security sandbox).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 import shutil
@@ -226,6 +227,9 @@ def test_benchmark_list_reports_every_benchmark():
         assert name in bench.benchmark_names()
     text = _invoke("benchmark", "list").output
     assert "sorting: entrypoint=sort_list" in text
+    assert "Acceptance: valid and every reference case must be sorted correctly" in text
+    for item in listed:
+        assert item["quality_threshold"]["metric"] == "score"
     for spec in bench.BENCHMARKS:
         assert spec.problem in bench.registered_problems()
 
@@ -234,13 +238,20 @@ def test_benchmark_list_reports_every_benchmark():
 def test_benchmark_verify_scores_bundled_seed_with_receipt(name):
     result = _invoke("benchmark", "verify", name, "--json", "--timeout-sec", "60")
     assert result.exit_code == 0, result.output
-    record = json.loads(result.output)
+    verdict = json.loads(result.output)
+    assert verdict["schema"] == bench.BENCHMARK_VERDICT_SCHEMA
+    assert verdict["accepted"] is True
+    assert verdict["validity"]["passed"] is True
+    assert verdict["quality"]["passed"] is True
+    record = verdict["reference_verification"]
     assert record["schema"] == "libreevolve.reference_verification.v2"
     assert record["status"] == "completed"
     assert record["is_valid"] is True
     assert record["acceptance_usable"] is True
     assert record["execution"]["case_count"] >= 1
     assert record["execution"]["entrypoint"] == bench.get_benchmark(name).entrypoint
+    assert verdict["quality"]["observed"] == record["score"]
+    assert verdict["receipt_digest"] == record["receipt_digest"]
     assert len(record["receipt_digest"]) == 64
     assert record["boundary"] == "local_host_subprocesses_not_a_security_sandbox"
 
@@ -249,22 +260,95 @@ def test_benchmark_verify_human_output_has_receipt():
     result = _invoke("benchmark", "verify", "sorting")
     assert result.exit_code == 0, result.output
     assert "Status:         completed" in result.output
+    assert "Validity:       passed" in result.output
+    assert "Quality:        passed" in result.output
+    assert "Accepted:       True" in result.output
     assert "Receipt digest: " in result.output
     assert "not a security sandbox" in result.output
 
 
-def test_benchmark_verify_rejects_wrong_candidate(tmp_path):
+def _sorting_candidate(tmp_path: Path, body: str) -> Path:
     candidate = tmp_path / "cand" / "main.py"
     candidate.parent.mkdir()
-    candidate.write_text("def sort_list(lst):\n    return None\n", encoding="utf-8")
+    candidate.write_text(f"def sort_list(lst):\n    {body}\n", encoding="utf-8")
+    return candidate
+
+
+def test_benchmark_verify_rejects_invalid_candidate(tmp_path):
+    candidate = _sorting_candidate(tmp_path, "return None")
     result = CliRunner().invoke(
         cli, ["benchmark", "verify", "sorting", "--candidate", str(candidate), "--json"]
     )
     assert result.exit_code == EXIT_VERIFICATION_FAILED
-    record = json.loads(result.output)
+    verdict = json.loads(result.output)
+    assert verdict["accepted"] is False
+    assert verdict["validity"]["passed"] is False
+    assert verdict["reference_verification"]["is_valid"] is False
+
+
+def test_benchmark_verify_rejects_valid_but_all_wrong_candidate(tmp_path):
+    """Valid output with zero correct answers must not be accepted."""
+    candidate = _sorting_candidate(tmp_path, "return list(lst) + [-1]")
+    result = CliRunner().invoke(
+        cli, ["benchmark", "verify", "sorting", "--candidate", str(candidate), "--json"]
+    )
+    assert result.exit_code == EXIT_VERIFICATION_FAILED, result.output
+    verdict = json.loads(result.output)
+    record = verdict["reference_verification"]
+    # The verifier calls it valid (well-formed lists) and usable on validity...
     assert record["status"] == "completed"
-    assert record["is_valid"] is False
-    assert record["acceptance_usable"] is False
+    assert record["is_valid"] is True
+    assert verdict["validity"]["passed"] is True
+    # ...but no case is correct, so the quality gate refuses it.
+    assert record["score"] == 0.0
+    assert verdict["quality"] == {
+        "passed": False, "metric": "score", "observed": 0.0, "min_score": 1.0,
+        "inclusive": True, "rule": bench.get_benchmark("sorting").quality_rule,
+    }
+    assert verdict["accepted"] is False
+    text = CliRunner().invoke(
+        cli, ["benchmark", "verify", "sorting", "--candidate", str(candidate)]
+    )
+    assert text.exit_code == EXIT_VERIFICATION_FAILED
+    assert "Validity:       passed" in text.output
+    assert "Quality:        failed" in text.output
+    assert "Accepted:       False" in text.output
+
+
+def test_benchmark_verify_rejects_partially_correct_sort(tmp_path):
+    candidate = _sorting_candidate(tmp_path, "return lst")
+    result = CliRunner().invoke(
+        cli, ["benchmark", "verify", "sorting", "--candidate", str(candidate), "--json"]
+    )
+    assert result.exit_code == EXIT_VERIFICATION_FAILED
+    verdict = json.loads(result.output)
+    assert verdict["validity"]["passed"] is True
+    assert 0.0 < verdict["quality"]["observed"] < 1.0
+    assert verdict["quality"]["passed"] is False
+
+
+@pytest.mark.parametrize("spec", bench.BENCHMARKS, ids=lambda spec: spec.name)
+def test_every_benchmark_declares_a_quality_threshold(spec):
+    result = bench.ReferenceVerificationResult(
+        status="completed", is_valid=True, score=0.0, reference_digest="r",
+        candidate_digest="c", primary_file="main.py", entrypoint=spec.entrypoint,
+        verifier_path="verify.py", verifier_sha256="v", case_count=1,
+    )
+    verdict = bench.BenchmarkVerdict(spec, result)
+    # A zero score is never acceptable, whatever the verifier's validity says.
+    assert verdict.validity_passed is True
+    assert verdict.quality_passed is False and verdict.accepted is False
+    nan = dataclasses.replace(result, score=float("nan"))
+    assert bench.BenchmarkVerdict(spec, nan).quality_passed is False
+
+
+def test_benchmark_spec_refuses_vacuous_thresholds():
+    with pytest.raises(ValueError):
+        bench.BenchmarkSpec("x", "sorting", "f", "d", min_score=0.0,
+                            min_score_inclusive=True, quality_rule="r")
+    with pytest.raises(ValueError):
+        bench.BenchmarkSpec("x", "sorting", "f", "d", min_score=float("inf"),
+                            min_score_inclusive=False, quality_rule="r")
 
 
 def test_benchmark_verify_refuses_empty_cases(tmp_path):
@@ -280,10 +364,12 @@ def test_benchmark_verify_refuses_empty_cases(tmp_path):
         cli, ["benchmark", "verify", "sorting", "--reference-bundle", str(bundle), "--json"]
     )
     assert result.exit_code == EXIT_VERIFICATION_FAILED
-    record = json.loads(result.output)
+    verdict = json.loads(result.output)
+    record = verdict["reference_verification"]
     assert record["status"] == "rejected"
     assert record["reason"] == "reference_cases_empty"
     assert record["acceptance_usable"] is False
+    assert verdict["validity"]["passed"] is False and verdict["accepted"] is False
 
 
 def test_benchmark_verify_accepts_workspace_directory(tmp_path):
@@ -294,7 +380,7 @@ def test_benchmark_verify_accepts_workspace_directory(tmp_path):
         cli, ["benchmark", "verify", "workspace_math", "--candidate", str(candidate), "--json"]
     )
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["acceptance_usable"] is True
+    assert json.loads(result.output)["accepted"] is True
 
 
 def test_benchmark_verify_refuses_reference_inside_candidate(tmp_path):
@@ -311,7 +397,7 @@ def test_benchmark_verify_refuses_reference_inside_candidate(tmp_path):
          "--reference-bundle", str(bundle), "--json"],
     )
     assert result.exit_code == EXIT_VERIFICATION_FAILED
-    assert json.loads(result.output)["reason"] == "reference_inside_workspace"
+    assert json.loads(result.output)["validity"]["reason"] == "reference_inside_workspace"
 
 
 def test_benchmark_verify_unknown_name():

@@ -5,7 +5,7 @@ finished work and without changing what the archive ends up holding. This
 module provides that for the bounded asynchronous controller:
 
 * :class:`ControllerCheckpoint` is a versioned record
-  (``libreevolve.controller_checkpoint.v1``) holding the generation cursor,
+  (``libreevolve.controller_checkpoint.v2``; v1 files fail closed) holding the generation cursor,
   the ordered controller journal, the pending candidate descriptors (proposed
   but not yet admitted, with their evaluation result when one finished), the
   run-owned ``random.Random`` state, the :class:`RunBudget` snapshot and its
@@ -18,7 +18,8 @@ module provides that for the bounded asynchronous controller:
 * :class:`CheckpointedGenerationController` drives generations through
   :class:`~libreevolve.core.async_coordinator.BoundedEvaluationCoordinator`
   and a :class:`~libreevolve.core.database.ProgramDatabase`, checkpointing
-  after every proposal, admission and generation boundary.
+  before every LLM call and every evaluator dispatch (durable intent), and
+  after every admission and generation boundary.
 
 Resume is replay-verified. A resumed controller starts from a fresh database
 and RNG seeded like the interrupted run, re-applies the journal (recorded
@@ -37,30 +38,40 @@ Boundaries, stated plainly:
   each boundary; this is sized for the bounded engineering-preview runs.
 * Provider outputs are not replayed by the framework RNG; resume replays the
   recorded proposals instead of calling the LLM again.
-* Persisted-result reuse versus rerunning unflushed work. A pending job whose
-  result reached a written checkpoint is reused on resume and never evaluated
-  again. A job whose result exists only in memory when the process dies
-  abruptly (finished after the last checkpoint write, before the next) has no
-  persisted result, so it runs again after resume: execution is
-  at-least-once, not exactly-once. Results that finish while the coordinator
-  is being closed on an in-process interruption are written to the final
-  checkpoint and are reused.
+* Durable intent (v2). A ``proposal_intent`` event (with its LLM charge) is
+  checkpointed before ``propose`` is called, and a ``dispatch`` event before a
+  seed or candidate reaches the evaluator. Whatever the process was doing when
+  it died is therefore visible in the last checkpoint.
+* Persisted-result reuse versus rerunning unflushed work. A dispatched job
+  whose result reached a written checkpoint is reused on resume and never
+  evaluated again. A dispatched job without a persisted result (its result
+  existed only in memory, or it was still running, when the process died) may
+  have run: before any work resumes it is journaled ``dispatch_resolved`` /
+  ``lost`` and charged as one consumed evaluation at its declared worst case.
+  Running it again is a new attempt that needs fresh allowance; without it
+  the job stays an open proposal (no admission is invented) and the run stops
+  at the cap. A proposal intent without its proposal was charged when it was
+  journaled; re-issuing the call likewise needs fresh allowance. Execution is
+  at-least-once, but every possible execution is charged, so physical work
+  stays within the caps across any number of abrupt exits. Results that
+  finish while the coordinator is closed on an in-process interruption are
+  written to the final checkpoint and reused; dispatched jobs that provably
+  never reached the evaluator are resolved ``not_started`` and not charged.
 * Hard limits (#284). ``CONTROLLER_HARD_LIMITS`` lists the fourteen
   consumable ``RunBudget`` limits the controller enforces. Before each
   submission it reserves one evaluation, plus the declared per-evaluation
   worst case of every limited evaluator counter, for each outstanding
-  (opened, not yet charged) proposal; before each proposal it reserves the
-  declared per-call LLM usage. Work that would not fit is never proposed, so
-  no LLM call is spent on it, and proposals already submitted are drained and
-  admitted. ``max_runtime_seconds`` is a deadline checked before new work.
+  dispatched, not yet charged candidate (including results persisted but not
+  yet admitted); before each proposal it reserves the declared per-call LLM
+  usage. Work that would not fit is never proposed, so no LLM call is spent
+  on it, and proposals already submitted are drained and admitted. The same
+  gate applies to resubmitting resumed pending work. ``max_runtime_seconds`` is a deadline checked before new work.
 * Attempt budget. Each submission makes exactly one evaluator attempt
   (``CONTROLLER_EVALUATION_ATTEMPTS_PER_SUBMISSION``); failed and timed-out
-  attempts are charged like evaluated ones. A resumed segment reserves one
-  extra evaluation for every pending job without a persisted result (it may
-  have run already; ``unflushed_reruns_reserved``), so physical work across
-  one interruption fits the caps although the lost attempt is not in the
-  persisted counters. That reservation is not itself persisted: a second
-  abrupt exit inside the resumed segment can still repeat work.
+  attempts are charged like evaluated ones, and lost attempts as above
+  (``uncertain_evaluations_charged``, ``uncertain_llm_calls_charged``).
+  Charging is conservative: work intended just before an exit that never
+  started is charged too, never the reverse.
 * This module provides controller-level checkpoint and resume only. It does
   not claim CLI-level crash recovery: ``evolve()`` is not wired to it here.
 * Island migration stagnation clocks (``MigrationStagnationTracker``) are not
@@ -110,7 +121,7 @@ from libreevolve.population.program import (
 )
 
 
-CONTROLLER_CHECKPOINT_SCHEMA = "libreevolve.controller_checkpoint.v1"
+CONTROLLER_CHECKPOINT_SCHEMA = "libreevolve.controller_checkpoint.v2"
 CONTROLLER_CHECKPOINT_DIRNAME = "checkpoints"
 CONTROLLER_CHECKPOINT_FILENAME = "controller_checkpoint.json"
 CONTROLLER_RNG_STATE_SCHEMA = "python.random.mt19937.v1"
@@ -120,9 +131,28 @@ JOURNAL_SEED = "seed"
 JOURNAL_PROPOSAL = "proposal"
 JOURNAL_ADMISSION = "admission"
 JOURNAL_GENERATION_COMPLETE = "generation_complete"
+# v2 (#284): durable intent records written, with a checkpoint, BEFORE work
+# that consumes a hard limit is started.
+JOURNAL_PROPOSAL_INTENT = "proposal_intent"
+JOURNAL_DISPATCH = "dispatch"
+JOURNAL_DISPATCH_RESOLVED = "dispatch_resolved"
 JOURNAL_KINDS = frozenset(
-    {JOURNAL_SEED, JOURNAL_PROPOSAL, JOURNAL_ADMISSION, JOURNAL_GENERATION_COMPLETE}
+    {
+        JOURNAL_SEED,
+        JOURNAL_PROPOSAL,
+        JOURNAL_ADMISSION,
+        JOURNAL_GENERATION_COMPLETE,
+        JOURNAL_PROPOSAL_INTENT,
+        JOURNAL_DISPATCH,
+        JOURNAL_DISPATCH_RESOLVED,
+    }
 )
+# ``lost``: the dispatched evaluation may have run but its result was never
+# persisted; it is charged as consumed (declared worst case). ``not_started``:
+# the controller knows the attempt never reached the evaluator; no charge.
+DISPATCH_LOST = "lost"
+DISPATCH_NOT_STARTED = "not_started"
+DISPATCH_OUTCOMES = frozenset({DISPATCH_LOST, DISPATCH_NOT_STARTED})
 
 PARENT_STRATEGIES = frozenset({"mixed", "explore", "exploit"})
 
@@ -205,6 +235,9 @@ _JOURNAL_FIELDS = {
     ),
     JOURNAL_ADMISSION: frozenset({"kind", "step", "candidate_id", "status", "result"}),
     JOURNAL_GENERATION_COMPLETE: frozenset({"kind", "generation"}),
+    JOURNAL_PROPOSAL_INTENT: frozenset({"kind", "step", "parent_id", "strategy"}),
+    JOURNAL_DISPATCH: frozenset({"kind", "candidate_id"}),
+    JOURNAL_DISPATCH_RESOLVED: frozenset({"kind", "candidate_id", "outcome"}),
 }
 _MT19937_STATE_LENGTH = 625
 
@@ -492,7 +525,7 @@ class PendingCandidate:
 
 @dataclass(frozen=True)
 class ControllerCheckpoint:
-    """The versioned controller checkpoint (``libreevolve.controller_checkpoint.v1``)."""
+    """The versioned controller checkpoint (``libreevolve.controller_checkpoint.v2``)."""
 
     run_fingerprint: str
     cursor: ControllerCursor
@@ -590,8 +623,19 @@ def _validate_journal_event(event: object, index: int) -> dict:
             evaluation_result_from_record(event["result"])
         elif event["result"] is not None:
             raise _corrupt(f"{label}.result must be null unless evaluated")
-    else:
+    elif kind == JOURNAL_GENERATION_COMPLETE:
         _require_int(event["generation"], f"{label}.generation", minimum=1)
+    elif kind == JOURNAL_PROPOSAL_INTENT:
+        _require_int(event["step"], f"{label}.step")
+        _require_id(event["parent_id"], f"{label}.parent_id")
+        if event["strategy"] not in {"explore", "exploit"}:
+            raise _corrupt(f"{label}.strategy is not supported")
+    elif kind == JOURNAL_DISPATCH:
+        _require_id(event["candidate_id"], f"{label}.candidate_id")
+    else:
+        _require_id(event["candidate_id"], f"{label}.candidate_id")
+        if event["outcome"] not in DISPATCH_OUTCOMES:
+            raise _corrupt(f"{label}.outcome is not supported")
     return dict(event)
 
 
@@ -622,34 +666,90 @@ def _validate_journal_consistency(
     events: Sequence[Mapping[str, Any]],
     pending: Sequence[PendingCandidate],
 ) -> None:
+    """Check ordering and the v2 intent invariants.
+
+    Every proposal follows a ``proposal_intent`` for its step (one or more:
+    a lost call is re-issued under a new intent for the same parent). Every
+    seed and every admission follows an unresolved ``dispatch`` of its
+    candidate; at most one dispatch per candidate is unresolved at a time, and
+    ``dispatch_resolved`` closes one. A pending result implies an unresolved
+    dispatch.
+    """
+
+    def inconsistent(message: str) -> ControllerCheckpointCorruptError:
+        return _corrupt(message, "journal_inconsistent")
+
     seeds = [event for event in events if event["kind"] == JOURNAL_SEED]
     if len(seeds) != cursor.seeds_completed:
-        raise _corrupt("journal seed count does not match cursor", "journal_inconsistent")
+        raise inconsistent("journal seed count does not match cursor")
     proposals: dict[str, Mapping[str, Any]] = {}
     admitted: set[str] = set()
+    seeded: set[str] = set()
+    open_dispatch: set[str] = set()
+    intent: Mapping[str, Any] | None = None
     next_step = 0
     generations = 0
     for event in events:
         kind = event["kind"]
-        if kind == JOURNAL_PROPOSAL:
+        if kind == JOURNAL_PROPOSAL_INTENT:
+            if event["step"] != next_step:
+                raise inconsistent("journal proposal intent is out of order")
+            if intent is not None and (
+                intent["parent_id"] != event["parent_id"]
+                or intent["strategy"] != event["strategy"]
+            ):
+                raise inconsistent("re-issued proposal intent changed its parent")
+            intent = event
+        elif kind == JOURNAL_PROPOSAL:
             if event["step"] != next_step or event["candidate_id"] in proposals:
-                raise _corrupt("journal proposals are out of order", "journal_inconsistent")
+                raise inconsistent("journal proposals are out of order")
+            if (
+                intent is None
+                or intent["parent_id"] != event["parent_id"]
+                or intent["strategy"] != event["strategy"]
+            ):
+                raise inconsistent("journal proposal has no matching intent")
+            intent = None
             proposals[event["candidate_id"]] = event
             next_step += 1
+        elif kind == JOURNAL_DISPATCH:
+            candidate = event["candidate_id"]
+            if candidate in open_dispatch or candidate in admitted or candidate in seeded:
+                raise inconsistent("journal dispatch has no idle candidate")
+            if candidate in proposals:
+                pass
+            elif open_dispatch - set(proposals):
+                raise inconsistent("journal has two unresolved seed dispatches")
+            elif len(seeded) >= cursor.seed_count:
+                raise inconsistent("journal dispatch names no candidate")
+            open_dispatch.add(candidate)
+        elif kind == JOURNAL_DISPATCH_RESOLVED:
+            if event["candidate_id"] not in open_dispatch:
+                raise inconsistent("journal dispatch resolution has no open dispatch")
+            open_dispatch.discard(event["candidate_id"])
+        elif kind == JOURNAL_SEED:
+            candidate = event["candidate_id"]
+            if candidate not in open_dispatch or candidate in proposals:
+                raise inconsistent("journal seed was not dispatched")
+            open_dispatch.discard(candidate)
+            seeded.add(candidate)
         elif kind == JOURNAL_ADMISSION:
             proposal = proposals.get(event["candidate_id"])
             if proposal is None or event["candidate_id"] in admitted or proposal["step"] != event["step"]:
-                raise _corrupt("journal admission has no open proposal", "journal_inconsistent")
+                raise inconsistent("journal admission has no open proposal")
+            if event["candidate_id"] not in open_dispatch:
+                raise inconsistent("journal admission was not dispatched")
+            open_dispatch.discard(event["candidate_id"])
             admitted.add(event["candidate_id"])
         elif kind == JOURNAL_GENERATION_COMPLETE:
             generations += 1
             if event["generation"] != generations:
-                raise _corrupt("journal generations are out of order", "journal_inconsistent")
+                raise inconsistent("journal generations are out of order")
     if next_step != cursor.next_step or generations != cursor.generations_completed:
-        raise _corrupt("journal does not match cursor", "journal_inconsistent")
+        raise inconsistent("journal does not match cursor")
     open_ids = [cid for cid, event in proposals.items() if cid not in admitted]
     if [item.candidate_id for item in pending] != open_ids:
-        raise _corrupt("pending queue does not match open journal proposals", "journal_inconsistent")
+        raise inconsistent("pending queue does not match open journal proposals")
     for item in pending:
         proposal = proposals[item.candidate_id]
         if (
@@ -657,7 +757,9 @@ def _validate_journal_consistency(
             or item.parent_id != proposal["parent_id"]
             or item.workspace.to_dict() != proposal["workspace"]
         ):
-            raise _corrupt("pending candidate differs from its proposal", "journal_inconsistent")
+            raise inconsistent("pending candidate differs from its proposal")
+        if item.result is not None and item.candidate_id not in open_dispatch:
+            raise inconsistent("pending result has no open dispatch")
 
 
 # ---------------------------------------------------------------------- files
@@ -752,10 +854,14 @@ class ControllerRunReport:
     # Physical evaluator invocations in this process (reused results excluded,
     # failed attempts included).
     evaluation_attempts: int = 0
-    # Pending jobs a resumed segment found without a flushed result: each may
-    # already have run once before the interruption, so each is reserved
-    # against the evaluation caps for this segment.
-    unflushed_reruns_reserved: int = 0
+    # Dispatched evaluations a resumed segment found without a persisted
+    # result: each may have run, so each was journaled as ``lost`` and
+    # charged as consumed (declared worst case) before any work resumed.
+    uncertain_evaluations_charged: int = 0
+    # Proposal intents a resumed segment found without their proposal: the
+    # call may have reached the provider, and it was charged when the intent
+    # was journaled, so re-issuing it needs fresh allowance.
+    uncertain_llm_calls_charged: int = 0
     # Evaluations whose measured work exceeded the declared reservation.
     reservation_overruns: int = 0
 
@@ -779,6 +885,7 @@ class _ConsistentState:
     budget_snapshot: dict
     budget_counters: dict
     scheduler_state: dict | None = field(default=None)
+    dispatch_open: frozenset[str] = field(default_factory=frozenset)
 
 
 class CheckpointedGenerationController:
@@ -940,7 +1047,16 @@ class CheckpointedGenerationController:
         self.evaluations_run = 0
         self.evaluations_reused = 0
         self.evaluation_attempts = 0
-        self.unflushed_reruns_reserved = 0
+        self.uncertain_evaluations_charged = 0
+        self.uncertain_llm_calls_charged = 0
+        # v2 intent state: candidates with an unresolved dispatch, pending
+        # candidates handed to the coordinator, the open proposal intent
+        # (step, strategy, parent) and workspace digests that reached the
+        # evaluator in this process.
+        self._dispatch_open: set[str] = set()
+        self._submitted: set[str] = set()
+        self._open_intent: tuple[int, str, Program] | None = None
+        self._started_digests: set[str] = set()
         self.reservation_overruns = 0
         # Stop reason (``max_<counter>``) of the first evaluation whose
         # measured work exceeded its declared reservation, if any.
@@ -960,6 +1076,7 @@ class CheckpointedGenerationController:
         resumed = self._resume_from is not None
         if resumed:
             self._replay(self._resume_from)
+            self._resolve_uncertain_work()
         stop_reason = self._run_seeds()
         coordinator = BoundedEvaluationCoordinator(
             self._evaluate,
@@ -995,11 +1112,12 @@ class CheckpointedGenerationController:
             checkpoints_written=self.checkpoints_written,
             archive_state_sha256=_sha256_json(archive_state),
             evaluation_attempts=self.evaluation_attempts,
-            unflushed_reruns_reserved=self.unflushed_reruns_reserved,
+            uncertain_evaluations_charged=self.uncertain_evaluations_charged,
+            uncertain_llm_calls_charged=self.uncertain_llm_calls_charged,
             reservation_overruns=self.reservation_overruns,
         )
 
-    def checkpoint(self) -> ControllerCheckpoint:
+    def checkpoint(self, *, _resolutions: Sequence[dict] = ()) -> ControllerCheckpoint:
         """Return a checkpoint of the last consistent controller boundary."""
 
         state = self._consistent
@@ -1024,7 +1142,7 @@ class CheckpointedGenerationController:
         return ControllerCheckpoint(
             run_fingerprint=self.run_fingerprint,
             cursor=state.cursor,
-            journal=tuple(state.journal),
+            journal=tuple(state.journal) + tuple(_resolutions),
             pending=pending,
             rng_state=state.rng_state,
             budget_snapshot=state.budget_snapshot,
@@ -1051,15 +1169,26 @@ class CheckpointedGenerationController:
                 result = evaluation_result_from_record(event["result"])
                 workspace = _workspace_from_record(event["workspace"], "seed")
                 self._admit_seed(event["index"], workspace, result, replaying=True)
-            elif kind == JOURNAL_PROPOSAL:
-                strategy, parent = self._select_parent()
+            elif kind == JOURNAL_PROPOSAL_INTENT:
+                strategy, parent = self._intent_parent()
                 if strategy != event["strategy"] or parent is None or parent.id != event["parent_id"]:
                     raise ControllerCheckpointMismatchError(
                         f"replayed parent selection diverged at step {event['step']}",
                         code="replay_diverged",
                     )
+                self._record_intent(event["step"], strategy, parent)
+            elif kind == JOURNAL_DISPATCH:
+                self._record_dispatch(event["candidate_id"], proposals)
+            elif kind == JOURNAL_DISPATCH_RESOLVED:
+                self._resolve_dispatch(event["candidate_id"], event["outcome"], proposals)
+            elif kind == JOURNAL_PROPOSAL:
+                if self._open_intent is None or self._open_intent[0] != event["step"]:
+                    raise ControllerCheckpointMismatchError(
+                        f"replayed proposal at step {event['step']} has no intent",
+                        code="replay_diverged",
+                    )
+                _, strategy, parent = self._open_intent
                 workspace = _workspace_from_record(event["workspace"], "proposal")
-                self._charge_llm_call()
                 item = self._open_proposal(event["step"], parent, strategy, workspace)
                 if item.candidate_id != event["candidate_id"]:
                     raise ControllerCheckpointMismatchError(
@@ -1068,7 +1197,11 @@ class CheckpointedGenerationController:
                     )
                 proposals[item.candidate_id] = item
             elif kind == JOURNAL_ADMISSION:
-                item = proposals.pop(event["candidate_id"])
+                item = proposals.pop(event["candidate_id"], None)
+                if item is None:
+                    raise ControllerCheckpointMismatchError(
+                        "replayed admission has no open proposal", code="replay_diverged"
+                    )
                 result = (
                     evaluation_result_from_record(event["result"])
                     if event["status"] == STATUS_EVALUATED
@@ -1106,23 +1239,47 @@ class CheckpointedGenerationController:
         for item in checkpoint.pending:
             if item.result is not None:
                 self._reusable_results[workspace_digest(item.workspace)] = item.result
-        # A pending job without a flushed result may already have run before
-        # the interruption; it runs again now. Reserve that possibly lost
-        # attempt so this segment's new work cannot compound the overrun.
-        self.unflushed_reruns_reserved = sum(
-            1 for item in checkpoint.pending if item.result is None
-        )
         self._capture_consistent()
+
+    def _resolve_uncertain_work(self) -> None:
+        """Charge work the interrupted process may have done but never recorded.
+
+        A dispatched evaluation without a persisted result may have run: it is
+        journaled ``lost`` and charged as consumed at its declared worst case.
+        A proposal intent without its proposal was charged when journaled. Both
+        are written durably before any work resumes, so a later interruption
+        cannot forget them; re-running either needs fresh allowance.
+        """
+
+        reusable = set(self._reusable_results)
+        pending_by_id = {item.candidate_id: item for item in self._pending}
+        uncertain = [
+            candidate
+            for candidate in sorted(self._dispatch_open)
+            if candidate not in pending_by_id or pending_by_id[candidate].digest not in reusable
+        ]
+        for candidate in uncertain:
+            self._resolve_dispatch(candidate, DISPATCH_LOST, None)
+            self.uncertain_evaluations_charged += 1
+        if self._open_intent is not None:
+            self.uncertain_llm_calls_charged += 1
+        if uncertain:
+            self._write_checkpoint()
 
     # ------------------------------------------------------------------- seeds
 
     def _run_seeds(self) -> str | None:
         while self._cursor.seeds_completed < self._cursor.seed_count:
-            reason = self._evaluation_stop_reason()
-            if reason is not None:
-                return reason
             index = self._cursor.seeds_completed
             workspace = self._seeds[index]
+            candidate_id = format_seed_candidate_id(index, workspace_digest(workspace))
+            if candidate_id not in self._dispatch_open:
+                reason = self._evaluation_stop_reason()
+                if reason is not None:
+                    return reason
+                # Durable intent before the evaluator is invoked.
+                self._record_dispatch(candidate_id, {})
+                self._write_checkpoint()
             result = self._evaluate(workspace, None)
             self._admit_seed(index, workspace, result, replaying=False)
             self._write_checkpoint()
@@ -1145,6 +1302,11 @@ class CheckpointedGenerationController:
                 "seed workspace differs from the checkpoint", code="replay_diverged"
             )
         candidate_id = format_seed_candidate_id(index, workspace_digest(workspace))
+        if candidate_id not in self._dispatch_open:
+            raise ControllerCheckpointMismatchError(
+                "seed admission has no open dispatch", code="replay_diverged"
+            )
+        self._dispatch_open.discard(candidate_id)
         self._charge_evaluation(
             result.elapsed_sec, seed=True, accounting=evaluation_accounting(result)
         )
@@ -1166,8 +1328,22 @@ class CheckpointedGenerationController:
     # ------------------------------------------------------------- generations
 
     def _run_generations(self, coordinator: BoundedEvaluationCoordinator) -> str | None:
+        # Resumed pending work, in order. A persisted result is reused (its
+        # evaluation was reserved before the interruption and is charged on
+        # admission). Anything else is a new physical attempt and must fit the
+        # remaining allowance, lost attempts already charged; if it does not,
+        # it stays an open proposal: no admission is invented for it.
         for item in list(self._pending):
-            coordinator.submit(_job(item))
+            if item.candidate_id in self._submitted:
+                continue
+            if item.candidate_id in self._dispatch_open:
+                self._submitted.add(item.candidate_id)
+                coordinator.submit(_job(item))
+                continue
+            reason = self._evaluation_stop_reason()
+            if reason is not None:
+                return reason
+            self._dispatch(item, coordinator)
         self._complete_generation_if_due(coordinator)
         while self._cursor.next_step < self._cursor.total_steps:
             step = self._cursor.next_step
@@ -1184,18 +1360,88 @@ class CheckpointedGenerationController:
             reason = self._llm_stop_reason()
             if reason is not None:
                 return reason
-            strategy, parent = self._select_parent()
+            strategy, parent = self._intent_parent()
             if parent is None:
                 return "no_parent"
+            # Durable intent (and its charge) before the provider is asked.
+            self._record_intent(step, strategy, parent)
+            self._write_checkpoint()
             workspace = self._propose(parent, step)
             if not isinstance(workspace, CandidateWorkspace):
                 raise TypeError("propose must return a CandidateWorkspace")
-            self._charge_llm_call()
             item = self._open_proposal(step, parent, strategy, workspace)
-            coordinator.submit(_job(item))
-            self._write_checkpoint()
+            self._dispatch(item, coordinator)
             self._complete_generation_if_due(coordinator)
         return None
+
+    def _intent_parent(self) -> tuple[str, Program | None]:
+        """Parent for the next intent: the open intent's, else a fresh sample."""
+
+        if self._open_intent is not None:
+            step, strategy, parent = self._open_intent
+            if step != self._cursor.next_step:
+                raise ControllerCheckpointMismatchError(
+                    "open proposal intent does not match the cursor", code="replay_diverged"
+                )
+            return strategy, parent
+        return self._select_parent()
+
+    def _record_intent(self, step: int, strategy: str, parent: Program) -> None:
+        if step != self._cursor.next_step:
+            raise ControllerCheckpointMismatchError(
+                "proposal intent is out of order", code="replay_diverged"
+            )
+        self._charge_llm_call()
+        self._open_intent = (step, strategy, parent)
+        self._journal.append(
+            {
+                "kind": JOURNAL_PROPOSAL_INTENT,
+                "step": step,
+                "parent_id": parent.id,
+                "strategy": strategy,
+            }
+        )
+
+    def _record_dispatch(self, candidate_id: str, proposals: Mapping[str, Any]) -> None:
+        if candidate_id in self._dispatch_open:
+            raise ControllerCheckpointMismatchError(
+                "candidate already has an open dispatch", code="replay_diverged"
+            )
+        pending_ids = {item.candidate_id for item in self._pending}
+        if candidate_id not in pending_ids:
+            index = self._cursor.seeds_completed
+            if index >= len(self._seeds) or candidate_id != format_seed_candidate_id(
+                index, workspace_digest(self._seeds[index])
+            ):
+                raise ControllerCheckpointMismatchError(
+                    "dispatch names neither a pending proposal nor the next seed",
+                    code="replay_diverged",
+                )
+        self._dispatch_open.add(candidate_id)
+        self._journal.append({"kind": JOURNAL_DISPATCH, "candidate_id": candidate_id})
+
+    def _resolve_dispatch(
+        self, candidate_id: str, outcome: str, proposals: Mapping[str, Any] | None
+    ) -> None:
+        if candidate_id not in self._dispatch_open:
+            raise ControllerCheckpointMismatchError(
+                "dispatch resolution has no open dispatch", code="replay_diverged"
+            )
+        self._dispatch_open.discard(candidate_id)
+        if outcome == DISPATCH_LOST:
+            seed = candidate_id not in {item.candidate_id for item in self._pending}
+            self._charge_lost_evaluation(seed=seed)
+        self._journal.append(
+            {"kind": JOURNAL_DISPATCH_RESOLVED, "candidate_id": candidate_id, "outcome": outcome}
+        )
+
+    def _dispatch(self, item: _Pending, coordinator: BoundedEvaluationCoordinator) -> None:
+        """Journal and checkpoint a dispatch, then hand the job to a worker."""
+
+        self._record_dispatch(item.candidate_id, {})
+        self._write_checkpoint()
+        self._submitted.add(item.candidate_id)
+        coordinator.submit(_job(item))
 
     def _select_parent(self) -> tuple[str, Program | None]:
         if self._strategy == "mixed":
@@ -1231,11 +1477,14 @@ class CheckpointedGenerationController:
             }
         )
         self._pending.append(item)
+        self._open_intent = None
         self._cursor = _advance(self._cursor, next_step=step + 1)
         return item
 
     def _drain(self, coordinator: BoundedEvaluationCoordinator) -> None:
-        while self._pending:
+        # Only work handed to the coordinator can be admitted; a pending head
+        # left undispatched at a cap blocks admission of anything after it.
+        while self._pending and self._pending[0].candidate_id in self._submitted:
             released = coordinator.collect(wait=True)
             if not released and not coordinator.snapshot()["pending_admission_count"]:
                 raise RuntimeError("pending candidates are missing from the coordinator")
@@ -1258,6 +1507,12 @@ class CheckpointedGenerationController:
                 "admission does not match the head of the pending queue",
                 code="replay_diverged",
             )
+        if item.candidate_id not in self._dispatch_open:
+            raise ControllerCheckpointMismatchError(
+                "admission has no open dispatch", code="replay_diverged"
+            )
+        self._dispatch_open.discard(item.candidate_id)
+        self._submitted.discard(item.candidate_id)
         if status == STATUS_EVALUATED:
             assert result is not None
             self._charge_evaluation(
@@ -1312,6 +1567,10 @@ class CheckpointedGenerationController:
         if coordinator is not None:
             self._drain(coordinator)
         if self._pending:
+            if not any(item.candidate_id in self._submitted for item in self._pending):
+                # Stopped at a cap with undispatched work: the generation
+                # stays open in the checkpoint rather than being faked.
+                return
             raise RuntimeError("generation cannot complete with pending candidates")
         self._complete_generation()
         self._write_checkpoint()
@@ -1341,9 +1600,10 @@ class CheckpointedGenerationController:
     def _evaluation_stop_reason(self) -> str | None:
         """Return why one more evaluation may not start, reserving in-flight work.
 
-        Every opened proposal not yet charged, plus every unflushed job a
-        resumed segment may have run already, holds one evaluation and the
-        declared per-evaluation worst case of each evaluator counter.
+        Every dispatched candidate not yet charged (in flight, or with a
+        persisted result awaiting admission) holds one evaluation and the
+        declared per-evaluation worst case of each evaluator counter; lost
+        attempts are already in the counters.
         """
 
         if self._reservation_overrun is not None:
@@ -1352,7 +1612,9 @@ class CheckpointedGenerationController:
         if reason is not None:
             return reason
         budget = self._budget
-        slots = len(self._pending) + self.unflushed_reruns_reserved + 1
+        # Work handed to the coordinator (or with a persisted result awaiting
+        # admission) will be charged; lost attempts already are.
+        slots = sum(1 for item in self._pending if item.candidate_id in self._dispatch_open) + 1
         if budget.max_evaluations is not None and budget.evaluations + slots > budget.max_evaluations:
             return self._stop("max_evaluations")
         for counter in CONTROLLER_EVALUATOR_COUNTERS:
@@ -1405,6 +1667,17 @@ class CheckpointedGenerationController:
         if reservation.get("llm_seconds"):
             budget.record_llm_seconds(float(reservation["llm_seconds"]), role=role)
 
+    def _charge_lost_evaluation(self, *, seed: bool) -> None:
+        """Charge an attempt that may have run unrecorded at its worst case."""
+
+        reservation = self._evaluation_reservation
+        accounting = {"schema": "evaluator_accounting_v1"}
+        for key, counter in _ACCOUNTING_COUNTERS.items():
+            accounting[key] = int(reservation.get(counter, 0))
+        self._charge_evaluation(
+            float(reservation.get("evaluator_seconds", 0.0)), seed=seed, accounting=accounting
+        )
+
     def _charge_evaluation(
         self, elapsed_sec: float, *, seed: bool, accounting: dict | None
     ) -> None:
@@ -1438,6 +1711,7 @@ class CheckpointedGenerationController:
                 return reused
         with self._results_lock:
             self.evaluation_attempts += 1
+            self._started_digests.add(digest)
         result = self._evaluate_fn(workspace, diff_error)
         if not isinstance(result, EvaluationResult):
             raise TypeError("evaluate must return EvaluationResult")
@@ -1459,6 +1733,7 @@ class CheckpointedGenerationController:
             scheduler_state=(
                 None if self._scheduler is None else self._scheduler.scheduler_state()
             ),
+            dispatch_open=frozenset(self._dispatch_open),
         )
 
     def _write_checkpoint(self) -> None:
@@ -1471,14 +1746,38 @@ class CheckpointedGenerationController:
     ) -> None:
         """Best effort: record results finished by now; keep the original exception."""
 
+        closed = False
         try:
             coordinator.close(cancel_pending=True)
+            closed = True
         except BaseException as close_exc:  # noqa: BLE001 - original exc wins
             _add_note(exc, f"controller coordinator close failed: {type(close_exc).__name__}")
-        if self._consistent is None:
+        state = self._consistent
+        if state is None:
             return
+        resolutions: list[dict] = []
+        if closed:
+            # Every worker has stopped: a dispatched job whose workspace never
+            # reached the evaluator in this process provably did not run, so
+            # a resume need not charge it as lost.
+            with self._results_lock:
+                finished = set(self._finished_results) | set(self._reusable_results)
+                started = set(self._started_digests)
+            resolutions = [
+                {
+                    "kind": JOURNAL_DISPATCH_RESOLVED,
+                    "candidate_id": item.candidate_id,
+                    "outcome": DISPATCH_NOT_STARTED,
+                }
+                for item in state.pending
+                if item.candidate_id in state.dispatch_open
+                and item.digest not in finished
+                and item.digest not in started
+            ]
         try:
-            write_controller_checkpoint(self._checkpoint_path, self.checkpoint())
+            write_controller_checkpoint(
+                self._checkpoint_path, self.checkpoint(_resolutions=resolutions)
+            )
             self.checkpoints_written += 1
         except BaseException as write_exc:  # noqa: BLE001 - original exc wins
             _add_note(exc, f"controller checkpoint write failed: {type(write_exc).__name__}")
@@ -1502,7 +1801,8 @@ class CheckpointedGenerationController:
                     "evaluations_run": self.evaluations_run,
                     "evaluations_reused": self.evaluations_reused,
                     "evaluation_attempts": self.evaluation_attempts,
-                    "unflushed_reruns_reserved": self.unflushed_reruns_reserved,
+                    "uncertain_evaluations_charged": self.uncertain_evaluations_charged,
+                    "uncertain_llm_calls_charged": self.uncertain_llm_calls_charged,
                     "reservation_overruns": self.reservation_overruns,
                 },
             }

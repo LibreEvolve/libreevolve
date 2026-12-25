@@ -21,6 +21,14 @@ from libreevolve.core.prompt_guards import (
     PromptGuardReason,
     PromptLeakError,
 )
+from libreevolve.core.prompt_context_snapshot import (
+    PROGRAM_ROLE_INSPIRATION,
+    PROGRAM_ROLE_PARENT,
+    PROGRAM_ROLE_SEMANTIC_DELTA,
+    SnapshotProgram,
+    build_prompt_context_snapshot,
+    find_held_out_score_markers,
+)
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.semantic_delta import (
     CONTEXT_MODE_FULL_CODE,
@@ -1313,10 +1321,25 @@ class PromptSampler:
             metadata["semantic_delta_context"] = semantic_delta_metadata
         if format_metadata["enabled"]:
             metadata["stochastic_formatting"] = format_metadata
+        visible_inspirations = _selected_inspirations(
+            inspirations, prompt_context_policy["inspiration_limit"]
+        )
         if self.holdout_guard is not None:
             # Raises PromptLeakError before the prompt can be returned; the
             # leaking text is never stored in last_metadata or last_context_text.
             try:
+                score_findings = find_held_out_score_markers(
+                    [
+                        ("parent", parent),
+                        *(
+                            (f"inspiration[{index + 1}]", program)
+                            for index, program in enumerate(visible_inspirations)
+                        ),
+                    ],
+                    rendered_sections=render_values,
+                )
+                if score_findings:
+                    raise PromptLeakError(score_findings, source="mutation_prompt")
                 metadata["prompt_guard"] = self.holdout_guard.require_clean(
                     rendered, source="mutation_prompt"
                 )
@@ -1324,10 +1347,46 @@ class PromptSampler:
                 self.last_metadata = {}
                 self.last_context_text = ""
                 raise
+        metadata["prompt_context_snapshot"] = build_prompt_context_snapshot(
+            template_fields=prompt_template_fields(variant),
+            channel_names=PROMPT_TEMPLATE_FIELDS,
+            render_values=render_values,
+            candidates=_prompt_snapshot_candidates(
+                parent, inspirations, semantic_delta_metadata
+            ),
+            visible_inspiration_count=len(visible_inspirations),
+            holdout_guard_active=self.holdout_guard is not None,
+            score_scan_ran=self.holdout_guard is not None,
+        )
         metadata["prompt_sha256"] = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
         metadata["prompt_sha256_scope"] = "rendered_prompt"
         self.last_metadata = metadata
         return rendered
+
+
+def _prompt_snapshot_candidates(
+    parent: Program,
+    inspirations: list[Program],
+    semantic_delta_metadata: Mapping[str, object] | None,
+) -> list[SnapshotProgram]:
+    """Parent, every offered inspiration and every rendered delta child, in order."""
+    candidates = [SnapshotProgram.from_program(parent, PROGRAM_ROLE_PARENT, 0)]
+    candidates.extend(
+        SnapshotProgram.from_program(program, PROGRAM_ROLE_INSPIRATION, index)
+        for index, program in enumerate(inspirations)
+    )
+    child_ids = (semantic_delta_metadata or {}).get("rendered_child_ids")
+    if isinstance(child_ids, list):
+        candidates.extend(
+            SnapshotProgram(
+                program_id=child_id,
+                role=PROGRAM_ROLE_SEMANTIC_DELTA,
+                visible_index=index,
+            )
+            for index, child_id in enumerate(child_ids)
+            if isinstance(child_id, str)
+        )
+    return candidates
 
 
 def _require_public_prompt_metrics(programs: list[Program]) -> None:

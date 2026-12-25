@@ -28,6 +28,12 @@ from libreevolve.core.config import Config, MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH
 from libreevolve.core.candidate import CandidateWorkspace, apply_workspace_mutation, validate_evolve_blocks, validate_candidate_workspace_limits
 from libreevolve.core.database import DUPLICATE_WORK_LINEAGE_METADATA_KEY, ProgramDatabase, validate_seed_source_record
 from libreevolve.core.runtime_restore import RuntimeRestorePlan, apply_runtime_restore_plan
+from libreevolve.core.backtracking import (
+    EvolveMomentumBacktracking,
+    MomentumBacktrackingError,
+    MomentumBacktrackingPolicy,
+    momentum_backtracking_run_fingerprint,
+)
 from libreevolve.core.seed_policy import (
     ADMISSION_ROUND_ROBIN,
     STRICT_STOP_REASON,
@@ -548,6 +554,7 @@ def evolve(
     controller_checkpoint: bool = False,
     resume_from: EvolveResumeBundle | None = None,
     runtime_restore: RuntimeRestorePlan | None = None,
+    momentum_backtracking: MomentumBacktrackingPolicy | None = None,
 ) -> "Program | None":
     """Run one optimization.
 
@@ -591,8 +598,20 @@ def evolve(
     After the checkpoint restore it raises each consumed counter to the plan's
     value when larger (never summing), carries the prior runtime forward, and
     records ``runtime.runtime_restore``. Without it nothing changes.
+
+    ``momentum_backtracking`` takes an enabled ``MomentumBacktrackingPolicy``
+    (#355). Every evaluated attempt, seeds included, feeds its momentum
+    stagnation detector after archive admission; when a scope stagnates, the
+    next ``cooldown_proposals`` parents come round-robin from an earlier elite
+    pool, or are sampled with a raised explore probability. It changes only
+    which parent is proposed from, never a budget. It needs the serial
+    evaluation path. With checkpoints the policy joins the resume fingerprint,
+    and a resume rebuilds the detector by replaying the journal. Its state and
+    typed events go to ``runtime.momentum_backtracking``. ``None`` or a
+    disabled policy changes nothing.
     """
     config.validate()
+    momentum_binding = _momentum_backtracking_binding(momentum_backtracking, config)
     if runtime_restore is not None:
         if not isinstance(runtime_restore, RuntimeRestorePlan):
             raise TypeError("runtime_restore must be a RuntimeRestorePlan or None")
@@ -643,6 +662,9 @@ def evolve(
             evaluation_cache_contract_sha256=_evaluation_cache_contract_sha256(
                 problem, config, evaluator_sources
             ),
+        )
+        resume_fingerprint = momentum_backtracking_run_fingerprint(
+            resume_fingerprint, momentum_backtracking
         )
     if resume_from is not None:
         if resume_from.run_fingerprint != resume_fingerprint:
@@ -907,6 +929,14 @@ def evolve(
                 admission = strict_seed_rejection_event(program.id, seed_validation.code.value)
             else:
                 admission = db.admit(program, threshold=VALID_THRESHOLD)
+            if momentum_binding is not None:
+                momentum_binding.observe_admission(
+                    -1,
+                    program,
+                    admission,
+                    status=db.candidate_status(program.id),
+                    threshold=VALID_THRESHOLD,
+                )
             if not admission.get("admitted"):
                 failure = db.log_seed_failure(program, admission)
                 recent_failures.append(failure)
@@ -924,8 +954,15 @@ def evolve(
             phase = "resume_restore"
             cache_entries_restored = 0
             migration_rounds_replayed = 0
+            # The momentum detector replays as it ran: one directive per
+            # journaled proposal step, before that step's own observation.
+            momentum_replay_step = 0
             for entry in resume_from.entries:
                 program = restored_program(entry)
+                if momentum_binding is not None and entry.kind == "generated":
+                    while momentum_replay_step <= entry.index:
+                        momentum_binding.directive(momentum_replay_step)
+                        momentum_replay_step += 1
                 if entry.evaluation_cache_stored:
                     cache_entries_restored += 1
                     _store_evaluation_cache_result(
@@ -956,13 +993,22 @@ def evolve(
                         valid_threshold=VALID_THRESHOLD,
                     )
                     seed_validations.append(seed_validation)
-                if not (
-                    entry.kind == "seed"
-                    and strict_rejects_seed(
-                        config.initial_program_validity_policy, seed_validation
-                    )
+                if entry.kind == "seed" and strict_rejects_seed(
+                    config.initial_program_validity_policy, seed_validation
                 ):
-                    db.admit(program, threshold=VALID_THRESHOLD)
+                    replayed_admission = strict_seed_rejection_event(
+                        program.id, seed_validation.code.value
+                    )
+                else:
+                    replayed_admission = db.admit(program, threshold=VALID_THRESHOLD)
+                if momentum_binding is not None:
+                    momentum_binding.observe_admission(
+                        -1 if entry.kind == "seed" else entry.index,
+                        program,
+                        replayed_admission,
+                        status=db.candidate_status(program.id),
+                        threshold=VALID_THRESHOLD,
+                    )
                 db.log(program)
                 if (
                     entry.kind == "generated"
@@ -973,6 +1019,10 @@ def evolve(
                     # step: migration is deterministic given the archive.
                     if db.maybe_migrate(program.generation):
                         migration_rounds_replayed += 1
+            if momentum_binding is not None:
+                while momentum_replay_step < resume_from.start_step:
+                    momentum_binding.directive(momentum_replay_step)
+                    momentum_replay_step += 1
             recent_failures = [
                 copy.deepcopy(record) for record in resume_from.failure_records
             ][-_MAX_FAILURES:]
@@ -1145,6 +1195,14 @@ def evolve(
 
             phase = f"generation:{gen}:history_logging"
             admission = db.admit(program, threshold=VALID_THRESHOLD)
+            if momentum_binding is not None:
+                momentum_binding.observe_admission(
+                    proposal_loop_index,
+                    program,
+                    admission,
+                    status=db.candidate_status(program.id),
+                    threshold=VALID_THRESHOLD,
+                )
             # No-op unless context_mode='semantic_delta'; skips rejected children.
             prompt_sampler.observe_child(parent, program, admission)
             if program.fitness < VALID_THRESHOLD or not _evaluation_is_valid(program):
@@ -1420,17 +1478,37 @@ def evolve(
             if budget.check_before_llm_call(role="mutation"):
                 break
             phase = f"generation:{gen}:parent_selection"
+            if momentum_binding is None:
+                momentum_directive = None
+                explore_ratio = config.explore_ratio
+            else:
+                momentum_directive = momentum_binding.directive(proposal_loop_index)
+                explore_ratio = momentum_binding.explore_ratio(
+                    momentum_directive, config.explore_ratio
+                )
             if config.parent_selection_strategy == "mixed":
-                strategy = "explore" if run_rng.random() < config.explore_ratio else "exploit"
+                strategy = "explore" if run_rng.random() < explore_ratio else "exploit"
+            elif momentum_directive is not None and momentum_directive.exploration_ratio is not None:
+                strategy = "explore"
             else:
                 strategy = config.parent_selection_strategy
             if checkpoint_recorder is not None:
                 checkpoint_recorder.note_strategy(proposal_loop_index, strategy)
-            parent = db.sample(strategy=strategy)
-            if parent is None:
-                budget.stop_reason = "no_valid_programs" if db.best() is None else "no_parent"
-                break
-            parent_selection_metadata = db.last_sample_metadata()
+            parent = (
+                None
+                if momentum_binding is None
+                else momentum_binding.override_parent(momentum_directive)
+            )
+            if parent is not None:
+                parent_selection_metadata = momentum_binding.parent_selection_metadata(
+                    momentum_directive, strategy
+                )
+            else:
+                parent = db.sample(strategy=strategy)
+                if parent is None:
+                    budget.stop_reason = "no_valid_programs" if db.best() is None else "no_parent"
+                    break
+                parent_selection_metadata = db.last_sample_metadata()
             mutation_mode, mutation_mode_selection = _select_mutation_mode(
                 config,
                 parent,
@@ -1950,6 +2028,8 @@ def evolve(
             plugin.on_run_end(best)
         if active_plugins:
             orchestration["plugins"] = _plugin_runtime_record(active_plugins)
+        if momentum_binding is not None:
+            orchestration["momentum_backtracking"] = momentum_binding.runtime_record()
         phase = "normal_finalization"
         validator_boundary_validation = _finalization_validator_boundary_summary(
             run_dir, budget, best_found=best is not None,
@@ -1993,6 +2073,11 @@ def evolve(
                 orchestration["plugins"] = _plugin_runtime_record(active_plugins)
             except BaseException as plugin_exc:
                 _note_abort_finalization_failure(exc, plugin_exc)
+        if momentum_binding is not None:
+            try:
+                orchestration["momentum_backtracking"] = momentum_binding.runtime_record()
+            except BaseException as momentum_exc:
+                _note_abort_finalization_failure(exc, momentum_exc)
         if lookahead is not None:
             try:
                 lookahead.close(cancel_pending=True)
@@ -2029,6 +2114,27 @@ def _attach_orchestration_runtime(
     """Record opt-in orchestration blocks; absent for a default run."""
     for key, value in (orchestration or {}).items():
         runtime[key] = copy.deepcopy(value)
+
+
+def _momentum_backtracking_binding(
+    policy: object, config: Config
+) -> EvolveMomentumBacktracking | None:
+    """Bind an enabled momentum backtracking policy; ``None`` when off."""
+    if policy is None:
+        return None
+    if not isinstance(policy, MomentumBacktrackingPolicy):
+        raise TypeError("momentum_backtracking must be a MomentumBacktrackingPolicy or None")
+    if not policy.enabled:
+        return None
+    if effective_generation_window(config) > 1 or config.async_candidate_evaluation is True:
+        # Its directives and observations must interleave in proposal order,
+        # which only the serial evaluation path guarantees (and a resume can
+        # replay from the journal).
+        raise MomentumBacktrackingError(
+            "momentum_backtracking needs the serial evaluation path: "
+            "async_candidate_evaluation and cross-generation lookahead are refused"
+        )
+    return EvolveMomentumBacktracking(policy)
 
 
 def _validate_plugins_for_evolve(

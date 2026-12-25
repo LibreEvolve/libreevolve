@@ -168,6 +168,25 @@ scheduler state (its `scheduler_state` property) is checkpointed and restored.
 `runtime.evolve_resume` lists a surface as restored only when something was
 actually restored.
 
+## Momentum backtracking
+
+A run started with `evolve(..., momentum_backtracking=policy)` and an
+enabled policy adds `runtime.momentum_backtracking`
+(`libreevolve.momentum_backtracking_runtime.v1`) to `manifest.json`. It holds:
+
+- the policy record;
+- `backtracks_started`;
+- `parent_overrides`, `parent_override_fallbacks` and `exploration_overrides`;
+- the full detector `state` (`libreevolve.momentum_backtracking_state.v1`),
+  including its typed `events` (`libreevolve.momentum_backtracking_event.v1`).
+
+The events are `backtrack_started` (`stagnation_detected`), `backtrack_skipped`
+(`no_alternate_ancestor`) and `backtrack_completed` (`cooldown_elapsed`). A
+redirected proposal's history row has `metadata.parent_selection.strategy`
+set to `momentum_backtrack`, with the directive alongside. Both keys are new
+and optional. No new JSONL stream is written, and no frozen record format
+changes. A default run has neither key.
+
 ## Optional duplicate-work cache
 
 Python callers can pass `evolve(problem, config, duplicate_cache=...)` with a

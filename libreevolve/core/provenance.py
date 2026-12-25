@@ -30,6 +30,16 @@ from libreevolve.tools.git_identity_capture import (
 _COMMON_EXCLUDED_DIRS = {".git", "__pycache__", ".pytest_cache", ".mypy_cache"}
 _SOURCE_EXCLUDED_DIRS = _COMMON_EXCLUDED_DIRS | {"runs"}
 _PROBLEM_EXCLUDED_DIRS = _COMMON_EXCLUDED_DIRS
+# Interpreter and test-tool artefacts. Python, pytest and mypy write these
+# beside source files at any moment (for example a concurrent pytest-xdist
+# worker importing a module), so they are ignored outright: they produce no
+# file record and no skipped diagnostic, and their appearance or removal never
+# changes a tree hash. The rule matches whole path components only: a
+# directory whose name is in INTERPRETER_ARTIFACT_DIR_NAMES, or a file whose
+# name ends with a suffix in INTERPRETER_ARTIFACT_FILE_SUFFIXES. A name that
+# merely contains "__pycache__" or ".pyc" elsewhere is still hashed.
+INTERPRETER_ARTIFACT_DIR_NAMES = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache"})
+INTERPRETER_ARTIFACT_FILE_SUFFIXES = (".pyc", ".pyo")
 _RUN_ARTIFACT_MARKER_NAMES = {
     "manifest.json",
     "history.jsonl",
@@ -1891,6 +1901,29 @@ def git_state(cwd: Path | None = None) -> dict:
     }
 
 
+def is_interpreter_artifact_path(relative_path: str) -> bool:
+    """Return whether a tree-relative path is an ignored interpreter artefact.
+
+    ``relative_path`` may use ``/`` or ``\\`` separators. It matches when any
+    directory component is in :data:`INTERPRETER_ARTIFACT_DIR_NAMES` or the
+    final component ends with a suffix in
+    :data:`INTERPRETER_ARTIFACT_FILE_SUFFIXES`.
+    """
+
+    parts = [part for part in relative_path.replace("\\", "/").split("/") if part]
+    if not parts:
+        return False
+    if any(part in INTERPRETER_ARTIFACT_DIR_NAMES for part in parts):
+        return True
+    return parts[-1].endswith(INTERPRETER_ARTIFACT_FILE_SUFFIXES)
+
+
+def _is_interpreter_artifact_child(path: Path) -> bool:
+    if path.name in INTERPRETER_ARTIFACT_DIR_NAMES and path.is_dir() and not _is_link(path):
+        return True
+    return path.name.endswith(INTERPRETER_ARTIFACT_FILE_SUFFIXES) and path.is_file() and not _is_link(path)
+
+
 def _tree_provenance(
     root: Path,
     label: str,
@@ -1987,6 +2020,8 @@ def _collect_files(
         )
         return
     for path in children:
+        if _is_interpreter_artifact_child(path):
+            continue
         resolved_path = path.resolve(strict=False)
         if resolved_path in excluded_roots:
             skipped.append(

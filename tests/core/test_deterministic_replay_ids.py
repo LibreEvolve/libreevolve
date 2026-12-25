@@ -4,6 +4,7 @@ Every run here uses a fake in-process LLM. No model requests are made.
 """
 from __future__ import annotations
 
+import compileall
 import json
 import os
 import shutil
@@ -27,6 +28,11 @@ from libreevolve.core.meta_prompt import (
     PromptDatabase,
     PromptProgram,
     prompt_id_scheme,
+)
+from libreevolve.core.provenance import (
+    INTERPRETER_ARTIFACT_DIR_NAMES,
+    is_interpreter_artifact_path,
+    problem_provenance,
 )
 from libreevolve.core.replay_audit import (
     FINDING_ARTIFACT_LINKED,
@@ -53,6 +59,7 @@ from libreevolve.core.replay_audit import (
     audit_run_identifiers,
     project_volatile,
 )
+from libreevolve.core.runtime_restore import live_problem_restore_hash, problem_restore_hash
 from libreevolve.population.program import (
     PROGRAM_ID_SCHEME_GENERATED,
     PROGRAM_ID_SCHEME_LEGACY_UUID4,
@@ -429,3 +436,100 @@ def test_rejects_invalid_arguments(tmp_path):
         ReplayFinding("info", FINDING_IDENTITY_DRIFT, "a", "/0")
     with pytest.raises(ValueError):
         ReplayFinding("error", "made_up", "a", "/0")
+
+
+# Interpreter artefacts in tree provenance -------------------------------------
+
+_HASH_KEYS = ("tree_hash", "skipped_hash", "provenance_hash", "file_count", "skipped_count")
+
+
+def _fixed_tree(root: Path) -> Path:
+    (root / "pkg" / "sub").mkdir(parents=True)
+    (root / "pkg" / "__init__.py").write_bytes(b"")
+    (root / "pkg" / "mod.py").write_bytes(b"x = 1\n")
+    (root / "pkg" / "sub" / "data.txt").write_bytes(b"alpha\nbeta\n")
+    (root / "evaluate.py").write_bytes(b"def evaluate():\n    return 0.0\n")
+    (root / ".git").mkdir()
+    (root / ".git" / "HEAD").write_bytes(b"ref\n")
+    return root
+
+
+def _tree_identity(root: Path) -> bytes:
+    record = problem_provenance(root)
+    public = {key: value for key, value in record.items() if key not in {"path", "filesystem_path"}}
+    return json.dumps(public, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def test_tree_provenance_golden_hash_is_unchanged_for_bytecode_free_tree(tmp_path):
+    # Pinned from the tree walker before interpreter artefacts were ignored, so
+    # trees without bytecode keep the hashes earlier manifests recorded.
+    record = problem_provenance(_fixed_tree(tmp_path / "problem"))
+    assert {key: record[key] for key in _HASH_KEYS} == {
+        "tree_hash": "245c403a6ce48f567b11a593ef20ee76d34d6342393b3a153d82fc61ceb36a00",  # pragma: allowlist secret
+        "skipped_hash": "45361a71185ce7d0590c11a61abcc668e7142a788601962ba89c6fc44668b33c",  # pragma: allowlist secret
+        "provenance_hash": "d0d350e23b66fabc3d49ab344c6eb61d3b1e8ca0d8f7f67f557a5e15dac12cb1",  # pragma: allowlist secret
+        "file_count": 4,
+        "skipped_count": 1,
+    }
+
+
+def test_bytecode_written_between_runs_leaves_provenance_byte_identical(tmp_path):
+    root = _fixed_tree(tmp_path / "problem")
+    before = _tree_identity(root)
+
+    # Python itself writes __pycache__/*.pyc, as a concurrent xdist worker would.
+    assert compileall.compile_dir(str(root), quiet=1, force=True)
+    assert list((root / "pkg" / "__pycache__").glob("*.pyc"))
+    for name in sorted(INTERPRETER_ARTIFACT_DIR_NAMES):
+        (root / "pkg" / "sub" / name).mkdir(exist_ok=True)
+        (root / "pkg" / "sub" / name / "cache.bin").write_bytes(b"cache")
+    (root / "pkg" / "legacy.pyc").write_bytes(b"legacy bytecode")
+    (root / "pkg" / "optimized.pyo").write_bytes(b"optimized bytecode")
+    assert _tree_identity(root) == before
+
+    for cache in sorted(root.rglob("__pycache__")):
+        shutil.rmtree(cache)
+    assert _tree_identity(root) == before
+
+
+def test_real_source_edit_still_changes_provenance(tmp_path):
+    root = _fixed_tree(tmp_path / "problem")
+    before = problem_provenance(root)
+    (root / "pkg" / "mod.py").write_bytes(b"x = 2\n")
+    after = problem_provenance(root)
+    assert after["tree_hash"] != before["tree_hash"]
+    assert after["provenance_hash"] != before["provenance_hash"]
+
+
+def test_interpreter_artifact_rule_matches_whole_path_components(tmp_path):
+    for path in (
+        "__pycache__",
+        "pkg/__pycache__/mod.cpython-312.pyc",
+        "pkg\\.pytest_cache\\v\\cache",
+        ".mypy_cache/3.12/x.json",
+        "pkg/mod.pyc",
+        "pkg/mod.pyo",
+    ):
+        assert is_interpreter_artifact_path(path), path
+    for path in ("", "pkg/my__pycache__notes.txt", "pkg/pyc_notes.md", "pkg/mod.pyc.txt", "pkg/mod.py"):
+        assert not is_interpreter_artifact_path(path), path
+
+    root = _fixed_tree(tmp_path / "problem")
+    (root / "pkg" / "my__pycache__notes.txt").write_bytes(b"kept")
+    (root / "pkg" / "mod.pyc.txt").write_bytes(b"kept")
+    paths = {item["path"] for item in problem_provenance(root)["files"]}
+    assert {"pkg/my__pycache__notes.txt", "pkg/mod.pyc.txt"} <= paths
+
+
+def test_legacy_manifest_with_pycache_skip_record_still_matches_live_restore_hash(tmp_path):
+    root = _fixed_tree(tmp_path / "problem")
+    run_dir = tmp_path / "run"
+    recorded = problem_provenance(root, generated_roots=[run_dir])
+    legacy = dict(recorded)
+    legacy["skipped"] = [
+        *recorded["skipped"],
+        {"path": "pkg/__pycache__", "reason": "excluded_directory"},
+    ]
+    assert compileall.compile_dir(str(root), quiet=1, force=True)
+    assert problem_restore_hash(legacy) == live_problem_restore_hash(root, run_dir)
+    assert problem_restore_hash(recorded) == problem_restore_hash(legacy)

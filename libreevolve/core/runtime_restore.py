@@ -99,7 +99,7 @@ from libreevolve.core.controller_checkpoint import (
 from libreevolve.core.database import validate_objective_schema
 from libreevolve.core.evidence_partition import HELD_OUT_DIRNAME, is_held_out_metric_name
 from libreevolve.core.jsonl import reject_duplicate_json_object_names
-from libreevolve.core.provenance import problem_provenance
+from libreevolve.core.provenance import is_interpreter_artifact_path, problem_provenance
 
 
 RUNTIME_RESTORE_PLAN_SCHEMA = "libreevolve.runtime_restore_plan.v1"
@@ -241,6 +241,11 @@ def _excluded_from_identity(record: Mapping[str, Any]) -> bool:
             head = value.replace("\\", "/").split("/", 1)[0]
             if head in RESTORE_IDENTITY_EXCLUDED_DIRS:
                 return True
+            # Manifests written before interpreter artefacts were ignored can
+            # carry __pycache__ skipped records; drop them so those runs still
+            # compare equal to a live tree that no longer records them.
+            if is_interpreter_artifact_path(value):
+                return True
     return False
 
 
@@ -250,7 +255,8 @@ def problem_restore_hash(provenance: object, *, label: str = "problem provenance
     The hash covers the public file records (path, SHA-256 and size) and the
     public skipped-file diagnostics. Records under ``held_out/`` are left out,
     so held-out evidence never changes restore identity, and so are records
-    under the Codex lane's scratch ``.codex-alpha-workspace/``. The record's own
+    under the Codex lane's scratch ``.codex-alpha-workspace/``, and interpreter
+    artefacts such as ``__pycache__/`` and ``*.pyc``. The record's own
     ``tree_hash`` must match its file list; a mismatch means it was edited.
     """
 

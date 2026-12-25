@@ -36,6 +36,7 @@ on `main`.
 - `libreevolve/runners/rust.py`: offline Rust candidate runner (`rustc`, or `cargo test`/`cargo bench` with `--offline`, an isolated per-run `CARGO_TARGET_DIR`/`CARGO_HOME` and a minimal environment), redacted JSON compiler/Clippy diagnostic feedback, integer-nanosecond timing scores and a typed skip when the toolchain is absent; a local subprocess, not a sandbox, and not yet wired into `Config`.
 - Example scope tiers (#828): `problems/benchmarks/example_scope.py` classifies every bundled `problems/examples/*` task as `smoke`, `toy` or `benchmark` in `example_benchmark_scope.v1` records, all `alphaevolve_comparable=False`, and fails closed on unclassified directories or comparable `smoke`/`toy` claims.
 - Load-time problem preflight: `load_problem` rejects links in `initial_programs/`, `context/` and `held_out/`, held-out or credential leaks in task/context text, and non-canonical seed paths with a typed `ProblemLoadError`.
+- Host-independent benchmark artifact path policy (#827): `safe_relative_path` rejects POSIX/Windows absolute, UNC, drive, traversal and NUL paths plus Windows device names, NTFS streams, trailing dots/spaces, control characters and lone surrogates, and `certify_result` shape-checks every declared artifact before any filesystem access.
 - Line-ending invariant EVOLVE-BLOCK parsing and mutation for LF, CRLF (`autocrlf`) and CR files.
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
   Opt-in `alpha export --reference-verify --reference-bundle PATH

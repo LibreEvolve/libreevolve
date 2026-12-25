@@ -160,13 +160,16 @@ def _check_artifacts(claim: Mapping[str, Any], root: Path) -> dict[str, Path]:
     artifacts = claim.get("artifacts")
     if not isinstance(artifacts, Mapping) or not artifacts:
         raise _Reject(CertificationReason.CLAIM_MALFORMED, "artifacts must map paths to sha256 digests")
+    # Shape-check every declared entry before any of them touches the disk,
+    # so an unsafe or malformed entry is refused without resolving the others.
+    for path in sorted(artifacts):
+        if safe_relative_path(path) is None:
+            raise _Reject(CertificationReason.ARTIFACT_UNSAFE_PATH, f"unsafe artifact path {path!r}")
+        if not is_sha256(artifacts[path]):
+            raise _Reject(CertificationReason.CLAIM_MALFORMED, f"digest for {path!r} is not sha256 hex")
     resolved: dict[str, Path] = {}
     for path in sorted(artifacts):
         digest = artifacts[path]
-        if safe_relative_path(path) is None:
-            raise _Reject(CertificationReason.ARTIFACT_UNSAFE_PATH, f"unsafe artifact path {path!r}")
-        if not is_sha256(digest):
-            raise _Reject(CertificationReason.CLAIM_MALFORMED, f"digest for {path!r} is not sha256 hex")
         target = resolve_artifact(root, path)
         if target is None:
             raise _Reject(CertificationReason.ARTIFACT_MISSING, f"artifact {path!r} is missing")

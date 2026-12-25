@@ -1,0 +1,1679 @@
+{
+  "schema": "libreevolve.appendix_a_matrix_audit",
+  "version": 1,
+  "source": {
+    "citation": "Novikov et al., AlphaEvolve: A coding agent for scientific and algorithmic discovery",
+    "arxiv": "2506.13131v1",
+    "location": "Appendix A, Table 3",
+    "shape_order": "<m,n,p>: A is m x n, B is n x p; matches the witness (n, m, p) order positionally",
+    "transcription": "Ranks and reference numbers were transcribed by hand from the v1 PDF. Reference numbers are those of the v1 bibliography. The table is not reproduced; only numeric facts are recorded."
+  },
+  "notice": "This audit records published claims and what LibreEvolve has checked. A certified entry means a committed witness passed exact verification at the reported rank over a subfield of the stated field. It is an upper bound only, not a lower-bound proof, and the witnesses are classical published constructions, not LibreEvolve discoveries. Every other entry is not reproduced.",
+  "verifier": "libreevolve.problems.benchmarks.tensor_rank_witness.verify_witness_record",
+  "references": {
+    "fawzi2022": {
+      "paper_ref": 26,
+      "citation": "A. Fawzi et al., Discovering faster matrix multiplication algorithms with reinforcement learning, Nature 610(7930):47-53, 2022",
+      "doi": "10.1038/s41586-022-05172-4"
+    },
+    "hopcroft_kerr1971": {
+      "paper_ref": 42,
+      "citation": "J. E. Hopcroft and L. R. Kerr, On minimizing the number of multiplications necessary for matrix multiplication, SIAM J. Appl. Math. 20(1):30-36, 1971",
+      "doi": "10.1137/0120004"
+    },
+    "kauers_moosbauer2023": {
+      "paper_ref": 47,
+      "citation": "M. Kauers and J. Moosbauer, Flip graphs for matrix multiplication, Proc. ISSAC 2023, 381-388"
+    },
+    "kauers_moosbauer2025": {
+      "paper_ref": 48,
+      "citation": "M. Kauers and J. Moosbauer, Some new non-commutative matrix multiplication algorithms of size (n,m,6), ACM Commun. Comput. Algebra 58(1):1-11, 2025",
+      "doi": "10.1145/3712020.3712021"
+    },
+    "kauers_wood2025": {
+      "paper_ref": 49,
+      "citation": "M. Kauers and I. Wood, Consequences of the Moosbauer-Poole algorithms, arXiv:2505.05896, 2025"
+    },
+    "laderman1976": {
+      "paper_ref": 52,
+      "citation": "J. D. Laderman, A noncommutative algorithm for multiplying 3x3 matrices using 23 multiplications, Bull. AMS 82(1):126-128, 1976"
+    },
+    "moosbauer_poole2025": {
+      "paper_ref": 72,
+      "citation": "J. Moosbauer and M. Poole, Flip graphs with symmetry and new matrix multiplication schemes, arXiv:2502.04514, 2025"
+    },
+    "smirnov2021": {
+      "paper_ref": 91,
+      "citation": "A. Smirnov, Several bilinear algorithms for matrix multiplication problems <3,P,Q>, ResearchGate preprint, 2021"
+    },
+    "smirnov2022": {
+      "paper_ref": 92,
+      "citation": "A. Smirnov, Bilinear algorithm for matrix multiplication <4x4x9;104>, ResearchGate preprint, 2022"
+    },
+    "smirnov2013": {
+      "paper_ref": 93,
+      "citation": "A. V. Smirnov, The bilinear complexity and practical algorithms for matrix multiplication, Comput. Math. Math. Phys. 53(12):1781-1795, 2013"
+    },
+    "strassen1969": {
+      "paper_ref": 95,
+      "citation": "V. Strassen, Gaussian elimination is not optimal, Numer. Math. 13(4):354-356, 1969"
+    }
+  },
+  "witnesses": {
+    "witnesses/n2_m2_p10_rank35.json": {
+      "provenance": "5 Strassen 1969 block(s)",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p11_rank39.json": {
+      "provenance": "5 Strassen 1969 block(s) plus one schoolbook column",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p12_rank42.json": {
+      "provenance": "6 Strassen 1969 block(s)",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p13_rank46.json": {
+      "provenance": "6 Strassen 1969 block(s) plus one schoolbook column",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p14_rank49.json": {
+      "provenance": "7 Strassen 1969 block(s)",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p15_rank53.json": {
+      "provenance": "7 Strassen 1969 block(s) plus one schoolbook column",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p16_rank56.json": {
+      "provenance": "8 Strassen 1969 block(s)",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p2_rank7.json": {
+      "provenance": "Strassen 1969",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p3_rank11.json": {
+      "provenance": "1 Strassen 1969 block(s) plus one schoolbook column",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p4_rank14.json": {
+      "provenance": "2 Strassen 1969 block(s)",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p5_rank18.json": {
+      "provenance": "2 Strassen 1969 block(s) plus one schoolbook column",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p6_rank21.json": {
+      "provenance": "3 Strassen 1969 block(s)",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p7_rank25.json": {
+      "provenance": "3 Strassen 1969 block(s) plus one schoolbook column",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p8_rank28.json": {
+      "provenance": "4 Strassen 1969 block(s)",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n2_m2_p9_rank32.json": {
+      "provenance": "4 Strassen 1969 block(s) plus one schoolbook column",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n3_m3_p3_rank23.json": {
+      "provenance": "Laderman 1976",
+      "references": [
+        "laderman1976"
+      ]
+    },
+    "witnesses/n4_m4_p4_rank49.json": {
+      "provenance": "two-level Strassen 1969 recursion",
+      "references": [
+        "strassen1969"
+      ]
+    },
+    "witnesses/n4_m4_p8_rank98.json": {
+      "provenance": "two blocks of two-level Strassen 1969 recursion",
+      "references": [
+        "strassen1969"
+      ]
+    }
+  },
+  "targets": [
+    {
+      "shape": [
+        2,
+        2,
+        2
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 7,
+        "references": [
+          "strassen1969"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 7,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p2_rank7.json",
+          "sha256": "sha256:0fde4365e4918d2d9a35785b7c3b4dfa5bfe7a73d13dc5875f7e8d4a68b59990",
+          "field": "Z",
+          "rank": 7
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        3
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 11,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 11,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p3_rank11.json",
+          "sha256": "sha256:a2898780d72549d916b89c4569addba87ea3145c802c2e7047f62623ff635c04",
+          "field": "Z",
+          "rank": 11
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        4
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 14,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 14,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p4_rank14.json",
+          "sha256": "sha256:0cb87cd4219aeba4fb2d8879757ad865fa05cfb558c4a5ac25338d632a7d9278",
+          "field": "Z",
+          "rank": 14
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        5
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 18,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 18,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p5_rank18.json",
+          "sha256": "sha256:bfba967dc5a46f1408661dfb0bfe4d6b02b92aa38cdd4cbd68e1bc540f030d72",
+          "field": "Z",
+          "rank": 18
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        6
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 21,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 21,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p6_rank21.json",
+          "sha256": "sha256:2fcb722ece7a9845d859f17be795595f0ea75bf93c529baba73bd4008226a88c",
+          "field": "Z",
+          "rank": 21
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        7
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 25,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 25,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p7_rank25.json",
+          "sha256": "sha256:1facda61c828dbb4831c81f040d039a3b290f4fb7ec8bd88b7925a7a560c8955",
+          "field": "Z",
+          "rank": 25
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        8
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 28,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 28,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p8_rank28.json",
+          "sha256": "sha256:3ad285e48263e901ab664d0dc18bdaa9aa0e3d7c2f3852bc308d87b5af4afaba",
+          "field": "Z",
+          "rank": 28
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        9
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 32,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 32,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p9_rank32.json",
+          "sha256": "sha256:dc2020ee008c87c585400054a5346a1e0eadbce4edf1a2bdc45a684c8952b230",
+          "field": "Z",
+          "rank": 32
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        10
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 35,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 35,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p10_rank35.json",
+          "sha256": "sha256:0425f438474e3bb4c1385bd12c545299c61ab0e8e89760bb5185bd7f0cbddda6",
+          "field": "Z",
+          "rank": 35
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        11
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 39,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 39,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p11_rank39.json",
+          "sha256": "sha256:a199821b498cdea7bf8099f874cc290c982bb35b9a4f9107b3ee73deb7086e65",
+          "field": "Z",
+          "rank": 39
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        12
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 42,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 42,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p12_rank42.json",
+          "sha256": "sha256:6bebccb122be23c1727a5c6982cbfb0d1208803abd1f0fe427548ec15d221992",
+          "field": "Z",
+          "rank": 42
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        13
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 46,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 46,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p13_rank46.json",
+          "sha256": "sha256:dc8f53e2ed84b51d02cb830fed1ed63266ccb438c2bcb92d2a00d28ca8c2aa21",
+          "field": "Z",
+          "rank": 46
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        14
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 49,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 49,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p14_rank49.json",
+          "sha256": "sha256:734d933bc27af11c71bbb31b1003394728f4ed9974ecf928955fec00e31d2fbc",
+          "field": "Z",
+          "rank": 49
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        15
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 53,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 53,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p15_rank53.json",
+          "sha256": "sha256:2a178988f4e31e4d3b6dcb6291f10e61e328c77b29f27d2b091a1f813dbd4884",
+          "field": "Z",
+          "rank": 53
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        2,
+        16
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 56,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 56,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n2_m2_p16_rank56.json",
+          "sha256": "sha256:bce409d9997b2107532fac15eb0562ca7c1f917d92d33ca6187de83ebb36981d",
+          "field": "Z",
+          "rank": 56
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        2,
+        3,
+        3
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 15,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 15,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        3,
+        4
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 20,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 20,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        3,
+        5
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 25,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 25,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        3,
+        6
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 30,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 30,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        3,
+        7
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 35,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 35,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        3,
+        8
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 40,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 40,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        3,
+        9
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 45,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 45,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        3,
+        10
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 50,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 50,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        4,
+        4
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 26,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 26,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        4,
+        5
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 33,
+        "references": [
+          "hopcroft_kerr1971"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 32,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        4,
+        6
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 39,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 39,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        4,
+        7
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 46,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 45,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        4,
+        8
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 52,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 51,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        5,
+        5
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 40,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 40,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        2,
+        5,
+        6
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 48,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 47,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        3,
+        3
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 23,
+        "references": [
+          "laderman1976"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 23,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "certified",
+        "witness": {
+          "path": "witnesses/n3_m3_p3_rank23.json",
+          "sha256": "sha256:0a98f3d86328c565c7e019c2f3b8c5a1f4e96c727a48e2b1269275d016c5dab0",
+          "field": "Z",
+          "rank": 23
+        },
+        "weaker_witnesses": [],
+        "note": "Committed classical construction (see witness provenance) verified exactly at the reported rank; it reproduces the rank, not AlphaEvolve's own decomposition."
+      }
+    },
+    {
+      "shape": [
+        3,
+        3,
+        4
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 29,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 29,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        3,
+        5
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 36,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 36,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        3,
+        6
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 40,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 40,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        3,
+        7
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 49,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 49,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        3,
+        8
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 55,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 55,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        4,
+        4
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 38,
+        "references": [
+          "smirnov2013"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 38,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        4,
+        5
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 47,
+        "references": [
+          "fawzi2022"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 47,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        4,
+        6
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 56,
+        "references": [
+          "kauers_moosbauer2025"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 54,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        4,
+        7
+      ],
+      "field": "C",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 66,
+        "references": [
+          "smirnov2021"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 63,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer, complex-valued"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        4,
+        8
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 75,
+        "references": [
+          "smirnov2021"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 74,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        5,
+        5
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 58,
+        "references": [
+          "smirnov2021"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 58,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        5,
+        6
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 70,
+        "references": [
+          "kauers_moosbauer2025"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 68,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        3,
+        5,
+        7
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 82,
+        "references": [
+          "smirnov2021"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 80,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        4,
+        4,
+        4
+      ],
+      "field": "C",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 49,
+        "references": [
+          "strassen1969"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 48,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer, complex-valued"
+      },
+      "libreevolve": {
+        "status": "claimed_only",
+        "witness": null,
+        "weaker_witnesses": [
+          {
+            "path": "witnesses/n4_m4_p4_rank49.json",
+            "sha256": "sha256:b261ad15edde5ca84d9cba911c84131b8a25bc03cccd775f906ab4a7d3e26053",
+            "field": "Z",
+            "rank": 49
+          }
+        ],
+        "note": "Only the best-known rank 49 is reproduced (integer witness). AlphaEvolve's complex-valued rank 48 is not reproduced here; it rests on the cited paper."
+      }
+    },
+    {
+      "shape": [
+        4,
+        4,
+        5
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 62,
+        "references": [
+          "kauers_moosbauer2023"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 61,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        4,
+        4,
+        6
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 73,
+        "references": [
+          "kauers_moosbauer2025"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 73,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        4,
+        4,
+        7
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 87,
+        "references": [
+          "smirnov2013",
+          "strassen1969"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 85,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        4,
+        4,
+        8
+      ],
+      "field": "C",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 98,
+        "references": [
+          "strassen1969"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 96,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer, complex-valued"
+      },
+      "libreevolve": {
+        "status": "claimed_only",
+        "witness": null,
+        "weaker_witnesses": [
+          {
+            "path": "witnesses/n4_m4_p8_rank98.json",
+            "sha256": "sha256:3315bb7583030557aa179bc248aea165aa19e73f56f53d936536d66d3dfc23c6",
+            "field": "Z",
+            "rank": 98
+          }
+        ],
+        "note": "Only the best-known rank 98 is reproduced (integer witness). AlphaEvolve's complex-valued rank 96 is not reproduced here; it rests on the cited paper."
+      }
+    },
+    {
+      "shape": [
+        4,
+        4,
+        9
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 104,
+        "references": [
+          "smirnov2022"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 108,
+        "comparison": "behind",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      },
+      "notes": [
+        "The best-known reference (smirnov2022) describes its rank-104 scheme as possibly irreducibly irrational; it may not be expressible with rational coefficients."
+      ]
+    },
+    {
+      "shape": [
+        4,
+        5,
+        5
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 76,
+        "references": [
+          "fawzi2022"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 76,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        4,
+        5,
+        6
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 93,
+        "references": [
+          "kauers_moosbauer2025"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 90,
+        "comparison": "improves",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      },
+      "notes": [
+        "The paper notes concurrent work (kauers_wood2025) also reporting rank 90."
+      ]
+    },
+    {
+      "shape": [
+        5,
+        5,
+        5
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 93,
+        "references": [
+          "moosbauer_poole2025"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 93,
+        "comparison": "matches",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    },
+    {
+      "shape": [
+        6,
+        6,
+        6
+      ],
+      "field": "R",
+      "characteristic": 0,
+      "best_known": {
+        "rank": 153,
+        "references": [
+          "moosbauer_poole2025"
+        ]
+      },
+      "alphaevolve": {
+        "rank": 156,
+        "comparison": "behind",
+        "reported_coefficients": "integer or half-integer"
+      },
+      "libreevolve": {
+        "status": "not_attempted",
+        "witness": null,
+        "weaker_witnesses": [],
+        "note": "No witness for this shape is in the repository and no LibreEvolve search has targeted it. Both ranks rest on the cited publications."
+      }
+    }
+  ]
+}

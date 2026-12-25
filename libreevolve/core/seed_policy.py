@@ -9,6 +9,12 @@ Three pieces decide how generation zero starts:
   digest was pinned. :func:`require_valid_initial_programs` raises the typed
   :class:`InitialProgramValidityError`; :func:`initial_program_validity_exit`
   turns it into the manifest ``runtime.initial_program_validity`` record.
+  Under strict, each seed is classified before admission and a rejected seed
+  never enters the archive (:func:`strict_rejects_seed`); a strict stop then
+  returns no best program, exports nothing and emits
+  :class:`InitialProgramValidityWarning`, so ``libreevolve run`` exits
+  non-zero. Rejected seeds stay inspectable in ``history.jsonl`` and
+  ``failure_history.jsonl``.
 * ``seed_island_assignment``: ``admission_round_robin`` (default) keeps the
   island model's rotation, which only advances on a search-state change.
   ``seed_index_modulo`` pins seed ``i`` to island ``i % n_islands``
@@ -30,6 +36,7 @@ This module imports nothing from the loop, the database or the loader, so
 """
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -69,6 +76,61 @@ class InitialProgramValidityError(RuntimeError):
         )
 
 
+STRICT_SEED_REJECTION_REASON = "strict_seed_policy_rejected"
+
+
+class InitialProgramValidityWarning(UserWarning):
+    """A strict-policy run stopped without a best program to export."""
+
+
+def strict_rejects_seed(policy: str, validation: object) -> bool:
+    """True when ``alphaevolve_strict`` must keep this seed out of the archive.
+
+    A rejected seed is still evaluated, written to history and to the seed
+    failure stream as evidence, but never admitted, promoted or exported.
+    ``permissive_baseline`` admits seeds exactly as before.
+    """
+    return policy == ALPHAEVOLVE_STRICT and getattr(validation, "ok") is not True
+
+
+def strict_seed_rejection_event(program_id: str, code: str) -> dict[str, object]:
+    """Admission-shaped rejection for a seed the strict policy refused.
+
+    It mirrors ``ProgramDatabase.admit()``'s pre-archive rejections so the
+    seed failure record stays readable, but it is never written to
+    ``archive_events.jsonl``: the archive never saw the seed.
+    """
+    return {
+        "program_id": program_id,
+        "admitted": False,
+        "reason": STRICT_SEED_REJECTION_REASON,
+        "seed_validation_code": code,
+        "island_id": None,
+        "cell": None,
+        "descriptors": {},
+        "previous_occupant_id": None,
+        "cell_replaced": False,
+        "entered_cell": False,
+        "entered_elite": False,
+        "cell_admitted": False,
+        "elite_retained": False,
+        "search_state_changed": False,
+        "sampling_eligible": False,
+        "displaced_elite_ids": [],
+    }
+
+
+def warn_initial_program_validity_stop(record: Mapping[str, object]) -> None:
+    """Warn that a strict stop left the run without an exported best program."""
+    warnings.warn(
+        f"{record.get('message')}. No best program was promoted or exported; "
+        "see manifest runtime.initial_program_validity and "
+        "failure_history.jsonl.",
+        InitialProgramValidityWarning,
+        stacklevel=3,
+    )
+
+
 def require_valid_initial_programs(report: object) -> None:
     """Raise :class:`InitialProgramValidityError` when ``report`` blocks evolution.
 
@@ -91,6 +153,7 @@ def initial_program_validity_exit(
         "message": str(error),
         "failure_codes": list(error.failure_codes),
         "mutation_llm_calls": 0,
+        "best_program_exported": False,
         "report": dict(error.report_record),
     }
 

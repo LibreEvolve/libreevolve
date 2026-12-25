@@ -27,7 +27,7 @@ providers and are not evidence that remote calls happened as logged.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 
@@ -316,9 +316,10 @@ def lineage_from_history_record(record: Mapping[str, object]) -> ProposalLineage
     if isinstance(stored, Mapping):
         # History owns identity. A nested ID must never redirect a lookup or
         # overwrite a different program. RunLineage.check compares the original.
-        return ProposalLineage.from_record(
-            {**stored, "program_id": program_id}, source=LINEAGE_SOURCE_RECORDED
-        )
+        parsed = ProposalLineage.from_record(stored, source=LINEAGE_SOURCE_RECORDED)
+        if parsed.program_id != program_id:
+            return replace(parsed, program_id=program_id)
+        return parsed
     generation = record.get("generation", 0)
     lineage = record.get("lineage")
     derived = build_proposal_lineage(

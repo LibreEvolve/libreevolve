@@ -256,6 +256,13 @@ def test_nested_program_id_cannot_redirect_history(run_dir, collide):
     ]
 
 
+def test_missing_nested_id_remains_unreadable(run_dir):
+    row = _rows(run_dir / "history.jsonl")[-1]
+    del row["metadata"][PROPOSAL_LINEAGE_METADATA_KEY]["program_id"]
+    with pytest.raises(ValueError, match="program_id"):
+        lineage_from_history_record(row)
+
+
 def test_duplicate_history_id_is_ambiguous(run_dir):
     rows = _rows(run_dir / "history.jsonl")
     with pytest.raises(LineageReadError, match="duplicate"):

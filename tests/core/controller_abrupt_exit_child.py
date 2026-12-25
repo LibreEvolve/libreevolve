@@ -124,6 +124,10 @@ def main() -> None:
     checkpoint_path = Path(params["checkpoint_path"])
     config = build_config(params["log_dir"], params["problem_name"], params)
     holder: dict = {}
+    # Stop both participants at the same durable dispatch. Otherwise the
+    # controller can admit the preceding result and replace the checkpoint
+    # between the worker's read and os._exit (or even before its read).
+    crash = threading.Barrier(2, action=lambda: os._exit(ABRUPT_EXIT_CODE), timeout=30)
 
     def propose(parent, step: int) -> CandidateWorkspace:
         ledger.record("llm", f"step {step}")
@@ -161,19 +165,26 @@ def main() -> None:
                     and pending.get(step - 1, {}).get("result") is not None
                 )
 
-            deadline = time.monotonic() + 30
-            while not _checkpoint_has(checkpoint_path, ready):
-                if time.monotonic() > deadline:
-                    raise RuntimeError("proposal checkpoint never written")
-                time.sleep(0.005)
-            # Executed, result never persisted: the process ends here.
-            os._exit(ABRUPT_EXIT_CODE)
+            # The real dispatch writes its checkpoint before submitting work.
+            if not _checkpoint_has(checkpoint_path, ready):
+                crash.abort()
+                raise RuntimeError("missing checkpoint at the requested crash boundary")
+            crash.wait()
         return evaluate_code(code)
 
     controller, _ = build_controller(
         config, params, propose=propose, evaluate=evaluate, checkpoint_path=checkpoint_path
     )
     holder["controller"] = controller
+    if scenario == "evaluation":
+        dispatch = controller._dispatch
+
+        def dispatch_then_pause(item, coordinator):
+            dispatch(item, coordinator)
+            if item.step == params["exit_at_step"]:
+                crash.wait()
+
+        controller._dispatch = dispatch_then_pause
     controller.run()
     raise SystemExit("child reached the end without its abrupt exit")
 

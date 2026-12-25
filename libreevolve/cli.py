@@ -29,6 +29,211 @@ from libreevolve.alpha import register_alpha
 register_alpha(cli)
 
 
+#: Exit status of a command this build does not offer yet (fails closed).
+EXIT_FEATURE_UNAVAILABLE = 3
+#: Exit status of ``benchmark verify`` when the reference verifier did not pass.
+EXIT_VERIFICATION_FAILED = 1
+
+_RESUME_UNAVAILABLE_MESSAGE = (
+    "resume is not available in this build: evolve() resume through the "
+    "controller checkpoint (#252 Part 2) has not landed. Nothing was read or "
+    "written, and no crash recovery is claimed. Inspect saved state with "
+    "`libreevolve show RUN_DIR`."
+)
+
+
+@cli.command("init")
+@click.argument("destination", type=click.Path(path_type=Path))
+@click.option(
+    "--problem", "problem_name", required=True,
+    help="Bundled problem to scaffold; see `libreevolve problems`.",
+)
+def init_command(destination: Path, problem_name: str) -> None:
+    """Scaffold a bundled problem into a new directory, with an offline preflight.
+
+    Makes no provider calls. A problem without its own config.yaml gets the
+    bounded engineering-preview Codex lane (gpt-5.6-luna/high) and explicit
+    evaluation, runtime and call limits.
+    """
+    import yaml
+    from libreevolve import cli_benchmarks as _bench
+    from libreevolve.alpha import _CODEX_CWD_NAME, alpha_config
+
+    try:
+        wrote_config = not _bench.problem_ships_config(problem_name)
+        config_yaml = None
+        extra_dirs: tuple[str, ...] = ()
+        if wrote_config:
+            settings = alpha_config(
+                "gpt-5.6-luna", codex_cwd=str((destination / _CODEX_CWD_NAME).resolve())
+            )
+            config_yaml = yaml.safe_dump(settings, sort_keys=False)
+            extra_dirs = (_CODEX_CWD_NAME,)
+        report = _bench.scaffold_problem(
+            problem_name, destination, config_yaml=config_yaml, extra_dirs=extra_dirs
+        )
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(redact_sensitive_text(str(exc))) from exc
+    click.echo(f"Created {destination} from bundled problem '{problem_name}'.")
+    click.echo(
+        "Offline preflight: passed "
+        f"({report.seed_count} seed(s), {report.evaluator_contracts} evaluator "
+        "contract(s); no provider call)."
+    )
+    click.echo(f"Backends: {', '.join(report.backends)}")
+    if wrote_config:
+        click.echo("config.yaml: written (bounded engineering-preview Codex lane).")
+    else:
+        click.echo("config.yaml: kept from the bundled problem.")
+    click.echo("Next:")
+    click.echo(f'  libreevolve doctor "{destination}"')
+    click.echo(f'  libreevolve run "{destination}" --run-name first-experiment --progress')
+    click.echo("Candidate execution inherits host access. Use a trusted local task.")
+
+
+@cli.command("problems")
+def problems_command() -> None:
+    """List bundled problems `libreevolve init --problem` can scaffold."""
+    from libreevolve import cli_benchmarks as _bench
+
+    for name in _bench.registered_problems():
+        click.echo(name)
+
+
+@cli.command("doctor")
+@click.argument("problem_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--offline", is_flag=True, help="Skip credential/client checks; make no provider calls.")
+@click.pass_context
+def doctor_command(ctx: click.Context, problem_dir: Path, offline: bool) -> None:
+    """Check a task's configuration, backends and evaluator without generating candidates.
+
+    Runs the same checks as `libreevolve alpha doctor` (shared logic, not a
+    second implementation). With --offline no provider or credential check runs.
+    """
+    from libreevolve.alpha import doctor as alpha_doctor
+
+    ctx.invoke(alpha_doctor, problem_dir=problem_dir, offline=offline)
+
+
+@cli.command("resume")
+@click.argument("run_dir", type=click.Path(path_type=Path))
+def resume_command(run_dir: Path) -> None:
+    """Resume a saved run from its controller checkpoint (not available yet).
+
+    Fails closed: this build has no evolve() resume API to call.
+    """
+    del run_dir
+    click.echo(f"Error: {_RESUME_UNAVAILABLE_MESSAGE}", err=True)
+    raise click.exceptions.Exit(EXIT_FEATURE_UNAVAILABLE)
+
+
+@cli.group("benchmark")
+def benchmark_group() -> None:
+    """List and verify bundled benchmarks with the independent reference verifier."""
+
+
+@benchmark_group.command("list")
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def benchmark_list(as_json: bool) -> None:
+    """List bundled benchmarks that have a reference verifier."""
+    from libreevolve import cli_benchmarks as _bench
+
+    specs = [spec.to_dict() for spec in _bench.BENCHMARKS]
+    if as_json:
+        click.echo(json.dumps(specs, indent=2, sort_keys=True))
+        return
+    for spec in specs:
+        click.echo(f"{spec['name']}: entrypoint={spec['entrypoint']} - {spec['description']}")
+
+
+@benchmark_group.command("verify")
+@click.argument("name")
+@click.option(
+    "--candidate", type=click.Path(exists=True, path_type=Path), default=None,
+    help="Candidate file or directory; defaults to the bundled seed.",
+)
+@click.option("--primary-file", default=None, help="Entry file of a candidate directory.")
+@click.option("--entrypoint", default=None, help="Override the benchmark's entrypoint function.")
+@click.option(
+    "--reference-bundle", type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=None, help="Use this trusted bundle (with verify.py) instead of the bundled verifier.",
+)
+@click.option(
+    "--timeout-sec", type=click.FloatRange(min=0, min_open=True), default=60.0,
+    show_default=True, help="Per-process timeout for the verifier and the candidate.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print the full v2 verification record.")
+def benchmark_verify(name, candidate, primary_file, entrypoint, reference_bundle,
+                     timeout_sec, as_json) -> None:
+    """Score a candidate with a hash-pinned reference verifier and print its receipt.
+
+    Exits non-zero unless the result is completed, valid and execution-bound.
+    A verifier that returns no cases is refused (reference_cases_empty).
+    """
+    from libreevolve import cli_benchmarks as _bench
+
+    try:
+        spec = _bench.get_benchmark(name)
+        if candidate is None:
+            workspace = _bench.seed_workspace(spec)
+            forbidden: tuple[Path, ...] = ()
+            label = "bundled seed"
+        else:
+            workspace = _bench.candidate_workspace(candidate, primary_file)
+            root = candidate if candidate.is_dir() else candidate.parent
+            forbidden = (root,)
+            label = str(candidate)
+        result = _bench.verify_benchmark(
+            spec, workspace, reference_bundle=reference_bundle, entrypoint=entrypoint,
+            forbidden_roots=forbidden, timeout_sec=timeout_sec,
+        )
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(redact_sensitive_text(str(exc))) from exc
+    record = result.to_dict()
+    if as_json:
+        click.echo(json.dumps(record, indent=2, sort_keys=True, allow_nan=False))
+    else:
+        click.echo(f"Benchmark:      {spec.name} (candidate: {label})")
+        click.echo(f"Status:         {result.status}")
+        if result.reason is not None:
+            click.echo(f"Reason:         {result.reason}")
+        if result.detail:
+            click.echo(f"Detail:         {_bounded_redacted_cli_text(result.detail, 500)}")
+        click.echo(f"Valid:          {result.is_valid}")
+        click.echo(f"Score:          {result.score}")
+        click.echo(f"Cases:          {result.case_count}")
+        click.echo(f"Receipt digest: {result.receipt_digest}")
+        click.echo(f"Acceptance usable: {result.passed}")
+        click.echo("Boundary: local host subprocesses; not a security sandbox.")
+    if not result.passed:
+        raise click.exceptions.Exit(EXIT_VERIFICATION_FAILED)
+
+
+@cli.command("ablate")
+@click.argument("spec", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--problem", "problem_dir", required=True,
+              type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--output-dir", required=True, type=click.Path(path_type=Path))
+@click.option("--plan-only", is_flag=True,
+              help="Validate the spec, arms, providers and budgets; run nothing.")
+def ablate_command(spec: Path, problem_dir: Path, output_dir: Path, plan_only: bool) -> None:
+    """Run the equal-budget ablation runner (#304); a thin wrapper over
+    `libreevolve.tools.ablation_runner`.
+
+    Without --plan-only this runs every arm and seed through the configured
+    backends, which makes provider calls. Non-loopback providers are refused
+    unless the spec sets allow_non_local_providers.
+    """
+    from libreevolve.tools import ablation_runner
+
+    argv = [str(spec), "--problem", str(problem_dir), "--output-dir", str(output_dir)]
+    if plan_only:
+        argv.append("--plan-only")
+    status = ablation_runner.main(argv)
+    if status != 0:
+        raise click.exceptions.Exit(status)
+
+
 @cli.command()
 @click.argument("problem_dir", type=click.Path(exists=True, file_okay=False))
 @click.option("--max-generations", "-g", type=int, default=None)

@@ -101,6 +101,11 @@ from libreevolve.core.async_coordinator import (
     EvaluationJob,
     workspace_digest,
 )
+from libreevolve.core.backtracking import (
+    ACTION_RESTORE_ELITE_POOL,
+    MomentumBacktracker,
+    MomentumBacktrackingPolicy,
+)
 from libreevolve.core.budget import BudgetSnapshotError, RunBudget
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.evaluator import (
@@ -926,6 +931,17 @@ class CheckpointedGenerationController:
     ``resume_from`` (from :func:`load_controller_checkpoint`) together with a
     fresh database, a fresh RNG seeded as before and a fresh ``budget`` to
     resume; mismatches raise :class:`ControllerCheckpointMismatchError`.
+
+    ``momentum_backtracking`` (#355, off by default) declares a
+    :class:`~libreevolve.core.backtracking.MomentumBacktrackingPolicy`. When
+    enabled, every evaluated attempt is observed in admission order and, after
+    stagnation, parent selection is redirected to an earlier elite pool or
+    sampled with a raised explore probability. Backtracking only changes which
+    parent is proposed from; it charges nothing. Its state is a pure function
+    of the journal, so replay rebuilds it exactly and the checkpoint schema is
+    unchanged; an enabled policy is part of ``run_fingerprint``. A disabled or
+    omitted policy leaves the run, its fingerprint and its checkpoints
+    byte-identical to a controller without the hook.
     """
 
     def __init__(
@@ -950,6 +966,7 @@ class CheckpointedGenerationController:
         resume_from: ControllerCheckpoint | None = None,
         evaluation_reservation: Mapping[str, int | float] | None = None,
         llm_call_reservation: Mapping[str, int | float] | None = None,
+        momentum_backtracking: MomentumBacktrackingPolicy | None = None,
     ) -> None:
         for name, fn in (("propose", propose), ("evaluate", evaluate)):
             if not callable(fn):
@@ -979,6 +996,14 @@ class CheckpointedGenerationController:
             and callable(getattr(scheduler, "restore_scheduler_state", None))
         ):
             raise ValueError("scheduler must provide scheduler_state() and restore_scheduler_state()")
+        if momentum_backtracking is not None and not isinstance(
+            momentum_backtracking, MomentumBacktrackingPolicy
+        ):
+            raise ValueError("momentum_backtracking must be a MomentumBacktrackingPolicy or None")
+        self._backtracker = MomentumBacktracker(momentum_backtracking)
+        # Programs this controller admitted as sampling-eligible, by id: the
+        # parents an elite-pool backtrack may redirect sampling to.
+        self._backtrack_parents: dict[str, Program] = {}
         self._evaluation_reservation = _normalize_reservation(
             evaluation_reservation, CONTROLLER_EVALUATOR_COUNTERS, "evaluation_reservation"
         )
@@ -1020,8 +1045,14 @@ class CheckpointedGenerationController:
             proposals_per_generation=proposals_per_generation,
             generations_completed=0,
         )
+        fingerprint_fields: dict[str, Any] = {}
+        if self._backtracker.enabled:
+            # Only an enabled policy enters the fingerprint, so default runs
+            # keep the exact fingerprint they had before the hook existed.
+            fingerprint_fields["momentum_backtracking"] = self._backtracker.policy.to_record()
         self.run_fingerprint = _sha256_json(
             {
+                **fingerprint_fields,
                 "schema": CONTROLLER_FINGERPRINT_SCHEMA,
                 "checkpoint_schema": CONTROLLER_CHECKPOINT_SCHEMA,
                 "initial_rng_sha256": serialize_rng_state(rng)["sha256"],
@@ -1069,6 +1100,17 @@ class CheckpointedGenerationController:
     @property
     def checkpoint_path(self) -> Path:
         return self._checkpoint_path
+
+    @property
+    def momentum_backtracking_events(self) -> list[dict]:
+        """Typed backtracking event records (empty when the policy is off)."""
+
+        return self._backtracker.events
+
+    def momentum_backtracking_snapshot(self) -> dict:
+        """Restorable momentum backtracking state at the current position."""
+
+        return self._backtracker.snapshot()
 
     def run(self) -> ControllerRunReport:
         """Run (or resume) to completion or budget exhaustion; see the class doc."""
@@ -1312,8 +1354,9 @@ class CheckpointedGenerationController:
         )
         program = _program_from_result(candidate_id, workspace, result, generation=0, parent_id=None)
         program.metadata["candidate_type"] = "seed"
-        self._db.admit(program, threshold=self._threshold)
+        event = self._db.admit(program, threshold=self._threshold)
         self._db.log(program)
+        self._observe_momentum(-1, program, event)
         self._journal.append(
             {
                 "kind": JOURNAL_SEED,
@@ -1444,11 +1487,59 @@ class CheckpointedGenerationController:
         coordinator.submit(_job(item))
 
     def _select_parent(self) -> tuple[str, Program | None]:
-        if self._strategy == "mixed":
-            strategy = "explore" if self._rng.random() < self._explore_ratio else "exploit"
+        explore_ratio = self._explore_ratio
+        strategy_mode = self._strategy
+        if self._backtracker.enabled:
+            directive = self._backtracker.next_directive(self._cursor.next_step)
+            if directive is not None and directive.action == ACTION_RESTORE_ELITE_POOL:
+                parent = self._backtrack_parents.get(directive.program_id or "")
+                if parent is not None:
+                    # Redirected away from the stalled best: an exploration move.
+                    return "explore", parent
+            elif directive is not None:
+                assert directive.exploration_ratio is not None
+                explore_ratio = max(explore_ratio, directive.exploration_ratio)
+                if strategy_mode != "mixed":
+                    strategy_mode = "explore"
+        if strategy_mode == "mixed":
+            strategy = "explore" if self._rng.random() < explore_ratio else "exploit"
         else:
-            strategy = self._strategy
+            strategy = strategy_mode
         return strategy, self._db.sample(strategy=strategy)
+
+    def _observe_momentum(self, step: int, program: Program, event: object) -> None:
+        """Feed one admitted evaluation to the momentum backtracker."""
+
+        if not self._backtracker.enabled:
+            return
+        status_of = getattr(self._db, "candidate_status", None)
+        status = status_of(program.id) if callable(status_of) else None
+        event = event if isinstance(event, Mapping) else {}
+        if status is not None:
+            valid = bool(status.valid)
+            eligible = bool(status.sampling_eligible)
+        else:
+            eligible = event.get("admitted") is True
+            valid = eligible
+        score = program.fitness
+        finite = (
+            not isinstance(score, bool)
+            and isinstance(score, (int, float))
+            and math.isfinite(score)
+        )
+        valid = valid and finite and score >= self._threshold
+        eligible = eligible and valid
+        if eligible:
+            self._backtrack_parents[program.id] = program
+        self._backtracker.observe(
+            step=step,
+            program_id=program.id,
+            score=float(score) if finite else None,
+            valid=valid,
+            sampling_eligible=eligible,
+            island_id=event.get("island_id"),
+            parent_id=program.parent_id,
+        )
 
     def _open_proposal(
         self, step: int, parent: Program, strategy: str, workspace: CandidateWorkspace
@@ -1526,8 +1617,9 @@ class CheckpointedGenerationController:
                 parent_id=item.parent_id,
             )
             program.metadata["controller_checkpoint"] = {"step": item.step}
-            self._db.admit(program, threshold=self._threshold)
+            event = self._db.admit(program, threshold=self._threshold)
             self._db.log(program)
+            self._observe_momentum(item.step, program, event)
         elif status == STATUS_FAILED:
             # The evaluator was invoked and raised: one physical attempt with
             # no measured work. Charged so a failure cannot free its slot.
@@ -1539,6 +1631,15 @@ class CheckpointedGenerationController:
                 float(self._timeout_sec or 0.0),
                 seed=False,
                 accounting={"schema": "evaluator_accounting_v1", "timeout_count": 1},
+            )
+        if status != STATUS_EVALUATED and self._backtracker.enabled:
+            # A failed or timed-out attempt is a non-improving observation.
+            self._backtracker.observe(
+                step=item.step,
+                program_id=item.candidate_id,
+                score=None,
+                valid=False,
+                sampling_eligible=False,
             )
         self._journal.append(
             {

@@ -402,9 +402,11 @@ def test_region_ending_at_end_of_file_without_newline(style):
 # Pinned before #656 changed region parsing: LF workspaces must keep hashing
 # exactly as they always have. workspace_sha256 and workspace_file_digests are
 # byte-exact by design, so a CRLF checkout of the same tree hashes differently.
+# They hash raw bytes / JSON, so they are interpreter-independent. The AST
+# digest is not pinned: ``ast.dump`` differs across Python versions (3.12 adds
+# ``type_params``), so it is only compared across line-ending styles.
 _LF_WORKSPACE_SHA256 = "2d983130a90e728c2b39786298139ce565bf459254b53c13a534e70033133a6a"  # pragma: allowlist secret (golden SHA-256)
 _LF_MAIN_PY_SHA256 = "afd7b87acfc1d8e86c5f4e0607d2a787ddcdc4a8d872f7c6c01a36b2e8456234"  # pragma: allowlist secret (golden SHA-256)
-_AST_SHA256 = "c6e77237782149e4890b73dddac53b6d18db3bca4060d5e26035d3f3a1ce9b70"  # pragma: allowlist secret (golden SHA-256)
 
 
 def _workspace(style: str) -> CandidateWorkspace:
@@ -420,7 +422,7 @@ def test_lf_workspace_digests_match_pinned_golden_values():
     workspace = _workspace("lf")
     assert workspace_sha256(workspace) == _LF_WORKSPACE_SHA256
     assert workspace_file_digests(workspace)["main.py"] == _LF_MAIN_PY_SHA256
-    assert python_ast_sha256(workspace.code) == _AST_SHA256
+    assert python_ast_sha256(workspace.code) is not None
 
 
 @pytest.mark.parametrize("style", ["crlf", "cr", "mixed"])
@@ -433,7 +435,7 @@ def test_exact_digests_are_byte_exact_and_ast_digest_is_invariant(style):
     assert workspace_sha256(other) == workspace_sha256(_workspace(style))
     # The Python AST identity ignores line endings.
     assert canonical_python_source(other.code) == canonical_python_source(lf.code)
-    assert python_ast_sha256(other.code) == _AST_SHA256
+    assert python_ast_sha256(other.code) == python_ast_sha256(lf.code)
     # Non-Python members are fingerprinted by exact bytes, so compare a
     # Python-only workspace for the AST-normalized workspace identity.
     path, source, _search, _replace = SOURCES["python"]

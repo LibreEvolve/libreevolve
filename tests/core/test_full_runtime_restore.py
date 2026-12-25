@@ -259,7 +259,10 @@ def test_plan_restores_checkpoint_archive_rng_scheduler_and_budget(crashed):
         "resumed_process",
     ]
     assert plan.budget.headroom["max_evaluations"] == (
-        100 - budget.evaluations - plan.budget.pending_evaluation_reruns
+        100
+        - budget.evaluations
+        - plan.budget.uncertain_evaluations
+        - plan.budget.pending_resubmissions
     )
     record = plan.to_record()
     assert record["schema"] == rr.RUNTIME_RESTORE_PLAN_SCHEMA
@@ -284,7 +287,15 @@ def test_resumed_controller_from_plan_matches_uninterrupted_archive(tmp_path, cr
     resumed.run()
 
     assert db.archive_state_snapshot() == base_db.archive_state_snapshot()
-    assert budget.consumed_counters() == base_budget.consumed_counters()
+    # A proposal whose intent was checkpointed before the crash is charged as
+    # one LLM call (checkpoint v2); everything else matches the uninterrupted run.
+    extra_calls = plan.budget.open_proposal_intents
+    expected = base_budget.consumed_counters()
+    expected["llm_calls"] += extra_calls
+    expected["llm_provider_attempts"] += extra_calls
+    if extra_calls:
+        expected["llm_provider_attempts_by_role"]["mutation"] += extra_calls
+    assert budget.consumed_counters() == expected
     engine = ArchiveEventReplayEngine(config, metric_order=["score"])
     assert engine.replay_run_dir(run_dir)["status"] == "verified"
 
@@ -536,12 +547,58 @@ def test_exhausted_budget_is_reported(crashed):
     assert applied.budget.check_before_llm_call() == "max_llm_calls"
 
 
-def test_pending_reruns_reduce_evaluation_headroom(crashed):
+def test_outstanding_work_reduces_evaluation_headroom(crashed):
     checkpoint = _checkpoint(crashed)
     applied = rr.pre_apply_budget(crashed["config"], manifest_snapshot=None, checkpoint=checkpoint)
-    reruns = sum(1 for item in checkpoint.pending if item.result is None)
-    assert applied.pending_evaluation_reruns == reruns
+    outstanding = rr.outstanding_work(checkpoint)
+    reruns = outstanding.uncertain_evaluations + outstanding.pending_resubmissions
+    assert applied.uncertain_evaluations == outstanding.uncertain_evaluations
+    assert applied.pending_resubmissions == outstanding.pending_resubmissions
     assert applied.headroom["max_evaluations"] == 100 - applied.budget.evaluations - reruns
+
+
+class _JournalOnly:
+    def __init__(self, journal, pending=()):
+        self.journal = tuple(journal)
+        self.pending = tuple(pending)
+
+
+class _Pending:
+    def __init__(self, candidate_id, result=None):
+        self.candidate_id = candidate_id
+        self.result = result
+
+
+def test_outstanding_work_charges_open_dispatches_and_reports_intents():
+    journal = [
+        {"kind": "dispatch", "candidate_id": "s0"},
+        {"kind": "seed", "candidate_id": "s0"},
+        {"kind": "proposal_intent", "step": 0},
+        {"kind": "proposal", "step": 0, "candidate_id": "c0"},
+        {"kind": "proposal_intent", "step": 1},
+        {"kind": "proposal", "step": 1, "candidate_id": "c1"},
+        {"kind": "proposal_intent", "step": 2},
+        {"kind": "proposal", "step": 2, "candidate_id": "c2"},
+        {"kind": "proposal_intent", "step": 3},
+        {"kind": "dispatch", "candidate_id": "c0"},
+        {"kind": "dispatch", "candidate_id": "c1"},
+        {"kind": "dispatch_resolved", "candidate_id": "c1", "outcome": "not_started"},
+        {"kind": "dispatch", "candidate_id": "c2"},
+    ]
+    pending = [_Pending("c0"), _Pending("c1"), _Pending("c2", result=object())]
+    outstanding = rr.outstanding_work(_JournalOnly(journal, pending))
+    # c0: dispatched, no result -> lost; c1: resolved not_started -> resubmit;
+    # c2: dispatched with a persisted result -> reused, not charged.
+    assert outstanding == rr.OutstandingWork(
+        uncertain_evaluations=1, pending_resubmissions=1, open_proposal_intents=1
+    )
+
+
+def test_outstanding_work_without_dispatch_events_counts_pending_without_result():
+    pending = [_Pending("c0"), _Pending("c1", result=object())]
+    outstanding = rr.outstanding_work(_JournalOnly([], pending))
+    assert outstanding == rr.OutstandingWork(uncertain_evaluations=1)
+    assert rr.outstanding_work(None) == rr.OutstandingWork()
 
 
 # --------------------------------------------------------------- manifest rng

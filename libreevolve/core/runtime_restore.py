@@ -39,10 +39,19 @@ the checkpoint and the manifest. Each consumed counter is the larger of the
 two, so work done after the last checkpoint is still charged. The prior
 runtime is carried forward as ``prior_runtime_seconds``, with its resume
 segments. If the later record has a lower counter than the earlier one, the
-run is rejected as tampered. Pending candidates with no recorded result will
-be evaluated again after resume. They are counted in
-``pending_evaluation_reruns`` and taken off the reported evaluation headroom,
-following the controller's reservation of unflushed reruns.
+run is rejected as tampered. Outstanding work is taken off the reported
+evaluation headroom the way the controller charges it on resume:
+
+* ``uncertain_evaluations``: candidates (or seeds) with an unresolved
+  ``dispatch`` and no persisted result. The evaluation may have run, so the
+  controller journals it ``lost`` and charges it as consumed before resuming.
+  A checkpoint without dispatch events counts pending candidates that have no
+  result here.
+* ``pending_resubmissions``: pending candidates never dispatched, which need
+  room to be evaluated after resume.
+* ``open_proposal_intents``: LLM calls whose intent was journaled but whose
+  proposal was not. They are already in the checkpoint's counters, because
+  the intent charges the call; they are reported, not charged again.
 
 Boundaries, stated plainly:
 
@@ -561,7 +570,9 @@ class BudgetPreApplication:
     post_checkpoint_consumption: dict
     prior_runtime_seconds: float
     prior_resume_segments: tuple[dict, ...]
-    pending_evaluation_reruns: int
+    uncertain_evaluations: int
+    pending_resubmissions: int
+    open_proposal_intents: int
     headroom: dict
     exhausted_limits: tuple[str, ...]
 
@@ -572,10 +583,74 @@ class BudgetPreApplication:
             "post_checkpoint_consumption": _json_safe(self.post_checkpoint_consumption),
             "prior_runtime_seconds": self.prior_runtime_seconds,
             "prior_resume_segment_count": len(self.prior_resume_segments),
-            "pending_evaluation_reruns": self.pending_evaluation_reruns,
+            "uncertain_evaluations": self.uncertain_evaluations,
+            "pending_resubmissions": self.pending_resubmissions,
+            "open_proposal_intents": self.open_proposal_intents,
             "headroom": _json_safe(self.headroom),
             "exhausted_limits": list(self.exhausted_limits),
         }
+
+
+@dataclass(frozen=True)
+class OutstandingWork:
+    """Work a checkpoint left open, as the controller charges it on resume."""
+
+    uncertain_evaluations: int = 0
+    pending_resubmissions: int = 0
+    open_proposal_intents: int = 0
+
+
+_KIND_PROPOSAL = "proposal"
+_KIND_PROPOSAL_INTENT = "proposal_intent"
+_KIND_DISPATCH = "dispatch"
+_KIND_DISPATCH_RESOLVED = "dispatch_resolved"
+_KIND_SEED = "seed"
+_KIND_ADMISSION = "admission"
+
+
+def outstanding_work(checkpoint: ControllerCheckpoint | None) -> OutstandingWork:
+    """Count a checkpoint's open dispatches, undispatched pending work and intents.
+
+    Works on journals with dispatch events and on journals without them.
+    Without dispatch events, every pending candidate that has no result is
+    treated as uncertain.
+    """
+
+    if checkpoint is None:
+        return OutstandingWork()
+    journal = checkpoint.journal
+    has_dispatch = any(event.get("kind") == _KIND_DISPATCH for event in journal)
+    pending_without_result = [item for item in checkpoint.pending if item.result is None]
+    open_intents = 0
+    for event in journal:
+        kind = event.get("kind")
+        if kind == _KIND_PROPOSAL_INTENT:
+            open_intents += 1
+        elif kind == _KIND_PROPOSAL and open_intents:
+            open_intents -= 1
+    if not has_dispatch:
+        return OutstandingWork(
+            uncertain_evaluations=len(pending_without_result),
+            open_proposal_intents=open_intents,
+        )
+    open_dispatch: set[str] = set()
+    for event in journal:
+        kind = event.get("kind")
+        candidate = event.get("candidate_id")
+        if kind == _KIND_DISPATCH:
+            open_dispatch.add(candidate)
+        elif kind in (_KIND_DISPATCH_RESOLVED, _KIND_SEED, _KIND_ADMISSION):
+            open_dispatch.discard(candidate)
+    with_result = {item.candidate_id for item in checkpoint.pending if item.result is not None}
+    uncertain = len(open_dispatch - with_result)
+    resubmissions = sum(
+        1 for item in pending_without_result if item.candidate_id not in open_dispatch
+    )
+    return OutstandingWork(
+        uncertain_evaluations=uncertain,
+        pending_resubmissions=resubmissions,
+        open_proposal_intents=open_intents,
+    )
 
 
 _HEADROOM_LIMITS = {
@@ -664,9 +739,8 @@ def pre_apply_budget(
             delta = value - base.get(name, 0)
             if delta > 0:
                 post_checkpoint[name] = delta
-    reruns = 0
-    if checkpoint is not None:
-        reruns = sum(1 for item in checkpoint.pending if item.result is None)
+    outstanding = outstanding_work(checkpoint)
+    reruns = outstanding.uncertain_evaluations + outstanding.pending_resubmissions
     headroom: dict[str, float] = {}
     exhausted: list[str] = []
     for limit_name, counter in _HEADROOM_LIMITS.items():
@@ -687,7 +761,9 @@ def pre_apply_budget(
         post_checkpoint_consumption=post_checkpoint,
         prior_runtime_seconds=budget.prior_runtime_seconds,
         prior_resume_segments=tuple(dict(item) for item in budget.prior_resume_segments),
-        pending_evaluation_reruns=reruns,
+        uncertain_evaluations=outstanding.uncertain_evaluations,
+        pending_resubmissions=outstanding.pending_resubmissions,
+        open_proposal_intents=outstanding.open_proposal_intents,
         headroom=headroom,
         exhausted_limits=tuple(exhausted),
     )
@@ -898,6 +974,7 @@ __all__ = [
     "BUDGET_SOURCE_CHECKPOINT",
     "BUDGET_SOURCE_MANIFEST",
     "BudgetPreApplication",
+    "OutstandingWork",
     "KIND_INCOMPATIBLE",
     "KIND_TAMPERED",
     "RNG_SOURCE_CHECKPOINT",
@@ -911,6 +988,7 @@ __all__ = [
     "RuntimeRestoreTamperError",
     "live_problem_restore_hash",
     "live_restore_identity",
+    "outstanding_work",
     "metric_schema_sha256",
     "plan_runtime_restore",
     "pre_apply_budget",

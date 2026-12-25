@@ -325,7 +325,10 @@ def test_bundle_digest_is_deterministic_across_roots(tmp_path: Path) -> None:
 def test_bundle_validates_from_crlf_checkout(strassen_root: Path) -> None:
     bundle = mr.build_matrix_publication_bundle(strassen_report(strassen_root), strassen_root)
     for path in strassen_root.rglob("*.json"):
-        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        # Normalize first: on a Windows autocrlf checkout the pinned files
+        # are already CRLF, and a blind replace would produce \r\r\n.
+        lf = path.read_bytes().replace(b"\r\n", b"\n")
+        path.write_bytes(lf.replace(b"\n", b"\r\n"))
     bundle_path = strassen_root.parent / "bundle.json"
     bundle_path.write_bytes(json.dumps(bundle).encode("utf-8"))
     result = mr.validate_matrix_publication_bundle(bundle_path, strassen_root)

@@ -14,6 +14,7 @@ import yaml
 
 from libreevolve.core.config import Config
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.cli_config_options import config_profile_options
 
 
 _CODEX_CWD_NAME = ".codex-alpha-workspace"
@@ -120,7 +121,9 @@ def initialize(
 @alpha.command("doctor")
 @click.argument("problem_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--offline", is_flag=True, help="Skip credential/client checks; make no provider calls.")
-def doctor(problem_dir: Path, offline: bool) -> None:
+@config_profile_options
+def doctor(problem_dir: Path, offline: bool, config_profile: Path | None = None,
+           backend: str | None = None, api_key_env: str | None = None) -> None:
     """Check task/configuration and local provider setup without generating candidates."""
     # Lazy import avoids coupling module registration to the CLI's helpers.
     from libreevolve.cli import (
@@ -131,7 +134,9 @@ def doctor(problem_dir: Path, offline: bool) -> None:
 
     try:
         problem = load_problem(problem_dir)
-        config = _build_config(problem)
+        config = _build_config(
+            problem, profile_path=config_profile, backend=backend, api_key_env=api_key_env,
+        )
         # Config owns the backend rules (#612): registered provider types,
         # the Codex gpt-5.6-luna/high lane and loopback-only Ollama hosts.
         config.validate()

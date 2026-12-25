@@ -17,9 +17,21 @@ backend or flag, the effective config equals `config.yaml`, so default and
 `openai` and `anthropic`. The result still passes `Config` and backend-registry
 validation. Custom backends must be declared in a profile.
 
-The `run --config` / `--backend` flag wiring is tracked separately from the
-module; until it lands, use the module API (`load_config_profile`,
-`build_effective_config_mapping`).
+## CLI
+
+`libreevolve run`, `libreevolve doctor` and `libreevolve alpha doctor` accept:
+
+```bash
+libreevolve run TASK --config openai-profile.yaml
+libreevolve run TASK --backend openai:gpt-4.1 --api-key-env OPENAI_API_KEY
+libreevolve doctor TASK --config openai-profile.yaml
+```
+
+`--api-key-env` takes the variable's *name* and needs `--backend`. When a
+flag is used, the manifest's `provenance.config` record gains `profile`
+(file name, sha256, bytes) and/or `backend_override` (type, model, env var
+name); without the flags it is unchanged. The task's `config.yaml` is always
+scanned for literal credentials.
 
 ## Credentials
 

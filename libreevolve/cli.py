@@ -3,6 +3,7 @@ import dataclasses, hashlib, json
 from pathlib import Path
 import click
 from libreevolve.core.best_artifacts import writes_best_py
+from libreevolve.cli_config_options import config_profile_options
 from libreevolve.core.jsonl import StrictJsonlError, load_strict_json_object
 from libreevolve.core.loop import evolve
 from libreevolve.core.redaction import redact_sensitive_text
@@ -103,8 +104,10 @@ def problems_command() -> None:
 @cli.command("doctor")
 @click.argument("problem_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--offline", is_flag=True, help="Skip credential/client checks; make no provider calls.")
+@config_profile_options
 @click.pass_context
-def doctor_command(ctx: click.Context, problem_dir: Path, offline: bool) -> None:
+def doctor_command(ctx: click.Context, problem_dir: Path, offline: bool,
+                   config_profile=None, backend=None, api_key_env=None) -> None:
     """Check a task's configuration, backends and evaluator without generating candidates.
 
     Runs the same checks as `libreevolve alpha doctor` (shared logic, not a
@@ -112,7 +115,8 @@ def doctor_command(ctx: click.Context, problem_dir: Path, offline: bool) -> None
     """
     from libreevolve.alpha import doctor as alpha_doctor
 
-    ctx.invoke(alpha_doctor, problem_dir=problem_dir, offline=offline)
+    ctx.invoke(alpha_doctor, problem_dir=problem_dir, offline=offline,
+               config_profile=config_profile, backend=backend, api_key_env=api_key_env)
 
 
 @cli.command("resume")
@@ -258,8 +262,10 @@ def ablate_command(spec: Path, problem_dir: Path, output_dir: Path, plan_only: b
 @click.option("--seed", type=int, default=None)
 @click.option("--run-name", type=str, default=None, help="New output directory name under runs/.")
 @click.option("--progress", is_flag=True, help="Print evaluated candidate counts, generations, and scores.")
+@config_profile_options
 def run(problem_dir, max_generations, max_evaluations, max_runtime_seconds,
-        max_llm_calls, max_llm_provider_attempts, seed, run_name, progress=False):
+        max_llm_calls, max_llm_provider_attempts, seed, run_name, progress=False,
+        config_profile=None, backend=None, api_key_env=None):
     """Run bounded bin-packing optimization through Codex OAuth."""
     from libreevolve.core.config import ConfigError
     from libreevolve.problems.loader import load_problem
@@ -275,6 +281,9 @@ def run(problem_dir, max_generations, max_evaluations, max_runtime_seconds,
             max_llm_calls=max_llm_calls,
             max_llm_provider_attempts=max_llm_provider_attempts,
             seed=seed,
+            profile_path=config_profile,
+            backend=backend,
+            api_key_env=api_key_env,
         )
         if run_name:
             config.problem_name = run_name
@@ -457,10 +466,11 @@ def _show_source_text(
 def _build_config(
     problem, *, max_generations=None, max_evaluations=None,
     max_runtime_seconds=None, max_llm_calls=None, max_llm_provider_attempts=None,
-    seed=None,
+    seed=None, profile_path=None, backend=None, api_key_env=None,
 ):
     import yaml
     from libreevolve.core.config import Config, ConfigError
+    from libreevolve.core.config_profiles import apply_cli_config_layers
     from libreevolve.core.yaml_utils import safe_load_unique
     cp = Path(problem.problem_dir) / "config.yaml"
     cfg, config_source = _load_problem_config_yaml(cp, safe_load_unique, yaml)
@@ -470,6 +480,11 @@ def _build_config(
     if non_string_keys:
         formatted = _redacted_config_values(non_string_keys)
         raise ConfigError(f"config.yaml top-level config keys must be strings; got {formatted}")
+    # #308: config.yaml < --config profile < --backend < explicit flags below.
+    cfg, problem.config_source = apply_cli_config_layers(
+        cfg, config_source, allowed_keys=valid,
+        profile_path=profile_path, backend=backend, api_key_env=api_key_env,
+    )
     unknown = sorted(set(cfg) - valid)
     if unknown:
         raise ConfigError(f"Unknown config keys in config.yaml: {_redacted_config_values(unknown)}")

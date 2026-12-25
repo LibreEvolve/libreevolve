@@ -412,3 +412,53 @@ def credential_env_references(
                     }
                 )
     return {"schema": CREDENTIAL_ENV_REFERENCES_SCHEMA, "references": references}
+
+
+def apply_cli_config_layers(
+    problem_config: Mapping[str, Any],
+    config_source: Mapping[str, Any],
+    *,
+    allowed_keys: set[str] | frozenset[str],
+    profile_path: str | os.PathLike[str] | None = None,
+    backend: str | None = None,
+    api_key_env: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply ``--config`` / ``--backend`` / ``--api-key-env`` to a problem config.
+
+    Always scans the problem's ``config.yaml`` mapping for literal credentials.
+    With no flag given it returns both inputs unchanged (copied), so default
+    runs and their manifests are byte-identical.  Otherwise the profile's
+    top-level keys must be ``Config`` fields (``problem_name`` excluded, as for
+    ``config.yaml``) and the returned provenance gains ``profile`` (file name,
+    sha256, bytes) and ``backend_override`` (type, model and env var *name*)
+    entries.  Explicit CLI limit flags are applied by the caller, after this.
+    """
+
+    reject_literal_credentials(problem_config, source="config.yaml")
+    source = dict(config_source)
+    if profile_path is None and backend is None and api_key_env is None:
+        return dict(problem_config), source
+    profile = load_config_profile(profile_path) if profile_path is not None else None
+    if profile is not None:
+        label = f"config profile {profile.source['path']}"
+        unknown = sorted(set(profile.values) - set(allowed_keys))
+        if unknown:
+            shown = ", ".join(repr(redact_sensitive_text(key)) for key in unknown)
+            raise ConfigProfileError(f"Unknown config keys in {label}: {shown}")
+        if "problem_name" in profile.values:
+            raise ConfigProfileError(
+                f"{label} problem_name is not used by the CLI; use --run-name "
+                "to choose the run directory"
+            )
+        source["profile"] = dict(profile.source)
+    merged = build_effective_config_mapping(
+        problem_config, profile=profile, backend=backend, api_key_env=api_key_env
+    )
+    if backend is not None:
+        selected = merged["backends"][0]
+        source["backend_override"] = {
+            "type": selected["type"],
+            "model": selected["model"],
+            "api_key_env": selected.get("api_key_env"),
+        }
+    return merged, source

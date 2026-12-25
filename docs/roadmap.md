@@ -115,6 +115,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: SEARCH/REPLACE diff and full-rewrite mutation modes over
   `EVOLVE-BLOCK` regions, with strict parsing (`core/diff.py`,
   `core/string_edit_parser.py`, `core/candidate.py`).
+- Available today (operator only, not yet wired into the loop): a
+  CodeEvolve-style semantic crossover operator (`core/mutation_operators.py`,
+  `crossover_probability`, default 0.0) that picks a seeded, distant second
+  parent from another MAP-Elites cell or island and falls back to point
+  mutation with a typed reason.
 - Planned: further edit strategies and policies for choosing between them.
 
 ### 4. Prompt Evolution

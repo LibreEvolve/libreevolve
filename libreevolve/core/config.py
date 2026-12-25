@@ -126,6 +126,10 @@ class Config:
     # * (1 + offspring_count) ** -offspring_alpha.
     visit_balanced_offspring_alpha: float = 1.0
     visit_balanced_rank_exponent: float = 1.0
+    # CodeEvolve-style semantic crossover (#359, core/mutation_operators.py):
+    # chance that a proposal combines its parent with a distant second parent.
+    # 0.0 (default) disables it. The loop does not read it yet (Part 2).
+    crossover_probability: float = 0.0
     # Pre-evaluation code-novelty filter against the retained island archive:
     # "off" (default), "warn" (record only) or "reject" (skip evaluation).
     novelty_rejection_mode: str = "off"
@@ -341,6 +345,7 @@ class Config:
             self.evaluator_stdin_file,
         )
         _require_probability("explore_ratio", self.explore_ratio)
+        _require_probability("crossover_probability", self.crossover_probability)
         _require_enum(
             "parent_selection_strategy",
             self.parent_selection_strategy,

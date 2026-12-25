@@ -697,14 +697,19 @@ class PromptSampler:
         failure_memory_top_k: int = 5,
         inspiration_selection: Mapping[str, object] | None = None,
         negative_failure_memory: NegativeFailureMemory | None = None,
+        crossover_partner: Program | None = None,
     ) -> str:
         parent = validate_prompt_parent(parent)
+        crossover_partner = validate_crossover_partner(crossover_partner, parent)
         failure_memory_section, failure_memory_metadata = _render_failure_memory(
             failure_memory, parent, failure_memory_top_k
         )
         inspirations = validate_prompt_inspirations(inspirations)
         if self.holdout_guard is not None:
-            _require_public_prompt_metrics([parent, *inspirations])
+            _require_public_prompt_metrics(
+                [parent, *inspirations]
+                + ([crossover_partner] if crossover_partner is not None else [])
+            )
         if inspiration_selection is not None and not isinstance(
             inspiration_selection, Mapping
         ):
@@ -1241,6 +1246,14 @@ class PromptSampler:
             render_values["recent_failures"] = (
                 f"{render_values['recent_failures']}{negative_failure_section}"
             )
+        crossover_section = ""
+        if crossover_partner is not None:
+            crossover_section = render_crossover_section(crossover_partner, problem)
+            render_values["extra_context"] = (
+                f"{crossover_section}\n{render_values['extra_context']}"
+                if render_values["extra_context"]
+                else crossover_section
+            )
         render_values, context_policy_metadata = apply_prompt_context_policy(
             render_values,
             prompt_context_policy,
@@ -1355,6 +1368,11 @@ class PromptSampler:
                             (f"inspiration[{index + 1}]", program)
                             for index, program in enumerate(visible_inspirations)
                         ),
+                        *(
+                            [("crossover_partner", crossover_partner)]
+                            if crossover_partner is not None
+                            else []
+                        ),
                     ],
                     rendered_sections=render_values,
                 )
@@ -1380,6 +1398,10 @@ class PromptSampler:
         )
         metadata["prompt_sha256"] = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
         metadata["prompt_sha256_scope"] = "rendered_prompt"
+        if crossover_partner is not None:
+            metadata["crossover_context"] = _crossover_context_metadata(
+                parent, crossover_partner, crossover_section, rendered
+            )
         if negative_failure_memory is not None and negative_failure_memory.policy.enabled:
             # Only commit a seeded draw after packing, truncation and guard checks.
             if not (
@@ -1395,6 +1417,59 @@ class PromptSampler:
             )
         self.last_metadata = metadata
         return rendered
+
+
+CROSSOVER_PROMPT_CONTEXT_SCHEMA = "libreevolve.crossover_prompt_context.v1"
+CROSSOVER_SECTION_HEADER = "[CROSSOVER PARTNER - normalized fitness: {score}]"
+CROSSOVER_INSTRUCTIONS = (
+    "This second parent comes from a different region of the archive than the "
+    "current program.\n"
+    "Identify the complementary mechanisms each parent contributes, keep what "
+    "works in each, and combine them into one coherent program.\n"
+    "Edit the current program; do not discard its working parts."
+)
+
+
+def validate_crossover_partner(value: object, parent: Program) -> Program | None:
+    """Check the optional crossover partner passed to ``PromptSampler.build``."""
+    if value is None:
+        return None
+    if not isinstance(value, Program):
+        raise PromptTemplateError("crossover_partner must be a Program")
+    if value.id == parent.id:
+        raise PromptTemplateError("crossover_partner must differ from the parent")
+    return value
+
+
+def render_crossover_section(partner: Program, problem: Problem | None = None) -> str:
+    """Render the second parent of a crossover proposal (#359).
+
+    The section presents the partner's score, metrics and files and asks the
+    model to combine the complementary mechanisms of both parents. It is
+    placed in the ``extra_context`` channel, so every template, including
+    custom ones, shows it without a new template field.
+    """
+    header = CROSSOVER_SECTION_HEADER.format(score=format(_PromptScore(partner.fitness)))
+    return (
+        f"{header}\n"
+        f"{CROSSOVER_INSTRUCTIONS}\n"
+        f"Metrics: {_render_metrics(partner, problem)}\n"
+        f"{_render_program_files(partner)}\n"
+    )
+
+
+def _crossover_context_metadata(
+    parent: Program, partner: Program, section: str, rendered: str
+) -> dict:
+    return {
+        "schema": CROSSOVER_PROMPT_CONTEXT_SCHEMA,
+        "primary_parent_id": parent.id,
+        "secondary_parent_id": partner.id,
+        "channel": "extra_context",
+        "section_chars": len(section),
+        "section_sha256": hashlib.sha256(section.encode("utf-8")).hexdigest(),
+        "rendered": bool(section) and section in rendered,
+    }
 
 
 def _prompt_snapshot_candidates(

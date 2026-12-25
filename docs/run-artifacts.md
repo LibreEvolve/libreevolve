@@ -283,6 +283,20 @@ adds inspirations, models, lanes, prompt program and call ids to its
 not show that a remote call happened as logged. LLM failures and prompt-leak
 rejections write no program, so they have no lineage record.
 
+### Crossover lineage (optional)
+
+`libreevolve.core.mutation_operators` (#359) holds a CodeEvolve-style
+semantic crossover operator. The loop does not call it yet, so current runs
+never write these keys. A crossover child records its second parent in the
+optional `metadata.secondary_parent_ids` list and the decision in
+`metadata.crossover_decision` (`libreevolve.crossover_decision.v1`); a
+point-mutation fallback under an enabled policy keeps only the decision, with
+a typed `fallback_reason`. Both keys sit inside `metadata`, so the frozen
+`libreevolve.history.program.v1` field set does not change, and runs with
+`crossover_probability = 0.0` (the default) write byte-identical records.
+The phylogeny graph shows the second parent as an `inspiration` edge with role
+`secondary_parent` once the loop records it as an inspiration.
+
 ### Phylogeny graph and stepping stones
 
 `libreevolve.population.lineage.read_phylogeny(run_dir)` rebuilds the run's

@@ -1,0 +1,20 @@
+{
+  "schema": "libreevolve.parity_verifier_record.v1",
+  "id": "AE-V06",
+  "kind": "independent_check",
+  "subject_pr": 631,
+  "merge_commit": "git:3ad26c9d71b2cb982e46ca7c7118273cd9e24ded",
+  "checked_heads": [
+    "fb56c9d1"
+  ],
+  "scope": "Fast/strong ensemble scheduler state round-trips through strict JSON into fresh ensembles.",
+  "checks": [
+    "Scheduler state restored into fresh fast/strong ensembles against a local scripted Ollama-compatible endpoint.",
+    "Three scheduling policies replayed six of six selections after step four; lane_schedule kept its 8/2 split."
+  ],
+  "outcome": "passed",
+  "does_not_show": [
+    "Behavior with real, distinct live models.",
+    "Scheduler state across evolve() resume, which is still in progress."
+  ]
+}

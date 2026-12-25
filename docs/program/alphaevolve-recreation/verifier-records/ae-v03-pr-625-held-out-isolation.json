@@ -1,0 +1,20 @@
+{
+  "schema": "libreevolve.parity_verifier_record.v1",
+  "id": "AE-V03",
+  "kind": "independent_check",
+  "subject_pr": 625,
+  "merge_commit": "git:adc37340ad53b002086f7b80f01942c4df98d96b",
+  "checked_heads": [
+    "9cccf656",
+    "adc37340"
+  ],
+  "scope": "Held-out labels, acronyms and companion sources stay out of search-time scoring, stopping, selection and prompts.",
+  "checks": [
+    "All eleven independent held-out leak checks passed at both checked heads.",
+    "A selected offline test subset passed at the checked heads."
+  ],
+  "outcome": "passed",
+  "does_not_show": [
+    "Protection against a candidate that reads held-out files through host access."
+  ]
+}

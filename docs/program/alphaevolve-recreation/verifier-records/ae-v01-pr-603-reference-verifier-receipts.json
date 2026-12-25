@@ -1,0 +1,20 @@
+{
+  "schema": "libreevolve.parity_verifier_record.v1",
+  "id": "AE-V01",
+  "kind": "independent_check",
+  "subject_pr": 603,
+  "merge_commit": "git:a8b648d7e07d5afd85b63328926e37b1170d179d",
+  "checked_heads": [
+    "a8b648d7"
+  ],
+  "scope": "Reference verifier refuses zero-case evidence and binds receipts to the execution.",
+  "checks": [
+    "An empty reference case list is refused (reference_cases_empty) instead of passing.",
+    "Each of the three candidate execution choices produces a distinct verification receipt."
+  ],
+  "outcome": "passed",
+  "does_not_show": [
+    "That the bundled alpha export path uses the reference verifier.",
+    "Prevention of tampering by code running as the same host user; tampering is detected, not prevented."
+  ]
+}

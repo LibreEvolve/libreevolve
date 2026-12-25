@@ -1,0 +1,20 @@
+{
+  "schema": "libreevolve.parity_verifier_record.v1",
+  "id": "AE-V05",
+  "kind": "installed_wheel_check",
+  "subject_pr": 623,
+  "merge_commit": "git:4a754fd249f637c5e375c2db0d7c9858e2e3dbce",
+  "checked_heads": [
+    "4a452419"
+  ],
+  "scope": "The installed wheel runs preflight and the init/doctor/run/show/export path offline.",
+  "checks": [
+    "Seven preflight cases passed without any provider request.",
+    "init, doctor, run, show and export completed with a recorded answer replayed through a local SDK, and export verified the held-out split."
+  ],
+  "outcome": "passed",
+  "does_not_show": [
+    "A live model run or real provider access.",
+    "A multi-generation run with fresh model proposals."
+  ]
+}

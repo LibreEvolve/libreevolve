@@ -294,21 +294,35 @@ def test_candidate_global_state_does_not_leak_into_next_candidate(pool, tmp_path
 
 def test_child_cannot_reach_protocol_descriptors(pool, tmp_path):
     script = _script(tmp_path, "fds.py", """
-        import os
+        import json, os, stat
         open_fds = []
         for fd in range(3, 256):
             try:
-                os.fstat(fd)
-                open_fds.append(fd)
+                info = os.fstat(fd)
             except OSError:
-                pass
-        print(open_fds)
+                continue
+            entropy = (
+                stat.S_ISCHR(info.st_mode)
+                and not os.get_inheritable(fd)
+                and os.path.samestat(info, os.stat("/dev/urandom"))
+            )
+            open_fds.append("urandom" if entropy else fd)
+        print(json.dumps(open_fds))
     """)
     result = pool.try_run([sys.executable, str(script)], cwd=tmp_path, env=_env(),
                           timeout_sec=30)
     assert result is not None and result.returncode == 0
-    # Only descriptors the script itself opened during start-up may remain.
-    assert eval(result.stdout.decode()) == []
+    # Some Python builds retain a private /dev/urandom handle when the
+    # worker imports random. Require independent cold-start evidence for it.
+    observed = json.loads(result.stdout)
+    assert observed in ([], ["urandom"])
+    if observed:
+        startup = "import random\nrandom.seed()\n"
+        cold = subprocess.check_output(
+            [sys.executable, "-c", startup + script.read_text(encoding="utf-8")],
+            cwd=tmp_path, env=_env(), close_fds=True, timeout=30,
+        )
+        assert json.loads(cold) == observed
 
 
 def test_hash_seed_change_uses_a_matching_zygote(pool, tmp_path):

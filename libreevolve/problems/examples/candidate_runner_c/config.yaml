@@ -1,0 +1,59 @@
+max_generations: 20
+initial_program_validity_policy: alphaevolve_strict
+validator_network_policy: host
+# The host compiler needs PATH to find its assembler and linker, and TMPDIR
+# for intermediates on macOS. Only run this example with a trusted toolchain
+# PATH; no provider keys are forwarded.
+validator_env_allowlist:
+  - PATH
+  - TMPDIR
+candidate_language_runners:
+  - language: c
+    candidate_role: task_primary_text
+    file_patterns:
+      - solution.c
+    marker_grammar: whole_file_text_v1
+    runner_command:
+      - "{workspace}/program.exe"
+    execution_status: executable_local_subprocess
+    notes: Runs the locally compiled C executable; this is not a security sandbox.
+candidate_build_systems:
+  - name: c_compiler
+    build_files:
+      - solution.c
+      - toolchain.lock
+    build_command:
+      - "{toolchain}"
+      - -O2
+      - -std=c11
+      - -Wall
+      - -Wextra
+      - -Werror
+      - solution.c
+      - -o
+      - program.exe
+    artifact_patterns:
+      - program.exe
+    toolchain_candidates:
+      - clang
+      - gcc
+      - cc
+    toolchain_version_command:
+      - "{toolchain}"
+      - --version
+    # sha256 of initial_programs/seed_1/toolchain.lock as materialized (LF).
+    # A candidate that edits the lock fails with candidate_runner_lock_mismatch
+    # before any compiler runs. Compiler versions are host-specific, so no
+    # toolchain_executable_sha256 or toolchain_version_output_sha256 is pinned;
+    # the observed identity is recorded instead.
+    dependency_lock_sha256:
+      toolchain.lock: 90f550ecf690fc25b895e589797d6861a6aeb37311fb2e4e50e9725a307b12a3  # pragma: allowlist secret
+    execution_status: executable_local_subprocess
+    notes: Resolves a host C compiler and records its identity; compiler versions are not pinned.
+eval_stages:
+  - name: run_c
+    role: main_test
+    mode: candidate_runner
+    language_runner: c
+    build_system: c_compiler
+    timeout_sec: 20

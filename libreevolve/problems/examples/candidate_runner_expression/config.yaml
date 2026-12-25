@@ -1,0 +1,41 @@
+max_generations: 20
+initial_program_validity_policy: alphaevolve_strict
+# candidate_runner stages launch host child processes, which needs the host
+# network policy: denying network would need an OS sandbox this runner lacks.
+validator_network_policy: host
+candidate_language_runners:
+  - language: expression
+    candidate_role: task_primary_text
+    file_patterns:
+      - solution.expr
+    marker_grammar: whole_file_text_v1
+    runner_command:
+      - "{python}"
+      - -I
+      - -B
+      - -c
+      - "import pathlib, sys; print(eval(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), {'__builtins__': {}}, {}))"
+      - "{workspace}/build/program.expr"
+    execution_status: executable_local_subprocess
+    notes: Local expression-language runner on the host Python; not a security sandbox.
+candidate_build_systems:
+  - name: expression_copy
+    build_files:
+      - solution.expr
+    build_command:
+      - "{python}"
+      - -I
+      - -B
+      - -c
+      - "import pathlib; pathlib.Path('build').mkdir(exist_ok=True); pathlib.Path('build/program.expr').write_bytes(pathlib.Path('solution.expr').read_bytes())"
+    artifact_patterns:
+      - build/**
+    execution_status: executable_local_subprocess
+    notes: Copies the task-primary expression into a generated build artifact.
+eval_stages:
+  - name: run_expression
+    role: main_test
+    mode: candidate_runner
+    language_runner: expression
+    build_system: expression_copy
+    timeout_sec: 10

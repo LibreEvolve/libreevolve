@@ -1854,6 +1854,13 @@ from libreevolve.problems.context_loader import (
 _EXAMPLES_ROOT = Path(__file__).resolve().parents[2] / "libreevolve" / "problems" / "examples"
 
 
+_RUNNER_EXAMPLES = frozenset({
+    "candidate_runner_c",
+    "candidate_runner_expression",
+    "candidate_runner_python_oci",
+})
+
+
 def _example_problem_dirs() -> list[Path]:
     return sorted(
         path for path in _EXAMPLES_ROOT.iterdir()
@@ -1903,8 +1910,19 @@ def test_every_bundled_example_loads_byte_identically():
         assert (first.context_files, first.context_sources, first.context_policy) == (
             {}, [], {},
         )
-        assert first.candidate_language_runners == []
-        assert first.candidate_build_systems == []
+        if problem_dir.name in _RUNNER_EXAMPLES:
+            # The candidate_runner examples are the only ones that declare runners.
+            (stage,) = first.spec.candidate_runner_stages
+            assert [r["language"] for r in first.candidate_language_runners] == [
+                stage.language_runner
+            ]
+            assert [b["name"] for b in first.candidate_build_systems] == [stage.build_system]
+            assert first.candidate_language_runners == second.candidate_language_runners
+            assert first.candidate_build_systems == second.candidate_build_systems
+        else:
+            assert first.candidate_language_runners == []
+            assert first.candidate_build_systems == []
+    assert _RUNNER_EXAMPLES <= {path.name for path in examples}
 
 
 def test_missing_context_directory_is_empty(tmp_path):

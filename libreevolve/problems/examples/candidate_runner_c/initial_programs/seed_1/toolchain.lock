@@ -1,0 +1,9 @@
+schema=libreevolve.c_toolchain_lock.v1
+language_standard=c11
+optimization=-O2
+warnings=-Wall -Wextra -Werror
+source=solution.c
+output=program.exe
+toolchain_candidates=clang gcc cc
+toolchain_version_pin=none
+external_dependencies=none

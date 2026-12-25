@@ -27,7 +27,12 @@ on `main`.
   `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`),
   `matrix_multiplication`,
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
-  `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`.
+  `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`,
+  and the `candidate_runner` examples
+  `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
+  (host C compiler, sha256-pinned `toolchain.lock`) and
+  `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
+  `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
 - A local sanitized share-export workflow that inspects an allowlisted frozen
   record and renders deterministic static files without executing candidate code

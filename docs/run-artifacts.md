@@ -17,7 +17,7 @@ to interpret the records.
 | `llm_calls.jsonl` | Bounded call and reward records, reported usage and local errors. |
 | `prompt_history.jsonl` | Prompt selection and score records. |
 | `evaluator_results.jsonl` | Saved evaluator results linked to candidates. |
-| `best.py`, `best_workspace/` | Best retained candidate text and workspace. |
+| `best.py`, `best_workspace/` | Best retained candidate text and workspace. `best.py` is written only for a Python primary file; a non-Python best (for example `solution.c`) is saved only as `best_workspace/<primary_file>`. |
 | `evaluator_artifacts/` | Optional bounded evaluator output evidence; see [artifact source identity](artifact-source-identity.md). |
 | `*_invalid.jsonl` | Quarantined malformed records; diagnostics, never accepted state. |
 

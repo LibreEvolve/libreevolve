@@ -1,0 +1,3 @@
+Evolve solution.py so the program prints an integer as close as possible to 42.
+
+Only solution.py is intended to change; toolchain.lock is pinned by sha256. The candidate is byte-compiled and executed inside a digest-pinned, network-disabled OCI image that must already be present locally. The problem-owned Python validator remains the only authority that converts process output into metrics.

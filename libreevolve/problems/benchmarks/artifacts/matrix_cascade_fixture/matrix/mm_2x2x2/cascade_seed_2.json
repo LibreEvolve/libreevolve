@@ -1,0 +1,442 @@
+{
+  "candidates": {
+    "float_near_solution": {
+      "certificate": null,
+      "execution_order": [
+        "exact_structure"
+      ],
+      "failed_stage": "exact_structure",
+      "inverse_rank": null,
+      "promoted": false,
+      "promotion_bound": 8,
+      "rank": null,
+      "reason": "non_exact_coefficient",
+      "seed": 2,
+      "stages": [
+        {
+          "detail": "u[0][0] must be an int, Fraction or 'p/q' string, got float",
+          "name": "exact_structure",
+          "prune_reason": null,
+          "reason": "non_exact_coefficient",
+          "status": "failed"
+        },
+        {
+          "name": "smoke_cases",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "main_cases",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "exact_certificate",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "rank_promotion",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        }
+      ]
+    },
+    "naive_rank8": {
+      "certificate": {
+        "arithmetic": "exact",
+        "certified": true,
+        "claim_scope": "upper_bound_rank_le_claimed_rank_over_field",
+        "claimed_rank": 8,
+        "decomposition_sha256": "sha256:75b4cfd286d6cbfebd01b36a8ed2940acd30d76a6ab11589555ae3790b6ec4a3",
+        "detail": "exact reconstruction of <2,2,2>",
+        "effective_rank": 8,
+        "field": "Z",
+        "first_mismatch": null,
+        "mismatch_count": 0,
+        "reason": null,
+        "schema": "libreevolve.matrix_certificate.v1",
+        "shape": [
+          2,
+          2,
+          2
+        ]
+      },
+      "execution_order": [
+        "exact_structure",
+        "smoke_cases",
+        "main_cases",
+        "exact_certificate",
+        "rank_promotion"
+      ],
+      "failed_stage": "rank_promotion",
+      "inverse_rank": "1/8",
+      "promoted": false,
+      "promotion_bound": 8,
+      "rank": 8,
+      "reason": "rank_not_improving",
+      "seed": 2,
+      "stages": [
+        {
+          "detail": "8 exact terms over Z",
+          "name": "exact_structure",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        },
+        {
+          "case_order": [
+            1,
+            2,
+            3,
+            0
+          ],
+          "cases_checked": 4,
+          "detail": null,
+          "failing_cases": [],
+          "name": "smoke_cases",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        },
+        {
+          "case_order": [
+            11,
+            10,
+            7,
+            1,
+            6,
+            0,
+            8,
+            3,
+            9,
+            4,
+            2,
+            5
+          ],
+          "cases_checked": 12,
+          "detail": null,
+          "failing_cases": [],
+          "name": "main_cases",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        },
+        {
+          "detail": "exact reconstruction of <2,2,2>",
+          "name": "exact_certificate",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        },
+        {
+          "detail": "rank 8 vs exclusive bound 8",
+          "name": "rank_promotion",
+          "prune_reason": null,
+          "reason": "rank_not_improving",
+          "status": "failed"
+        }
+      ]
+    },
+    "rank_understated": {
+      "certificate": null,
+      "execution_order": [
+        "exact_structure"
+      ],
+      "failed_stage": "exact_structure",
+      "inverse_rank": null,
+      "promoted": false,
+      "promotion_bound": 8,
+      "rank": null,
+      "reason": "claimed_rank_below_factors",
+      "seed": 2,
+      "stages": [
+        {
+          "detail": "claimed rank 7 but the scheme uses 8 terms",
+          "name": "exact_structure",
+          "prune_reason": null,
+          "reason": "claimed_rank_below_factors",
+          "status": "failed"
+        },
+        {
+          "name": "smoke_cases",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "main_cases",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "exact_certificate",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "rank_promotion",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        }
+      ]
+    },
+    "rational_near_miss": {
+      "certificate": null,
+      "execution_order": [
+        "exact_structure",
+        "smoke_cases"
+      ],
+      "failed_stage": "smoke_cases",
+      "inverse_rank": "1/7",
+      "promoted": false,
+      "promotion_bound": 8,
+      "rank": 7,
+      "reason": "case_mismatch",
+      "seed": 2,
+      "stages": [
+        {
+          "detail": "7 exact terms over Q",
+          "name": "exact_structure",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        },
+        {
+          "case_order": [
+            1,
+            2,
+            3,
+            0
+          ],
+          "cases_checked": 4,
+          "detail": "smoke_cases case 1 differs from the exact product",
+          "failing_cases": [
+            1,
+            2,
+            3,
+            0
+          ],
+          "name": "smoke_cases",
+          "prune_reason": null,
+          "reason": "case_mismatch",
+          "status": "failed"
+        },
+        {
+          "name": "main_cases",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "exact_certificate",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "rank_promotion",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        }
+      ]
+    },
+    "strassen_rank7": {
+      "certificate": {
+        "arithmetic": "exact",
+        "certified": true,
+        "claim_scope": "upper_bound_rank_le_claimed_rank_over_field",
+        "claimed_rank": 7,
+        "decomposition_sha256": "sha256:9cb6a40209de5befd356c2f1065a61094fec1442cd779f092b503472308d72e4",
+        "detail": "exact reconstruction of <2,2,2>",
+        "effective_rank": 7,
+        "field": "Z",
+        "first_mismatch": null,
+        "mismatch_count": 0,
+        "reason": null,
+        "schema": "libreevolve.matrix_certificate.v1",
+        "shape": [
+          2,
+          2,
+          2
+        ]
+      },
+      "execution_order": [
+        "exact_structure",
+        "smoke_cases",
+        "main_cases",
+        "exact_certificate",
+        "rank_promotion"
+      ],
+      "failed_stage": null,
+      "inverse_rank": "1/7",
+      "promoted": true,
+      "promotion_bound": 8,
+      "rank": 7,
+      "reason": null,
+      "seed": 2,
+      "stages": [
+        {
+          "detail": "7 exact terms over Z",
+          "name": "exact_structure",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        },
+        {
+          "case_order": [
+            1,
+            2,
+            3,
+            0
+          ],
+          "cases_checked": 4,
+          "detail": null,
+          "failing_cases": [],
+          "name": "smoke_cases",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        },
+        {
+          "case_order": [
+            11,
+            10,
+            7,
+            1,
+            6,
+            0,
+            8,
+            3,
+            9,
+            4,
+            2,
+            5
+          ],
+          "cases_checked": 12,
+          "detail": null,
+          "failing_cases": [],
+          "name": "main_cases",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        },
+        {
+          "detail": "exact reconstruction of <2,2,2>",
+          "name": "exact_certificate",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        },
+        {
+          "detail": "rank 7 vs exclusive bound 8",
+          "name": "rank_promotion",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        }
+      ]
+    },
+    "wrong_factor": {
+      "certificate": null,
+      "execution_order": [
+        "exact_structure",
+        "smoke_cases"
+      ],
+      "failed_stage": "smoke_cases",
+      "inverse_rank": "1/7",
+      "promoted": false,
+      "promotion_bound": 8,
+      "rank": 7,
+      "reason": "case_mismatch",
+      "seed": 2,
+      "stages": [
+        {
+          "detail": "7 exact terms over Z",
+          "name": "exact_structure",
+          "prune_reason": null,
+          "reason": null,
+          "status": "passed"
+        },
+        {
+          "case_order": [
+            1,
+            2,
+            3,
+            0
+          ],
+          "cases_checked": 4,
+          "detail": "smoke_cases case 1 differs from the exact product",
+          "failing_cases": [
+            1,
+            2,
+            3,
+            0
+          ],
+          "name": "smoke_cases",
+          "prune_reason": null,
+          "reason": "case_mismatch",
+          "status": "failed"
+        },
+        {
+          "name": "main_cases",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "exact_certificate",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "rank_promotion",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        }
+      ]
+    },
+    "wrong_shape": {
+      "certificate": null,
+      "execution_order": [
+        "exact_structure"
+      ],
+      "failed_stage": "exact_structure",
+      "inverse_rank": null,
+      "promoted": false,
+      "promotion_bound": 8,
+      "rank": null,
+      "reason": "shape_mismatch",
+      "seed": 2,
+      "stages": [
+        {
+          "detail": "u[4] has 3 entries, expected 4",
+          "name": "exact_structure",
+          "prune_reason": null,
+          "reason": "shape_mismatch",
+          "status": "failed"
+        },
+        {
+          "name": "smoke_cases",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "main_cases",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "exact_certificate",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        },
+        {
+          "name": "rank_promotion",
+          "prune_reason": "upstream_failed",
+          "status": "pruned"
+        }
+      ]
+    }
+  },
+  "fixture": true,
+  "schema": "libreevolve.matrix_cascade_seed_trace.v1",
+  "seed": 2,
+  "target_id": "mm_2x2x2"
+}

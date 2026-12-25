@@ -1,0 +1,87 @@
+{
+  "claim_boundary": "Scripted control fixture: a fixed proposal pool replayed in seeded order through the exact cascade. No model is called and no search ability is shown. The retained rank-7 scheme is Strassen's published 1969 algorithm; its certificate proves rank(<2,2,2>) <= 7 over Z and claims nothing new.",
+  "claim_ready": false,
+  "final_certificate": {
+    "arithmetic": "exact",
+    "certified": true,
+    "claim_scope": "upper_bound_rank_le_claimed_rank_over_field",
+    "claimed_rank": 7,
+    "decomposition_sha256": "sha256:9cb6a40209de5befd356c2f1065a61094fec1442cd779f092b503472308d72e4",
+    "detail": "exact reconstruction of <2,2,2>",
+    "effective_rank": 7,
+    "field": "Z",
+    "first_mismatch": null,
+    "mismatch_count": 0,
+    "reason": null,
+    "schema": "libreevolve.matrix_certificate.v1",
+    "shape": [
+      2,
+      2,
+      2
+    ]
+  },
+  "fixture": true,
+  "fixture_mode": "scripted_control",
+  "llm_calls": 0,
+  "per_seed": [
+    {
+      "final_certified": true,
+      "final_rank": 7,
+      "generations": 8,
+      "lineage_length": 1,
+      "promotions": 1,
+      "seed": 0,
+      "sha256": "sha256:63af2b0e15527dec2cc2435d351f83ea2a796c2273f1a3737141df0dddb729f9"
+    },
+    {
+      "final_certified": true,
+      "final_rank": 7,
+      "generations": 8,
+      "lineage_length": 1,
+      "promotions": 1,
+      "seed": 1,
+      "sha256": "sha256:01602a136e7a8a704d4273800930796d7153ac9a150fb7a361a7dee028dd9e6b"
+    },
+    {
+      "final_certified": true,
+      "final_rank": 7,
+      "generations": 8,
+      "lineage_length": 1,
+      "promotions": 1,
+      "seed": 2,
+      "sha256": "sha256:7c586a7004a835e4baaa4e33ee9f9ab8f74889937b985813e68d378fb81c8116"
+    },
+    {
+      "final_certified": true,
+      "final_rank": 7,
+      "generations": 8,
+      "lineage_length": 1,
+      "promotions": 1,
+      "seed": 3,
+      "sha256": "sha256:4d0bdbe1cf21b814a13b9646ea84b20f906141150f0d804417d6267049dbaa28"
+    }
+  ],
+  "proposal_pool": [
+    "float_near_solution",
+    "naive_rank8",
+    "naive_rank8_repeat",
+    "rank_understated",
+    "rational_near_miss",
+    "strassen_rank7",
+    "wrong_factor",
+    "wrong_shape"
+  ],
+  "schema": "libreevolve.matrix_evolution_fixture_report.v1",
+  "seeds": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "shape": [
+    2,
+    2,
+    2
+  ],
+  "target_id": "mm_2x2x2"
+}

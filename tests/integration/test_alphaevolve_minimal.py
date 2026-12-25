@@ -134,7 +134,7 @@ def test_installed_demo_runs_two_families_and_rejects_tampering(tmp_path, no_net
         assert verification["seed"]["expected_sha256_checked"] is True
         assert [check["check"] for check in verification["checks"]] == [
             "export_manifest", "artifact_digests", "run_record_digests",
-            "run_manifest_consistency", "lineage", "seed_digest",
+            "run_manifest_consistency", "lineage", "validator_boundary", "seed_digest",
             "reference_verification", "score",
         ]
     assert len(verifier_pids) == len(FAMILIES)

@@ -118,7 +118,15 @@ _SEED_SOURCE_ALLOWED_KEYS = {
     "seed_contribution_roles",
     "seed_prior_technique",
     "seed_background_refs",
+    "seed_sha256",
+    "seed_digest_status",
 }
+# Seed digest fields that ``problems.loader`` attaches when ``seed_policy.yaml``
+# declares ``seed_digests``. ``seed_sha256`` is the canonical workspace digest
+# of the loaded seed; ``verified`` means it matched a declared digest and
+# ``undeclared`` means the policy declared digests but none for this seed.
+_SEED_DIGEST_STATUSES = frozenset({"verified", "undeclared"})
+_SEED_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _SEED_SOURCE_KINDS = {"file", "directory", "inline", "workspace"}
 _SEED_IDEA_ORIGINS = {
     "unknown",
@@ -3354,8 +3362,40 @@ def _validate_seed_source_record(index: int, source: object | None) -> dict:
     elif "static_files" in normalized:
         normalized["static_file_count"] = len(normalized["static_files"])
     _normalize_seed_idea_metadata(label, source, normalized)
+    _normalize_seed_digest_metadata(label, source, normalized)
     _validate_seed_source_json_size(label, normalized)
     return normalized
+
+
+def _normalize_seed_digest_metadata(
+    label: str,
+    source: Mapping[str, object],
+    normalized: dict,
+) -> None:
+    """Validate the optional seed digest fields written by the problem loader.
+
+    Both fields are optional and additive: records without them validate as
+    before. A ``verified`` status without the digest it was verified against
+    fails closed.
+    """
+    if "seed_sha256" in source:
+        digest = source["seed_sha256"]
+        if not isinstance(digest, str) or _SEED_SHA256_RE.fullmatch(digest) is None:
+            raise StrictJsonlError(
+                f"{label}.seed_sha256 must be a 64-character lowercase hex SHA-256 digest"
+            )
+        normalized["seed_sha256"] = digest
+    if "seed_digest_status" in source:
+        status = source["seed_digest_status"]
+        if not isinstance(status, str) or status not in _SEED_DIGEST_STATUSES:
+            raise StrictJsonlError(
+                f"{label}.seed_digest_status must be one of {sorted(_SEED_DIGEST_STATUSES)}"
+            )
+        if status == "verified" and "seed_sha256" not in normalized:
+            raise StrictJsonlError(
+                f"{label}.seed_digest_status 'verified' requires seed_sha256"
+            )
+        normalized["seed_digest_status"] = status
 
 
 def _normalize_seed_idea_metadata(

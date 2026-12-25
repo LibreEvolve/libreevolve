@@ -31,6 +31,10 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 
+from libreevolve.core.prompt_context_snapshot import (
+    PROGRAM_ROLE_INSPIRATION,
+    PROMPT_CONTEXT_SNAPSHOT_SCHEMA,
+)
 from libreevolve.llm.bandit_policies import UNCLASSIFIED_LANE, classify_lane
 
 PROPOSAL_LINEAGE_SCHEMA = "libreevolve.proposal_lineage.v1"
@@ -310,7 +314,11 @@ def lineage_from_history_record(record: Mapping[str, object]) -> ProposalLineage
     metadata = _mapping(record.get("metadata"))
     stored = metadata.get(PROPOSAL_LINEAGE_METADATA_KEY)
     if isinstance(stored, Mapping):
-        return ProposalLineage.from_record(stored, source=LINEAGE_SOURCE_RECORDED)
+        # History owns identity. A nested ID must never redirect a lookup or
+        # overwrite a different program. RunLineage.check compares the original.
+        return ProposalLineage.from_record(
+            {**stored, "program_id": program_id}, source=LINEAGE_SOURCE_RECORDED
+        )
     generation = record.get("generation", 0)
     lineage = record.get("lineage")
     derived = build_proposal_lineage(
@@ -345,6 +353,8 @@ class RunLineage:
         self._records: dict[str, ProposalLineage] = {}
         for row in history_rows:
             lineage = lineage_from_history_record(row)
+            if lineage.program_id in self._records:
+                raise LineageReadError(f"duplicate history program ID {lineage.program_id!r}")
             self._rows[lineage.program_id] = row
             self._records[lineage.program_id] = lineage
         self._calls: dict[str, Mapping[str, object]] = {}
@@ -432,6 +442,10 @@ class RunLineage:
 
         row = self._rows[program_id]
         if record.source == LINEAGE_SOURCE_RECORDED:
+            metadata = _mapping(row.get("metadata"))
+            stored = _mapping(metadata.get(PROPOSAL_LINEAGE_METADATA_KEY))
+            if stored.get("program_id") != program_id:
+                issue("program_id_mismatch", "stored lineage ID differs from the history row")
             generation = row.get("generation", 0)
             lineage = row.get("lineage")
             rebuilt = build_proposal_lineage(
@@ -441,7 +455,7 @@ class RunLineage:
                 lineage=lineage if isinstance(lineage, list) else [],
                 metadata={
                     k: v
-                    for k, v in _mapping(row.get("metadata")).items()
+                    for k, v in metadata.items()
                     if k != PROPOSAL_LINEAGE_METADATA_KEY
                 },
             )
@@ -459,6 +473,9 @@ class RunLineage:
         if parent is None:
             issue("unknown_parent", f"parent {record.parent_id} is not in history")
         else:
+            # A serial proposal may sample an earlier sibling in its own generation.
+            if record.generation < parent.generation:
+                issue("parent_generation", "parent was generated after the child")
             expected = parent.ancestor_ids + (parent.program_id,)
             if record.ancestor_ids != expected:
                 issue("ancestor_mismatch", "ancestor_ids do not extend the parent's chain")
@@ -579,6 +596,20 @@ def _inspiration_refs(
         visible_ids = diversity.get("visible_program_ids")
         if isinstance(visible_ids, list):
             visible = {item for item in visible_ids if isinstance(item, str)}
+    # Sampler roles predate template selection and section packing. A render
+    # snapshot can exclude a sampled inspiration, or omit it due to truncation.
+    snapshot = _mapping(prompt_diagnostics.get("prompt_context_snapshot"))
+    rendered: dict[str, bool] = {}
+    if snapshot.get("schema") == PROMPT_CONTEXT_SNAPSHOT_SCHEMA:
+        visible = None
+        programs = snapshot.get("programs")
+        if isinstance(programs, list):
+            for entry in programs:
+                if not isinstance(entry, Mapping) or entry.get("role") != PROGRAM_ROLE_INSPIRATION:
+                    continue
+                pid, included = entry.get("program_id"), entry.get("included")
+                if isinstance(pid, str) and isinstance(included, bool):
+                    rendered[pid] = included or rendered.get(pid, False)
     strategy = _optional_str(selection.get("strategy"))
     default_role = f"{_DEFAULT_INSPIRATION_ROLE}:{strategy}" if strategy else _DEFAULT_INSPIRATION_ROLE
     refs: list[InspirationRef] = []
@@ -590,7 +621,7 @@ def _inspiration_refs(
                 program_id=program_id,
                 order=len(refs),
                 role=roles.get(program_id, default_role),
-                prompt_visible=None if visible is None else program_id in visible,
+                prompt_visible=rendered.get(program_id) if visible is None else program_id in visible,
             )
         )
     return refs

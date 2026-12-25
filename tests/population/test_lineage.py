@@ -18,6 +18,7 @@ from libreevolve.core.loop import evolve
 from libreevolve.core.proposal_lineage import (
     LINEAGE_SOURCE_DERIVED,
     LINEAGE_SOURCE_RECORDED,
+    LineageReadError,
     PROPOSAL_LINEAGE_METADATA_KEY,
     PROPOSAL_LINEAGE_SCHEMA,
     ProposalLineage,
@@ -240,6 +241,40 @@ def test_check_reports_tampered_call_stream_and_stored_record(run_dir, tmp_path)
     assert any(dropped["id"] in issue.detail for issue in issues)
 
 
+@pytest.mark.parametrize("collide", [False, True])
+def test_nested_program_id_cannot_redirect_history(run_dir, collide):
+    rows = _rows(run_dir / "history.jsonl")
+    child = rows[-1]
+    wrong_id = rows[0]["id"] if collide else "unrelated"
+    child["metadata"][PROPOSAL_LINEAGE_METADATA_KEY]["program_id"] = wrong_id
+    lineage = RunLineage(rows, _rows(run_dir / "llm_calls.jsonl"))
+    assert lineage.program_ids == tuple(row["id"] for row in rows)
+    assert lineage.get(child["id"]).program_id == child["id"]
+    assert lineage.get(rows[0]["id"]).parent_id is None
+    assert [(i.program_id, i.code) for i in lineage.check()] == [
+        (child["id"], "program_id_mismatch")
+    ]
+
+
+def test_duplicate_history_id_is_ambiguous(run_dir):
+    rows = _rows(run_dir / "history.jsonl")
+    with pytest.raises(LineageReadError, match="duplicate"):
+        RunLineage([*rows, rows[0]])
+
+
+def test_generation_cannot_precede_parent_but_same_generation_is_possible():
+    rows = [
+        {"id": "s", "generation": 0},
+        {"id": "p", "generation": 2, "parent_id": "s", "lineage": ["s"]},
+        {"id": "c", "generation": 2, "parent_id": "p", "lineage": ["s", "p"]},
+    ]
+    assert not any(i.code == "parent_generation" for i in RunLineage(rows).check())
+    rows[-1]["generation"] = 0
+    assert ("c", "parent_generation") in {
+        (i.program_id, i.code) for i in RunLineage(rows).check()
+    }
+
+
 def test_check_reports_broken_parent_and_inspiration_links(run_dir):
     rows = _rows(run_dir / "history.jsonl")
     child = next(row for row in rows if row["parent_id"] is not None)
@@ -321,6 +356,38 @@ def test_build_records_template_alternatives_and_role_provenance():
     }
     assert record.root_seed_id == "seed"
     assert ProposalLineage.from_record(record.to_record()) == record
+
+
+def test_rendered_inspiration_visibility_takes_precedence_over_sampler_roles():
+    selection = ["hidden", "shown", "truncated"]
+    metadata = {
+        "inspiration_selection": {"selected_program_ids": selection},
+        "prompt_diagnostics": {
+            "inspiration_provenance": {
+                "selected_inspiration_roles": [
+                    {"program_id": pid, "role": "niche"} for pid in selection
+                ]
+            },
+            "prompt_context_snapshot": {
+                "schema": "libreevolve.prompt_context_snapshot.v1",
+                "programs": [
+                    {"program_id": "hidden", "role": "parent", "included": True},
+                    {"program_id": "hidden", "role": "inspiration", "included": False},
+                    {"program_id": "shown", "role": "inspiration", "included": True},
+                ],
+                "programs_truncated": 1,
+            },
+        },
+    }
+    record = build_proposal_lineage(
+        program_id="child", generation=2, parent_id="hidden", lineage=["hidden"],
+        metadata=metadata,
+    )
+    assert [(r["program_id"], r["role"], r["prompt_visible"]) for r in record["inspirations"]] == [
+        ("hidden", "niche", False),
+        ("shown", "niche", True),
+        ("truncated", "niche", None),
+    ]
 
 
 def test_from_record_rejects_wrong_schema():

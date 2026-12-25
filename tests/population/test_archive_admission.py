@@ -6,18 +6,19 @@ import pytest
 
 from tests.population.archive_admission_scenario import (
     SCENARIO_VARIANTS,
+    canonical_floats,
     canonical_sha256,
     load_golden,
     redact_digests,
     run_scenario,
 )
 
-# canonical_sha256 of each unredacted scenario result on origin/main
-# c87e7b62, before the separation. It pins the RNG-state digests that the
-# golden JSON file shows as placeholders.
+# canonical_sha256 of each unredacted, float-canonicalized scenario result on
+# origin/main c87e7b62, before the separation. It pins the RNG-state digests
+# that the golden JSON file shows as placeholders.
 GOLDEN_SHA256 = {
-    "default": "44c4fc314dfec520b6030bf35a61901896180bcdb8d9358a093260be3448be8f",  # pragma: allowlist secret
-    "single_island": "7e5b8a91ba82216e8fff54800145a6d42fe0680cf6153cdaf26e99932a645bdd",  # pragma: allowlist secret
+    "default": "0c73a51eb782360b5f45d0d055322bd1eb0470c8e6d432a311a66700adfb12a1",  # pragma: allowlist secret
+    "single_island": "85fa52ce394f6504b0bebe4257d01f00a2635dbb119f799d53b4869d0bb9fa71",  # pragma: allowlist secret
 }
 
 
@@ -32,6 +33,17 @@ def test_default_policy_reproduces_golden_admission_and_sampling(tmp_path, varia
     assert redacted["inspirations"] == golden["inspirations"]
     assert redacted == golden
     assert canonical_sha256(observed) == GOLDEN_SHA256[variant]
+
+def test_golden_canonicalization_absorbs_one_ulp_platform_drift():
+    # macOS arm64 and Linux x86-64 disagreed in the last bit of this
+    # diversity descriptor; both must canonicalize to the same golden value.
+    linux, macos = 0.18487864383638852, 0.18487864383638863
+    assert linux != macos
+    assert canonical_floats({"diversity": linux}) == canonical_floats({"diversity": macos})
+    assert canonical_sha256(canonical_floats([linux])) == canonical_sha256(
+        canonical_floats([macos])
+    )
+
 
 # --- separated statuses -----------------------------------------------------
 

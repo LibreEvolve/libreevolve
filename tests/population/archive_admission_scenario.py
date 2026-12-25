@@ -170,7 +170,26 @@ def run_scenario(log_dir: Path, **config_overrides) -> tuple[ProgramDatabase, di
         "best": db.best().id,
         "all_program_ids": [program.id for program in db.all_programs()],
     }
-    return db, json.loads(json.dumps(result, sort_keys=True))
+    return db, canonical_floats(json.loads(json.dumps(result, sort_keys=True)))
+
+
+# Descriptor values such as ``diversity`` come from libm-backed arithmetic and
+# differ by one ULP across platforms (macOS arm64 vs Linux x86-64), so floats
+# are rounded before comparing and hashing. Ids, order and every selection
+# decision still compare exactly.
+FLOAT_DECIMALS = 10
+
+
+def canonical_floats(value: object) -> object:
+    """Round every float to ``FLOAT_DECIMALS`` places, recursively."""
+    if isinstance(value, dict):
+        return {key: canonical_floats(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [canonical_floats(item) for item in value]
+    if isinstance(value, float) and math.isfinite(value):
+        rounded = round(value, FLOAT_DECIMALS)
+        return 0.0 if rounded == 0 else rounded
+    return value
 
 
 _SHA256_HEX = re.compile(r"\A[0-9a-f]{64}\Z")

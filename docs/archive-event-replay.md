@@ -82,9 +82,10 @@ Failures raise `ArchiveEventReplayError` or its subclass
 - `ProgramDatabase.replay_archive_events()` replays the database's own
   streams against its live state.
 - `libreevolve/core/runtime_restore.py` requires a `verified` replay before
-  planning a restore. That planner is not yet reachable from the CLI.
-- `libreevolve resume` does not replay the archive; it restores state from
-  the controller checkpoint. See
+  planning a restore. The CLI reaches it only through the opt-in
+  `libreevolve resume --restore-runtime-from-manifest`.
+- Plain `libreevolve resume` does not replay the archive; it restores state
+  from the controller checkpoint. See
   [CLI run, resume and export](cli-run-resume-export.md#resume).
 
 ## Limits

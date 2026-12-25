@@ -106,6 +106,7 @@ RUNTIME_RESTORE_PLAN_SCHEMA = "libreevolve.runtime_restore_plan.v1"
 RUNTIME_RESTORE_IDENTITY_SCHEMA = "libreevolve.runtime_restore_identity.v1"
 RUNTIME_RESTORE_DIAGNOSTIC_SCHEMA = "libreevolve.runtime_restore_diagnostic.v1"
 PROBLEM_RESTORE_HASH_SCHEMA = "libreevolve.problem_restore_hash.v1"
+RUNTIME_RESTORE_APPLIED_SCHEMA = "libreevolve.runtime_restore_applied.v1"
 
 KIND_INCOMPATIBLE = "incompatible"
 KIND_TAMPERED = "tampered"
@@ -117,6 +118,9 @@ BUDGET_SOURCE_CHECKPOINT = "controller_checkpoint"
 BUDGET_SOURCE_MANIFEST = "manifest_runtime"
 
 _BUDGET_SNAPSHOT_FIELDS = ("wall_clock", "limits", "consumed", "stop_reason")
+#: Fields evolve()'s ``_mark_runtime_wall_clock_status`` adds to the manifest's
+#: wall clock when a run completes or aborts.
+_WALL_CLOCK_STATUS_ANNOTATIONS = frozenset({"final_status", "completed_at", "aborted_at"})
 #: The Codex OAuth lane's scratch working directory, which ``libreevolve init``
 #: creates inside the problem directory (``libreevolve.alpha._CODEX_CWD_NAME``).
 #: The provider writes there during a run, so it is not problem identity.
@@ -530,7 +534,17 @@ def _snapshot_from_manifest(manifest: Mapping[str, Any]) -> dict | None:
             expected=list(_BUDGET_SNAPSHOT_FIELDS),
             actual=present,
         )
-    return {name: runtime[name] for name in _BUDGET_SNAPSHOT_FIELDS}
+    snapshot = {name: runtime[name] for name in _BUDGET_SNAPSHOT_FIELDS}
+    wall_clock = snapshot["wall_clock"]
+    if isinstance(wall_clock, Mapping):
+        # evolve() annotates the final manifest's wall clock with its terminal
+        # status; those fields are not part of the budget snapshot.
+        snapshot["wall_clock"] = {
+            key: value
+            for key, value in wall_clock.items()
+            if key not in _WALL_CLOCK_STATUS_ANNOTATIONS
+        }
+    return snapshot
 
 
 def _validated_snapshot(snapshot: object, source: str) -> dict:
@@ -972,7 +986,93 @@ def plan_runtime_restore(
     )
 
 
+#: Progress counters a resume re-derives by running the interrupted generation
+#: again; raising them would end the resumed run early and change its trace.
+_PROGRESS_COUNTERS = frozenset({"generations_started", "generations_completed"})
+
+
+def apply_runtime_restore_plan(
+    budget: RunBudget,
+    plan: RuntimeRestorePlan,
+    *,
+    source_run_dir: str | Path,
+    checkpoint: ControllerCheckpoint,
+) -> dict:
+    """Carry a validated plan's consumption into a resumed run's budget.
+
+    ``budget`` is the budget ``evolve`` rebuilt from ``checkpoint`` and charged
+    with the dispatch-intent reservations. The plan must have been made from
+    the same run directory and the same checkpoint record. Each consumed
+    counter is then raised to the plan's value when that is larger, never
+    summed, so work already reserved is not charged twice. Generation progress
+    counters are left alone, because the resume runs the interrupted generation
+    again. The prior runtime and its resume segments come from the plan when it
+    saw more runtime than the checkpoint. Returns the
+    ``libreevolve.runtime_restore_applied.v1`` record.
+    """
+
+    if not isinstance(plan, RuntimeRestorePlan):
+        raise TypeError("plan must be a RuntimeRestorePlan")
+    if not isinstance(budget, RunBudget):
+        raise TypeError("budget must be a RunBudget")
+    source = Path(source_run_dir).resolve(strict=False)
+    if plan.run_dir != source:
+        raise _tampered(
+            "plan_source_mismatch",
+            "the restore plan was made for a different run directory than the resume",
+            remedy="Plan and resume the same source run directory",
+        )
+    if plan.checkpoint is None or (
+        plan.checkpoint.to_record()["payload_sha256"] != checkpoint.to_record()["payload_sha256"]
+    ):
+        raise _tampered(
+            "plan_checkpoint_mismatch",
+            "the controller checkpoint changed between restore validation and resume",
+        )
+    raised: dict[str, dict] = {}
+    for name, planned in plan.budget.consumed.items():
+        if name in _PROGRESS_COUNTERS or name == "runtime_seconds":
+            continue
+        current = getattr(budget, name, None)
+        if isinstance(planned, Mapping) and isinstance(current, dict):
+            for role, value in planned.items():
+                before = current.get(role, 0)
+                if value > before:
+                    current[role] = value
+                    raised[f"{name}.{role}"] = {"from": before, "to": value}
+        elif isinstance(current, (int, float)) and not isinstance(current, bool):
+            if planned > current:
+                setattr(budget, name, planned)
+                raised[name] = {"from": current, "to": planned}
+    runtime_before = budget.prior_runtime_seconds
+    runtime_carried = plan.budget.prior_runtime_seconds > runtime_before
+    if runtime_carried:
+        budget.prior_runtime_seconds = plan.budget.prior_runtime_seconds
+        budget.prior_resume_segments = [dict(item) for item in plan.budget.prior_resume_segments]
+    try:
+        budget.snapshot()
+    except (BudgetSnapshotError, ValueError) as exc:
+        raise _tampered(
+            "budget_snapshot_malformed", f"the restored budget is invalid: {exc}"
+        ) from exc
+    return {
+        "schema": RUNTIME_RESTORE_APPLIED_SCHEMA,
+        "source_run_dir_name": source.name,
+        "identity": plan.identity.to_record(),
+        "archive_replay_status": plan.archive_replay.get("status"),
+        "budget_sources": list(plan.budget.sources),
+        "raised_counters": raised,
+        "prior_runtime_seconds_carried": runtime_carried,
+        "prior_resume_segment_count": len(budget.prior_resume_segments),
+        "uncertain_evaluations": plan.budget.uncertain_evaluations,
+        "pending_resubmissions": plan.budget.pending_resubmissions,
+        "open_proposal_intents": plan.budget.open_proposal_intents,
+    }
+
+
 __all__ = [
+    "RUNTIME_RESTORE_APPLIED_SCHEMA",
+    "apply_runtime_restore_plan",
     "BUDGET_SOURCE_CHECKPOINT",
     "BUDGET_SOURCE_MANIFEST",
     "CODEX_WORKSPACE_DIRNAME",

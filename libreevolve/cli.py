@@ -36,7 +36,11 @@ EXIT_FEATURE_UNAVAILABLE = 3
 EXIT_VERIFICATION_FAILED = 1
 #: Exit status of ``resume`` when the checkpoint or config cannot be resumed.
 #: The first stderr line is then a JSON diagnostic with a stable ``code``.
+#: ``--restore-runtime-from-manifest`` refusals use it too, with a code that
+#: starts with :data:`RUNTIME_RESTORE_REFUSAL_PREFIX` plus ``restore_kind``
+#: (``incompatible`` or ``tampered``) and ``remedy`` fields.
 EXIT_RESUME_REFUSED = 4
+RUNTIME_RESTORE_REFUSAL_PREFIX = "runtime_restore."
 
 #: ``--parent-selection-strategy`` values; each is one ``Config.validate`` accepts.
 PARENT_SELECTION_STRATEGY_CHOICES = (
@@ -131,7 +135,7 @@ def run_config_options(func):
 class _PreparedRun:
     """A validated problem and config, before any run-directory write.
 
-    A later restore flag (``--restore-runtime-from-manifest``, #305) plugs in
+    ``resume --restore-runtime-from-manifest`` (#305) validates the source run
     between :func:`_prepare_run` and :func:`_execute_evolve`.
     """
 
@@ -338,9 +342,14 @@ def doctor_command(ctx: click.Context, problem_dir: Path, offline: bool,
 @click.option("--run-name", required=True,
               help="New output directory name under the config's log_dir; never the source run.")
 @run_config_options
+@click.option("--restore-runtime-from-manifest", "restore_runtime", is_flag=True,
+              help="Before restoring anything, check the source manifest against this "
+                   "problem and config (problem hash, metric schema, backend count, seed, "
+                   "budget limits), verify its archive replay, and carry its recorded "
+                   "consumption and wall clock into the resumed budget.")
 @click.option("--progress", is_flag=True, help="Print evaluated candidate counts, generations, and scores.")
 def resume_command(run_dir: Path, problem_dir, run_name: str, progress: bool = False,
-                   **options) -> None:
+                   restore_runtime: bool = False, **options) -> None:
     """Continue an interrupted run from its controller checkpoint in a new run directory.
 
     RUN_DIR must have been started with `run --controller-checkpoint`. Pass the
@@ -348,6 +357,12 @@ def resume_command(run_dir: Path, problem_dir, run_name: str, progress: bool = F
     evaluator is refused (fingerprint_mismatch). A refusal exits 4 with a JSON
     diagnostic on the first stderr line and writes nothing. The source run is
     only read. This is a state-continuation resume, not a trace replay.
+
+    With --restore-runtime-from-manifest, a source run whose problem, metric
+    schema, backend count, seed or budget limits differ, or whose manifest,
+    checkpoint, history or archive evidence fails its checks, is refused the
+    same way with a ``runtime_restore.*`` code, before the checkpoint is
+    restored.
     """
     from libreevolve.core.config import ConfigError
     from libreevolve.core.controller_checkpoint import ControllerCheckpointError
@@ -361,6 +376,9 @@ def resume_command(run_dir: Path, problem_dir, run_name: str, progress: bool = F
     if new_run_dir.resolve(strict=False) == Path(run_dir).resolve(strict=False):
         _refuse_resume("resume_same_run_dir",
                        "a resumed run must write to a new run directory, not its source")
+    restore_plan = None
+    if restore_runtime:
+        restore_plan = _plan_runtime_restore_or_refuse(run_dir, prepared)
     try:
         bundle = load_evolve_resume_bundle(run_dir)
     except (ControllerCheckpointError, EvolveResumeError) as exc:
@@ -376,12 +394,25 @@ def resume_command(run_dir: Path, problem_dir, run_name: str, progress: bool = F
         f"Resuming '{Path(run_dir).name}' after {bundle.generations_completed} "
         f"completed generation(s) into '{prepared.config.problem_name}'."
     )
+    if restore_plan is not None:
+        click.echo(
+            "Runtime restore validated: archive replay "
+            f"{restore_plan.archive_replay.get('status')}, budget from "
+            f"{', '.join(restore_plan.budget.sources)}."
+        )
     _announce_run(prepared.config, new_run_dir)
     try:
         _execute_evolve(prepared, progress=progress, plugins=plugins,
-                        controller_checkpoint=True, resume_from=bundle)
+                        controller_checkpoint=True, resume_from=bundle,
+                        runtime_restore=restore_plan)
     except click.ClickException as exc:
+        from libreevolve.core.runtime_restore import RuntimeRestoreError
+
         cause = exc.__cause__
+        if isinstance(cause, RuntimeRestoreError):
+            if created:
+                _remove_empty_dir(new_run_dir)
+            _refuse_runtime_restore(cause)
         if isinstance(cause, (EvolveResumeError, ControllerCheckpointError)):
             if created:
                 _remove_empty_dir(new_run_dir)
@@ -389,10 +420,35 @@ def resume_command(run_dir: Path, problem_dir, run_name: str, progress: bool = F
         raise
 
 
-def _refuse_resume(code: str, message: str) -> None:
+def _plan_runtime_restore_or_refuse(run_dir: Path, prepared: _PreparedRun):
+    """Validate the source run for --restore-runtime-from-manifest; writes nothing."""
+    from libreevolve.core.runtime_restore import RuntimeRestoreError, plan_runtime_restore
+
+    try:
+        return plan_runtime_restore(
+            run_dir,
+            prepared.config,
+            objective_schema=prepared.problem.objective_schema(),
+            problem_dir=prepared.problem.problem_dir,
+        )
+    except RuntimeRestoreError as exc:
+        _refuse_runtime_restore(exc)
+
+
+def _refuse_runtime_restore(exc) -> None:
+    _refuse_resume(
+        RUNTIME_RESTORE_REFUSAL_PREFIX + exc.code,
+        exc.message,
+        extra={"restore_kind": exc.kind, "remedy": exc.remedy},
+    )
+
+
+def _refuse_resume(code: str, message: str, *, extra: dict | None = None) -> None:
     text = _bounded_redacted_cli_text(message, 500)
-    click.echo(json.dumps({"kind": "resume_refused", "code": code, "message": text},
-                          sort_keys=True), err=True)
+    record = {"kind": "resume_refused", "code": code, "message": text}
+    if extra:
+        record.update(extra)
+    click.echo(json.dumps(record, sort_keys=True), err=True)
     click.echo(f"Error: resume refused [{code}]: {text}", err=True)
     raise click.exceptions.Exit(EXIT_RESUME_REFUSED)
 

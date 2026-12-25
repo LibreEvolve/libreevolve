@@ -39,12 +39,14 @@ libreevolve run PROBLEM_DIR
 | Archive | `libreevolve/core/database.py`, `libreevolve/population/islands.py`, `libreevolve/population/map_elites.py` | `ProgramDatabase`, islands, MAP-Elites cells |
 | Plugins | `libreevolve/plugins/` | Optional hooks; see [plugins](plugins.md) |
 | Checkpoint and resume | `libreevolve/core/evolve_resume.py` | Generation-boundary state continuation |
+| Runtime restore | `libreevolve/core/runtime_restore.py` | Opt-in `resume --restore-runtime-from-manifest` checks; see below |
 | Reporting and export | `libreevolve/alpha_report.py`, `libreevolve/export_verification.py` | Fresh-process verification |
 
 ## The evolve loop
 
 `evolve(problem, config, *, duplicate_cache=None, consistency_check=None,
-plugins=None, controller_checkpoint=False, resume_from=None)` returns the best
+plugins=None, controller_checkpoint=False, resume_from=None,
+runtime_restore=None)` returns the best
 `Program`, or `None` when nothing valid was found.
 
 1. **Setup.** Validate the config and plugins, build the run RNG from
@@ -76,6 +78,28 @@ With `async_candidate_evaluation: true`, evaluation runs through
 above 1, `libreevolve/core/lookahead.py` overlaps generations. Both preserve
 the ordered admission of the serial loop.
 
+## Runtime restore on resume
+
+`libreevolve resume --restore-runtime-from-manifest` is opt-in. Before it
+loads the resume bundle, the CLI calls `plan_runtime_restore()`. The planner
+reads the source manifest strictly and checks the problem hash, metric
+schema, backend count, seed and budget limits against the new run. It then
+loads the controller checkpoint and requires a `verified` archive event
+replay. `evolve(..., resume_from=bundle, runtime_restore=plan)` applies the
+plan after the checkpoint state and uncertain work are charged.
+`apply_runtime_restore_plan()` raises each consumed budget counter to the
+larger of the two sources (a max, not a sum), carries prior wall-clock
+segments, and records the result as `runtime.runtime_restore` in the new
+manifest. Progress counters are not raised.
+
+Any refusal exits with code 4 and a `runtime_restore.<code>` refusal on
+stderr. The new run directory is not kept. Without the flag, `resume` and
+`evolve()` behave as before. The replay compares admissions and the
+committed event stream, not every history value; the resume bundle's own
+checks catch history edits. No crash recovery is claimed beyond the tested
+interrupt-and-resume path. See
+[CLI run, resume and export](cli-run-resume-export.md#--restore-runtime-from-manifest).
+
 ## Built but not wired into a run
 
 These modules exist and have offline tests, but `evolve()` does not use them
@@ -88,7 +112,6 @@ today. Treat them as experimental building blocks.
 | `Config.compute_budget` | Validated and normalized only; see [compute-budget configuration](compute-budget-config.md) |
 | `libreevolve/core/async_sampler.py`, `libreevolve/core/async_evaluator.py` | Standalone; not imported by the loop |
 | `libreevolve/core/backtracking.py`, `CheckpointedGenerationController` | Used only by the standalone controller in `libreevolve/core/controller_checkpoint.py` |
-| `libreevolve/core/runtime_restore.py` | Standalone restore planner; no CLI flag uses it yet |
 | `libreevolve/core/archive_event_replay.py` | Library API; no CLI command; see [archive event replay](archive-event-replay.md) |
 | `install_external_command_policy()` | No caller; see [external command policy](external-command-policy.md) |
 

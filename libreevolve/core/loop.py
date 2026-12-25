@@ -27,6 +27,7 @@ from libreevolve.core.budget import RunBudget
 from libreevolve.core.config import Config, MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT
 from libreevolve.core.candidate import CandidateWorkspace, apply_workspace_mutation, validate_evolve_blocks, validate_candidate_workspace_limits
 from libreevolve.core.database import DUPLICATE_WORK_LINEAGE_METADATA_KEY, ProgramDatabase, validate_seed_source_record
+from libreevolve.core.runtime_restore import RuntimeRestorePlan, apply_runtime_restore_plan
 from libreevolve.core.seed_policy import (
     ADMISSION_ROUND_ROBIN,
     STRICT_STOP_REASON,
@@ -546,6 +547,7 @@ def evolve(
     plugins: Sequence[PluginBase] | None = None,
     controller_checkpoint: bool = False,
     resume_from: EvolveResumeBundle | None = None,
+    runtime_restore: RuntimeRestorePlan | None = None,
 ) -> "Program | None":
     """Run one optimization.
 
@@ -582,8 +584,22 @@ def evolve(
     in this config's (new) run directory: restored programs are re-admitted
     in journal order, and the RNG, budget and LLM scheduler are restored. Both
     refuse cross-generation lookahead and the meta-prompt controller.
+
+    ``runtime_restore`` takes a plan from
+    ``libreevolve.core.runtime_restore.plan_runtime_restore`` for the same
+    source run, made before any state is restored, and needs ``resume_from``.
+    After the checkpoint restore it raises each consumed counter to the plan's
+    value when larger (never summing), carries the prior runtime forward, and
+    records ``runtime.runtime_restore``. Without it nothing changes.
     """
     config.validate()
+    if runtime_restore is not None:
+        if not isinstance(runtime_restore, RuntimeRestorePlan):
+            raise TypeError("runtime_restore must be a RuntimeRestorePlan or None")
+        if resume_from is None:
+            raise EvolveResumeError(
+                "runtime_restore needs resume_from", code="runtime_restore_without_resume"
+            )
     active_plugins = _validate_plugins_for_evolve(plugins)
     proposal_batch_policy = _PROPOSAL_BATCH_SEQUENTIAL
     evaluation_window: AsyncEvaluationWindow | None = None
@@ -643,6 +659,13 @@ def evolve(
             )
         )
         _charge_uncertain_resume_work(budget, resume_from.uncertain_charges)
+        if runtime_restore is not None:
+            orchestration["runtime_restore"] = apply_runtime_restore_plan(
+                budget,
+                runtime_restore,
+                source_run_dir=resume_from.source_run_dir,
+                checkpoint=resume_from.checkpoint,
+            )
     source_record = source_provenance()
     source_root = Path(__file__).resolve().parents[1]
     run_provenance = {

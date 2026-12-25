@@ -484,3 +484,29 @@ def test_prompt_sampler_validates_failure_memory_arguments() -> None:
             parent, [], _problem(), "",
             failure_memory=FailureMemory(), failure_memory_top_k=0,
         )
+
+
+# -- held-out exclusion (issue #328) ----------------------------------
+
+
+def test_held_out_labeled_failures_are_never_indexed_or_imported() -> None:
+    memory = FailureMemory()
+    assert memory.add_record(_record(error="ValueError: holdout_score regressed")) is None
+    assert (
+        memory.add_record(
+            {"is_valid": False, "evaluation": {"metrics": {"heldout_accuracy": 0.9}}}
+        )
+        is None
+    )
+    assert memory.add_record(_record(error="ValueError: public failure")) is not None
+    assert len(memory) == 1
+    assert memory.held_out_excluded_count == 2
+
+    state = memory.export_state()
+    state["entries"].append(
+        dict(state["entries"][0], signature="KeyError: held_out_answer", entry_id="x")
+    )
+    imported = FailureMemory()
+    assert imported.import_state(state, source="prior") == 1
+    assert imported.held_out_excluded_count == 1
+    assert all("held_out" not in e.key.signature for e in imported.entries())

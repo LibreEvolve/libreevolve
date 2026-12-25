@@ -55,6 +55,33 @@ recorded and imported, and the rendered section is redacted once more. The
 section is bounded by `failure_memory_top_k` and the per-reminder cap.
 `failure_memory_retrieval` metadata records `rendered_chars` and whether the
 render-time pass changed anything (`render_redacted`).
+Failure records whose error, diff error, evaluation summary, mutation text or
+changed files carry a held-out label are never indexed or imported.
+
+### Negative failure sampling
+
+`NegativeFailureMemory` (`libreevolve/population/negative_failure_memory.py`)
+is an opt-in store of failed attempts, passed as
+`PromptSampler.build(negative_failure_memory=...)`. Its
+`NegativeSamplingPolicy` defaults to `enabled: false`. When it is disabled, or
+no memory is passed, the prompt and its metadata are byte-identical. The policy
+declares the following settings:
+
+- `capacity` (at most 4096), with `oldest` or `least_frequent` eviction;
+- `max_examples` (at most 16) and `max_prompt_chars` (at most 8000);
+- `max_feedback_chars`;
+- `selection`: `recent`, `frequent`, `relevance` or `seeded_random`;
+- `seed`.
+
+Attempts are deduplicated by `mutation_sha256`, with a hash of the mutation
+text as the fallback. Each attempt keeps a typed failure reason, a sanitized
+feedback excerpt, and bounded program and parent IDs. Records that carry
+held-out labels, or held-out text or paths found by a `HoldoutLeakGuard`, are
+refused. `snapshot()` and `restore()` round-trip the entries and the seeded RNG
+state as `libreevolve.negative_failure_memory.v1`. `restore()` refuses a
+different policy or a tampered digest. It re-checks entries for held-out
+evidence. The memory is not yet wired into the run loop's config or
+checkpoints.
 
 ## Prompt mutations
 

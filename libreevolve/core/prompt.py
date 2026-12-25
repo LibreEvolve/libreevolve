@@ -60,6 +60,7 @@ from libreevolve.core.prompt_context_policy import (
 
 if TYPE_CHECKING:
     from libreevolve.population.failure_memory import FailureMemory
+    from libreevolve.population.negative_failure_memory import NegativeFailureMemory
 
 
 PROMPT_TEMPLATE_FIELDS = {
@@ -687,10 +688,14 @@ class PromptSampler:
         failure_memory: FailureMemory | None = None,
         failure_memory_top_k: int = 5,
         inspiration_selection: Mapping[str, object] | None = None,
+        negative_failure_memory: NegativeFailureMemory | None = None,
     ) -> str:
         parent = validate_prompt_parent(parent)
         failure_memory_section, failure_memory_metadata = _render_failure_memory(
             failure_memory, parent, failure_memory_top_k
+        )
+        negative_failure_section, negative_failure_metadata = (
+            _render_negative_failure_memory(negative_failure_memory, parent)
         )
         inspirations = validate_prompt_inspirations(inspirations)
         if self.holdout_guard is not None:
@@ -1221,6 +1226,10 @@ class PromptSampler:
             render_values["recent_failures"] = (
                 f"{render_values['recent_failures']}{failure_memory_section}"
             )
+        if negative_failure_section:
+            render_values["recent_failures"] = (
+                f"{render_values['recent_failures']}{negative_failure_section}"
+            )
         render_values, context_policy_metadata = apply_prompt_context_policy(
             render_values,
             prompt_context_policy,
@@ -1288,6 +1297,8 @@ class PromptSampler:
         metadata["prompt_context_policy"] = context_policy_metadata
         if failure_memory_metadata is not None:
             metadata["failure_memory_retrieval"] = failure_memory_metadata
+        if negative_failure_metadata is not None:
+            metadata["negative_failure_sampling"] = negative_failure_metadata
         metadata["failure_memory_policy"] = _failure_memory_policy_metadata(
             recent_failures,
             prompt_context_policy["recent_failure_limit"],
@@ -7610,6 +7621,32 @@ def _render_failure_memory(
     metadata["render_redacted"] = redacted_section != section
     metadata["rendered_chars"] = len(redacted_section)
     return redacted_section, metadata
+
+
+def _render_negative_failure_memory(
+    memory: object,
+    parent: Program,
+) -> tuple[str, dict | None]:
+    """Sample and render bounded "what not to do" failures (issue #328).
+
+    Returns ``("", None)`` when no memory is supplied or its policy is
+    disabled, so the default prompt and metadata are unchanged. The section
+    is bounded by the memory's policy and redacted once more here.
+    """
+    if memory is None:
+        return "", None
+    from libreevolve.population.negative_failure_memory import NegativeFailureMemory
+
+    if not isinstance(memory, NegativeFailureMemory):
+        raise TypeError("negative_failure_memory must be a NegativeFailureMemory instance")
+    if not memory.policy.enabled:
+        return "", None
+    attempts = memory.sample(parent.workspace())
+    section = memory.render(attempts)
+    redacted = redact_sensitive_text(section)
+    if len(redacted) > memory.policy.max_prompt_chars:
+        redacted = ""
+    return redacted, memory.prompt_metadata(attempts, redacted)
 
 
 def inspiration_role_provenance(

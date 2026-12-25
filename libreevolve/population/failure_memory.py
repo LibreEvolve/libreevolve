@@ -15,6 +15,10 @@ marker neutraliser before it is stored, exported or rendered, so failure
 text quoted into a prompt cannot carry chat-template tokens, role prefixes,
 edit-format fences or instruction-override phrasing. This narrows obvious
 injection vectors; it does not make arbitrary untrusted text safe to follow.
+
+Records whose error, diff error, evaluation summary, mutation text or changed
+files carry a held-out label are never indexed or imported (fail closed), so
+held-out evidence cannot reach a prompt through failure reminders.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from libreevolve.core.evidence_partition import count_held_out_labels
 from libreevolve.core.prompt import neutralize_prompt_injection_markers
 from libreevolve.core.redaction import REDACTION_GRAMMAR_VERSION, redact_sensitive_text
 
@@ -108,6 +113,19 @@ def _sanitize(text: object, max_chars: int) -> str:
     return value
 
 
+def sanitize_failure_text(text: object, max_chars: int) -> str:
+    """Public form of the redact/neutralize/one-line/truncate sanitizer."""
+    return _sanitize(text, max_chars)
+
+
+_HELD_OUT_SCANNED_FIELDS = ("error", "diff_error", "evaluation", "mutation_text", "changed_files")
+
+
+def record_has_held_out_label(record: Mapping) -> bool:
+    """Whether a failure record's text-bearing fields carry a held-out label."""
+    return bool(count_held_out_labels({name: record.get(name) for name in _HELD_OUT_SCANNED_FIELDS}))
+
+
 def _identifiers(text: str, limit: int | None = None) -> list[str]:
     counts = Counter(
         token.lower()
@@ -141,6 +159,11 @@ def _record_error_text(record: Mapping) -> str:
         if isinstance(stage_errors, list):
             parts.extend(str(value) for value in stage_errors[:8] if value)
     return "\n".join(parts)
+
+
+def failure_error_text(record: Mapping) -> str:
+    """Joined error, stderr and stage-error text of a failure record."""
+    return _record_error_text(record)
 
 
 def _normalize_message(message: str) -> str:
@@ -401,6 +424,7 @@ class FailureMemory:
         self._entries: dict[FailureKey, FailureMemoryEntry] = {}
         self._sequence = 0
         self._evicted_count = 0
+        self._held_out_excluded_count = 0
         self._embedding_cache: dict[str, tuple[float, ...]] = {}
 
     # -- construction -------------------------------------------------
@@ -447,12 +471,19 @@ class FailureMemory:
     def evicted_count(self) -> int:
         return self._evicted_count
 
+    @property
+    def held_out_excluded_count(self) -> int:
+        return self._held_out_excluded_count
+
     def entries(self) -> list[FailureMemoryEntry]:
         return sorted(self._entries.values(), key=lambda entry: entry.entry_id)
 
     def add_record(self, record: Mapping, *, source: str = "current") -> str | None:
         """Index one failure record; return its entry id, or None if skipped."""
         if not isinstance(record, Mapping):
+            return None
+        if record_has_held_out_label(record):
+            self._held_out_excluded_count += 1
             return None
         source_label = _sanitize(source, MAX_SOURCE_LABEL_CHARS) or "current"
         category = classify_failure_category(record)
@@ -680,7 +711,12 @@ class FailureMemory:
             raise ValueError("source must be a non-empty label")
         # Merge least-frequent first so frequent entries are most recent and
         # survive eviction when the import overflows the bound.
-        parsed = [_entry_from_record(raw, source_label) for raw in entries]
+        parsed = []
+        for raw in entries:
+            if count_held_out_labels(raw):
+                self._held_out_excluded_count += 1
+                continue
+            parsed.append(_entry_from_record(raw, source_label))
         parsed.sort(key=lambda entry: (entry.occurrence_count, entry.entry_id))
         for entry in parsed:
             self._merge(entry)
@@ -804,5 +840,8 @@ __all__ = [
     "FailureMemoryEntry",
     "classify_failure_category",
     "exception_signature",
+    "failure_error_text",
+    "record_has_held_out_label",
     "render_failure_memory_reminders",
+    "sanitize_failure_text",
 ]

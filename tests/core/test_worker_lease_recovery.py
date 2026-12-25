@@ -3,10 +3,10 @@
 The manager tests use an injected integer clock. The process tests start real
 worker processes and crash them with ``os._exit``, a hard kill (SIGKILL on
 POSIX, TerminateProcess on Windows) or SIGSTOP/SIGCONT where available. Each
-worker appends one line per physical evaluation to an evidence file, so the
+worker publishes one receipt per physical evaluation, so the
 dispatch caps are checked against what the workers actually ran.
 
-Tests wait on observable state (lease table, evidence file) with bounded
+Tests wait on observable state (lease table, receipts) with bounded
 deadlines rather than fixed sleeps. Nothing here makes network or model calls.
 """
 
@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import tempfile
 import time
 
 import pytest
@@ -54,13 +55,20 @@ CHILD_GATE_LIMIT_SECONDS = 60.0
 
 
 def _record_start(payload: dict, task: WorkerTask) -> None:
+    # Concurrent O_APPEND writes can overwrite each other on Windows. Give
+    # every invocation its own file, even if an attempt runs twice. Publish
+    # only after close so a polling parent never reads a partial receipt.
+    log = Path(payload["log"])
     line = f"{task.work_id} {task.attempt} {task.generation} {os.getpid()}\n"
-    fd = os.open(payload["log"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(fd, line.encode("ascii"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    prefix = f"{log.name}-{time.monotonic_ns():020d}-{os.getpid()}-"
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="ascii", dir=log.parent, prefix=prefix, suffix=".pending", delete=False
+    ) as receipt:
+        receipt.write(line)
+        receipt.flush()
+        os.fsync(receipt.fileno())
+    pending = Path(receipt.name)
+    pending.rename(pending.with_suffix(".start"))
 
 
 def _wait_for_gate(gate: str) -> bool:
@@ -90,11 +98,9 @@ def evaluate_fixture(task: WorkerTask) -> dict:
 
 
 def _evidence(path: Path) -> list[tuple[str, int]]:
-    if not path.exists():
-        return []
     rows = []
-    for line in path.read_text(encoding="ascii").splitlines():
-        work_id, attempt, _generation, _pid = line.split()
+    for receipt in sorted(path.parent.glob(f"{path.name}-*.start")):
+        work_id, attempt, _generation, _pid = receipt.read_text(encoding="ascii").split()
         rows.append((work_id, int(attempt)))
     return rows
 
@@ -398,7 +404,13 @@ def test_dispatch_cap_holds_when_every_worker_crashes(tmp_path):
         report = pool.run(timeout_seconds=120)
     validate_worker_pool_report(report)
     assert archive.rows == []
-    assert len(_evidence(log)) == report["physical_dispatches"] == 4
+    evidence = _evidence(log)
+    assert len(evidence) == report["physical_dispatches"] == 4
+    assert sorted(evidence) == sorted(
+        (work_id, attempt)
+        for work_id, count in report["attempts"].items()
+        for attempt in range(1, count + 1)
+    )
     assert report["lost"] == 3 and report["uncertain_evaluations_charged"] == 4
     assert set(report["lost_reasons"].values()) <= {LOST_DISPATCH_BUDGET, LOST_MAX_ATTEMPTS}
 

@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.llm.quarantine_cooldown import QUARANTINE_COOLDOWN_STATE_SCHEMA
 from libreevolve.llm.usage_provenance import validate_usage_provenance_summary
 from libreevolve.llm.ensemble import (
     LLM_PROVIDER_DIAGNOSTICS_SCHEMA,
@@ -399,15 +400,26 @@ def validate_llm_provider_diagnostics_summary(
         )
     # ``usage_provenance`` (#331) is optional so older manifests still validate.
     has_usage_provenance = "usage_provenance" in data
-    _unknown_fields(
-        data,
-        _TOP_LEVEL_FIELDS | {"usage_provenance"} if has_usage_provenance else _TOP_LEVEL_FIELDS,
-        "summary",
-        issues,
-    )
+    # ``provider_quarantine_cooldown`` (#361) appears only when a cooldown is configured.
+    has_cooldown = "provider_quarantine_cooldown" in data
+    allowed = set(_TOP_LEVEL_FIELDS)
+    if has_usage_provenance:
+        allowed.add("usage_provenance")
+    if has_cooldown:
+        allowed.add("provider_quarantine_cooldown")
+    _unknown_fields(data, frozenset(allowed), "summary", issues)
     if has_usage_provenance:
         for code, message in validate_usage_provenance_summary(data["usage_provenance"]):
             issues.append(LLMProviderDiagnosticsIssue(code, message))
+    if has_cooldown:
+        cooldown = data["provider_quarantine_cooldown"]
+        if not isinstance(cooldown, dict) or cooldown.get("schema") != QUARANTINE_COOLDOWN_STATE_SCHEMA:
+            issues.append(
+                LLMProviderDiagnosticsIssue(
+                    "invalid_provider_quarantine_cooldown",
+                    f"provider_quarantine_cooldown must carry schema {QUARANTINE_COOLDOWN_STATE_SCHEMA}",
+                )
+            )
     _expect(data, "schema", LLM_PROVIDER_DIAGNOSTICS_SCHEMA, issues)
     _expect(data, "policy", LLM_PROVIDER_DIAGNOSTICS_POLICY, issues)
     _expect(data, "status", _EXPECTED_STATUS, issues)

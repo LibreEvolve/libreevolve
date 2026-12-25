@@ -25,12 +25,21 @@ from dataclasses import dataclass
 from types import ModuleType
 
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.llm.abortable_transport import abortable_sdk_http_client
 from libreevolve.llm.ensemble import (
     ProviderResponseError,
     validate_backend_max_tokens,
     validate_backend_model_id,
     validate_llm_prompt,
     validate_llm_response_text,
+)
+from libreevolve.llm.live_cancellation import (
+    AttemptAborter,
+    CancellableCallOutcome,
+    ProviderAttemptAccounting,
+    ProviderCallCancelled,
+    ProviderFailureReason,
+    run_provider_attempt,
 )
 from libreevolve.llm.prompt_roles import (
     prompt_role_policy_record,
@@ -157,8 +166,32 @@ class AnthropicAPIStatusError(AnthropicBackendError):
         self.retryable = _status_is_retryable(status_code)
 
 
-class AnthropicCancelledError(AnthropicBackendError):
+class AnthropicCancelledError(AnthropicBackendError, ProviderCallCancelled):
     """A cooperative cancellation event was set before or between attempts."""
+
+    #: Typed cancellation reason; the ensemble counts it as neither a backend
+    #: failure nor a success.
+    #: It is also a :class:`ProviderCallCancelled`, so a cancellation has
+    #: one type whether it is seen between attempts or during one.
+    reason = ProviderFailureReason.CANCELLED_CONTROLLER
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: ProviderFailureReason = ProviderFailureReason.CANCELLED_CONTROLLER,
+        call_outcome: CancellableCallOutcome | None = None,
+    ) -> None:
+        AnthropicBackendError.__init__(self, message)
+        self.reason = reason
+        self.source_type = None
+        self.call_outcome = call_outcome
+
+    @classmethod
+    def from_cancelled(cls, exc: ProviderCallCancelled) -> "AnthropicCancelledError":
+        if isinstance(exc, cls):
+            return exc
+        return cls(str(exc), reason=exc.reason, call_outcome=exc.call_outcome)
 
 
 # ---------------------------------------------------------------------------
@@ -282,13 +315,21 @@ class AnthropicBackend:
             )
         # Held only for redaction; never logged, copied to telemetry or repr'd.
         self._secrets = (api_key,)
+        # Aborts in-flight requests on cancellation; only for clients this
+        # adapter builds (an injected client keeps local cancellation only).
+        self._aborter: AttemptAborter | None = None
+        self._attempt_accounting = ProviderAttemptAccounting()
         if client is None:
-            client = self._sdk.Anthropic(
-                api_key=api_key,
-                timeout=self._timeout_sec,
+            client_kwargs: dict[str, object] = {
+                "api_key": api_key,
+                "timeout": self._timeout_sec,
                 # LibreEvolve owns retries so attempts are bounded and recorded.
-                max_retries=0,
-            )
+                "max_retries": 0,
+            }
+            abortable = abortable_sdk_http_client(self._sdk)
+            if abortable is not None:
+                client_kwargs["http_client"], self._aborter = abortable
+            client = self._sdk.Anthropic(**client_kwargs)
         self._client = client
         self._provider_response_metadata: dict = {}
         self._last_usage: AnthropicUsage | None = None
@@ -313,14 +354,19 @@ class AnthropicBackend:
         role: str | None = None,
         **_kwargs,
     ) -> str:
-        """Generate with cooperative cancellation between attempts.
+        """Generate with cancellation before, during and between attempts.
 
-        An in-flight HTTP request is bounded by ``timeout_sec`` but is not
-        interrupted; the event is honoured before each attempt and during
-        backoff waits.
+        A set event before an attempt raises ``AnthropicCancelledError``. During
+        an attempt it aborts the in-flight request (adapter-built clients) and
+        raises a typed ``ProviderCallCancelled`` once the worker is joined.
         """
 
         return self._generate(prompt, role=role, cancel_event=cancel_event)
+
+    @property
+    def attempt_accounting(self) -> dict:
+        """Record-once totals of this adapter's provider attempts."""
+        return self._attempt_accounting.summary()
 
     # -- introspection ---------------------------------------------------------
 
@@ -386,6 +432,7 @@ class AnthropicBackend:
         self._last_usage = None
         failures: list[dict] = []
         attempts = self._provider_max_retries + 1
+        accounting = self._attempt_accounting.call(self._provider_max_retries)
         for attempt in range(attempts):
             if cancel_event is not None and cancel_event.is_set():
                 self._record_retry(attempt, failures)
@@ -393,9 +440,24 @@ class AnthropicBackend:
                     "Anthropic request cancelled before attempt "
                     f"{attempt + 1} of {attempts}"
                 )
+            accounting.begin()
             try:
-                message = self._client.messages.create(**payload)
+                message = run_provider_attempt(
+                    lambda: self._client.messages.create(**payload),
+                    cancel_event=cancel_event,
+                    aborter=self._aborter,
+                    provider="anthropic",
+                )
+            except ProviderCallCancelled as exc:
+                accounting.failed(exc)
+                failures.append(provider_retry_failure(attempt, exc))
+                self._record_retry(attempt + 1, failures)
+                cancelled = AnthropicCancelledError.from_cancelled(exc)
+                if cancelled is exc:
+                    raise
+                raise cancelled from None
             except Exception as exc:
+                accounting.failed(exc)
                 error = self._map_sdk_exception(exc)
                 failures.append(provider_retry_failure(attempt, error))
                 self._record_retry(attempt + 1, failures)
@@ -413,11 +475,14 @@ class AnthropicBackend:
             )
             self._record_retry(attempt + 1, failures)
             if extraction.error_category is not None:
-                raise ProviderResponseError(
+                response_error = ProviderResponseError(
                     extraction.error_message or f"{_SOURCE} returned an invalid response",
                     category=extraction.error_category,
                     source=_SOURCE,
                 )
+                accounting.failed(response_error)
+                raise response_error
+            accounting.succeeded()
             return validate_llm_response_text(extraction.text, source=_SOURCE, max_chars=None)
         raise AssertionError("unreachable")  # pragma: no cover
 

@@ -402,6 +402,31 @@ a `usage_provenance` summary with separate totals per basis and a
 `total_tokens` and configured-rate cost estimates derived from them, so
 estimated or unknown usage is reported but not charged, and remote billing
 stays `unknown` with no guaranteed cap.
+
+Provider cancellation and quarantine cooldown (#361) add only optional fields:
+- When a provider adapter's `generate_cancellable` event is set, for example by
+  an ensemble call timeout, the in-flight request is aborted. This applies to
+  the OpenAI, Anthropic and Ollama clients that the adapter builds itself, with
+  no proxy configured in the environment.
+- The attempt raises a typed `ProviderCallCancelled` with a `worker_joined`
+  outcome. The ensemble's `cancellation_record.in_flight_cancellation` then
+  reads `cooperative_backend_worker_finished`.
+- A controller cancellation is neither a failure nor a success: it is not
+  retried, penalised or counted toward quarantine, and its failure policy reads
+  `not_counted_cancellation`.
+- With `llm_role_quarantine_cooldown`, a quarantined role backend, or a #362
+  route role, is released after `min(base_calls * 2**level, max_calls)` logical
+  calls of that role, on probation.
+- A row where a transition happened carries `quarantine_transitions`
+  (`libreevolve.provider_quarantine_transition.v1`: `entered`, `released`,
+  `reentered`, `recovered`).
+- The scheduler snapshot carries `provider_quarantine_cooldown_state`, and the
+  provider diagnostics carry `provider_quarantine_cooldown`. Both appear only
+  when a cooldown is configured.
+- Runs with no provider failures produce byte-identical records.
+- Aborting a local socket does not prove that the provider stopped work or did
+  not bill it, so such attempts are accounted as `uncertain`.
+
 Local subprocesses are not a security sandbox. Treat source, logs and HTML as
 local research data: redaction reduces accidental exposure but is not a
 guarantee that arbitrary candidate source is safe to publish.

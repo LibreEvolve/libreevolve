@@ -433,7 +433,8 @@ class Config:
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc
         _require_nonnegative_number("ensemble_explore_coeff", self.ensemble_explore_coeff)
-        _require_enum("ensemble_strategy", self.ensemble_strategy, {"ucb1", "throughput_depth"})
+        _require_enum("ensemble_strategy", self.ensemble_strategy, {"ucb1", "throughput_depth",
+                      "sliding_ucb", "thompson", "lane_schedule"})
         _require_int("llm_max_retries", self.llm_max_retries, minimum=0)
         if self.llm_max_retries > MAX_LLM_RETRIES:
             raise ConfigError(f"llm_max_retries must be <= {MAX_LLM_RETRIES}")

@@ -48,7 +48,7 @@ PROMPT_CONTEXT_POLICY_DISABLED_SECTIONS = frozenset(
     }
 )
 PROMPT_CONTEXT_POLICY_MUTATION_INSTRUCTION_VARIANTS = frozenset(
-    {"default", "minimal", "exploratory"}
+    {"default", "minimal", "exploratory", "depth_refinement", "crossover"}
 )
 PROMPT_CONTEXT_POLICY_INSPIRATION_STRATEGIES = frozenset(
     {
@@ -1306,6 +1306,14 @@ def _validate_prompt_context_section_priorities(value: object) -> dict[str, int]
     return normalized
 
 
+class PromptInstructionVariantError(PromptTemplateError):
+    """Raised for an unknown mutation instruction variant or sampling strategy.
+
+    It subclasses :class:`PromptTemplateError`, so callers that already catch
+    prompt template errors keep working.
+    """
+
+
 def _validate_prompt_context_mutation_instruction_variant(value: object) -> str:
     if (
         not isinstance(value, str)
@@ -1314,11 +1322,108 @@ def _validate_prompt_context_mutation_instruction_variant(value: object) -> str:
         allowed = ", ".join(
             sorted(PROMPT_CONTEXT_POLICY_MUTATION_INSTRUCTION_VARIANTS)
         )
-        raise PromptTemplateError(
+        raise PromptInstructionVariantError(
             "prompt context_policy.mutation_instruction_variant "
             f"must be one of: {allowed}"
         )
     return value
+
+
+# Depth vs breadth instruction variants (#368; CodeEvolve, DeltaEvolve
+# arXiv:2602.02919). Each entry is the extra guidance line inserted into the
+# mutation instructions, before the edit-consistency rule, for the ``diff`` and
+# ``full`` mutation modes. ``default`` and ``minimal`` add nothing here, so the
+# default prompt stays byte-identical. The ``crossover`` line points at the
+# CROSSOVER PARTNER section that ``PromptSampler.build(crossover_partner=...)``
+# renders (#839); it does not repeat that section.
+_EXPLORATORY_BREADTH_LINE = (
+    "Explore breadth: consider a new global structure, algorithm, or "
+    "decomposition rather than a local tweak of the current approach.\n"
+)
+_DEPTH_REFINEMENT_LINE = (
+    "Refine in depth: treat the current program as near-optimal, keep its "
+    "overall structure, and make a precise local improvement such as tighter "
+    "constants, vectorization, or algebraic simplification of hot paths.\n"
+)
+_CROSSOVER_LINE = (
+    "Recombine: if a CROSSOVER PARTNER section is shown, merge the "
+    "complementary working mechanisms of both parents into the current "
+    "program; otherwise combine strengths of the inspiration programs.\n"
+)
+_MUTATION_INSTRUCTION_VARIANT_GUIDANCE: dict[str, dict[str, str]] = {
+    "default": {"diff": "", "full": ""},
+    "minimal": {"diff": "", "full": ""},
+    "exploratory": {
+        "diff": _EXPLORATORY_BREADTH_LINE
+        + "Prefer a coherent higher-upside change when the evidence supports it; "
+        "include all matching helpers, imports, files, and topology edits in the "
+        "same response.\n",
+        "full": _EXPLORATORY_BREADTH_LINE
+        + "Prefer a coherent higher-upside change when the evidence supports it; "
+        "include all matching helpers, imports, files, and block updates in the "
+        "same response.\n",
+    },
+    "depth_refinement": {
+        "diff": _DEPTH_REFINEMENT_LINE
+        + "Prefer a few small SEARCH/REPLACE edits over a rewrite.\n",
+        "full": _DEPTH_REFINEMENT_LINE
+        + "Change only the blocks or files the refinement needs.\n",
+    },
+    "crossover": {"diff": _CROSSOVER_LINE, "full": _CROSSOVER_LINE},
+}
+
+
+def mutation_instruction_variant_guidance(variant: object, mutation_mode: str) -> str:
+    """Return the variant-specific guidance line for ``mutation_mode``.
+
+    ``mutation_mode`` ``"full"`` selects the full-replacement wording; any
+    other mode uses the diff wording. Unknown variants raise
+    :class:`PromptInstructionVariantError`.
+    """
+    variant = _validate_prompt_context_mutation_instruction_variant(variant)
+    mode_key = "full" if mutation_mode == "full" else "diff"
+    return _MUTATION_INSTRUCTION_VARIANT_GUIDANCE[variant][mode_key]
+
+
+PROMPT_SAMPLING_STRATEGIES = frozenset({"explore", "exploit"})
+
+
+def select_mutation_instruction_variant(
+    strategy: object,
+    *,
+    parent_is_elite: bool = False,
+    has_crossover_partner: bool = False,
+) -> str:
+    """Map a parent-sampling decision to a mutation instruction variant.
+
+    This is a pure function for the loop to call once it knows the
+    controller's sampling strategy (``"explore"`` or ``"exploit"``, as in
+    ``controller_checkpoint.PARENT_STRATEGIES`` events), whether the sampled
+    parent is an archive elite, and whether a crossover partner was drawn:
+
+    * a crossover partner always selects ``"crossover"``;
+    * ``"explore"`` selects ``"exploratory"`` (breadth);
+    * ``"exploit"`` on an elite parent selects ``"depth_refinement"`` (depth);
+    * ``"exploit"`` on a non-elite parent keeps ``"default"``.
+
+    It is not yet called by ``core/loop.py``.
+    """
+    if not isinstance(strategy, str) or strategy not in PROMPT_SAMPLING_STRATEGIES:
+        allowed = ", ".join(sorted(PROMPT_SAMPLING_STRATEGIES))
+        raise PromptInstructionVariantError(
+            f"prompt sampling strategy must be one of: {allowed}"
+        )
+    if not isinstance(parent_is_elite, bool):
+        raise PromptInstructionVariantError("parent_is_elite must be boolean")
+    if not isinstance(has_crossover_partner, bool):
+        raise PromptInstructionVariantError("has_crossover_partner must be boolean")
+    if has_crossover_partner:
+        return "crossover"
+    if strategy == "explore":
+        return "exploratory"
+    if parent_is_elite:
+        return "depth_refinement"
+    return "default"
 
 
 def _validate_prompt_context_mutation_instruction_include_example(
@@ -4004,6 +4109,10 @@ def _validate_prompt_context_extra_context_max_chars(value: object) -> int | Non
 
 __all__ = [
     "PromptTemplateError",
+    "PromptInstructionVariantError",
+    "PROMPT_SAMPLING_STRATEGIES",
+    "mutation_instruction_variant_guidance",
+    "select_mutation_instruction_variant",
     "validate_prompt_context_policy",
     "_validate_direct_context_label",
     "_unsafe_direct_context_label_char",

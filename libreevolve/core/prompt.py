@@ -162,9 +162,6 @@ PROMPT_CONTEXT_POLICY_DISABLED_SECTIONS = frozenset(
         "mutation_mode",
     }
 )
-PROMPT_CONTEXT_POLICY_MUTATION_INSTRUCTION_VARIANTS = frozenset(
-    {"default", "minimal", "exploratory"}
-)
 PROMPT_CONTEXT_POLICY_INSPIRATION_STRATEGIES = frozenset(
     {
         "mixed",
@@ -4063,13 +4060,9 @@ evolve-block body as appropriate.
 Rules: No markdown fences. Optional brief leading explanation before the first
 mutation marker is allowed. No prose between or after mutation markers. No
 SEARCH/REPLACE blocks."""
-        exploratory = ""
-        if instruction_variant == "exploratory":
-            exploratory = (
-                "Prefer a coherent higher-upside change when the evidence supports it; "
-                "include all matching helpers, imports, files, and block updates in the "
-                "same response.\n"
-            )
+        variant_guidance = mutation_instruction_variant_guidance(
+            instruction_variant, "full"
+        )
         return proposal + """Return full replacement code, not SEARCH/REPLACE diffs.
 For multi-file candidates, wrap each changed file as:
 <<<FILE path/to/file.py
@@ -4091,7 +4084,7 @@ blocks, return one section per changed block:
 <<<BLOCK block_name
 replacement block body
 >>>BLOCK
-""" + exploratory + """\
+""" + variant_guidance + """\
 Keep all proposed edits consistent with each other: if one replacement uses a
 new helper, config value, file, import, or block name, include the matching
 definition or topology change in the same response.
@@ -4105,13 +4098,7 @@ for multi-file or topology changes.
 Rules: No comments inside the patch. No markdown fences. Optional brief leading
 explanation before the first mutation marker is allowed. No prose between or
 after mutation markers."""
-    exploratory = ""
-    if instruction_variant == "exploratory":
-        exploratory = (
-            "Prefer a coherent higher-upside change when the evidence supports it; "
-            "include all matching helpers, imports, files, and topology edits in the "
-            "same response.\n"
-        )
+    variant_guidance = mutation_instruction_variant_guidance(instruction_variant, "diff")
     instructions = proposal + """For multi-file candidates, wrap each file edit in
 `<<<FILE path ... >>>FILE`; otherwise edit the current primary file.
 Use either compact `<<<SEARCH` / `>>>REPLACE` fences or AlphaEvolve-style
@@ -4120,7 +4107,7 @@ For workspace topology changes, use command file sections such as
 `<<<FILE DELETE path/to/file.py ... >>>FILE`,
 `<<<FILE MOVE old/path.py -> new/path.py ... >>>FILE`, or
 `<<<FILE PRIMARY path/to/main.py ... >>>FILE`.
-""" + exploratory + """\
+""" + variant_guidance + """\
 Keep all proposed edits consistent with each other: if one replacement uses a
 new helper, config value, file, import, or block name, include the matching
 definition or topology change in the same response.

@@ -49,6 +49,7 @@ on `main`.
 - A local sanitized share-export workflow that inspects an allowlisted frozen
   record and renders deterministic static files without executing candidate code
   during rendering.
+- Offline matrix result reports, publication bundles (fresh exact re-certification, deterministic digests), near-integrality, sweep-space and `Z`/`Q(i)`/`F_p` scalar-field schemas and a sanitized Appendix A Table 3 exhibit (`problems/benchmarks/matrix_results.py`, `matrix_exhibits.py`; no live results, #829).
 - The static website source and a local preview build. This does not
   include an approved authentic example or a deployment.
 

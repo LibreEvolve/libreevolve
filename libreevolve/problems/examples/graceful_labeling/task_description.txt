@@ -1,0 +1,13 @@
+Implement solve(graph: dict) -> list[int] for graceful graph labeling. The
+input has vertices (the number of vertices, numbered from zero) and edges
+(a list of pairs of vertex indices in a simple undirected graph). Return one
+plain Python int per vertex, in vertex order. With m edges, vertex labels must
+be distinct integers from 0 through m inclusive. Each edge's weight is the
+absolute difference between its endpoint labels. A graceful labeling produces
+each weight from 1 through m exactly once.
+
+The public evaluation uses paths, stars and caterpillar trees. The primary
+score is the mean fraction of distinct edge weights across cases, giving
+partial credit for injective labelings with repeated differences. The exact
+metric is 1 only if all cases are graceful. Invalid labels never earn credit
+for their case. Return labels only. The evaluator computes all scores.

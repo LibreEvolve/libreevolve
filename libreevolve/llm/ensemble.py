@@ -40,6 +40,17 @@ from libreevolve.llm.rate_limiter import (
     RateLimitLease,
     retry_after_from_exception,
 )
+from libreevolve.llm.bandit_policies import (
+    DEFAULT_BREAKTHROUGH_REWARD_THRESHOLD,
+    DEFAULT_SLIDING_WINDOW,
+    ENSEMBLE_STRATEGIES,
+    GLOBAL_OWNER,
+    POLICY_STRATEGIES,
+    BanditPolicy,
+    LaneTelemetry,
+    classify_lane,
+    validate_bandit_policy_state,
+)
 from libreevolve.llm.prompt_roles import (
     prompt_role_policy_record,
     validate_prompt_role_policy,
@@ -79,7 +90,7 @@ PROVIDER_FAILURE_CATEGORIES = {
 _CALL_ROLE_RE = re.compile(r"(?!.*::)(?!.*:$)[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _METADATA_KEY_RE = re.compile(r"(?!.*::)(?!.*:$)[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,191}")
-_ENSEMBLE_STRATEGIES = {"ucb1", "throughput_depth"}
+_ENSEMBLE_STRATEGIES = set(ENSEMBLE_STRATEGIES)
 _ROLE_SCHEDULER_SCOPES = {"shared", "role_scoped"}
 _THROUGHPUT_DEPTH_WEIGHTS = {"depth": 0.10, "cost": -0.05, "latency": -0.05}
 _THROUGHPUT_DEPTH_NORMALIZATION = "per_selection_minmax"
@@ -129,6 +140,11 @@ class LLMEnsemble:
         rate_limiter: ProviderRateLimiter | None = None,
         rate_limit_keys: list[str | None] | tuple[str | None, ...] | None = None,
         selection_seed: int | None = None,
+        bandit_seed: int | None = None,
+        sliding_window: int = DEFAULT_SLIDING_WINDOW,
+        bandit_discount: float | None = None,
+        lane_quotas: Mapping[str, float] | None = None,
+        breakthrough_reward_threshold: float = DEFAULT_BREAKTHROUGH_REWARD_THRESHOLD,
     ):
         if not backends:
             raise ValueError("LLMEnsemble requires at least one backend.")
@@ -188,6 +204,25 @@ class LLMEnsemble:
             rate_limit_keys,
             backend_count=len(backends),
         )
+        # Lane telemetry is reporting state for every strategy; only the
+        # breadth-depth policy strategies (#290) keep bandit selection state.
+        self._lane_telemetry = LaneTelemetry(
+            self._backend_metadata,
+            breakthrough_reward_threshold=breakthrough_reward_threshold,
+        )
+        self._bandit_policy: BanditPolicy | None = None
+        if self.strategy in POLICY_STRATEGIES:
+            resolved_bandit_seed = _validate_selection_seed(bandit_seed)
+            if resolved_bandit_seed is None:
+                resolved_bandit_seed = 0 if self._selection_seed is None else self._selection_seed
+            self._bandit_policy = BanditPolicy(
+                self.strategy,
+                self._backend_metadata,
+                seed=resolved_bandit_seed,
+                sliding_window=sliding_window,
+                discount=bandit_discount,
+                lane_quotas=lane_quotas,
+            )
 
     def generate(self, prompt: str, role: str = "mutation") -> tuple[str, int]:
         """Returns (diff_text, backend_index)."""
@@ -229,11 +264,13 @@ class LLMEnsemble:
                 if reward_accounted and self.role_scheduler_scope == "role_scoped"
                 else None
             )
+            policy_owner = GLOBAL_OWNER if selection_record is None else role
             idx = self._ucb1_select(
                 exclude=excluded,
                 allowed_indices=role_backend_indices,
                 account_selection=reward_accounted,
                 selection_record=selection_record,
+                policy_owner=policy_owner,
             )
             if reward_accounted:
                 if selection_record is None:
@@ -307,6 +344,7 @@ class LLMEnsemble:
                     if reward_accounted and not will_retry:
                         self._counts[idx] += 1
                         self._record_role_scheduler_count(role, idx)
+                        self._observe_bandit_pull(policy_owner, idx, None)
                     failure_category = _provider_failure_category(exc)
                     if self.rate_limiter is not None:
                         record["rate_limit"] = self._rate_limit_feedback(
@@ -382,6 +420,7 @@ class LLMEnsemble:
                 if reward_accounted:
                     self._counts[idx] += 1
                     self._record_role_scheduler_count(role, idx)
+                    self._observe_bandit_pull(policy_owner, idx, record["id"])
                 self._record_provider_success(role, idx)
                 cost_estimate = _provider_cost_estimate_record(
                     record["backend_metadata"],
@@ -564,7 +603,32 @@ class LLMEnsemble:
                 if self._selection_seed is None
                 else {"selection_seed_state": self._selection_seed_state_snapshot()}
             ),
+            **(
+                {}
+                if self._bandit_policy is None
+                else {
+                    "bandit_policy_state": {
+                        **self._bandit_policy.selection_state(),
+                        "lane_telemetry": self._lane_telemetry.counters_snapshot(),
+                    }
+                }
+            ),
         }
+
+    @property
+    def lane_telemetry(self) -> dict:
+        """Per-lane throughput, token cost and admission/breakthrough rates.
+
+        Maintained for every strategy as reporting state; it never feeds
+        selection. It is persisted in ``scheduler_state`` only for the
+        breadth-depth policy strategies, so legacy snapshots keep their shape.
+        """
+        quotas = (
+            None
+            if self._bandit_policy is None or self.strategy != "lane_schedule"
+            else self._bandit_policy.lane_quotas
+        )
+        return self._lane_telemetry.report(quotas)
 
     @property
     def selection_seed(self) -> int | None:
@@ -598,6 +662,8 @@ class LLMEnsemble:
             "provider_failure_policy_state": self._provider_failure_policy_state_snapshot(),
             "selection_seed_state": self._selection_seed_state_snapshot(),
         }
+        if self._bandit_policy is not None:
+            payload["bandit_policy_state"] = self._bandit_policy.fingerprint_payload()
         canonical = json.dumps(
             payload,
             sort_keys=True,
@@ -650,6 +716,15 @@ class LLMEnsemble:
         self._provider_failure_state = provider_failure_state
         if selection_seed_state is not None:
             self._selection_seed, self._selection_draws = selection_seed_state
+        bandit_state = state.get("bandit_policy_state")
+        if bandit_state is not None:
+            if self._bandit_policy is None:
+                raise ValueError(
+                    f"scheduler bandit_policy_state cannot restore into strategy {self.strategy!r}"
+                )
+            self._bandit_policy.restore_selection_state(bandit_state)
+            if "lane_telemetry" in bandit_state:
+                self._lane_telemetry.restore_counters(bandit_state["lane_telemetry"])
 
     def set_call_record_sink(self, sink: Callable[[dict], None] | None) -> None:
         if sink is not None and not callable(sink):
@@ -679,6 +754,9 @@ class LLMEnsemble:
         self._wins[idx] += applied
         if reward_role is not None:
             self._role_scheduler_state[reward_role]["wins"][idx] += applied
+        self._lane_telemetry.observe_reward(idx, applied)
+        if self._bandit_policy is not None:
+            self._bandit_policy.observe_reward(idx, reward_call_id, applied)
         for record in self._call_history:
             if record["id"] == reward_call_id:
                 record["reward"] = applied
@@ -704,6 +782,7 @@ class LLMEnsemble:
         record["sequence_id"] = self._call_history_total_records + 1
         self._call_history_total_records += 1
         _add_role_accounting_record(self._role_accounting, record)
+        self._lane_telemetry.observe_call_record(record)
         self._last_call = deepcopy(record)
         self._call_history.append(record)
         if len(self._call_history) > self.max_call_history:
@@ -803,6 +882,33 @@ class LLMEnsemble:
         allowed_indices: set[int] | None = None,
         account_selection: bool = True,
         selection_record: dict | None = None,
+        policy_owner: str = GLOBAL_OWNER,
+    ) -> int:
+        idx = self._select_backend(
+            exclude,
+            allowed_indices=allowed_indices,
+            account_selection=account_selection,
+            selection_record=selection_record,
+            policy_owner=policy_owner,
+        )
+        if account_selection:
+            self._lane_telemetry.observe_selection(idx)
+            if self._bandit_policy is not None:
+                self._bandit_policy.note_selection(policy_owner, idx)
+        return idx
+
+    def _observe_bandit_pull(self, owner: str, idx: int, call_id: str | None) -> None:
+        if self._bandit_policy is not None:
+            self._bandit_policy.observe_pull(owner, idx, call_id)
+
+    def _select_backend(
+        self,
+        exclude: set[int] | None,
+        *,
+        allowed_indices: set[int] | None,
+        account_selection: bool,
+        selection_record: dict | None,
+        policy_owner: str,
     ) -> int:
         _validate_scheduler_state(self.scheduler_state, len(self.backends))
         exclude = exclude or set()
@@ -829,6 +935,16 @@ class LLMEnsemble:
         ]
         if untried:
             return self._break_selection_tie(untried)
+        if self._bandit_policy is not None:
+            return self._bandit_policy.select(
+                owner=policy_owner,
+                eligible=sorted(eligible),
+                counts=counts,
+                wins=wins,
+                total=effective_total,
+                explore_coeff=self.c,
+                tie_break=self._break_selection_tie,
+            )
 
         scores = []
         for i in range(len(self.backends)):
@@ -1288,6 +1404,8 @@ class LLMEnsemble:
             policy["role_fallback_policy"] = (
                 "use_backend_metadata_then_global_bandit_when_role_not_configured"
             )
+        if self._bandit_policy is not None:
+            policy["bandit_policy"] = self._bandit_policy.config_record()
         if self.strategy == "throughput_depth":
             policy["metadata_normalization"] = _THROUGHPUT_DEPTH_NORMALIZATION
             policy["metadata_weights"] = dict(_THROUGHPUT_DEPTH_WEIGHTS)
@@ -2307,6 +2425,7 @@ def _validate_scheduler_state(
         "role_backend_policy",
         "provider_failure_policy_state",
         "selection_seed_state",
+        "bandit_policy_state",
     }
     unsupported = sorted(set(state) - supported_fields)
     if unsupported:
@@ -2366,6 +2485,8 @@ def _validate_scheduler_state(
         if "selection_seed_state" in state
         else None
     )
+    if "bandit_policy_state" in state:
+        validate_bandit_policy_state(state["bandit_policy_state"], backend_count)
     return (
         counts,
         wins,
@@ -2517,15 +2638,7 @@ def _role_selection_state_owner(
 
 
 def _classify_model_mix_lane(metadata: Mapping[str, object]) -> str:
-    raw = metadata.get("model_lane", metadata.get("role"))
-    if not isinstance(raw, str):
-        return "unclassified"
-    normalized = raw.lower().replace("-", "_").replace(" ", "_")
-    if normalized in {"fast", "breadth", "fast_breadth", "flash"}:
-        return "fast_breadth"
-    if normalized in {"strong", "depth", "strong_depth", "pro"}:
-        return "strong_depth"
-    return "unclassified"
+    return classify_lane(metadata)
 
 
 def _empty_role_accounting_record() -> dict[str, int | float]:
@@ -3998,7 +4111,16 @@ def build_llm(config) -> LLMEnsemble:
         max_calls_by_role=config.llm_role_call_limits,
         role_backend_indices=config.llm_role_backend_indices,
         role_failure_quarantine_after=config.llm_role_failure_quarantine_after,
+        # Only the #290 breadth-depth strategies draw from this seed.
+        bandit_seed=_bandit_seed_from_config(config),
     )
+
+
+def _bandit_seed_from_config(config) -> int | None:
+    seed = getattr(config, "seed", None)
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        return None
+    return seed % (MAX_SELECTION_SEED + 1)
 
 
 def _normalize_backend_specs(backends: object) -> list[dict]:

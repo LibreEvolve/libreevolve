@@ -70,7 +70,12 @@ from libreevolve.core.evidence_partition import (
     verify_seed_workspaces,
     verify_workspace_isolation,
 )
-from libreevolve.problems.loader import Problem, load_problem
+from libreevolve.problems.loader import (
+    Problem,
+    ProblemLoadError,
+    ProblemLoadReason,
+    load_problem,
+)
 
 HELD_OUT_TEXT = '{"case": "synthetic-held-out-7", "target": 41}\n'
 
@@ -170,9 +175,12 @@ def test_loader_rejects_links_inside_held_out(tmp_path):
     outside.write_text("{}", encoding="utf-8")
     _symlink_or_skip(root / HELD_OUT_DIRNAME / "alias.json", outside)
 
-    with pytest.raises(HeldOutIsolationError) as info:
+    # The load-time preflight rejects held-out links before hashing; the
+    # partition walker keeps its own ``held_out_link`` check as a backstop.
+    with pytest.raises(ProblemLoadError) as info:
         load_problem(root)
-    assert info.value.reason == "held_out_link"
+    assert info.value.reason is ProblemLoadReason.LINK
+    assert info.value.path == f"{HELD_OUT_DIRNAME}/alias.json"
 
 
 def test_loader_rejects_held_out_that_is_not_a_directory(tmp_path):

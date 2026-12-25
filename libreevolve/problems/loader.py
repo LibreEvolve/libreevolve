@@ -20,6 +20,7 @@ from libreevolve.core.candidate import (
     validate_evolve_blocks,
 )
 from libreevolve.core.evidence_partition import (
+    HELD_OUT_DIRNAME,
     HeldOutPartition,
     discover_held_out_partition,
     verify_prompt_material,
@@ -31,7 +32,7 @@ from libreevolve.core.candidate_runner import (
     normalize_language_runners,
     validate_stage_bindings,
 )
-from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.core.redaction import REDACTION_RULES, redact_sensitive_text
 from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
 from libreevolve.core.yaml_utils import redacted_yaml_error, safe_load_unique
 from libreevolve.problems.abstractions import (
@@ -39,7 +40,7 @@ from libreevolve.problems.abstractions import (
     ConstructorRole,
     workspace_sha256,
 )
-from libreevolve.problems.context_loader import load_context_files
+from libreevolve.problems.context_loader import CONTEXT_DIRNAME, load_context_files
 from libreevolve.problems.problem_spec import ProblemSpec
 
 _SEED_POLICY_MANIFEST_NAMES = ("seed_policy.yaml", "seed_policy.yml")
@@ -800,6 +801,287 @@ class Problem:
             "metric_count": len(self.metrics),
         }
 
+# --- Load-time security preflight -------------------------------------------
+#
+# ``load_problem`` runs this preflight right after the task description is read
+# and before metrics, seeds, held-out evidence or context are parsed.  It fails
+# closed with :class:`ProblemLoadError` when a problem directory could leak data
+# across the public/held-out boundary or carry a live credential into prompts:
+#
+# * links (symlinks, Windows junctions and other reparse points) anywhere in
+#   ``initial_programs/``, ``context/`` or ``held_out/``;
+# * ``task_description.txt`` or ``context/`` text that names a ``held_out/``
+#   path or a held-out file, or holds a credential literal the shared redaction
+#   grammar (:data:`libreevolve.core.redaction.REDACTION_RULES`) would redact;
+# * ``initial_programs/`` paths that ``normalize_candidate_path`` would reject
+#   or rewrite.
+#
+# Diagnostics name the rule, the problem-relative path and, for text findings,
+# the line.  A credential value is never echoed: only its rule id is reported.
+
+_PREFLIGHT_LINK_ROOTS = ("initial_programs", CONTEXT_DIRNAME, HELD_OUT_DIRNAME)
+_PREFLIGHT_TEXT_SUFFIXES_SKIPPED = frozenset({".pdf"})
+_HELD_OUT_PATH_REFERENCE = re.compile(
+    r"(?<![A-Za-z0-9_])" + re.escape(HELD_OUT_DIRNAME) + r"\s*[\\/]",
+    re.IGNORECASE,
+)
+
+
+class ProblemLoadReason(str, Enum):
+    """Machine-readable reason codes of :class:`ProblemLoadError`."""
+
+    LINK = "problem_link"
+    CREDENTIAL_LITERAL = "problem_credential_literal"  # pragma: allowlist secret
+    HELD_OUT_REFERENCE = "problem_held_out_reference"
+    NONCANONICAL_SEED_PATH = "problem_noncanonical_seed_path"
+    UNREADABLE = "problem_unreadable"
+
+
+class ProblemLoadError(ValueError):
+    """A problem directory failed the load-time security preflight.
+
+    ``reason`` is a :class:`ProblemLoadReason`; ``path`` is the offending
+    problem-relative POSIX path (itself redacted); ``kind`` names the matched
+    rule (for credentials, the redaction rule id, never the value); ``line`` is
+    the 1-based line of a text finding, or ``None``.
+    """
+
+    def __init__(
+        self,
+        reason: ProblemLoadReason,
+        path: str,
+        message: str,
+        *,
+        kind: str | None = None,
+        line: int | None = None,
+    ) -> None:
+        self.reason = ProblemLoadReason(reason)
+        self.path = redact_sensitive_text(path)
+        self.kind = kind
+        self.line = line
+        self.message = redact_sensitive_text(message)
+        location = self.path if line is None else f"{self.path}:{line}"
+        super().__init__(f"{self.reason.value}: {location}: {self.message}")
+
+    def __repr__(self) -> str:
+        return (
+            f"ProblemLoadError(reason={self.reason.value!r}, path={self.path!r}, "
+            f"kind={self.kind!r}, line={self.line!r})"
+        )
+
+    def __reduce__(self):  # keep pickling (multiprocessing) message-free
+        return (
+            _rebuild_problem_load_error,
+            (self.reason.value, self.path, self.message, self.kind, self.line),
+        )
+
+    def to_record(self) -> dict[str, object]:
+        return {
+            "reason": self.reason.value,
+            "path": self.path,
+            "kind": self.kind,
+            "line": self.line,
+        }
+
+
+def _rebuild_problem_load_error(
+    reason: str, path: str, message: str, kind: str | None, line: int | None
+) -> ProblemLoadError:
+    return ProblemLoadError(
+        ProblemLoadReason(reason), path, message, kind=kind, line=line
+    )
+
+
+def preflight_problem_security(problem_dir: str | Path, task_description: str) -> None:
+    """Fail closed on links, held-out references, credentials and seed paths.
+
+    Reads only directory listings, the given task description and ``context/``
+    files; nothing is followed through a link and nothing is executed.
+    """
+    d = Path(problem_dir)
+    held_out_files: list[str] = []
+    for root_name in _PREFLIGHT_LINK_ROOTS:
+        files = _preflight_walk(d, root_name)
+        if root_name == HELD_OUT_DIRNAME:
+            held_out_files = files
+        elif root_name == "initial_programs":
+            _preflight_seed_paths(files)
+    references = _held_out_reference_patterns(held_out_files)
+    _preflight_text("task_description.txt", task_description, references)
+    context_root = d / CONTEXT_DIRNAME
+    for rel in _preflight_walk(d, CONTEXT_DIRNAME):
+        if PurePosixPath(rel).suffix.lower() in _PREFLIGHT_TEXT_SUFFIXES_SKIPPED:
+            continue
+        path = context_root / PurePosixPath(rel).relative_to(CONTEXT_DIRNAME)
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise ProblemLoadError(
+                ProblemLoadReason.UNREADABLE,
+                rel,
+                f"context file could not be read ({type(exc).__name__})",
+            ) from None
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue  # binary context is size/digest-checked by the context loader
+        _preflight_text(rel, text, references)
+
+
+def _preflight_walk(problem_dir: Path, root_name: str) -> list[str]:
+    """Problem-relative POSIX paths of the files under ``root_name``.
+
+    Every entry is link-checked with ``lstat`` semantics before the walk can
+    descend into it, so a link is reported rather than traversed.
+    """
+    root = problem_dir / root_name
+    if _is_link(root):
+        raise ProblemLoadError(
+            ProblemLoadReason.LINK, root_name, "directory must not be a link", kind="link"
+        )
+    try:
+        if not root.is_dir():
+            return []
+    except OSError as exc:
+        raise ProblemLoadError(
+            ProblemLoadReason.UNREADABLE,
+            root_name,
+            f"directory could not be inspected ({type(exc).__name__})",
+        ) from None
+
+    def _walk_error(exc: OSError) -> None:
+        failed = Path(exc.filename) if exc.filename else root
+        raise ProblemLoadError(
+            ProblemLoadReason.UNREADABLE,
+            _preflight_rel(problem_dir, failed),
+            f"directory could not be listed ({type(exc).__name__})",
+        ) from None
+
+    files: list[str] = []
+    for current, dirnames, filenames in os.walk(root, onerror=_walk_error, followlinks=False):
+        base = Path(current)
+        for name in sorted([*dirnames, *filenames]):
+            if _is_link(base / name):
+                raise ProblemLoadError(
+                    ProblemLoadReason.LINK,
+                    _preflight_rel(problem_dir, base / name),
+                    "links (symlinks, junctions, reparse points) are not supported",
+                    kind="link",
+                )
+        dirnames.sort()
+        files.extend(_preflight_rel(problem_dir, base / name) for name in sorted(filenames))
+    return files
+
+
+def _preflight_rel(problem_dir: Path, path: Path) -> str:
+    try:
+        return path.relative_to(problem_dir).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _preflight_seed_paths(files: list[str]) -> None:
+    for rel in files:
+        seed_rel = rel.split("/", 1)[1] if "/" in rel else rel
+        if seed_rel in _SEED_POLICY_MANIFEST_NAMES or _is_reserved_seed_path(seed_rel):
+            continue  # hidden and cache entries are skipped by the seed loader
+        try:
+            normalized = normalize_candidate_path(seed_rel)
+        except ValueError:
+            normalized = None
+        if normalized != seed_rel:
+            raise ProblemLoadError(
+                ProblemLoadReason.NONCANONICAL_SEED_PATH,
+                rel,
+                "initial program path does not conform to normalize_candidate_path",
+                kind="candidate_path",
+            )
+
+
+def _held_out_reference_patterns(held_out_files: list[str]) -> list[tuple[str, re.Pattern[str]]]:
+    """Boundary-anchored patterns for each held-out relative path and file name."""
+    names: dict[str, None] = {}
+    for rel in held_out_files:
+        inner = rel.split("/", 1)[1] if "/" in rel else rel
+        names.setdefault(inner, None)
+        names.setdefault(PurePosixPath(inner).name, None)
+    patterns: list[tuple[str, re.Pattern[str]]] = []
+    for name in sorted(names, key=lambda value: (-len(value), value)):
+        if not name:
+            continue
+        escaped = re.escape(name).replace("/", r"[\\/]")
+        patterns.append(
+            (
+                name,
+                re.compile(
+                    r"(?<![A-Za-z0-9_.\-])" + escaped + r"(?![A-Za-z0-9_\-]|\.[A-Za-z0-9])",
+                    re.IGNORECASE,
+                ),
+            )
+        )
+    return patterns
+
+
+def _line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def _preflight_text(
+    rel: str, text: str, references: list[tuple[str, re.Pattern[str]]]
+) -> None:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    match = _HELD_OUT_PATH_REFERENCE.search(text)
+    if match is not None:
+        raise ProblemLoadError(
+            ProblemLoadReason.HELD_OUT_REFERENCE,
+            rel,
+            "text references a held_out/ path; held-out evidence must stay out of prompts",
+            kind="held_out_path",
+            line=_line_of(text, match.start()),
+        )
+    for name, pattern in references:
+        match = pattern.search(text)
+        if match is not None:
+            raise ProblemLoadError(
+                ProblemLoadReason.HELD_OUT_REFERENCE,
+                rel,
+                f"text names held-out file {name!r}; held-out evidence must stay out of prompts",
+                kind="held_out_filename",
+                line=_line_of(text, match.start()),
+            )
+    finding = _credential_finding(text)
+    if finding is not None:
+        rule_id, offset = finding
+        raise ProblemLoadError(
+            ProblemLoadReason.CREDENTIAL_LITERAL,
+            rel,
+            f"text holds an unredacted credential literal ({rule_id}); "
+            "replace the value with [REDACTED]",
+            kind=rule_id,
+            line=_line_of(text, offset),
+        )
+
+
+def _credential_finding(text: str) -> tuple[str, int] | None:
+    """First ``(rule_id, offset)`` the shared redaction grammar would rewrite.
+
+    A match whose replacement equals the original (an already redacted
+    ``api_key: [REDACTED]``) is not a finding, so redacted examples load.
+    """
+    found: tuple[int, str] | None = None
+    for rule in REDACTION_RULES:
+        for match in rule.pattern.finditer(text):
+            replacement = rule.replacement
+            rewritten = (
+                replacement(match) if callable(replacement) else match.expand(replacement)
+            )
+            if rewritten != match.group(0):
+                if found is None or match.start() < found[0]:
+                    found = (match.start(), rule.id)
+                break
+    return None if found is None else (found[1], found[0])
+
+
 def load_problem(problem_dir: str | Path) -> Problem:
     raw_dir = Path(problem_dir)
     if _is_link(raw_dir):
@@ -826,6 +1108,9 @@ def load_problem(problem_dir: str | Path) -> Problem:
     task = _read_problem_text(task_path)
     if not task.strip():
         raise ValueError(f"{task_path} must contain a non-empty task description")
+    # Fail closed on links, held-out references, credential literals and
+    # non-canonical seed paths before any other problem file is parsed.
+    preflight_problem_security(d, task)
     metrics_path = d / "metrics.yaml"
     _require_problem_file(metrics_path, "metrics.yaml")
     raw = _load_metrics_yaml(metrics_path)

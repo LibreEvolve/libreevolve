@@ -160,9 +160,14 @@ def claim_value(claim: Mapping[str, Any], precision: int) -> str | None:
 
     kind = claim.get("kind")
     try:
-        if kind == "matrix_decomposition":
+        if kind in ("matrix_decomposition", "tensor_rank_witness"):
             rank = claim.get("claimed_rank")
             return quantize(rank, precision) if type(rank) is int else None
+        if kind == "geometry_construction":
+            if claim.get("score_precision") != precision:
+                return None
+            value = claim.get("claimed_value")
+            return value if parse_quantized(value, precision) is not None else None
         if kind == "benchmark_candidate":
             if claim.get("score_precision") != precision:
                 return None

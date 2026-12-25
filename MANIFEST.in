@@ -16,6 +16,7 @@ recursive-include libreevolve/problems/examples/matrix_4x4_complex *.md *.txt *.
 recursive-include libreevolve/problems/benchmarks/tcs_hardness *.md
 recursive-include libreevolve/problems/benchmarks/artifacts *.json
 include libreevolve/problems/benchmarks/alphaevolve_ablations.json
+include libreevolve/problems/benchmarks/alphaevolve_appendix_b.json
 recursive-include libreevolve/problems/benchmarks/appendix_a *.md *.json
 recursive-include docs *.md
 recursive-include brand *.md *.json *.py

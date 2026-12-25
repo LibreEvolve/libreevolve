@@ -7,7 +7,9 @@ it is not attestation or a hostile-code security boundary.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import difflib
+from enum import Enum
 import errno
 import hashlib
 import html
@@ -15,6 +17,8 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -609,3 +613,555 @@ def render_html(report: dict) -> str:
       .table-scroll{overflow:visible}th,td{white-space:normal}}
     """
     return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><title>LibreEvolve alpha result</title><style>' + styles + '</style></head><body><main>' + body + '</main></body></html>'
+
+
+# --------------------------------------------------------------------------
+# Portable verified run evidence bundle (#335, AE-I10)
+#
+# ``export_evidence_bundle`` writes a self-contained directory:
+#
+#   bundle_manifest.json                 libreevolve.alpha_evidence_bundle.v1
+#   best_workspace/<primary>             the verified candidate (LF)
+#   run/<record>                         sanitized copies of audit records
+#   receipts/export_verification.json    the export-time fresh verification
+#
+# Every file except the manifest is listed in ``files`` with the SHA-256 of
+# its LF-normalized bytes, and ``files_digest`` binds that list. The bundle
+# holds no validator or held-out case: ``check_evidence_bundle`` re-scores the
+# candidate with the *installed* bundled validator in fresh isolated workers
+# (the same ``_verify_splits`` path as ``alpha report`` and ``alpha export``)
+# and compares the scores with the claims under an absolute tolerance.
+#
+# Honesty boundary: a passing receipt says the bundle bytes match their
+# digests and that the installed validator reproduces the claimed training
+# and held-out scores. It does not say how the run produced the candidate, it
+# does not detect a forger who rewrites every file and digest consistently
+# *and* still reproduces the claimed scores, and worker execution is local,
+# not a security sandbox.
+
+EVIDENCE_BUNDLE_SCHEMA = "libreevolve.alpha_evidence_bundle.v1"
+EVIDENCE_BUNDLE_RECEIPT_SCHEMA = "libreevolve.alpha_evidence_bundle_receipt.v1"
+EVIDENCE_EXPORT_RECEIPT_SCHEMA = "libreevolve.alpha_evidence_export_verification.v1"
+EVIDENCE_BUNDLE_MANIFEST = "bundle_manifest.json"
+EVIDENCE_WORKSPACE_DIR = "best_workspace"
+EVIDENCE_RUN_DIR = "run"
+EVIDENCE_EXPORT_RECEIPT = "receipts/export_verification.json"
+#: Audit records copied (sanitized) when the run has them. Quarantine
+#: streams (``*_invalid.jsonl``) are added as well; prompts are not.
+EVIDENCE_RUN_RECORDS = (
+    "manifest.json", "history.jsonl", "failure_history.jsonl", "archive_events.jsonl",
+    "controller_budget_events.jsonl", "llm_calls.jsonl", "evaluator_results.jsonl",
+)
+EVIDENCE_DIGEST_NORMALIZATION = "sha256_of_bytes_with_crlf_replaced_by_lf"
+EVIDENCE_BOUNDARY = "local_host_subprocesses_not_a_security_sandbox"
+EVIDENCE_MAX_FILES = 64
+EVIDENCE_SCORE_TOLERANCE = 1e-9
+_EVIDENCE_SPLITS = ("training", "holdout")
+_EVIDENCE_PRIMARY_METRIC = "quality"
+_PLACEHOLDER_RUN = "<run>"
+_PLACEHOLDER_HOME = "<home>"
+_PLACEHOLDER_ABS = "<abs-path>"
+_POSIX_ABS_PATH = re.compile(
+    r"(?<![\w.~<>/-])/(?:home|Users|tmp|var|private|root|mnt|opt|srv|etc|usr|Volumes|media"
+    r"|run|data|workspace|builds|github|Library|nix|snap|proc)(?=/|\b)[^\s\"'<>|,;)\]}]*"
+)
+_WINDOWS_ABS_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:(?:\\|/(?!/))[^\s\"'<>|,;)\]}]*")
+_UNC_PATH = re.compile(r"\\\\[A-Za-z0-9._$-]+\\[^\s\"'<>|,;)\]}]*")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+class EvidenceBundleError(ValueError):
+    """The run cannot be bundled. ``reason`` is a short typed label."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class EvidenceBundleFailure(str, Enum):
+    """Typed reasons a bundle check fails closed."""
+
+    MANIFEST_MALFORMED = "manifest_malformed"
+    MANIFEST_DIGEST_MISMATCH = "manifest_digest_mismatch"
+    UNSAFE_ENTRY = "unsafe_entry"
+    FILE_MISSING = "file_missing"
+    FILE_ADDED = "file_added"
+    FILE_DIGEST_MISMATCH = "file_digest_mismatch"
+    SENSITIVE_CONTENT = "sensitive_content"
+    RECEIPT_INCONSISTENT = "receipt_inconsistent"
+    VALIDATOR_MISMATCH = "validator_mismatch"
+    VERIFICATION_FAILED = "verification_failed"
+    SCORE_MISMATCH = "score_mismatch"
+
+
+@dataclass(frozen=True)
+class EvidenceBundleReceipt:
+    """Versioned result of :func:`check_evidence_bundle`; holds no host path."""
+
+    status: str
+    reason: EvidenceBundleFailure | None
+    detail: str
+    checks: tuple[dict, ...]
+    bundle_schema: str | None = None
+    files_digest: str | None = None
+    code_sha256: str | None = None
+    validator_sha256: str | None = None
+    claimed_scores: dict = field(default_factory=dict)
+    recomputed_scores: dict = field(default_factory=dict)
+    score_tolerance: float = EVIDENCE_SCORE_TOLERANCE
+    schema: str = EVIDENCE_BUNDLE_RECEIPT_SCHEMA
+    boundary: str = EVIDENCE_BOUNDARY
+
+    @property
+    def passed(self) -> bool:
+        return self.status == "passed"
+
+    def to_dict(self) -> dict:
+        return {
+            "schema": self.schema, "status": self.status,
+            "reason": self.reason.value if self.reason is not None else None,
+            "detail": self.detail, "checks": [dict(check) for check in self.checks],
+            "bundle_schema": self.bundle_schema, "files_digest": self.files_digest,
+            "code_sha256": self.code_sha256, "validator_sha256": self.validator_sha256,
+            "claimed_scores": dict(self.claimed_scores),
+            "recomputed_scores": dict(self.recomputed_scores),
+            "score_tolerance": self.score_tolerance,
+            "verifier_process": {"python": sys.version.split()[0],
+                                 "scoring": "fresh python -I worker per split"},
+            "boundary": self.boundary,
+        }
+
+
+def _lf(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n")
+
+
+def evidence_file_sha256(data: bytes) -> str:
+    """Digest of ``data`` with CRLF normalized to LF (checkout-safe)."""
+    return _sha(_lf(data))
+
+
+def evidence_files_digest(files: dict) -> str:
+    """SHA-256 binding the content-addressed file list of a bundle."""
+    canonical = json.dumps(files, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                           allow_nan=False)
+    return _sha(canonical.encode("ascii"))
+
+
+def _sanitize_text(text: str, replacements: tuple[tuple[str, str], ...] = ()) -> str:
+    for needle, placeholder in replacements:
+        if needle:
+            text = text.replace(needle, placeholder)
+    text = _UNC_PATH.sub(_PLACEHOLDER_ABS, text)
+    text = _WINDOWS_ABS_PATH.sub(_PLACEHOLDER_ABS, text)
+    text = _POSIX_ABS_PATH.sub(_PLACEHOLDER_ABS, text)
+    return redact_sensitive_text(text)
+
+
+def _sanitize_value(value, replacements: tuple[tuple[str, str], ...] = ()):
+    if isinstance(value, str):
+        return _sanitize_text(value, replacements)
+    if isinstance(value, list):
+        return [_sanitize_value(item, replacements) for item in value]
+    if isinstance(value, dict):
+        return {_sanitize_text(str(key), replacements): _sanitize_value(item, replacements)
+                for key, item in value.items()}
+    return value
+
+
+def _host_replacements(root_dir: Path, label: str = _PLACEHOLDER_RUN) -> tuple[tuple[str, str], ...]:
+    pairs = []
+    for root in {str(root_dir), str(root_dir.resolve()), str(root_dir.absolute())}:
+        for variant in {root, root.replace("\\", "/")}:
+            pairs.append((variant, label))
+    try:
+        home = str(Path.home())
+    except (KeyError, RuntimeError):
+        home = ""
+    if len(home) > 1:
+        pairs.extend([(home, _PLACEHOLDER_HOME), (home.replace("\\", "/"), _PLACEHOLDER_HOME)])
+    # Longest first, so a run inside the home directory keeps its own label.
+    return tuple(sorted(set(pairs), key=lambda pair: -len(pair[0])))
+
+
+def _json_loads_strict(text: str):
+    def reject(token):
+        raise ValueError(f"non-finite JSON number {token}")
+    return json.loads(text, parse_constant=reject)
+
+
+def _dump_json(value) -> str:
+    return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
+
+
+def _dump_jsonl_row(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False)
+
+
+def _sanitize_record(name: str, raw: bytes, replacements) -> bytes:
+    """LF-normalized, redacted, host-path-free copy of one run record."""
+    text = _lf(raw).decode("utf-8")
+    if name.endswith(".json"):
+        return _dump_json(_sanitize_value(_json_loads_strict(text), replacements)).encode("ascii")
+    lines = []
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        try:
+            lines.append(_dump_jsonl_row(_sanitize_value(_json_loads_strict(line), replacements)))
+        except ValueError:
+            # Quarantined or torn rows stay text, but are still sanitized.
+            lines.append(_sanitize_text(line, replacements))
+    return ("\n".join(lines) + "\n" if lines else "").encode("utf-8")
+
+
+def _finite_score(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return float(value) if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
+def _within(a: float | None, b: float | None, tolerance: float) -> bool:
+    return a is not None and b is not None and abs(a - b) <= tolerance
+
+
+def _split_receipt(evidence: dict, include_metrics: bool) -> dict:
+    record = {key: evidence.get(key) for key in ("entrypoint", "status", "correctness", "score")}
+    if include_metrics and isinstance(evidence.get("metrics"), dict):
+        record["metrics"] = {key: value for key, value in sorted(evidence["metrics"].items())
+                             if _finite_score(value) is not None or isinstance(value, bool)}
+    return record
+
+
+def export_evidence_bundle(run_dir: str | os.PathLike[str],
+                           destination: str | os.PathLike[str]) -> dict:
+    """Write a portable verified evidence bundle for a saved alpha run.
+
+    ``destination`` must not exist. The candidate is the run's
+    ``best_workspace`` primary, which must equal the best history program
+    (after LF normalization) and must pass fresh training and held-out
+    verification with the installed bundled validator; its training score
+    must reproduce the run's recorded ``quality``. Returns the bundle
+    manifest. Raises :class:`EvidenceBundleError`; nothing is left behind.
+    Executes candidate code in local subprocesses (not a sandbox).
+    """
+    run_path = Path(run_dir)
+    dest = Path(destination)
+    if dest.exists() or dest.is_symlink():
+        raise EvidenceBundleError("destination_exists", "bundle destination already exists")
+    try:
+        inspection = inspect_run(run_path)
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise EvidenceBundleError("run_unreadable", f"run records are unreadable: {exc}") from exc
+    if inspection.workspace is None:
+        raise EvidenceBundleError("no_candidate", "run has no recoverable candidate workspace")
+    primary, workspace = inspection.workspace
+    if set(workspace) != {primary} or primary != "seed.py":
+        raise EvidenceBundleError("unsupported_workspace",
+                                  "evidence bundles support the single-file seed.py alpha task")
+    try:
+        raw = read_exported_primary(run_path, primary)
+    except (OSError, ValueError) as exc:
+        raise EvidenceBundleError("best_workspace_unreadable", str(exc)) from exc
+    code = _lf(raw)
+    if code != _lf(workspace[primary].encode("utf-8")):
+        raise EvidenceBundleError("best_workspace_not_in_history",
+                                  "best_workspace differs from the best history program")
+    replacements = _host_replacements(run_path)
+    try:
+        code_text = code.decode("utf-8")
+    except UnicodeError as exc:
+        raise EvidenceBundleError("best_workspace_unreadable", str(exc)) from exc
+    if _sanitize_text(code_text, replacements) != code_text:
+        raise EvidenceBundleError(
+            "candidate_contains_sensitive_text",
+            "the candidate contains a host path or credential-like text; it cannot be bundled unchanged")
+
+    verification = verify_candidate(code)
+    claimed = {}
+    for split in _EVIDENCE_SPLITS:
+        evidence = verification[split]
+        score = _finite_score(evidence.get("score"))
+        if evidence.get("status") != "completed" or evidence.get("correctness") is not True or score is None:
+            raise EvidenceBundleError(
+                "verification_failed", f"fresh {split} verification did not pass ({evidence.get('status')})")
+        claimed[split] = score
+    recorded = _finite_score(_object(inspection.best.get("metrics")).get(_EVIDENCE_PRIMARY_METRIC))
+    if not _within(recorded, claimed["training"], EVIDENCE_SCORE_TOLERANCE):
+        raise EvidenceBundleError(
+            "run_score_not_reproduced",
+            f"fresh training score {claimed['training']!r} differs from the run's recorded {recorded!r}")
+
+    contents: dict[str, bytes] = {f"{EVIDENCE_WORKSPACE_DIR}/{primary}": code}
+    records = list(EVIDENCE_RUN_RECORDS) + sorted(
+        path.name for path in run_path.glob("*_invalid.jsonl") if path.name not in EVIDENCE_RUN_RECORDS)
+    for name in records:
+        source = run_path / name
+        if source.is_symlink() or not source.is_file():
+            continue
+        try:
+            contents[f"{EVIDENCE_RUN_DIR}/{name}"] = _sanitize_record(
+                name, _bytes(source, MAX_MANIFEST_BYTES), replacements)
+        except (OSError, ValueError, UnicodeError) as exc:
+            raise EvidenceBundleError("run_record_unreadable", f"{name}: {exc}") from exc
+    if f"{EVIDENCE_RUN_DIR}/manifest.json" not in contents:
+        raise EvidenceBundleError("run_unreadable", "run has no manifest.json")
+    receipt = {
+        "schema": EVIDENCE_EXPORT_RECEIPT_SCHEMA,
+        "code_sha256": _sha(code),
+        "validator_sha256": verification["validator_sha256"],
+        # Held-out split: score and status only, never cases or per-case metrics.
+        "training": _split_receipt(verification["training"], include_metrics=True),
+        "holdout": _split_receipt(verification["holdout"], include_metrics=False),
+        "boundary": EVIDENCE_BOUNDARY,
+    }
+    contents[EVIDENCE_EXPORT_RECEIPT] = _dump_json(receipt).encode("ascii")
+    files = {rel: {"sha256": evidence_file_sha256(data), "bytes": len(data)}
+             for rel, data in sorted(contents.items())}
+    manifest = {
+        "schema": EVIDENCE_BUNDLE_SCHEMA,
+        "problem": "bin_packing",
+        "primary_file": primary,
+        "candidate": f"{EVIDENCE_WORKSPACE_DIR}/{primary}",
+        "code_sha256": _sha(code),
+        "validator_sha256": verification["validator_sha256"],
+        "primary_metric": _EVIDENCE_PRIMARY_METRIC,
+        "claimed_scores": claimed,
+        "source_run": {
+            "runtime_status": inspection.runtime_status,
+            "best_program_id": _sanitize_value(inspection.best.get("id"), replacements),
+            "recorded_score": recorded,
+        },
+        "export_receipt": EVIDENCE_EXPORT_RECEIPT,
+        "digest_normalization": EVIDENCE_DIGEST_NORMALIZATION,
+        "redaction": "libreevolve.redaction.v2+host_paths",
+        "files": files,
+        "files_digest": evidence_files_digest(files),
+        "boundary": EVIDENCE_BOUNDARY,
+    }
+    staging = dest.with_name(dest.name + ".partial")
+    if staging.exists() or staging.is_symlink():
+        raise EvidenceBundleError("destination_exists", "an earlier partial bundle is in the way")
+    try:
+        staging.mkdir(parents=True)
+        for rel, data in contents.items():
+            target = staging.joinpath(*rel.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        (staging / EVIDENCE_BUNDLE_MANIFEST).write_bytes(_dump_json(manifest).encode("ascii"))
+        os.replace(staging, dest)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return manifest
+
+
+class _BundleFailed(Exception):
+    def __init__(self, reason: EvidenceBundleFailure, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+def _safe_relpath(rel: object) -> bool:
+    if not isinstance(rel, str) or not rel or "\\" in rel or rel.startswith("/") or ":" in rel:
+        return False
+    parts = rel.split("/")
+    return all(part not in ("", ".", "..") for part in parts) and rel != EVIDENCE_BUNDLE_MANIFEST
+
+
+def _check_bundle_manifest(bundle: Path) -> dict:
+    fail = EvidenceBundleFailure.MANIFEST_MALFORMED
+    path = bundle / EVIDENCE_BUNDLE_MANIFEST
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("missing or not a plain file")
+        manifest = _json_loads_strict(_lf(_bytes(path, MAX_MANIFEST_BYTES)).decode("utf-8"))
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise _BundleFailed(fail, f"cannot read {EVIDENCE_BUNDLE_MANIFEST}: {exc}") from exc
+    if not isinstance(manifest, dict) or manifest.get("schema") != EVIDENCE_BUNDLE_SCHEMA:
+        raise _BundleFailed(fail, "unsupported bundle schema")
+    problems = []
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not files or len(files) > EVIDENCE_MAX_FILES or not all(
+        _safe_relpath(rel) and isinstance(entry, dict) and isinstance(entry.get("sha256"), str)
+        and _SHA256_RE.fullmatch(entry["sha256"]) and type(entry.get("bytes")) is int
+        for rel, entry in files.items()
+    ):
+        problems.append("files")
+    for key in ("files_digest", "code_sha256", "validator_sha256"):
+        if not isinstance(manifest.get(key), str) or not _SHA256_RE.fullmatch(manifest[key]):
+            problems.append(key)
+    for key in ("candidate", "export_receipt"):
+        if not isinstance(files, dict) or not isinstance(manifest.get(key), str) or manifest[key] not in files:
+            problems.append(key)
+    claimed = manifest.get("claimed_scores")
+    if not isinstance(claimed, dict) or any(_finite_score(claimed.get(s)) is None for s in _EVIDENCE_SPLITS):
+        problems.append("claimed_scores")
+    if problems:
+        raise _BundleFailed(fail, "malformed bundle manifest fields: " + ", ".join(problems))
+    return manifest
+
+
+def _bundle_tree(bundle: Path) -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    for current, dirs, names in os.walk(bundle, followlinks=False):
+        here = Path(current)
+        for name in sorted(dirs + names):
+            entry = here / name
+            rel = entry.relative_to(bundle).as_posix()
+            if entry.is_symlink() or (getattr(os.path, "isjunction", None) and os.path.isjunction(entry)):
+                raise _BundleFailed(EvidenceBundleFailure.UNSAFE_ENTRY, f"link in bundle: {rel}")
+            if name in names:
+                if not entry.is_file():
+                    raise _BundleFailed(EvidenceBundleFailure.UNSAFE_ENTRY, f"not a regular file: {rel}")
+                if rel != EVIDENCE_BUNDLE_MANIFEST:
+                    found[rel] = entry
+        if len(found) > EVIDENCE_MAX_FILES:
+            raise _BundleFailed(EvidenceBundleFailure.FILE_ADDED, "bundle holds too many files")
+    return found
+
+
+def _check_sanitized(rel: str, data: bytes) -> None:
+    text = _lf(data).decode("utf-8")
+    if rel.endswith(".json"):
+        value = _json_loads_strict(text)
+        clean = _sanitize_value(value) == value
+    elif rel.endswith(".jsonl"):
+        clean = True
+        for line in text.split("\n"):
+            if not line.strip():
+                continue
+            try:
+                value = _json_loads_strict(line)
+                clean = clean and _sanitize_value(value) == value
+            except ValueError:
+                clean = clean and _sanitize_text(line) == line
+    else:
+        clean = _sanitize_text(text) == text
+    if not clean:
+        raise _BundleFailed(EvidenceBundleFailure.SENSITIVE_CONTENT,
+                            f"{rel} holds a host path or credential-like text")
+
+
+def check_evidence_bundle(bundle_dir: str | os.PathLike[str], *,
+                          score_tolerance: float = EVIDENCE_SCORE_TOLERANCE) -> EvidenceBundleReceipt:
+    """Check a bundle offline and re-score it in fresh isolated workers.
+
+    Never raises for a bad bundle; returns a receipt whose ``reason`` is the
+    first failed check. ``score_tolerance`` is the caller's absolute
+    tolerance; a tolerance stored in the bundle is never trusted.
+    """
+    if isinstance(score_tolerance, bool) or not isinstance(score_tolerance, (int, float)) or not (
+            math.isfinite(score_tolerance) and score_tolerance >= 0):
+        raise ValueError("score_tolerance must be a finite number >= 0")
+    bundle = Path(bundle_dir)
+    checks: list[dict] = []
+    state: dict = {"claimed_scores": {}, "recomputed_scores": {}}
+
+    def passed(name: str, detail: str = "") -> None:
+        checks.append({"check": name, "passed": True, "detail": detail})
+
+    try:
+        manifest = _check_bundle_manifest(bundle)
+        state.update(bundle_schema=manifest["schema"], code_sha256=manifest["code_sha256"],
+                     validator_sha256=manifest["validator_sha256"],
+                     claimed_scores={s: float(manifest["claimed_scores"][s]) for s in _EVIDENCE_SPLITS})
+        passed("manifest", EVIDENCE_BUNDLE_SCHEMA)
+
+        files = manifest["files"]
+        digest = evidence_files_digest(files)
+        if digest != manifest["files_digest"]:
+            raise _BundleFailed(EvidenceBundleFailure.MANIFEST_DIGEST_MISMATCH,
+                                "files_digest does not bind the manifest's file list")
+        state["files_digest"] = digest
+        passed("files_digest", digest)
+
+        try:
+            tree = _bundle_tree(bundle)
+        except OSError as exc:
+            raise _BundleFailed(EvidenceBundleFailure.UNSAFE_ENTRY, f"cannot walk bundle: {exc}") from exc
+        missing = sorted(set(files) - set(tree))
+        if missing:
+            raise _BundleFailed(EvidenceBundleFailure.FILE_MISSING, f"missing bundle files: {missing}")
+        added = sorted(set(tree) - set(files))
+        if added:
+            raise _BundleFailed(EvidenceBundleFailure.FILE_ADDED, f"unlisted bundle files: {added}")
+        contents: dict[str, bytes] = {}
+        changed = []
+        for rel in sorted(files):
+            try:
+                data = _bytes(tree[rel], MAX_MANIFEST_BYTES)
+            except (OSError, ValueError) as exc:
+                raise _BundleFailed(EvidenceBundleFailure.FILE_DIGEST_MISMATCH, f"{rel}: {exc}") from exc
+            if evidence_file_sha256(data) != files[rel]["sha256"]:
+                changed.append(rel)
+            contents[rel] = _lf(data)
+        if changed:
+            raise _BundleFailed(EvidenceBundleFailure.FILE_DIGEST_MISMATCH, f"changed bundle files: {changed}")
+        passed("file_digests", f"{len(files)} file(s) match; no file added or missing")
+
+        try:
+            for rel, data in contents.items():
+                _check_sanitized(rel, data)
+        except (ValueError, UnicodeError) as exc:
+            raise _BundleFailed(EvidenceBundleFailure.SENSITIVE_CONTENT, f"unreadable bundle text: {exc}") from exc
+        passed("sanitized", "no host path or credential-like text")
+
+        code = contents[manifest["candidate"]]
+        if _sha(code) != manifest["code_sha256"]:
+            raise _BundleFailed(EvidenceBundleFailure.RECEIPT_INCONSISTENT,
+                                "candidate bytes differ from code_sha256")
+        try:
+            export_receipt = _json_loads_strict(contents[manifest["export_receipt"]].decode("utf-8"))
+        except (ValueError, UnicodeError) as exc:
+            raise _BundleFailed(EvidenceBundleFailure.RECEIPT_INCONSISTENT, f"export receipt: {exc}") from exc
+        if (not isinstance(export_receipt, dict)
+                or export_receipt.get("schema") != EVIDENCE_EXPORT_RECEIPT_SCHEMA
+                or export_receipt.get("code_sha256") != manifest["code_sha256"]
+                or export_receipt.get("validator_sha256") != manifest["validator_sha256"]):
+            raise _BundleFailed(EvidenceBundleFailure.RECEIPT_INCONSISTENT,
+                                "export receipt does not bind this candidate and validator")
+        passed("export_receipt", EVIDENCE_EXPORT_RECEIPT_SCHEMA)
+
+        try:
+            validator = _bytes(BUNDLED_PROBLEM / "validate.py")
+        except (OSError, ValueError) as exc:
+            raise _BundleFailed(EvidenceBundleFailure.VALIDATOR_MISMATCH, f"installed validator: {exc}") from exc
+        if _sha(validator) != manifest["validator_sha256"]:
+            raise _BundleFailed(EvidenceBundleFailure.VALIDATOR_MISMATCH,
+                                "installed bundled validator differs from the one the bundle was verified with")
+        passed("validator", manifest["validator_sha256"])
+
+        splits = _verify_splits(code, validator)
+        for split in _EVIDENCE_SPLITS:
+            evidence = splits[split]
+            score = _finite_score(evidence.get("score"))
+            state["recomputed_scores"][split] = score
+            if evidence.get("status") != "completed" or evidence.get("correctness") is not True or score is None:
+                raise _BundleFailed(EvidenceBundleFailure.VERIFICATION_FAILED,
+                                    f"fresh {split} verification did not pass ({evidence.get('status')})")
+        passed("fresh_verification", "training and held-out workers completed and correct")
+
+        for split in _EVIDENCE_SPLITS:
+            recomputed = state["recomputed_scores"][split]
+            claims = [("manifest", state["claimed_scores"][split]),
+                      ("export receipt", _finite_score(_object(export_receipt.get(split)).get("score")))]
+            if split == "training":
+                claims.append(("source run", _finite_score(_object(manifest.get("source_run")).get("recorded_score"))))
+            for source, claim in claims:
+                if not _within(recomputed, claim, float(score_tolerance)):
+                    raise _BundleFailed(EvidenceBundleFailure.SCORE_MISMATCH,
+                                        f"recomputed {split} score {recomputed!r} differs from the {source} claim {claim!r}")
+        passed("scores", f"recomputed scores match every claim within {float(score_tolerance)!r}")
+    except _BundleFailed as failure:
+        detail = _sanitize_text(failure.detail, _host_replacements(bundle, "<bundle>"))[:1000]
+        checks.append({"check": failure.reason.value, "passed": False, "detail": detail})
+        return EvidenceBundleReceipt(status="failed", reason=failure.reason, detail=detail,
+                                     checks=tuple(checks), score_tolerance=float(score_tolerance), **state)
+    return EvidenceBundleReceipt(status="passed", reason=None, detail="", checks=tuple(checks),
+                                 score_tolerance=float(score_tolerance), **state)

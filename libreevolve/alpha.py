@@ -478,7 +478,7 @@ def export_command(run_dir: Path, destination: Path, source: str) -> None:
 
     Also supports inspectable cancelled runs. Executes candidate code locally.
     """
-    from libreevolve.alpha_report import verify_candidate
+    from libreevolve.alpha_report import read_exported_primary, verify_candidate
     from libreevolve.core.run_inspection import inspect_run
 
     if destination.exists() or destination.is_symlink():
@@ -494,11 +494,12 @@ def export_command(run_dir: Path, destination: Path, source: str) -> None:
         source_kind = "history"
         exported = run_dir / "best_workspace" / primary
         if source == "workspace" or (source == "auto" and exported.exists()):
-            exported.resolve().relative_to(run_dir.resolve())
-            with exported.open("rb") as stream:
-                exported_code = stream.read(1_000_001)
-            if len(exported_code) > 1_000_000:
-                raise ValueError("Exported candidate exceeds the alpha size limit.")
+            try:
+                exported_code = read_exported_primary(run_dir, primary)
+            except ValueError as exc:
+                if "exceeds" not in str(exc):
+                    raise
+                raise ValueError("Exported candidate exceeds the alpha size limit.") from exc
             if (source == "auto" and exported_code.replace(b"\r\n", b"\n")
                     != code.replace(b"\r\n", b"\n")):
                 raise ValueError("The workspace differs from saved history. The report reviews "

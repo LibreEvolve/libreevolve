@@ -34,13 +34,224 @@ register_alpha(cli)
 EXIT_FEATURE_UNAVAILABLE = 3
 #: Exit status of ``benchmark verify`` when validity or quality did not pass.
 EXIT_VERIFICATION_FAILED = 1
+#: Exit status of ``resume`` when the checkpoint or config cannot be resumed.
+#: The first stderr line is then a JSON diagnostic with a stable ``code``.
+EXIT_RESUME_REFUSED = 4
 
-_RESUME_UNAVAILABLE_MESSAGE = (
-    "resume is not available in this build: evolve() resume through the "
-    "controller checkpoint (#252 Part 2) has not landed. Nothing was read or "
-    "written, and no crash recovery is claimed. Inspect saved state with "
-    "`libreevolve show RUN_DIR`."
+#: ``--parent-selection-strategy`` values; each is one ``Config.validate`` accepts.
+PARENT_SELECTION_STRATEGY_CHOICES = (
+    "mixed", "exploit", "explore", "metric", "frontier", "lineage", "novelty",
+    "recency", "visit_balanced",
 )
+#: ``--inspiration-strategy`` values; each is one ``Config.validate`` accepts.
+INSPIRATION_STRATEGY_CHOICES = (
+    "mixed", "random", "selection", "metric", "frontier", "lineage", "novelty",
+    "recency", "metric_diverse",
+)
+#: ``--mutation-mode`` values; each is one ``Config.validate`` accepts.
+MUTATION_MODE_CHOICES = ("diff", "full", "adaptive")
+
+#: CLI option name -> ``Config`` field for the plain value overrides. An
+#: omitted option leaves the field as config.yaml / the profile set it.
+#: There is deliberately no token or dollar-cap flag: engineering-preview
+#: configs refuse ``max_llm_tokens`` / ``max_llm_cost_microusd`` because
+#: subscription charges are unknown.
+_RUN_CONFIG_OVERRIDE_FIELDS = (
+    "max_generations", "max_evaluations", "max_evaluator_seconds",
+    "max_runtime_seconds", "proposals_per_generation", "max_llm_calls",
+    "max_llm_provider_attempts", "max_llm_seconds", "llm_max_retries", "llm_max_call_attempts", "llm_fallback",
+    "llm_max_response_chars", "llm_call_history_max", "llm_call_timeout_sec",
+    "prompt_max_chars", "prompt_max_estimated_tokens", "explore_ratio",
+    "parent_selection_strategy", "inspiration_strategy", "mutation_mode", "seed",
+)
+
+
+def run_config_options(func):
+    """Options that shape a run's ``Config``, shared by ``run`` and ``resume``.
+
+    ``resume`` must rebuild the source run's config exactly (its fingerprint
+    is checked), so both commands take the same flags. Values arrive as the
+    names in :data:`_RUN_CONFIG_OVERRIDE_FIELDS` plus ``plugins``,
+    ``backends``, ``config_profile``, ``backend`` and ``api_key_env``.
+    """
+
+    options = [
+        click.option("--max-generations", "-g", type=int, default=None),
+        click.option("--max-evaluations", type=int, default=None,
+                     help="Maximum number of seed/candidate evaluations."),
+        click.option("--max-evaluator-seconds", type=float, default=None,
+                     help="Maximum cumulative evaluator elapsed seconds."),
+        click.option("--max-runtime-seconds", type=float, default=None,
+                     help="Maximum local run duration."),
+        click.option("--proposals-per-generation", type=int, default=None,
+                     help="Mutation proposals evaluated in each generation."),
+        click.option("--max-llm-calls", type=int, default=None),
+        click.option("--max-llm-provider-attempts", type=int, default=None),
+        click.option("--max-llm-seconds", type=float, default=None,
+                     help="Maximum cumulative LLM call latency in seconds."),
+        click.option("--llm-max-retries", type=int, default=None,
+                     help="Retries on the same backend before fallback or failure."),
+        click.option("--llm-max-call-attempts", type=int, default=None,
+                     help="Maximum original/retry/fallback attempts per LLM call."),
+        click.option("--llm-fallback/--no-llm-fallback", default=None,
+                     help="Enable or disable fallback to another configured backend."),
+        click.option("--llm-max-response-chars", type=int, default=None,
+                     help="Maximum accepted LLM response characters."),
+        click.option("--llm-call-history-max", type=int, default=None,
+                     help="Maximum retained in-memory LLM call records."),
+        click.option("--llm-call-timeout-sec", type=float, default=None,
+                     help="Per-call timeout in seconds for each LLM backend call."),
+        click.option("--prompt-max-chars", type=int, default=None,
+                     help="Maximum rendered prompt characters before deterministic truncation."),
+        click.option("--prompt-max-estimated-tokens", type=int, default=None,
+                     help="Maximum estimated prompt tokens before deterministic truncation."),
+        click.option("--explore-ratio", "-e", type=float, default=None,
+                     help="Probability of exploring (random parent) instead of exploiting."),
+        click.option("--parent-selection-strategy",
+                     type=click.Choice(PARENT_SELECTION_STRATEGY_CHOICES), default=None,
+                     help="Parent sampling policy."),
+        click.option("--inspiration-strategy",
+                     type=click.Choice(INSPIRATION_STRATEGY_CHOICES), default=None,
+                     help="Inspiration sampling policy."),
+        click.option("--mutation-mode", type=click.Choice(MUTATION_MODE_CHOICES), default=None,
+                     help="SEARCH/REPLACE diffs, full replacement, or adaptive per candidate."),
+        click.option("--seed", type=int, default=None),
+        click.option("--plugins", "-p", "plugins", multiple=True, metavar="NAME",
+                     help="Built-in plugin to enable (repeatable); see the plugin registry."),
+        click.option("--backends", "-b", "backends", multiple=True, metavar="TYPE[:MODEL]",
+                     help="Replace the configured backends with this ordered list "
+                          "(repeatable). Not combinable with --backend or --api-key-env."),
+    ]
+    for option in reversed(options):
+        func = option(func)
+    return config_profile_options(func)
+
+
+@dataclasses.dataclass
+class _PreparedRun:
+    """A validated problem and config, before any run-directory write.
+
+    A later restore flag (``--restore-runtime-from-manifest``, #305) plugs in
+    between :func:`_prepare_run` and :func:`_execute_evolve`.
+    """
+
+    problem: object
+    config: object
+    plugin_specs: list[str]
+
+    @property
+    def run_dir(self) -> Path:
+        return Path(self.config.log_dir) / self.config.problem_name
+
+
+def _prepare_run(problem_dir, options: dict, *, run_name, overwrite: bool = False) -> _PreparedRun:
+    """Load the problem and build and validate its config; writes nothing.
+
+    Raises ``ConfigError``/``OSError``/``ValueError``/``click.ClickException``.
+    """
+
+    from libreevolve.plugins.registry import validate_plugin_specs
+    from libreevolve.problems.loader import load_problem
+
+    backends = tuple(options.get("backends") or ())
+    if backends and options.get("backend") is not None:
+        raise click.UsageError("--backends cannot be combined with --backend")
+    if backends and options.get("api_key_env") is not None:
+        raise click.UsageError(
+            "--backends cannot be combined with --api-key-env; declare "
+            "api_key_env per backend in a --config profile"
+        )
+    problem = load_problem(problem_dir)
+    if not problem.initial_programs:
+        raise click.ClickException("No seed programs found.")
+    config = _build_config(
+        problem,
+        **{name: options.get(name) for name in _RUN_CONFIG_OVERRIDE_FIELDS},
+        profile_path=options.get("config_profile"),
+        backend=options.get("backend"),
+        api_key_env=options.get("api_key_env"),
+        backends=backends,
+    )
+    if run_name:
+        config.problem_name = run_name
+    if overwrite:
+        config.run_collision_policy = "overwrite"
+    config.validate()
+    plugin_specs = list(options.get("plugins") or ())
+    if "entry_point" in plugin_specs:
+        raise click.UsageError(
+            "--plugins takes built-in plugin names; an entry_point plugin needs "
+            "options and cannot be selected by name"
+        )
+    validate_plugin_specs(plugin_specs)
+    _preflight_run_contracts(problem, config)
+    return _PreparedRun(problem=problem, config=config, plugin_specs=plugin_specs)
+
+
+def _load_cli_plugins(prepared: _PreparedRun):
+    if not prepared.plugin_specs:
+        return None
+    from libreevolve.plugins.registry import load_plugins
+
+    return load_plugins(prepared.plugin_specs, run_dir=prepared.run_dir)
+
+
+def _execute_evolve(prepared: _PreparedRun, *, progress: bool, **evolve_kwargs):
+    """Run ``evolve`` with cancellation, failure and export handling shared by
+    ``run`` and ``resume``. Returns the best program."""
+
+    from libreevolve.alpha_progress import observe_progress
+    from libreevolve.core.best_artifacts import (
+        BestArtifactExportError,
+        require_completed_best_artifact_export,
+    )
+
+    run_dir = prepared.run_dir
+    try:
+        with observe_progress(run_dir, progress):
+            # Pass only non-default options, so a plain run calls
+            # evolve(problem, config) exactly as before #254.
+            best = evolve(prepared.problem, prepared.config, **{
+                key: value for key, value in evolve_kwargs.items()
+                if value is not None and value is not False
+            })
+    except KeyboardInterrupt:
+        click.echo(f"Cancelled. Inspect saved state in {run_dir}; "
+                   "the latest work may be incomplete.", err=True)
+        raise click.exceptions.Exit(130)
+    except Exception as exc:
+        message = redact_sensitive_text(str(exc))[:1000]
+        raise click.ClickException(
+            f"Run failed: {message}. Inspect saved state in {run_dir}."
+        ) from exc
+    if best is None:
+        raise click.ClickException("Evolution produced no valid programs.")
+    click.echo(f"\nBest fitness: {best.fitness:.6f}")
+    try:
+        require_completed_best_artifact_export(run_dir)
+    except BestArtifactExportError as exc:
+        raise click.ClickException(str(exc)) from exc
+    best_workspace = run_dir / "best_workspace"
+    primary_file = getattr(best, "primary_file", "main.py")
+    if writes_best_py(primary_file):
+        click.echo(f"Best program saved to: {run_dir / 'best.py'}")
+    else:
+        # Non-Python entrypoints are saved under their own filename only.
+        click.echo(
+            f"Best program saved to: {best_workspace.joinpath(*primary_file.split('/'))}"
+        )
+    click.echo(f"Best workspace saved to: {best_workspace}")
+    return best
+
+
+def _announce_run(config, run_dir: Path) -> None:
+    click.echo(f"Running {config.max_generations} generations on '{config.problem_name}'...")
+    click.echo(f"Run artifacts: {run_dir}. Press Ctrl+C to cancel.")
+    from libreevolve.core.config import soft_evaluator_work_limit_notice
+
+    limit_notice = soft_evaluator_work_limit_notice(config)
+    if limit_notice:
+        click.echo(limit_notice)
 
 
 @cli.command("init")
@@ -121,14 +332,76 @@ def doctor_command(ctx: click.Context, problem_dir: Path, offline: bool,
 
 @cli.command("resume")
 @click.argument("run_dir", type=click.Path(path_type=Path))
-def resume_command(run_dir: Path) -> None:
-    """Resume a saved run from its controller checkpoint (not available yet).
+@click.option("--problem", "problem_dir", required=True,
+              type=click.Path(exists=True, file_okay=False),
+              help="The source run's problem directory.")
+@click.option("--run-name", required=True,
+              help="New output directory name under the config's log_dir; never the source run.")
+@run_config_options
+@click.option("--progress", is_flag=True, help="Print evaluated candidate counts, generations, and scores.")
+def resume_command(run_dir: Path, problem_dir, run_name: str, progress: bool = False,
+                   **options) -> None:
+    """Continue an interrupted run from its controller checkpoint in a new run directory.
 
-    Fails closed: this build has no evolve() resume API to call.
+    RUN_DIR must have been started with `run --controller-checkpoint`. Pass the
+    same problem and config flags as the source run: a changed config, seed or
+    evaluator is refused (fingerprint_mismatch). A refusal exits 4 with a JSON
+    diagnostic on the first stderr line and writes nothing. The source run is
+    only read. This is a state-continuation resume, not a trace replay.
     """
-    del run_dir
-    click.echo(f"Error: {_RESUME_UNAVAILABLE_MESSAGE}", err=True)
-    raise click.exceptions.Exit(EXIT_FEATURE_UNAVAILABLE)
+    from libreevolve.core.config import ConfigError
+    from libreevolve.core.controller_checkpoint import ControllerCheckpointError
+    from libreevolve.core.evolve_resume import EvolveResumeError, load_evolve_resume_bundle
+
+    try:
+        prepared = _prepare_run(problem_dir, options, run_name=run_name)
+    except (ConfigError, OSError, ValueError) as exc:
+        raise click.ClickException(redact_sensitive_text(str(exc))) from exc
+    new_run_dir = prepared.run_dir
+    if new_run_dir.resolve(strict=False) == Path(run_dir).resolve(strict=False):
+        _refuse_resume("resume_same_run_dir",
+                       "a resumed run must write to a new run directory, not its source")
+    try:
+        bundle = load_evolve_resume_bundle(run_dir)
+    except (ControllerCheckpointError, EvolveResumeError) as exc:
+        _refuse_resume(exc.code, str(exc))
+    try:
+        _preflight_llm_backends_if_needed(prepared.problem, prepared.config)
+        _prepare_run_dir_for_cli(prepared.config)
+        plugins = _load_cli_plugins(prepared)
+    except (ConfigError, OSError, ValueError) as exc:
+        raise click.ClickException(redact_sensitive_text(str(exc))) from exc
+    created = not new_run_dir.exists()
+    click.echo(
+        f"Resuming '{Path(run_dir).name}' after {bundle.generations_completed} "
+        f"completed generation(s) into '{prepared.config.problem_name}'."
+    )
+    _announce_run(prepared.config, new_run_dir)
+    try:
+        _execute_evolve(prepared, progress=progress, plugins=plugins,
+                        controller_checkpoint=True, resume_from=bundle)
+    except click.ClickException as exc:
+        cause = exc.__cause__
+        if isinstance(cause, (EvolveResumeError, ControllerCheckpointError)):
+            if created:
+                _remove_empty_dir(new_run_dir)
+            _refuse_resume(cause.code, str(cause))
+        raise
+
+
+def _refuse_resume(code: str, message: str) -> None:
+    text = _bounded_redacted_cli_text(message, 500)
+    click.echo(json.dumps({"kind": "resume_refused", "code": code, "message": text},
+                          sort_keys=True), err=True)
+    click.echo(f"Error: resume refused [{code}]: {text}", err=True)
+    raise click.exceptions.Exit(EXIT_RESUME_REFUSED)
+
+
+def _remove_empty_dir(path: Path) -> None:
+    try:
+        path.rmdir()
+    except OSError:
+        pass
 
 
 @cli.group("benchmark")
@@ -252,86 +525,35 @@ def ablate_command(spec: Path, problem_dir: Path, output_dir: Path, plan_only: b
 
 @cli.command()
 @click.argument("problem_dir", type=click.Path(exists=True, file_okay=False))
-@click.option("--max-generations", "-g", type=int, default=None)
-@click.option("--max-evaluations", type=int, default=None,
-              help="Maximum number of seed/candidate evaluations.")
-@click.option("--max-runtime-seconds", type=float, default=None,
-              help="Maximum local run duration.")
-@click.option("--max-llm-calls", type=int, default=None)
-@click.option("--max-llm-provider-attempts", type=int, default=None)
-@click.option("--seed", type=int, default=None)
+@run_config_options
 @click.option("--run-name", type=str, default=None, help="New output directory name under runs/.")
+@click.option("--overwrite", is_flag=True,
+              help="Replace existing run artifacts in the target run directory.")
+@click.option("--controller-checkpoint", is_flag=True,
+              help="Write a generation-boundary controller checkpoint so "
+                   "`libreevolve resume` can continue this run.")
 @click.option("--progress", is_flag=True, help="Print evaluated candidate counts, generations, and scores.")
-@config_profile_options
-def run(problem_dir, max_generations, max_evaluations, max_runtime_seconds,
-        max_llm_calls, max_llm_provider_attempts, seed, run_name, progress=False,
-        config_profile=None, backend=None, api_key_env=None):
-    """Run bounded bin-packing optimization through Codex OAuth."""
+def run(problem_dir, run_name=None, overwrite=False, controller_checkpoint=False,
+        progress=False, **options):
+    """Run bounded optimization on a problem directory.
+
+    Flags override the task's config.yaml and any --config profile; an
+    omitted flag leaves the configured value. The validated lane is
+    Codex OAuth gpt-5.6-luna/high (engineering preview).
+    """
     from libreevolve.core.config import ConfigError
-    from libreevolve.problems.loader import load_problem
+    from libreevolve.plugins.registry import PluginRegistryError
+
     try:
-        problem = load_problem(problem_dir)
-        if not problem.initial_programs:
-            raise click.ClickException("No seed programs found.")
-        config = _build_config(
-            problem,
-            max_generations=max_generations,
-            max_evaluations=max_evaluations,
-            max_runtime_seconds=max_runtime_seconds,
-            max_llm_calls=max_llm_calls,
-            max_llm_provider_attempts=max_llm_provider_attempts,
-            seed=seed,
-            profile_path=config_profile,
-            backend=backend,
-            api_key_env=api_key_env,
-        )
-        if run_name:
-            config.problem_name = run_name
-        config.validate()
-        _preflight_run_contracts(problem, config)
-        _preflight_llm_backends_if_needed(problem, config)
-        _prepare_run_dir_for_cli(config)
-    except (ConfigError, OSError, ValueError) as exc:
+        prepared = _prepare_run(problem_dir, options, run_name=run_name, overwrite=overwrite)
+        _preflight_llm_backends_if_needed(prepared.problem, prepared.config)
+        _prepare_run_dir_for_cli(prepared.config)
+        plugins = _load_cli_plugins(prepared)
+    except (ConfigError, PluginRegistryError, OSError, ValueError) as exc:
         raise click.ClickException(redact_sensitive_text(str(exc))) from exc
-    run_dir = Path(config.log_dir) / config.problem_name
-    click.echo(f"Running {config.max_generations} generations on '{config.problem_name}'...")
-    click.echo(f"Run artifacts: {run_dir}. Press Ctrl+C to cancel.")
-    from libreevolve.core.config import soft_evaluator_work_limit_notice
-    limit_notice = soft_evaluator_work_limit_notice(config)
-    if limit_notice:
-        click.echo(limit_notice)
-    from libreevolve.alpha_progress import observe_progress
-    try:
-        with observe_progress(run_dir, progress):
-            best = evolve(problem, config)
-    except KeyboardInterrupt:
-        click.echo(f"Cancelled. Inspect saved state in {run_dir}; "
-                   "the latest work may be incomplete.", err=True)
-        raise click.exceptions.Exit(130)
-    except Exception as exc:
-        message = redact_sensitive_text(str(exc))[:1000]
-        raise click.ClickException(
-            f"Run failed: {message}. Inspect saved state in {run_dir}."
-        ) from exc
-    if best is None:
-        raise click.ClickException("Evolution produced no valid programs.")
-    click.echo(f"\nBest fitness: {best.fitness:.6f}")
-    export = _load_best_artifact_export_record(run_dir)
-    if export.get("status") not in {"completed", "failed"}:
-        raise click.ClickException(f"Best artifact export was not finalized. Inspect saved state in {run_dir}.")
-    if export.get("status") == "failed":
-        message = _bounded_redacted_cli_text(str(export.get("error", "")))
-        raise click.ClickException(f"Best artifact export failed: {message}")
-    best_workspace = run_dir / "best_workspace"
-    primary_file = getattr(best, "primary_file", "main.py")
-    if writes_best_py(primary_file):
-        click.echo(f"Best program saved to: {run_dir / 'best.py'}")
-    else:
-        # Non-Python entrypoints are saved under their own filename only.
-        click.echo(
-            f"Best program saved to: {best_workspace.joinpath(*primary_file.split('/'))}"
-        )
-    click.echo(f"Best workspace saved to: {best_workspace}")
+    _announce_run(prepared.config, prepared.run_dir)
+    _execute_evolve(prepared, progress=progress, plugins=plugins,
+                    controller_checkpoint=controller_checkpoint, resume_from=None)
 
 
 @cli.command()
@@ -353,13 +575,25 @@ def run(problem_dir, max_generations, max_evaluations, max_runtime_seconds,
     is_flag=True,
     help="Redact secret-like source text before printing or truncating it.",
 )
-def show(run_dir, source_display_chars, full_source, redact_source):
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print a machine-readable summary; source bodies only with --full-source.",
+)
+def show(run_dir, source_display_chars, full_source, redact_source, as_json=False):
     """Inspect a previous run."""
     run_path = Path(run_dir)
     try:
         inspection = _run_inspection.inspect_run(run_path)
     except RunInspectionError as exc:
         raise click.ClickException(str(exc)) from exc
+    if as_json:
+        summary = _show_json_summary(
+            run_path, inspection, full_source=full_source, redact=redact_source
+        )
+        click.echo(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
+        return
     best = inspection.best
     click.echo(f"Total programs: {inspection.total}")
     click.echo(f"Run status:     {inspection.runtime_status}")
@@ -414,6 +648,149 @@ def show(run_dir, source_display_chars, full_source, redact_source):
             )
 
 
+#: Machine-readable ``show --json`` summary schema (CLI output, not a run artifact).
+SHOW_JSON_SCHEMA = "libreevolve.cli_show.v1"
+
+
+def _show_json_summary(run_path: Path, inspection, *, full_source: bool, redact: bool) -> dict:
+    best = inspection.best
+    workspace = None
+    sources: dict[str, str] | None = None
+    if inspection.workspace is None:
+        if full_source:
+            sources = {"program": best["code"]}
+    else:
+        primary_file, files = inspection.workspace
+        workspace = {
+            "primary_file": primary_file,
+            "files": [primary_file] + [p for p in sorted(files) if p != primary_file],
+        }
+        if full_source:
+            sources = {path: files[path] for path in workspace["files"]}
+    if sources is not None and redact:
+        sources = {path: redact_sensitive_text(text) for path, text in sources.items()}
+    export = _load_best_artifact_export_record(run_path)
+    return {
+        "schema": SHOW_JSON_SCHEMA,
+        "total_programs": inspection.total,
+        "run_status": inspection.runtime_status,
+        "selection": inspection.selection,
+        "best": {key: best.get(key) for key in ("id", "fitness", "generation", "parent_id")},
+        "metrics": inspection.metrics or {},
+        "workspace": workspace,
+        "best_artifact_export": {"status": export.get("status")} if export else None,
+        "source": sources,
+    }
+
+
+@cli.command("export")
+@click.argument("run_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("destination", type=click.Path(path_type=Path))
+def export_command(run_dir: Path, destination: Path) -> None:
+    """Export a completed run's best workspace with a verified-export manifest.
+
+    Copies best_workspace plus the run's manifest.json and history.jsonl into
+    the new DESTINATION and records their SHA-256 digests, lineage and claimed
+    score. Check the export with `libreevolve verify-export` (a fresh process).
+    Refusals exit 1 with a typed reason. Runs no candidate code.
+    """
+    from libreevolve.export_verification import ExportError, export_best_artifact
+
+    try:
+        result = export_best_artifact(run_dir, destination)
+    except ExportError as exc:
+        raise click.ClickException(
+            f"export failed [{exc.reason}]: {_bounded_redacted_cli_text(str(exc), 500)}"
+        ) from exc
+    except OSError as exc:
+        raise click.ClickException(
+            f"export failed: {_bounded_redacted_cli_text(str(exc), 500)}"
+        ) from exc
+    click.echo(f"Export: {result.destination}")
+    click.echo(f"Best program: {result.manifest['best_program_id']}")
+    click.echo(f"Workspace SHA-256: {result.manifest['workspace_sha256']}")
+
+
+#: Runs ``export_verification.main`` from the same package in a fresh isolated
+#: interpreter: ``-I`` drops PYTHON* variables, user site and the cwd from
+#: ``sys.path``; the package root is the first argument.
+_VERIFY_EXPORT_BOOTSTRAP = (
+    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+    "from libreevolve.export_verification import main; "
+    "raise SystemExit(main(sys.argv[1:]))"
+)
+
+
+@cli.command("verify-export")
+@click.option("--export", "export_dir", required=True,
+              type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--problem", "problem_dir", required=True,
+              type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--reference", "reference_root", required=True,
+              type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="Trusted reference bundle holding the verifier.")
+@click.option("--entrypoint", required=True, help="Verifier entrypoint function.")
+@click.option("--verifier", default="verify.py", show_default=True)
+@click.option("--expect-reference-digest", default=None)
+@click.option("--expect-seed-sha256", default=None)
+@click.option("--receipt", required=True, type=click.Path(path_type=Path),
+              help="New receipt JSON path; an existing file is never overwritten.")
+@click.option("--timeout-sec", type=click.FloatRange(min=0, min_open=True), default=900.0,
+              show_default=True, help="Timeout for the whole verifier process.")
+def verify_export_command(export_dir, problem_dir, reference_root, entrypoint, verifier,
+                          expect_reference_digest, expect_seed_sha256, receipt,
+                          timeout_sec) -> None:
+    """Independently verify an export in a fresh isolated Python process.
+
+    Wraps `python -I -m libreevolve.export_verification verify`: it reads only
+    the export, the problem directory and the reference bundle, recomputes
+    every digest and the lineage, and rescores the workspace with the
+    hash-pinned reference verifier. Exits 0 when the receipt passed, 1 when it
+    failed, 2 when the receipt path exists. Candidate code runs in local host
+    subprocesses, which are not a security sandbox.
+    """
+    import subprocess
+    import sys
+
+    import libreevolve
+
+    if receipt.exists() or receipt.is_symlink():
+        click.echo("Error: receipt path already exists. Choose a new path.", err=True)
+        raise click.exceptions.Exit(2)
+    package_root = str(Path(libreevolve.__file__).resolve().parent.parent)
+    command = [
+        sys.executable, "-I", "-B", "-c", _VERIFY_EXPORT_BOOTSTRAP, package_root, "verify",
+        "--export", str(export_dir.resolve()), "--problem", str(problem_dir.resolve()),
+        "--reference", str(reference_root.resolve()), "--entrypoint", entrypoint,
+        "--verifier", verifier, "--receipt", str(receipt.resolve(strict=False)),
+    ]
+    if expect_reference_digest is not None:
+        command += ["--expect-reference-digest", expect_reference_digest]
+    if expect_seed_sha256 is not None:
+        command += ["--expect-seed-sha256", expect_seed_sha256]
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout_sec, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise click.ClickException(
+            f"verifier process timed out after {timeout_sec:g}s; no receipt is claimed"
+        ) from exc
+    if proc.stdout.strip():
+        click.echo(proc.stdout.strip())
+    if proc.returncode not in (0, 1, 2):
+        detail = _bounded_redacted_cli_text(proc.stderr.strip(), 1000)
+        raise click.ClickException(f"verifier process failed (exit {proc.returncode}): {detail}")
+    if proc.stderr.strip():
+        click.echo(_bounded_redacted_cli_text(proc.stderr.strip(), 1000), err=True)
+    if proc.returncode == 0:
+        click.echo(f"Receipt: {receipt}")
+        click.echo("Boundary: local host subprocesses; not a security sandbox.")
+    else:
+        if receipt.is_file():
+            click.echo(f"Receipt: {receipt}")
+        raise click.exceptions.Exit(proc.returncode)
+
+
 def _read_show_manifest(path: Path) -> dict:
     try:
         return _run_inspection.read_manifest(path)
@@ -466,8 +843,14 @@ def _show_source_text(
 def _build_config(
     problem, *, max_generations=None, max_evaluations=None,
     max_runtime_seconds=None, max_llm_calls=None, max_llm_provider_attempts=None,
-    seed=None, profile_path=None, backend=None, api_key_env=None,
+    seed=None, profile_path=None, backend=None, api_key_env=None, backends=(),
+    **overrides,
 ):
+    """Build the run Config: config.yaml < --config < --backend/--backends < flags.
+
+    overrides takes further Config field values from CLI flags (see
+    _RUN_CONFIG_OVERRIDE_FIELDS); None means "not given".
+    """
     import yaml
     from libreevolve.core.config import Config, ConfigError
     from libreevolve.core.config_profiles import apply_cli_config_layers
@@ -494,6 +877,17 @@ def _build_config(
             "to choose the run directory"
         )
     effective = {k: v for k, v in cfg.items() if k in valid}
+    if backends:
+        from libreevolve.core.config_profiles import parse_backend_shorthand
+
+        effective["backends"] = [parse_backend_shorthand(spec) for spec in backends]
+        problem.config_source = dict(problem.config_source)
+        problem.config_source["backends_override"] = [
+            {"type": item["type"], "model": item["model"]} for item in effective["backends"]
+        ]
+    unknown_overrides = sorted(set(overrides) - valid)
+    if unknown_overrides:
+        raise TypeError(f"unknown config overrides: {unknown_overrides}")
     for name, value in (
         ("max_generations", max_generations),
         ("max_evaluations", max_evaluations),
@@ -501,6 +895,7 @@ def _build_config(
         ("max_llm_calls", max_llm_calls),
         ("max_llm_provider_attempts", max_llm_provider_attempts),
         ("seed", seed),
+        *sorted(overrides.items()),
     ):
         if value is not None:
             effective[name] = value

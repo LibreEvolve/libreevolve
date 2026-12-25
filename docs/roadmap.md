@@ -136,6 +136,9 @@ offline tests and the "Available today" lists are updated.
   negative controls, using deterministic mock or replay fixtures only (see the
   [harness notes](research/2506.13131/ablation-comparison/README.md)). No live
   ablation has been run and no paper result is reproduced.
+  `core/memory_system.py` is a standalone MemEvolve-style encode/store/retrieve/manage
+  memory pipeline (rule-based encoding, TF-IDF/keyword/recency retrieval, versioned
+  snapshots); it is not yet wired into the prompt or loop (#366).
 - Planned: model-written meta-prompt and instruction evolution, logged with the
   same provenance as program candidates.
 

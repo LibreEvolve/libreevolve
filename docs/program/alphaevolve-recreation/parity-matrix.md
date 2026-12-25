@@ -27,7 +27,7 @@ A claim is **verified** only when it cites a hash-pinned verifier record whose o
 | AE-C13 | Program database combining MAP-Elites and island populations | §2.5 | partial | unverified | 4 | 2 |
 | AE-C14 | Asynchronous, distributed evolution pipeline | §2.6 | partial | verified (AE-V07) | 3 | 2 |
 | AE-C15 | Checkpoint and crash-resume of long runs | Not a paper claim; supporting infrastructure for the §2.6 pipeline | partial | unverified | 2 | 2 |
-| AE-C16 | Independent verification of reported results on held-out cases | §2.1 and §6 (reliance on the automated evaluator) | partial | verified (AE-V01, AE-V02, AE-V03) | 3 | 2 |
+| AE-C16 | Independent verification of reported results on held-out cases | §2.1 and §6 (reliance on the automated evaluator) | partial | verified (AE-V01, AE-V02, AE-V03) | 4 | 2 |
 | AE-C17 | Mathematical discovery tasks (matrix multiplication, packing, combinatorics) | §3.1, §3.2 and Appendices A-B | partial | unverified | 4 | 2 |
 | AE-C18 | Systems optimization: data-center scheduling heuristic | §3.3.1 | partial | unverified | 1 | 2 |
 | AE-C19 | Kernel, hardware-circuit and compiler optimization tasks | §3.3.2-§3.3.4 | not implemented | unverified | 0 | 1 |
@@ -214,11 +214,11 @@ A claim is **verified** only when it cites a hash-pinned verifier record whose o
 - Status: **partial**; verified.
 - Source: §2.1 and §6 (reliance on the automated evaluator).
 - LibreEvolve: A hash-pinned reference verifier runs held-out fixtures in separate isolated processes from the candidate, fails closed on tampering and zero-case evidence, and emits bound receipts; search-time scores come only from the public partition.
-- Code: `libreevolve/core/reference_verifier.py`, `libreevolve/core/evidence_partition.py`, `libreevolve/alpha_verify_worker.py`.
-- Tests: `tests/core/test_independent_verifier.py::test_candidate_rewriting_the_verifier_fails_closed_before_it_runs`, `tests/core/test_heldout_isolation.py`, `tests/core/test_heldout_isolation_correction.py::test_declared_acronym_held_out_metric_is_refused_before_any_call`.
+- Code: `libreevolve/core/reference_verifier.py`, `libreevolve/core/evidence_partition.py`, `libreevolve/alpha_verify_worker.py`, `libreevolve/alpha_report.py`.
+- Tests: `tests/core/test_independent_verifier.py::test_candidate_rewriting_the_verifier_fails_closed_before_it_runs`, `tests/core/test_heldout_isolation.py`, `tests/core/test_heldout_isolation_correction.py::test_declared_acronym_held_out_metric_is_refused_before_any_call`, `tests/integration/test_export_manifest.py::test_tampering_fails_closed`.
 - Verifier records: AE-V01, AE-V02, AE-V03.
 - Known gaps:
-  - The bundled alpha export path does not use the reference verifier yet.
+  - `alpha export --reference-verify` uses the reference verifier (#830), and `alpha bundle export`/`check` produce and re-score a portable evidence bundle (#335); bundle re-scoring uses the installed bundled validator, not a separately pinned reference bundle.
   - Code running as the same host user can tamper; tampering is detected, not prevented.
 
 ### AE-C17: Mathematical discovery tasks (matrix multiplication, packing, combinatorics)

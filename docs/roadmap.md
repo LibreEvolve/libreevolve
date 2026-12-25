@@ -41,6 +41,7 @@ on `main`.
   --reference-entrypoint NAME [--expected-reference-sha256 HEX]` also writes
   `export_manifest.json` and a fail-closed `export_verification_receipt.v1` from
   the hash-pinned reference verifier (completed runs only; not a sandbox).
+- Portable verified run evidence bundles: `alpha bundle export RUN DEST` writes a relative-path, LF-normalized, redacted bundle with a content-addressed sha256 file list, and `alpha bundle check` fails closed on tampered, added or missing files and re-scores training and held-out in fresh workers (#335).
 - Best-artifact export and verified export are bound to the run's validator
   boundary. Invalid, non-admitted or unpinned-validator best programs and
   drifted boundary records are refused with typed reasons, and

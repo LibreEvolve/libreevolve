@@ -665,3 +665,70 @@ def export_command(run_dir: Path, destination: Path, source: str,
         click.echo(f"Export manifest: {destination / 'export_manifest.json'}")
         click.echo(f"Reference receipt: {destination / REFERENCE_RECEIPT_NAME} "
                    f"({reference_receipt['status']})")
+
+
+@alpha.group("bundle")
+def bundle_group() -> None:
+    """Portable verified run evidence bundles (engineering preview)."""
+
+
+@bundle_group.command("export")
+@click.argument("run_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("destination", type=click.Path(path_type=Path))
+def bundle_export_command(run_dir: Path, destination: Path) -> None:
+    """Write a portable evidence bundle for a saved bin-packing run.
+
+    Verifies the best candidate on training and held-out splits in fresh local
+    subprocesses first (not a security sandbox). The bundle holds no
+    validator, held-out cases, absolute host paths or credential-like text.
+    """
+    from libreevolve.alpha_report import EvidenceBundleError, export_evidence_bundle
+
+    try:
+        manifest = export_evidence_bundle(run_dir, destination)
+    except EvidenceBundleError as exc:
+        raise click.ClickException(
+            f"bundle export failed [{exc.reason}]: {redact_sensitive_text(str(exc))[:500]}"
+        ) from exc
+    except OSError as exc:
+        raise click.ClickException(f"bundle export failed: {redact_sensitive_text(str(exc))[:500]}") from exc
+    click.echo(f"Evidence bundle: {destination}")
+    click.echo(f"Files digest: {manifest['files_digest']}")
+    click.echo(f"Claimed held-out score: {manifest['claimed_scores']['holdout']!r}")
+
+
+@bundle_group.command("check")
+@click.argument("bundle_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--receipt", type=click.Path(path_type=Path), default=None,
+              help="New receipt JSON path outside the bundle; never overwritten.")
+def bundle_check_command(bundle_dir: Path, receipt: Path | None) -> None:
+    """Check a bundle offline and re-score it with the installed validator.
+
+    Exits 1 when any file is tampered, added or missing, or when a fresh
+    training or held-out score differs from a claim. Executes candidate code
+    in local subprocesses (not a security sandbox).
+    """
+    from libreevolve.alpha_report import check_evidence_bundle
+
+    if receipt is not None:
+        if receipt.exists() or receipt.is_symlink():
+            raise click.ClickException("Receipt path already exists. Choose a new path.")
+        try:
+            receipt.resolve().relative_to(bundle_dir.resolve())
+        except ValueError:
+            pass
+        else:
+            raise click.ClickException("Write the receipt outside the bundle directory.")
+    result = check_evidence_bundle(bundle_dir)
+    payload = json.dumps(result.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n"
+    if receipt is not None:
+        try:
+            with receipt.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(payload)
+        except OSError as exc:
+            raise click.ClickException(redact_sensitive_text(str(exc))[:500]) from exc
+    click.echo(f"Bundle check: {result.status}" + (f" [{result.reason.value}]" if result.reason else ""))
+    if result.detail:
+        click.echo(result.detail)
+    if not result.passed:
+        raise SystemExit(1)

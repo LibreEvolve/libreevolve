@@ -129,6 +129,9 @@ offline tests and the "Available today" lists are updated.
   `crossover_probability`, default 0.0) that picks a seeded, distant second
   parent from another MAP-Elites cell or island and falls back to point
   mutation with a typed reason.
+- Available today, not yet wired into the loop: `core/self_repair.py`
+  classifies diff-apply, Python syntax and C/Rust/Verilog compile failures and
+  runs up to two budget-guarded `repair`-role turns (default off).
 - Planned: further edit strategies and policies for choosing between them.
 
 ### 4. Prompt Evolution

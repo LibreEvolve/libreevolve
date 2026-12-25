@@ -401,3 +401,23 @@ def test_not_yet_wired_labels_are_still_true():
             assert "archive_event_replay" not in text, path
     for name in ("architecture.md", "compute-budget.md", "compute-budget-config.md"):
         assert "not wired" in _read(name).lower() or "not yet" in _read(name).lower(), name
+
+
+def test_role_route_section_matches_the_router():
+    from libreevolve.core.config import Config
+    from libreevolve.llm import role_routing
+
+    text = _read("backends.md")
+    section = _section(text, "## Per-role routes")
+    keys = {row[0].strip("`") for row in _table_rows(section)}
+    assert keys == set(role_routing._ROUTE_FIELDS)
+    for role in role_routing.ROUTABLE_ROLES:
+        assert f"`{role}`" in section, role
+    (block,) = [b for b in _yaml_blocks(section)]
+    config = Config(**block)
+    assert set(config.llm_role_routes) == set(block["llm_role_routes"])
+    # "Nothing calls the critique role yet": update the guide when this changes.
+    for path in (ROOT / "libreevolve").rglob("*.py"):
+        if path.name == "role_routing.py" or "__pycache__" in path.parts:
+            continue
+        assert 'role="critique"' not in path.read_text(encoding="utf-8"), path

@@ -259,6 +259,7 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `llm_role_scheduler_scope` | `'shared'` |
 | `llm_role_backend_indices` | `{}` |
 | `llm_role_failure_quarantine_after` | `{}` |
+| `llm_role_routes` | `{}` |
 | `llm_prompt_roles` | `{}` |
 
 ### Run identity and output
@@ -303,6 +304,8 @@ or `async_llm_sampling`.
 ## Nested blocks
 
 - `backends`: see [backends](backends.md).
+- `llm_role_routes`: per-role routes (type `dict[str, dict]`); see
+  [backends](backends.md#per-role-routes).
 - `eval_stages`: see [problem format](problem-format.md#evaluation-stages) and
   [evaluation cascade](evaluation-cascade.md).
 - `external_command_policy`: applies to `candidate_runner` stages only; see

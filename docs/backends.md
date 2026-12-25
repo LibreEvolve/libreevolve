@@ -154,6 +154,49 @@ latency, a redacted error, and cost-estimate status. Provider output is kept
 as a hash by default (`provider_response_retention_mode: hash_only`). See
 [run artifacts](run-artifacts.md).
 
+## Per-role routes
+
+`llm_role_routes` (default `{}`) gives a role family its own route through
+the configured backends. Its keys are the roles `mutation`, `critique`,
+`feedback` and `meta_prompt`; a label such as `feedback:correctness` uses the
+`feedback` route. Each route accepts:
+
+| Key | Meaning |
+|---|---|
+| `backends` | Indices into `backends` that this role may use |
+| `weights` | Optional positive sampling weights, one per listed backend |
+| `fallback` | Optional fallback switch for this role |
+| `max_calls` | Optional call cap for this role |
+
+```yaml
+llm_role_routes:
+  mutation:
+    backends: [0]
+  feedback:
+    backends: [0]
+    fallback: false
+    max_calls: 2
+```
+
+A route without `weights` uses the ensemble's bandit selection over its
+backends. With `weights`, selection is a deterministic seeded draw. Draw
+counters and selection counts are saved in the ensemble's scheduler state and
+restored on resume. A role without a route keeps the shared ensemble
+behaviour. A role cannot be configured in both `llm_role_routes` and
+`llm_role_backend_indices`; `libreevolve.llm.role_routing` validates the
+block.
+
+Current limits:
+- Nothing in the run loop calls the `critique` role yet, so a `critique` route
+  has no effect.
+- The manifest's config summary does not list the routes.
+- Prompt-token-counter discovery for the mutation role uses
+  `llm_role_backend_indices`, not the mutation route.
+
+Routing is tested offline with scripted fake backends. That shows which
+backends each role can reach. It is not evidence about how different live
+models behave.
+
 ## Preflight and doctor
 
 `libreevolve run` and `resume` build the backends before the run starts,

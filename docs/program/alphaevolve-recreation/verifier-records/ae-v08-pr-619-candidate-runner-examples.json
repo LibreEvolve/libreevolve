@@ -1,0 +1,20 @@
+{
+  "schema": "libreevolve.parity_verifier_record.v1",
+  "id": "AE-V08",
+  "kind": "independent_check",
+  "subject_pr": 619,
+  "merge_commit": "git:078f5d357d3a6d474d826986aef10fafbce98118",
+  "checked_heads": [
+    "078f5d35"
+  ],
+  "scope": "candidate_runner examples score non-Python candidates exactly.",
+  "checks": [
+    "The C example scored a 310-digit output exactly.",
+    "The OCI example passed its simulated container checks."
+  ],
+  "outcome": "passed",
+  "does_not_show": [
+    "A real container runtime run; the OCI path was simulated.",
+    "Isolation guarantees of the host C toolchain path."
+  ]
+}

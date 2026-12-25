@@ -1,0 +1,20 @@
+{
+  "schema": "libreevolve.parity_verifier_record.v1",
+  "id": "AE-V04",
+  "kind": "independent_check",
+  "subject_pr": 612,
+  "merge_commit": "git:0296148049950163dadebaab9c2250ae628e1e73",
+  "checked_heads": [
+    "02961480"
+  ],
+  "scope": "An installed CLI run with configured providers and ensembles records each provider and model.",
+  "checks": [
+    "Configured providers produced proposals for both roles on two tasks through an isolated loopback relay.",
+    "No local Ollama model and no external provider endpoint was called."
+  ],
+  "outcome": "passed_with_gaps",
+  "does_not_show": [
+    "A distinct live model route; every proposal came through one relay.",
+    "Real provider account access or billing behavior."
+  ]
+}

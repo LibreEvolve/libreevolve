@@ -55,6 +55,14 @@ from libreevolve.llm.prompt_roles import (
     prompt_role_policy_record,
     validate_prompt_role_policy,
 )
+from libreevolve.llm.role_routing import (
+    InvalidRoleRouteError,
+    RoleRouter,
+    RoleRoutingStateError,
+    parse_role_routes,
+    route_family,
+    validate_role_routing_state,
+)
 from libreevolve.llm.tokenization import discover_prompt_token_counter
 from libreevolve.llm.usage_provenance import (
     UsageProvenanceTotals,
@@ -149,6 +157,7 @@ class LLMEnsemble:
         bandit_discount: float | None = None,
         lane_quotas: Mapping[str, float] | None = None,
         breakthrough_reward_threshold: float = DEFAULT_BREAKTHROUGH_REWARD_THRESHOLD,
+        role_routes: Mapping[str, Mapping] | None = None,
     ):
         if not backends:
             raise ValueError("LLMEnsemble requires at least one backend.")
@@ -228,6 +237,30 @@ class LLMEnsemble:
                 discount=bandit_discount,
                 lane_quotas=lane_quotas,
             )
+        # Independent per-role routes (#362). None keeps every role on the
+        # shared ensemble, with records identical to an ensemble built
+        # without this argument.
+        self._role_router: RoleRouter | None = None
+        parsed_routes = parse_role_routes(role_routes, backend_count=len(self.backends))
+        if parsed_routes:
+            shadowed = sorted(
+                role
+                for role in self._configured_role_backend_indices
+                if route_family(role) in parsed_routes
+            )
+            if shadowed:
+                raise InvalidRoleRouteError(
+                    "llm role_routes and role_backend_indices both configure "
+                    f"roles {shadowed}; configure each role in one place"
+                )
+            routing_seed = self._selection_seed
+            if routing_seed is None:
+                routing_seed = _validate_selection_seed(bandit_seed)
+            self._role_router = RoleRouter(
+                parsed_routes,
+                backend_count=len(self.backends),
+                seed=0 if routing_seed is None else routing_seed,
+            )
 
     def generate(self, prompt: str, role: str = "mutation") -> tuple[str, int]:
         """Returns (diff_text, backend_index)."""
@@ -251,9 +284,17 @@ class LLMEnsemble:
             else None
         )
         self._enforce_role_call_limit(role)
+        route = None if self._role_router is None else self._role_router.route_for(role)
+        if route is not None:
+            self._enforce_role_route_call_limit(role, route.role, route.max_calls)
         self._logical_role_calls[role] = self._logical_role_calls.get(role, 0) + 1
         excluded: set[int] = set(self._quarantined_backend_indices(role))
-        backend_attempts = len(self.backends) if self.fallback else 1
+        fallback = (
+            self.fallback
+            if route is None or route.fallback is None
+            else route.fallback
+        )
+        backend_attempts = len(self.backends) if fallback else 1
         last_exc: Exception | None = None
         attempt_index = 0
         reward_accounted = self._is_reward_accounted_role(role)
@@ -270,13 +311,29 @@ class LLMEnsemble:
                 else None
             )
             policy_owner = GLOBAL_OWNER if selection_record is None else role
-            idx = self._ucb1_select(
-                exclude=excluded,
-                allowed_indices=role_backend_indices,
-                account_selection=reward_accounted,
-                selection_record=selection_record,
-                policy_owner=policy_owner,
-            )
+            route_draw: int | None = None
+            if route is not None and route.weights is not None:
+                assert self._role_router is not None
+                idx, route_draw = self._role_router.select_weighted(route, excluded)
+                if reward_accounted:
+                    if selection_record is None:
+                        self._total += 1
+                    else:
+                        selection_record["total"] += 1
+                    self._lane_telemetry.observe_selection(idx)
+                    if self._bandit_policy is not None:
+                        self._bandit_policy.note_selection(policy_owner, idx)
+            else:
+                idx = self._ucb1_select(
+                    exclude=excluded,
+                    allowed_indices=role_backend_indices,
+                    account_selection=reward_accounted,
+                    selection_record=selection_record,
+                    policy_owner=policy_owner,
+                )
+            if route is not None:
+                assert self._role_router is not None
+                self._role_router.note_selection(route, idx)
             if reward_accounted:
                 if selection_record is None:
                     self._record_role_scheduler_selection(role, idx)
@@ -305,6 +362,12 @@ class LLMEnsemble:
                     prompt_token_counter_capability=prompt_token_counter_capability,
                     prompt_provider_tokens=prompt_provider_tokens,
                 )
+                if route is not None:
+                    assert self._role_router is not None
+                    record["role_route"] = self._role_router.call_record(
+                        route,
+                        draw=route_draw,
+                    )
                 attempt_index += 1
                 try:
                     try:
@@ -342,7 +405,7 @@ class LLMEnsemble:
                     will_retry = retry_attempt < self.max_retries and attempts_remaining
                     will_fallback = (
                         retry_attempt >= self.max_retries
-                        and self.fallback
+                        and fallback
                         and fallback_attempt < backend_attempts - 1
                         and attempts_remaining
                     )
@@ -626,7 +689,35 @@ class LLMEnsemble:
                     }
                 }
             ),
+            **(
+                {}
+                if self._role_router is None
+                else {"role_routing_state": self._role_router.snapshot()}
+            ),
         }
+
+    @property
+    def role_routing_summary(self) -> dict | None:
+        """Configured per-role routes, their selection counters and per-role usage.
+
+        ``None`` when no role routes are configured.  Usage comes from the
+        persisted per-role accounting (real, estimated or unknown basis as
+        recorded per call); it is offline routing evidence only.
+        """
+        if self._role_router is None:
+            return None
+        summary = self._role_router.summary()
+        summary["role_accounting"] = {
+            role: deepcopy(record)
+            for role, record in sorted(self._role_accounting.items())
+            if route_family(role) in self._role_router.routes
+        }
+        summary["logical_calls_by_role"] = {
+            role: count
+            for role, count in sorted(self._logical_role_calls.items())
+            if route_family(role) in self._role_router.routes
+        }
+        return summary
 
     @property
     def lane_telemetry(self) -> dict:
@@ -677,6 +768,8 @@ class LLMEnsemble:
         }
         if self._bandit_policy is not None:
             payload["bandit_policy_state"] = self._bandit_policy.fingerprint_payload()
+        if self._role_router is not None:
+            payload["role_routing_state"] = self._role_router.snapshot()
         canonical = json.dumps(
             payload,
             sort_keys=True,
@@ -738,6 +831,14 @@ class LLMEnsemble:
             self._bandit_policy.restore_selection_state(bandit_state)
             if "lane_telemetry" in bandit_state:
                 self._lane_telemetry.restore_counters(bandit_state["lane_telemetry"])
+        routing_state = state.get("role_routing_state")
+        if routing_state is not None:
+            if self._role_router is None:
+                raise RoleRoutingStateError(
+                    "scheduler role_routing_state cannot restore into an ensemble "
+                    "without role routes"
+                )
+            self._role_router.restore(routing_state)
 
     def set_call_record_sink(self, sink: Callable[[dict], None] | None) -> None:
         if sink is not None and not callable(sink):
@@ -817,6 +918,25 @@ class LLMEnsemble:
             raise LLMRoleCallLimitError(
                 f"LLM call budget exhausted before {role}: "
                 f"llm_role_call_limits[{scope}]={limit}"
+            )
+
+    def _enforce_role_route_call_limit(
+        self,
+        role: str,
+        route_role: str,
+        max_calls: int | None,
+    ) -> None:
+        if max_calls is None:
+            return
+        consumed = sum(
+            count
+            for logical_role, count in self._logical_role_calls.items()
+            if route_family(logical_role) == route_role
+        )
+        if consumed >= max_calls:
+            raise LLMRoleCallLimitError(
+                f"LLM call budget exhausted before {role}: "
+                f"llm_role_routes[{route_role}].max_calls={max_calls}"
             )
 
     def _claim_reward_call_id(self, idx: int, call_id: str | None) -> str:
@@ -1011,6 +1131,10 @@ class LLMEnsemble:
         return role in self._reward_accounted_roles
 
     def _role_backend_indices(self, role: str) -> set[int] | None:
+        if self._role_router is not None:
+            route = self._role_router.route_for(role)
+            if route is not None:
+                return set(route.backend_indices)
         configured = self._configured_role_backend_indices.get(role)
         if configured is not None:
             return set(configured)
@@ -2463,10 +2587,16 @@ def _validate_scheduler_state(
         "provider_failure_policy_state",
         "selection_seed_state",
         "bandit_policy_state",
+        "role_routing_state",
     }
     unsupported = sorted(set(state) - supported_fields)
     if unsupported:
         raise ValueError(f"scheduler state has unsupported fields: {unsupported}")
+    if "role_routing_state" in state:
+        validate_role_routing_state(
+            state["role_routing_state"],
+            backend_count=backend_count,
+        )
     if "counts" not in state or "wins" not in state or "total" not in state:
         raise ValueError("scheduler state must include counts, wins, and total")
     counts_raw = state["counts"]
@@ -4148,6 +4278,7 @@ def build_llm(config) -> LLMEnsemble:
         max_calls_by_role=config.llm_role_call_limits,
         role_backend_indices=config.llm_role_backend_indices,
         role_failure_quarantine_after=config.llm_role_failure_quarantine_after,
+        role_routes=getattr(config, "llm_role_routes", None) or None,
         # Only the #290 breadth-depth strategies draw from this seed.
         bandit_seed=_bandit_seed_from_config(config),
     )

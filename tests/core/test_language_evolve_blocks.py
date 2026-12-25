@@ -154,10 +154,8 @@ def test_regions_parse_for_every_language(ext, newline):
     assert validate_evolve_blocks(code, path=path) is None
     blocks = extract_evolve_blocks(code, path=path)
     assert [block.name for block in blocks] == ["first", "second"]
-    assert [block.content for block in blocks] == [
-        f"BODY_first{newline}".rstrip("\n"),
-        f"BODY_second{newline}".rstrip("\n"),
-    ]
+    # The interior excludes its last line terminator for LF and CRLF alike (#656).
+    assert [block.content for block in blocks] == ["BODY_first", "BODY_second"]
     skeleton = extract_evolve_skeleton(code, path=path)
     assert skeleton is not None
     assert "".join(skeleton.fixed_segments) + "BODY_first" + "BODY_second" != code

@@ -21,6 +21,8 @@ from libreevolve.core.diff import (
     skeleton_violation,
     span_within_regions,
     parse_diff_blocks,
+    _adapt_line_endings,
+    _dominant_line_ending,
     _line_ending_tolerant_matches,
     _replace_line_ending_tolerant,
     _strip_fences,
@@ -2271,8 +2273,14 @@ def _parse_evolve_blocks(
     seen_names: set[str] = set()
     open_block: tuple[str, int, int] | None = None
     idx = 0
-    lines = code.splitlines(keepends=True)
-    markers, tokenizer_failed = _evolve_marker_comments(code, lines)
+    # Tokenize a same-length view in which a lone ``\r`` (classic Mac line
+    # ending) reads as ``\n``, as Python's own compiler treats it, and split
+    # lines on ``\n`` only so tokenizer rows and line offsets agree.
+    # ``str.splitlines`` would also break on form feeds, ``\x1c``-``\x1e``,
+    # ``\x85`` and ``\u2028``/``\u2029``, which the tokenizer does not.
+    tokenizer_view = _lone_cr_as_lf(code)
+    lines = _LF_LINE_PATTERN.findall(tokenizer_view)
+    markers, tokenizer_failed = _evolve_marker_comments(tokenizer_view, lines)
     if tokenizer_failed and _has_raw_evolve_marker_lines(lines):
         return blocks, "tokenize_error"
     for marker in markers:
@@ -2301,9 +2309,9 @@ def _parse_evolve_blocks(
                 return blocks, "orphan_end"
             name, start, content_start = open_block
             end_marker_start = marker.line_start
-            content_end = end_marker_start
-            if content_end > content_start and code[content_end - 1] == "\n":
-                content_end -= 1
+            content_end = _strip_trailing_line_ending(
+                code, content_start, end_marker_start
+            )
             end = marker.line_end
             blocks.append(
                 EvolveBlock(
@@ -2358,9 +2366,7 @@ def _parse_language_evolve_blocks(
             return blocks, "orphan_end"
         name, start, content_start = open_block
         end_marker_start = marker.line_start
-        content_end = end_marker_start
-        if content_end > content_start and code[content_end - 1] == "\n":
-            content_end -= 1
+        content_end = _strip_trailing_line_ending(code, content_start, end_marker_start)
         blocks.append(
             EvolveBlock(
                 name=name,
@@ -2377,6 +2383,42 @@ def _parse_language_evolve_blocks(
     if open_block is not None:
         return blocks, "missing_end"
     return blocks, None
+
+
+_LF_LINE_PATTERN = re.compile(r"[^\n]*\n|[^\n]+\Z")
+_LONE_CR_PATTERN = re.compile(r"\r(?!\n)")
+
+
+def _lone_cr_as_lf(code: str) -> str:
+    """Return ``code`` with each lone ``\r`` replaced by ``\n`` (same length)."""
+    return _LONE_CR_PATTERN.sub("\n", code)
+
+
+def _strip_trailing_line_ending(code: str, start: int, end: int) -> int:
+    """Return ``end`` moved before one trailing ``\r\n``, ``\n`` or ``\r``.
+
+    A region interior ends just before its END marker line; its own final
+    line terminator belongs to the skeleton, whatever the line-ending style,
+    so LF, CRLF and CR files report the same region boundaries.
+    """
+    if end - start >= 2 and code[end - 2 : end] == "\r\n":
+        return end - 2
+    if end > start and code[end - 1] in "\r\n":
+        return end - 1
+    return end
+
+
+def _splice_line_endings(code: str, block: EvolveBlock, replacement: str) -> str:
+    """Adapt a region replacement to the line endings around ``block``.
+
+    LF regions keep ``replacement`` byte for byte. In a CRLF or CR region the
+    (LF-normalized) replacement takes that ending, so splicing it in never
+    leaves a file with mixed line endings.
+    """
+    line_ending = _dominant_line_ending(code[block.start : block.end])
+    if line_ending == "\n":
+        return replacement
+    return _adapt_line_endings(replacement, line_ending)
 
 
 def _evolve_marker_comments(code: str, lines: list[str]) -> tuple[list[_EvolveMarker], bool]:
@@ -2531,6 +2573,7 @@ def _apply_full_replacement(
         return _apply_named_block_replacement(code, blocks, replacement)
     if len(blocks) == 1:
         block = blocks[0]
+        replacement = _splice_line_endings(code, block, replacement)
         if replacement == block.content:
             return code, "no_valid_changes"
         return code[: block.content_start] + replacement + code[block.content_end :], None
@@ -2572,7 +2615,8 @@ def _apply_named_block_replacement(
     for block in reversed(blocks):
         if block.name not in sections:
             continue
-        result = result[: block.content_start] + sections[block.name] + result[block.content_end :]
+        section = _splice_line_endings(code, block, sections[block.name])
+        result = result[: block.content_start] + section + result[block.content_end :]
     if result == code:
         return code, "no_valid_changes"
     return result, None

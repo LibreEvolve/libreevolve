@@ -395,7 +395,16 @@ def test_not_yet_wired_labels_are_still_true():
                      if re.search(r"(from|import) libreevolve\.core(\.runtime_restore|"
                                   r" import [^\n]*\bruntime_restore\b)", text)
                      and path != "libreevolve/core/runtime_restore.py"]
-    assert restore_users == []
+    # Wired only through the opt-in ``resume --restore-runtime-from-manifest``.
+    assert sorted(restore_users) == ["libreevolve/cli.py", "libreevolve/core/loop.py"]
+    cli = sources["libreevolve/cli.py"]
+    assert "--restore-runtime-from-manifest" in cli
+    assert "runtime_restore: RuntimeRestorePlan | None = None" in loop
+    architecture = _read("architecture.md")
+    unwired = _section(architecture, "## Built but not wired into a run")
+    assert "runtime_restore" not in unwired
+    assert "--restore-runtime-from-manifest" in architecture
+    assert "not yet reachable" not in _read("archive-event-replay.md")
     for path, text in sources.items():
         if path.startswith("libreevolve/cli") or path == "libreevolve/alpha.py":
             assert "archive_event_replay" not in text, path

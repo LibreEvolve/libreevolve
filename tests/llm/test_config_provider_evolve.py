@@ -254,7 +254,7 @@ def test_cli_config_file_ensemble_records_each_provider_and_model(
 @pytest.mark.parametrize(("backends", "match"), [
     ([{"type": "azure", "model": "m"}], "type must be one of"),
     ([{"type": "gemini", "model": "gemini-2.5-flash", "api_key": "k"}],  # pragma: allowlist secret
-     "unsupported fields"),
+     "must not contain literal credentials"),
     ([{"type": "ollama", "model": "llama3.1"}], "explicit loopback Ollama URL"),
     ([{"type": "ollama", "model": "llama3.1", "host": "http://ollama.example.test:11434"}],
      "explicit loopback Ollama URL"),

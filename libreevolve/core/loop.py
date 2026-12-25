@@ -607,10 +607,14 @@ def evolve(
     which parent is proposed from, never a budget. It needs the serial
     evaluation path. With checkpoints the policy joins the resume fingerprint,
     and a resume rebuilds the detector by replaying the journal. Its state and
-    typed events go to ``runtime.momentum_backtracking``. ``None`` or a
-    disabled policy changes nothing.
+    typed events go to ``runtime.momentum_backtracking``. Without the keyword
+    an enabled ``config.momentum_backtracking`` mapping is used; both at once
+    must agree. ``None`` or a disabled policy changes nothing.
     """
     config.validate()
+    momentum_backtracking = _resolve_momentum_backtracking_policy(
+        momentum_backtracking, config
+    )
     momentum_binding = _momentum_backtracking_binding(momentum_backtracking, config)
     if runtime_restore is not None:
         if not isinstance(runtime_restore, RuntimeRestorePlan):
@@ -2114,6 +2118,22 @@ def _attach_orchestration_runtime(
     """Record opt-in orchestration blocks; absent for a default run."""
     for key, value in (orchestration or {}).items():
         runtime[key] = copy.deepcopy(value)
+
+
+def _resolve_momentum_backtracking_policy(
+    policy: object, config: Config
+) -> MomentumBacktrackingPolicy | None:
+    """The keyword's policy, else ``config.momentum_backtracking``; never both."""
+    if policy is not None and not isinstance(policy, MomentumBacktrackingPolicy):
+        raise TypeError("momentum_backtracking must be a MomentumBacktrackingPolicy or None")
+    configured = config.momentum_backtracking_policy()
+    if not configured.enabled:
+        return policy
+    if policy is not None and policy != configured:
+        raise MomentumBacktrackingError(
+            "momentum_backtracking keyword conflicts with config.momentum_backtracking"
+        )
+    return configured
 
 
 def _momentum_backtracking_binding(

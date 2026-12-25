@@ -404,11 +404,13 @@ def test_not_yet_wired_labels_are_still_true():
     unwired = _section(architecture, "## Built but not wired into a run")
     assert "runtime_restore" not in unwired
     assert "--restore-runtime-from-manifest" in architecture
-    # Momentum backtracking is wired only through the opt-in evolve() keyword.
+    # Momentum backtracking is wired through its opt-in config mapping and the
+    # evolve() keyword; no CLI flag selects it yet.
     assert "momentum_backtracking: MomentumBacktrackingPolicy | None = None" in loop
+    assert "momentum_backtracking: dict | None = None" in sources["libreevolve/core/config.py"]
     assert "backtracking.py" not in unwired
     assert "momentum_backtracking=policy" in architecture
-    assert "momentum_backtracking" not in sources["libreevolve/core/config.py"]
+    assert "No CLI flag selects it yet" in architecture
     assert "momentum_backtracking" not in cli
     assert "not yet reachable" not in _read("archive-event-replay.md")
     for path, text in sources.items():

@@ -170,8 +170,8 @@ actually restored.
 
 ## Momentum backtracking
 
-A run started with `evolve(..., momentum_backtracking=policy)` and an
-enabled policy adds `runtime.momentum_backtracking`
+A run with an enabled `momentum_backtracking` policy (config mapping or
+`evolve()` keyword) adds `runtime.momentum_backtracking`
 (`libreevolve.momentum_backtracking_runtime.v1`) to `manifest.json`. It holds:
 
 - the policy record;

@@ -334,3 +334,53 @@ def test_resume_under_a_different_policy_is_refused(tmp_path, resume_policy):
             controller_checkpoint=True,
         )
     assert refused.value.code == "fingerprint_mismatch"
+
+
+# ------------------------------------------------------------------- config
+
+
+def test_config_mapping_is_validated_at_load(tmp_path):
+    config = _config(tmp_path, "valid", momentum_backtracking={"enabled": True, "window": 3})
+    assert config.momentum_backtracking_policy() == MomentumBacktrackingPolicy(
+        enabled=True, window=3
+    )
+    assert _config(tmp_path, "unset").momentum_backtracking_policy() == (
+        MomentumBacktrackingPolicy()
+    )
+    assert _config(tmp_path, "empty", momentum_backtracking={}).momentum_backtracking_policy() == (
+        MomentumBacktrackingPolicy()
+    )
+    with pytest.raises(ValueError, match="momentum_backtracking: unknown"):
+        _config(tmp_path, "unknown", momentum_backtracking={"enabled": True, "windw": 3})
+    with pytest.raises(ValueError, match="momentum_backtracking"):
+        _config(tmp_path, "bad", momentum_backtracking={"enabled": True, "patience": 0})
+    with pytest.raises(ValueError, match="momentum_backtracking"):
+        _config(tmp_path, "typed", momentum_backtracking=["enabled"])
+
+
+def test_config_mapping_runs_like_the_keyword(tmp_path):
+    record = {
+        key: value
+        for key, value in POLICY.to_record().items()
+        if key != "schema"
+    }
+    _best, keyword_dir = _run(tmp_path, _config(tmp_path, "keyword"), momentum_backtracking=POLICY)
+    _best, config_dir = _run(tmp_path, _config(tmp_path, "configured", momentum_backtracking=record))
+    _best, both_dir = _run(
+        tmp_path,
+        _config(tmp_path, "both", momentum_backtracking=record),
+        momentum_backtracking=POLICY,
+    )
+
+    expected = _runtime(keyword_dir)["momentum_backtracking"]["state"]
+    for run_dir in (config_dir, both_dir):
+        assert _runtime(run_dir)["momentum_backtracking"]["state"] == expected
+        assert [row[1:] for row in _trace(run_dir)] == [row[1:] for row in _trace(keyword_dir)]
+
+    other = MomentumBacktrackingPolicy(enabled=True, window=3)
+    with pytest.raises(MomentumBacktrackingError, match="conflicts"):
+        _run(
+            tmp_path,
+            _config(tmp_path, "conflict", momentum_backtracking=record),
+            momentum_backtracking=other,
+        )

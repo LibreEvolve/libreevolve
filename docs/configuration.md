@@ -157,6 +157,7 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `visit_balanced_offspring_alpha` | `1.0` |
 | `visit_balanced_rank_exponent` | `1.0` |
 | `crossover_probability` | `0.0` |
+| `momentum_backtracking` | `None` |
 | `novelty_rejection_mode` | `'off'` |
 | `invalid_program_retention` | `'history_only'` |
 | `sampling_eligibility_scope` | `'archive_retained'` |

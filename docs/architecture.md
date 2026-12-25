@@ -40,7 +40,7 @@ libreevolve run PROBLEM_DIR
 | Plugins | `libreevolve/plugins/` | Optional hooks; see [plugins](plugins.md) |
 | Checkpoint and resume | `libreevolve/core/evolve_resume.py` | Generation-boundary state continuation |
 | Runtime restore | `libreevolve/core/runtime_restore.py` | Opt-in `resume --restore-runtime-from-manifest` checks; see below |
-| Momentum backtracking | `libreevolve/core/backtracking.py` | Opt-in `evolve(..., momentum_backtracking=policy)`; see below |
+| Momentum backtracking | `libreevolve/core/backtracking.py` | Opt-in `momentum_backtracking` config mapping; see below |
 | Reporting and export | `libreevolve/alpha_report.py`, `libreevolve/export_verification.py` | Fresh-process verification |
 
 ## The evolve loop
@@ -103,9 +103,22 @@ interrupt-and-resume path. See
 
 ## Momentum backtracking
 
-Python callers can pass `evolve(..., momentum_backtracking=policy)` with an
-enabled `MomentumBacktrackingPolicy` from `libreevolve/core/backtracking.py`.
-No config key or CLI flag selects it yet. After archive admission, every
+Set the `momentum_backtracking` config mapping (validated at load by
+`MomentumBacktrackingPolicy.from_mapping()`, which refuses unknown keys), or
+pass `evolve(..., momentum_backtracking=policy)` from Python; when both are
+given they must agree. No CLI flag selects it yet.
+
+```yaml
+momentum_backtracking:
+  enabled: true
+  window: 8
+  patience: 4
+  min_momentum: 1.0e-6
+  action: restore_elite_pool   # or raise_exploration
+  cooldown_proposals: 4
+```
+
+After archive admission, every
 evaluated attempt, seeds included, feeds an EWMA momentum stagnation detector.
 When a scope stagnates, the next `cooldown_proposals` parents come
 round-robin from an earlier elite pool (`restore_elite_pool`), or are sampled

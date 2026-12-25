@@ -21,8 +21,11 @@ from pathlib import Path, PurePosixPath
 import fnmatch
 import shutil
 from collections.abc import Mapping
-from typing import Callable, Iterator
+from typing import TYPE_CHECKING, Callable, Iterator
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from libreevolve.core.warm_worker import WarmEvaluatorPool, WarmProcessOutcome
 from libreevolve.core.anti_cheat import (
     RESULT_NONCE_ENV,
     AntiCheatPolicy,
@@ -1619,6 +1622,7 @@ class CascadeEvaluator:
         candidate_language_runners: list[dict] | None = None,
         candidate_build_systems: list[dict] | None = None,
         external_command_policy: dict | None = None,
+        warm_worker_pool: "WarmEvaluatorPool | None" = None,
     ):
         stage_specs = copy.deepcopy(stages or [])
         boundary = _coerce_execution_boundary(execution_boundary)
@@ -1692,6 +1696,13 @@ class CascadeEvaluator:
         self._anti_cheat = coerce_anti_cheat_policy(anti_cheat, Path(problem.problem_dir))
         self._resource_budget = resource_budget
         self._execution_boundary = boundary
+        if warm_worker_pool is not None:
+            from libreevolve.core.warm_worker import WarmEvaluatorPool
+
+            if not isinstance(warm_worker_pool, WarmEvaluatorPool):
+                raise TypeError("warm_worker_pool must be a WarmEvaluatorPool")
+        # Opt-in (#352); None keeps every launch on the cold path.
+        self._warm_worker_pool = warm_worker_pool
         self._candidate_runner = _candidate_runner_executor(
             stage_specs,
             candidate_language_runners,
@@ -2917,6 +2928,7 @@ class CascadeEvaluator:
                 env=validator_env,
                 stdin_text=stdin_text,
                 validator_network_policy=self._validator_network_policy,
+                warm_pool=self._warm_worker_pool,
             )
             stdout, stderr, diagnostic_output = _validator_output_diagnostics(
                 res.stdout,
@@ -3246,6 +3258,7 @@ class CascadeEvaluator:
                 env=validator_env,
                 stdin_text=None,
                 validator_network_policy=self._validator_network_policy,
+                warm_pool=self._warm_worker_pool,
             )
             stdout, stderr, diagnostic_output = _validator_output_diagnostics(
                 res.stdout,
@@ -4518,6 +4531,7 @@ def _run_validator_process(
     stdin_text: str | None = None,
     validator_network_policy: str = "host",
     python_script_bootstrap: bool = True,
+    warm_pool: "WarmEvaluatorPool | None" = None,
 ) -> _ValidatorProcessResult:
     launch_args = list(args)
     launch_env = dict(env)
@@ -4551,6 +4565,18 @@ def _run_validator_process(
             memory_bytes=process_limits["memory_bytes"],
             python_executable=sys.executable,
         )
+    if warm_pool is not None and python_script_bootstrap and release_file is None:
+        # Opt-in warm path (#352). It inspects the final launch arguments, so
+        # any wrapper it does not recognise keeps this launch cold.
+        warm = warm_pool.try_run(
+            launch_args,
+            cwd=cwd,
+            env=launch_env,
+            timeout_sec=timeout_sec,
+            stdin_bytes=None if stdin_text is None else stdin_text.encode("utf-8"),
+        )
+        if warm is not None:
+            return _warm_validator_process_result(warm, scope)
     rusage_before = _children_rusage() if scope is not None else None
     stdin_bytes = None if stdin_text is None else stdin_text.encode("utf-8")
     kwargs = {
@@ -4635,6 +4661,60 @@ def _run_validator_process(
                 scope, rusage_before, job, job_usage, proc.returncode
             ),
         )
+
+
+def _warm_validator_process_result(
+    warm: "WarmProcessOutcome", scope: "_AttemptResourceScope | None"
+) -> _ValidatorProcessResult:
+    """Convert a warm-pool outcome into the cold launcher's result shape."""
+    stdout, stdout_meta = _decode_validator_stream(warm.stdout)
+    stderr, stderr_meta = _decode_validator_stream(warm.stderr)
+    cleanup = dict(warm.cleanup)
+    cleanup["warm_worker"] = {"worker_id": warm.worker_id, "work_id": warm.work_id}
+    if warm.recovery is not None:
+        cleanup["warm_worker"]["recovery"] = warm.recovery
+    resource_usage = None
+    if scope is not None:
+        resource_usage = {
+            "measurement": "unmeasured",
+            "cpu_user_sec": None,
+            "cpu_system_sec": None,
+            "peak_memory_bytes": None,
+            "limit_signals": [],
+        }
+        if warm.rusage is not None:
+            resource_usage.update(
+                {
+                    "measurement": "warm_worker_wait4",
+                    "cpu_user_sec": warm.rusage.get("cpu_user_sec"),
+                    "cpu_system_sec": warm.rusage.get("cpu_system_sec"),
+                    "peak_memory_bytes": warm.rusage.get("peak_memory_bytes"),
+                    "attribution": "single_child_wait4",
+                }
+            )
+        returncode = warm.returncode
+        sigxcpu = getattr(signal, "SIGXCPU", None)
+        if (
+            returncode is not None
+            and returncode < 0
+            and sigxcpu is not None
+            and -returncode == int(sigxcpu)
+        ):
+            resource_usage["limit_signals"].append("cpu_time")
+        scope.process_usage.append(resource_usage)
+    return _ValidatorProcessResult(
+        warm.returncode,
+        stdout,
+        stderr,
+        stream_decoding={
+            "policy": "utf-8_replace",
+            "stdout": stdout_meta,
+            "stderr": stderr_meta,
+        },
+        timed_out=warm.timed_out,
+        cleanup=cleanup,
+        resource_usage=resource_usage,
+    )
 
 
 def _children_rusage() -> tuple[float, float, int] | None:

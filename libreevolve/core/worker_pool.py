@@ -61,7 +61,7 @@ from pathlib import Path
 import re
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from libreevolve.tools.lease_contract import (
     Lease,
@@ -70,6 +70,9 @@ from libreevolve.tools.lease_contract import (
     revoke,
     satisfy,
 )
+
+if TYPE_CHECKING:
+    from libreevolve.core.jsonl_writer import JsonlWriter
 
 
 WORKER_LEASE_EVENT_SCHEMA = "libreevolve.worker_lease_event.v1"
@@ -130,9 +133,36 @@ class WorkerPoolExhausted(RuntimeError):
 
 
 def _identifier(name: str, value: object) -> str:
-    if not isinstance(value, str) or not _IDENTIFIER.match(value):
+    if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
         raise ValueError(f"{name} must match {_IDENTIFIER.pattern}")
     return value
+
+
+def _new_journal(path: Path) -> JsonlWriter:
+    """Reserve a stream before this manager can issue any operation IDs."""
+    from libreevolve.core.jsonl_writer import JsonlWriter
+
+    journal = JsonlWriter(path.absolute())
+    error = "journal_path must be a fresh path without an existing stream or transaction sidecars"
+    # The stream may have been moved while the writer's recovery state remains.
+    # Opening that state could replay a previous manager's worker-lease-0.
+    index = journal.index_path
+    for sidecar in (
+        journal.transaction_path, journal.spool_directory, index,
+        *(index.with_name(index.name + suffix) for suffix in ("-journal", "-wal", "-shm")),
+    ):
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError(error)
+    journal.path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        # Exclusive creation also arbitrates managers racing before either emits.
+        journal.path.touch(exist_ok=False)
+    except FileExistsError as exc:
+        raise ValueError(error) from exc
+    return journal
 
 
 def _positive_int(name: str, value: object, *, maximum: int | None = None) -> int:
@@ -218,6 +248,10 @@ class WorkerLeaseManager:
     ``max_lease_lifetime_seconds`` caps how far heartbeats can extend one
     attempt, so a hung evaluation whose heartbeat thread still runs is
     eventually recovered too.
+
+    Supply a new ``journal_path`` for each manager. Construction exclusively
+    creates the empty stream. Existing files, even empty ones, and leftover
+    transaction sidecars are rejected. No manager state is restored.
     """
 
     def __init__(
@@ -253,11 +287,7 @@ class WorkerLeaseManager:
         self._items: dict[str, _Item] = {}
         self._pending: deque[str] = deque()
         self._events: list[dict[str, Any]] = []
-        self._journal = None
-        if journal_path is not None:
-            from libreevolve.core.jsonl_writer import JsonlWriter
-
-            self._journal = JsonlWriter(Path(journal_path))
+        self._journal = _new_journal(Path(journal_path)) if journal_path is not None else None
         self.physical_dispatches = 0
         self.completed = 0
         self.uncertain_evaluations_charged = 0

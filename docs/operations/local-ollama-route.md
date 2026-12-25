@@ -63,9 +63,19 @@ which provider a run actually used.
 
 ## Boundaries
 
-- `libreevolve alpha doctor` still accepts only the single Codex
-  `gpt-5.6-luna`/`high` lane, so it refuses an Ollama config. Use
-  `libreevolve run` directly. The doctor check is unchanged by this route.
+- `libreevolve alpha doctor <task>` accepts this route, alone or in an
+  ensemble. It validates the config and the evaluator contract. Without
+  `--offline` it also re-applies the syntactic loopback check to each Ollama
+  `host`. It opens no connection, does no name lookup and imports no Ollama
+  client, so it cannot tell whether the server is running or the model is
+  pulled. A remote `host` is refused, with or without `--offline`. Passing
+  doctor is not live evidence: model access stays unverified until a real
+  request succeeds.
+- For `openai`, `anthropic` and `gemini` entries, doctor (without
+  `--offline`) checks only that the API-key environment variable is set
+  (`api_key_env`, or the provider's default). It never prints the value.
+  Codex OAuth checks and Codex subscription/cost notes appear only when a
+  `codex` backend is configured.
 - The project downloads no models and starts no server. Pulling a model and
   running `ollama serve` are the operator's own actions.
 - A local server may still be unreachable or slow. The adapter turns that

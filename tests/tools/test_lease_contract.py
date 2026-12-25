@@ -1,6 +1,8 @@
 import unittest
 
-from libreevolve.tools.lease_contract import Lease, renew_expired, satisfy
+from libreevolve.tools.lease_contract import (
+    Lease, extend, renew_expired, revoke, satisfy,
+)
 
 
 class LeaseContractTest(unittest.TestCase):
@@ -45,6 +47,33 @@ class LeaseContractTest(unittest.TestCase):
                         receipt_id=receipt, now=0)
         with self.assertRaises(ValueError):
             renew_expired(lease, now=10, expires_at=10)
+
+    def test_extend_is_a_heartbeat_within_one_generation(self):
+        lease = Lease("fictional-work", 2, 10)
+        longer = extend(lease, now=5, expires_at=15)
+        self.assertEqual((longer.generation, longer.expires_at), (2, 15))
+        self.assertEqual(extend(longer, now=6, expires_at=15), longer)
+        for now, expires_at in ((5, 14), (15, 20), (16, 30), (5, 5)):
+            with self.assertRaises(ValueError):
+                extend(longer, now=now, expires_at=expires_at)
+        done = satisfy(longer, work_id="fictional-work", generation=2,
+                       receipt_id="r", now=7)
+        with self.assertRaises(ValueError):
+            extend(done, now=8, expires_at=20)
+
+    def test_revoke_expires_now_and_blocks_receipts(self):
+        lease = Lease("fictional-work", 0, 10)
+        gone = revoke(lease, now=4)
+        self.assertEqual(gone.expires_at, 4)
+        self.assertEqual(revoke(gone, now=6), gone)
+        with self.assertRaises(ValueError):
+            satisfy(gone, work_id="fictional-work", generation=0,
+                    receipt_id="late", now=4)
+        self.assertEqual(renew_expired(gone, now=4, expires_at=9).generation, 1)
+        done = satisfy(lease, work_id="fictional-work", generation=0,
+                       receipt_id="r", now=1)
+        with self.assertRaises(ValueError):
+            revoke(done, now=2)
 
 
 if __name__ == "__main__":

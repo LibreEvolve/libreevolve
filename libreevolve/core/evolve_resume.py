@@ -541,6 +541,10 @@ class EvolveResumeBundle:
     failure_records: tuple[dict, ...]
     validation: dict
     uncertain_charges: dict = dataclasses.field(default_factory=dict)
+    # The source run's candidate status ledger (#325), present only when it
+    # ran a non-default candidate status policy; the resume verifies its
+    # replayed admissions against it.
+    candidate_status_ledger: dict | None = None
 
     @property
     def run_fingerprint(self) -> str:
@@ -847,7 +851,32 @@ def load_evolve_resume_bundle(
         failure_records=tuple(failures),
         validation=validation,
         uncertain_charges=dict(uncertain),
+        candidate_status_ledger=_source_candidate_status_ledger(runtime),
     )
+
+
+def _source_candidate_status_ledger(runtime: Mapping[str, Any]) -> dict | None:
+    from libreevolve.population.candidate_status import (
+        CandidateStatusError,
+        CandidateStatusLedger,
+        CandidateStatusPolicy,
+    )
+
+    record = runtime.get("candidate_status")
+    if record is None:
+        return None
+    try:
+        if not isinstance(record, Mapping) or not isinstance(record.get("ledger"), Mapping):
+            raise CandidateStatusError("runtime candidate_status must hold a ledger mapping")
+        ledger = record["ledger"]
+        policy = CandidateStatusPolicy.from_record(ledger.get("policy"))
+        CandidateStatusLedger.restore(ledger, policy)
+    except CandidateStatusError as exc:
+        raise _bundle_error(
+            f"manifest candidate status ledger is malformed: {exc}",
+            "candidate_status_unreadable",
+        ) from exc
+    return copy.deepcopy(dict(ledger))
 
 
 def _restored_entry(

@@ -34,6 +34,7 @@ from typing import Literal, get_args
 CANDIDATE_STATUS_SCHEMA = "libreevolve.candidate_status.v1"
 CANDIDATE_STATUS_LEDGER_SCHEMA = "libreevolve.candidate_status_ledger.v1"
 CANDIDATE_STATUS_POLICY_SCHEMA = "libreevolve.candidate_status_policy.v1"
+CANDIDATE_STATUS_RUNTIME_SCHEMA = "libreevolve.candidate_status_runtime.v1"
 
 InvalidProgramRetention = Literal["history_only", "diagnostic"]
 SamplingEligibilityScope = Literal["archive_retained", "cell_occupants"]
@@ -431,6 +432,44 @@ class CandidateStatusLedger:
                 )
             ledger.record(status)
         return ledger
+
+
+def compare_replayed_ledger(
+    source: CandidateStatusLedger, replayed: CandidateStatusLedger
+) -> dict:
+    """Check a resume's replayed ledger against the source run's ledger.
+
+    Every program both ledgers hold must have the same statuses. Programs
+    only the source holds were admitted after the checkpoint
+    (``not_replayed``). Programs only the replay holds were admitted after
+    the source manifest was written (``unverified``). Raises
+    :class:`CandidateStatusError` on a policy or status disagreement.
+    """
+    if source.policy != replayed.policy:
+        raise CandidateStatusError(
+            "replayed candidate status policy differs from the source run's policy"
+        )
+    verified = unverified = 0
+    for status in replayed.statuses():
+        recorded = source.get(status.program_id)
+        if recorded is None:
+            unverified += 1
+            continue
+        if recorded != status:
+            raise CandidateStatusError(
+                f"replayed candidate status for {status.program_id!r} differs from "
+                f"the source run: {recorded.to_record()!r} != {status.to_record()!r}"
+            )
+        verified += 1
+    not_replayed = sum(
+        1 for status in source.statuses() if replayed.get(status.program_id) is None
+    )
+    return {
+        "verified": verified,
+        "not_replayed": not_replayed,
+        "unverified": unverified,
+        "mismatched": 0,
+    }
 
 
 def _closed_mapping(value: object, label: str, keys: set[str]) -> dict:

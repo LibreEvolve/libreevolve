@@ -187,6 +187,13 @@ protecting against them.
   changes the outputs the verifier scores.
 - **G10: host-mode resource limits are partial.** The rlimits are POSIX-only.
   `RLIMIT_AS` applies on Linux only. Nothing enforces a disk quota.
+  The opt-in restricted worker
+  (`libreevolve.core.restricted_worker:launch_restricted`, candidate runner
+  `host_restricted_v1`) adds an unprivileged network namespace where Linux
+  allows one, a Windows Job Object, a scrubbed environment and a private
+  temporary directory, and records which layers were active. It is still not
+  a security sandbox: no seccomp filter and no filesystem namespace. See
+  [restricted workers](restricted-workers.md).
 - **G11: redaction is best effort.** Regex redaction can miss secrets in
   arbitrary candidate source. A successful export is not publication
   approval.

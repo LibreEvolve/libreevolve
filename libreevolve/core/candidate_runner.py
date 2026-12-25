@@ -15,6 +15,14 @@ workspace, stage)`` reads ``stage["candidate_runner"]``.  This module owns:
       **not** a security sandbox.  Timeouts kill the owned process tree via
       the injected process runner (the evaluator passes its own validator
       launcher, which uses a new session/process group and a Windows kill job).
+  ``host_restricted_v1``
+      Local subprocesses launched through
+      :mod:`libreevolve.core.restricted_worker`: an unprivileged network
+      namespace where the kernel allows one, POSIX rlimits or a Windows Job
+      Object, a scrubbed environment and a private temporary directory.  Each
+      process record carries a ``libreevolve.restricted_worker_isolation.v1``
+      record naming the layers actually active.  Still **not** a security
+      sandbox (no seccomp, no filesystem namespace).
   ``oci_container_v1``
       Digest-pinned rootless Podman/Docker through
       :class:`libreevolve.core.sandbox_oci.OciCandidateRunner`, with
@@ -47,6 +55,13 @@ from libreevolve.core.candidate import CandidateWorkspace, normalize_candidate_p
 from libreevolve.core.candidate_toolchain import toolchain_version_output_sha256
 from libreevolve.core.path_utils import is_path_link
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.core.restricted_worker import (
+    NETWORK_DENY,
+    RESTRICTED_WORKER_FAILURE_REASONS,
+    RestrictedWorkerLimits,
+    RestrictedWorkerPolicy,
+    launch_restricted,
+)
 from libreevolve.core.sandbox_oci import (
     CONTAINER_WORKSPACE_PATH,
     SUPPORTED_OCI_RUNTIMES,
@@ -67,7 +82,18 @@ DECLARATION_EXECUTION_STATUSES = frozenset(
 )
 HOST_EXECUTION_ENVIRONMENT = "host_subprocess_v1"
 OCI_EXECUTION_ENVIRONMENT = "oci_container_v1"
-EXECUTION_ENVIRONMENTS = (HOST_EXECUTION_ENVIRONMENT, OCI_EXECUTION_ENVIRONMENT)
+HOST_RESTRICTED_EXECUTION_ENVIRONMENT = "host_restricted_v1"
+EXECUTION_ENVIRONMENTS = (
+    HOST_EXECUTION_ENVIRONMENT,
+    OCI_EXECUTION_ENVIRONMENT,
+    HOST_RESTRICTED_EXECUTION_ENVIRONMENT,
+)
+MAX_RESTRICTED_CPU_SECONDS = 86_400
+MAX_RESTRICTED_MEMORY_MB = 65_536
+MAX_RESTRICTED_OPEN_FILES = 65_536
+MAX_RESTRICTED_PROCESSES = 4096
+MAX_RESTRICTED_FILE_MB = 65_536
+MAX_RESTRICTED_OUTPUT_MB = 1024
 COMMAND_PLACEHOLDERS = frozenset({"{python}", "{workspace}", "{primary}", "{toolchain}"})
 
 MAX_COMMAND_TOKENS = 64
@@ -104,6 +130,7 @@ FAILURE_REASONS = frozenset(
         "candidate_runner_spawn_error",
         "candidate_runner_command_blocked",
     }
+    | RESTRICTED_WORKER_FAILURE_REASONS
 )
 
 
@@ -269,7 +296,9 @@ def normalize_execution_environment(path: str, value: object) -> dict:
     _reject_unknown(path, value, {
         "type", "runtime_candidates", "image", "pull_policy", "network",
         "read_only_rootfs", "tmpfs_mb", "tmpfs_exec", "memory_mb", "cpus",
-        "pids_limit", "require_rootless",
+        "pids_limit", "require_rootless", "require_network_isolation",
+        "cpu_seconds", "max_open_files", "max_processes", "max_file_mb",
+        "max_output_mb",
     })
     environment_type = value.get("type", HOST_EXECUTION_ENVIRONMENT)
     if environment_type not in EXECUTION_ENVIRONMENTS:
@@ -282,6 +311,17 @@ def normalize_execution_environment(path: str, value: object) -> dict:
                 f"{path}: {HOST_EXECUTION_ENVIRONMENT} only accepts the type field"
             )
         return {"type": HOST_EXECUTION_ENVIRONMENT}
+    if environment_type == HOST_RESTRICTED_EXECUTION_ENVIRONMENT:
+        return _normalize_restricted_environment(path, value)
+    restricted_only = {
+        "require_network_isolation", "cpu_seconds", "max_open_files",
+        "max_processes", "max_file_mb", "max_output_mb",
+    } & set(value)
+    if restricted_only:
+        raise CandidateRunnerConfigError(
+            f"{path}: {sorted(restricted_only)} only apply to "
+            f"{HOST_RESTRICTED_EXECUTION_ENVIRONMENT}"
+        )
     runtime_candidates = _executable_candidates(
         f"{path}.runtime_candidates",
         value.get("runtime_candidates", list(SUPPORTED_OCI_RUNTIMES)),
@@ -342,6 +382,42 @@ def normalize_execution_environment(path: str, value: object) -> dict:
         "cpus": float(cpus),
         "pids_limit": _int(f"{path}.pids_limit", value.get("pids_limit", 128),
                            minimum=16, maximum=MAX_CONTAINER_PIDS),
+    }
+
+
+def _normalize_restricted_environment(path: str, value: Mapping) -> dict:
+    allowed = {
+        "type", "network", "require_network_isolation", "cpu_seconds",
+        "memory_mb", "max_open_files", "max_processes", "max_file_mb",
+        "max_output_mb",
+    }
+    extra = set(value) - allowed
+    if extra:
+        raise CandidateRunnerConfigError(
+            f"{path}: {HOST_RESTRICTED_EXECUTION_ENVIRONMENT} does not accept {sorted(extra)}"
+        )
+    if value.get("network", "none") != "none":
+        raise CandidateRunnerConfigError(f"{path}.network must be 'none'")
+    max_processes = value.get("max_processes")
+    return {
+        "type": HOST_RESTRICTED_EXECUTION_ENVIRONMENT,
+        "network": "none",
+        "require_network_isolation": _bool(
+            f"{path}.require_network_isolation", value.get("require_network_isolation", False)
+        ),
+        "cpu_seconds": _int(f"{path}.cpu_seconds", value.get("cpu_seconds", 60),
+                            minimum=1, maximum=MAX_RESTRICTED_CPU_SECONDS),
+        "memory_mb": _int(f"{path}.memory_mb", value.get("memory_mb", 2048),
+                          minimum=64, maximum=MAX_RESTRICTED_MEMORY_MB),
+        "max_open_files": _int(f"{path}.max_open_files", value.get("max_open_files", 256),
+                               minimum=16, maximum=MAX_RESTRICTED_OPEN_FILES),
+        "max_processes": None if max_processes is None else _int(
+            f"{path}.max_processes", max_processes, minimum=1, maximum=MAX_RESTRICTED_PROCESSES
+        ),
+        "max_file_mb": _int(f"{path}.max_file_mb", value.get("max_file_mb", 256),
+                            minimum=1, maximum=MAX_RESTRICTED_FILE_MB),
+        "max_output_mb": _int(f"{path}.max_output_mb", value.get("max_output_mb", 8),
+                              minimum=1, maximum=MAX_RESTRICTED_OUTPUT_MB),
     }
 
 
@@ -601,6 +677,10 @@ class ProcessOutcome:
     elapsed_sec: float = 0.0
     cleanup: dict = field(default_factory=dict)
     spawn_error: str | None = None
+    # Set only by ``host_restricted_v1``: the isolation record and a typed
+    # restricted-worker failure reason when a limit or isolation check failed.
+    isolation: dict | None = None
+    limit_reason: str | None = None
 
 
 HostProcessRunner = Callable[[list[str], Path, float, dict[str, str]], ProcessOutcome]
@@ -893,6 +973,73 @@ class _HostEnvironment(_Environment):
         return outcome
 
 
+class _RestrictedHostEnvironment(_HostEnvironment):
+    """Host subprocesses through :func:`restricted_worker.launch_restricted`."""
+
+    type = HOST_RESTRICTED_EXECUTION_ENVIRONMENT
+
+    def __init__(
+        self,
+        root: Path,
+        env: dict[str, str],
+        declaration: Mapping,
+        policy: Mapping[str, object] | None,
+        which: Callable[..., str | None],
+    ) -> None:
+        super().__init__(root, env, run_owned_host_process, policy, which)
+        self._declaration = dict(declaration)
+
+    def _worker_policy(self, timeout_sec: float) -> RestrictedWorkerPolicy:
+        decl = self._declaration
+        max_processes = decl.get("max_processes")
+        limits = RestrictedWorkerLimits(
+            cpu_seconds=int(decl["cpu_seconds"]),
+            memory_bytes=int(decl["memory_mb"]) * 1024 * 1024,
+            max_open_files=int(decl["max_open_files"]),
+            max_processes=None if max_processes is None else int(max_processes),
+            max_file_bytes=int(decl["max_file_mb"]) * 1024 * 1024,
+            max_output_bytes=int(decl["max_output_mb"]) * 1024 * 1024,
+            wall_timeout_sec=max(0.001, float(timeout_sec)),
+        )
+        return RestrictedWorkerPolicy(
+            limits=limits,
+            network=NETWORK_DENY,
+            require_network_isolation=bool(decl["require_network_isolation"]),
+        )
+
+    def run(self, argv: list[str], timeout_sec: float, *, writable: bool) -> ProcessOutcome:
+        del writable
+        reason = authorize_host_command(argv, self._policy, env=self._env, which=self._which)
+        if reason is not None:
+            raise _CommandBlocked(reason)
+        child_timeout = (self._policy or {}).get("child_timeout_sec")
+        if isinstance(child_timeout, (int, float)) and not isinstance(child_timeout, bool):
+            timeout_sec = min(timeout_sec, float(child_timeout))
+        result = launch_restricted(
+            argv,
+            policy=self._worker_policy(timeout_sec),
+            cwd=self._root,
+            env=self._env,
+        )
+        reason = result.failure_reason
+        return ProcessOutcome(
+            result.returncode,
+            result.stdout,
+            result.stderr,
+            timed_out=result.timed_out,
+            elapsed_sec=result.elapsed_sec,
+            cleanup={"action": "kill_process_tree", "pid_scope": "owned"} if result.timed_out else {},
+            spawn_error=result.spawn_error,
+            isolation=result.isolation,
+            limit_reason=(
+                None
+                if reason in (None, "restricted_worker_nonzero_exit",
+                              "restricted_worker_wall_timeout", "restricted_worker_spawn_error")
+                else reason
+            ),
+        )
+
+
 class _OciEnvironment(_Environment):
     type = OCI_EXECUTION_ENVIRONMENT
 
@@ -1088,6 +1235,17 @@ class CandidateRunnerExecutor:
                 "pull_policy": "never",
             })
             environment: _Environment = oci
+        elif environment_decl["type"] == HOST_RESTRICTED_EXECUTION_ENVIRONMENT:
+            environment = _RestrictedHostEnvironment(
+                root, env, environment_decl, self._policy, self._which
+            )
+            record.execution_environment.update({
+                key: environment_decl[key]
+                for key in ("network", "require_network_isolation", "cpu_seconds",
+                            "memory_mb", "max_open_files", "max_processes",
+                            "max_file_mb", "max_output_mb")
+            })
+            record.execution_environment["security_sandbox"] = False
         else:
             environment = _HostEnvironment(
                 root, env, self._host_process_runner, self._policy, self._which
@@ -1115,6 +1273,9 @@ class CandidateRunnerExecutor:
                 record.build = self._process_record(build["build_command"], outcome)
                 if outcome.spawn_error:
                     record.fail("candidate_runner_spawn_error", f"build: {outcome.spawn_error}")
+                    return
+                if outcome.limit_reason:
+                    record.fail(outcome.limit_reason, f"build: {outcome.limit_reason}")
                     return
                 if outcome.timed_out:
                     record.fail("candidate_build_timeout", "build command timed out")
@@ -1147,6 +1308,8 @@ class CandidateRunnerExecutor:
         record.runner = self._process_record(language["runner_command"], outcome)
         if outcome.spawn_error:
             record.fail("candidate_runner_spawn_error", f"runner: {outcome.spawn_error}")
+        elif outcome.limit_reason:
+            record.fail(outcome.limit_reason, f"runner: {outcome.limit_reason}")
         elif outcome.timed_out:
             record.fail("candidate_runner_timeout", "runner command timed out")
         elif outcome.returncode != 0:
@@ -1273,7 +1436,7 @@ class CandidateRunnerExecutor:
     def _process_record(self, template: Sequence[str], outcome: ProcessOutcome) -> dict:
         stdout, stdout_truncated = _bounded(outcome.stdout, self._output_max_chars)
         stderr, stderr_truncated = _bounded(outcome.stderr, self._output_max_chars)
-        return {
+        process = {
             "schema": CANDIDATE_RUNNER_PROCESS_SCHEMA,
             # Declared template only: expanded argv would leak host paths.
             "command_template": list(template),
@@ -1287,6 +1450,10 @@ class CandidateRunnerExecutor:
             "spawn_error": outcome.spawn_error,
             "cleanup": dict(outcome.cleanup),
         }
+        # Optional field, present only for host_restricted_v1 processes.
+        if outcome.isolation is not None:
+            process["isolation"] = outcome.isolation
+        return process
 
 
 def _expand(template: Sequence[str], substitutions: Mapping[str, str]) -> list[str]:
@@ -1310,6 +1477,7 @@ __all__ = [
     "EXECUTION_ENVIRONMENTS",
     "FAILURE_REASONS",
     "HOST_EXECUTION_ENVIRONMENT",
+    "HOST_RESTRICTED_EXECUTION_ENVIRONMENT",
     "OCI_EXECUTION_ENVIRONMENT",
     "CandidateRunnerConfigError",
     "CandidateRunnerExecution",

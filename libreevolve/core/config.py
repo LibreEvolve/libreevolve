@@ -23,6 +23,7 @@ from libreevolve.core.external_command_policy import (
 )
 from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, DEFAULT_MAX_CANDIDATE_STATIC_FILE_BYTES, DEFAULT_MAX_CANDIDATE_TOTAL_CHARS, DEFAULT_MAX_CANDIDATE_TOTAL_STATIC_BYTES, DEFAULT_MAX_CANDIDATE_WORKSPACE_FILES, MUTATION_MODES
 from libreevolve.core.cascade_stats import GateConfigError, GateSpec
+from libreevolve.core.backtracking import MomentumBacktrackingPolicy
 from libreevolve.core.path_utils import is_windows_reserved_name
 from libreevolve.core.prompt_guards import (
     validate_prompt_example_guard_mode,
@@ -130,6 +131,9 @@ class Config:
     # chance that a proposal combines its parent with a distant second parent.
     # 0.0 (default) disables it. The loop does not read it yet (Part 2).
     crossover_probability: float = 0.0
+    # Momentum backtracking (#355, core/backtracking.py): a
+    # MomentumBacktrackingPolicy mapping. None or {} (default) is off.
+    momentum_backtracking: dict | None = None
     # Pre-evaluation code-novelty filter against the retained island archive:
     # "off" (default), "warn" (record only) or "reject" (skip evaluation).
     novelty_rejection_mode: str = "off"
@@ -269,6 +273,13 @@ class Config:
     def __post_init__(self) -> None:
         self.validate()
 
+    def momentum_backtracking_policy(self) -> MomentumBacktrackingPolicy:
+        """The validated ``momentum_backtracking`` policy; disabled when unset."""
+        try:
+            return MomentumBacktrackingPolicy.from_mapping(self.momentum_backtracking)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"momentum_backtracking: {exc}") from exc
+
     def validate(self) -> None:
         for name in ("max_evaluations", "max_runtime_seconds", "max_llm_calls", "max_llm_provider_attempts"):
             if getattr(self, name) is None:
@@ -346,6 +357,7 @@ class Config:
         )
         _require_probability("explore_ratio", self.explore_ratio)
         _require_probability("crossover_probability", self.crossover_probability)
+        self.momentum_backtracking_policy()
         _require_enum(
             "parent_selection_strategy",
             self.parent_selection_strategy,

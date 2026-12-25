@@ -40,13 +40,14 @@ libreevolve run PROBLEM_DIR
 | Plugins | `libreevolve/plugins/` | Optional hooks; see [plugins](plugins.md) |
 | Checkpoint and resume | `libreevolve/core/evolve_resume.py` | Generation-boundary state continuation |
 | Runtime restore | `libreevolve/core/runtime_restore.py` | Opt-in `resume --restore-runtime-from-manifest` checks; see below |
+| Momentum backtracking | `libreevolve/core/backtracking.py` | Opt-in `momentum_backtracking` config mapping; see below |
 | Reporting and export | `libreevolve/alpha_report.py`, `libreevolve/export_verification.py` | Fresh-process verification |
 
 ## The evolve loop
 
 `evolve(problem, config, *, duplicate_cache=None, consistency_check=None,
 plugins=None, controller_checkpoint=False, resume_from=None,
-runtime_restore=None)` returns the best
+runtime_restore=None, momentum_backtracking=None)` returns the best
 `Program`, or `None` when nothing valid was found.
 
 1. **Setup.** Validate the config and plugins, build the run RNG from
@@ -100,6 +101,36 @@ checks catch history edits. No crash recovery is claimed beyond the tested
 interrupt-and-resume path. See
 [CLI run, resume and export](cli-run-resume-export.md#--restore-runtime-from-manifest).
 
+## Momentum backtracking
+
+Set the `momentum_backtracking` config mapping (validated at load by
+`MomentumBacktrackingPolicy.from_mapping()`, which refuses unknown keys), or
+pass `evolve(..., momentum_backtracking=policy)` from Python; when both are
+given they must agree. No CLI flag selects it yet.
+
+```yaml
+momentum_backtracking:
+  enabled: true
+  window: 8
+  patience: 4
+  min_momentum: 1.0e-6
+  action: restore_elite_pool   # or raise_exploration
+  cooldown_proposals: 4
+```
+
+After archive admission, every
+evaluated attempt, seeds included, feeds an EWMA momentum stagnation detector.
+When a scope stagnates, the next `cooldown_proposals` parents come
+round-robin from an earlier elite pool (`restore_elite_pool`), or are sampled
+with a raised explore probability (`raise_exploration`). It changes which
+parent a proposal starts from, never a budget charge. It needs the serial
+evaluation path, so async candidate evaluation and cross-generation lookahead
+are refused. With controller checkpoints, an enabled policy joins the resume
+fingerprint, and a resume rebuilds the detector by replaying the journal. Its
+state and typed events are written to `runtime.momentum_backtracking` (see
+[run artifacts](run-artifacts.md#momentum-backtracking)). `None` or a disabled
+policy leaves a run unchanged.
+
 ## Built but not wired into a run
 
 These modules exist and have offline tests, but `evolve()` does not use them
@@ -111,7 +142,7 @@ today. Treat them as experimental building blocks.
 | `libreevolve/core/compute_budget.py` | `CascadeEvaluator` accepts a `resource_budget`, but `evolve()` never passes one; see [compute budget](compute-budget.md) |
 | `Config.compute_budget` | Validated and normalized only; see [compute-budget configuration](compute-budget-config.md) |
 | `libreevolve/core/async_sampler.py`, `libreevolve/core/async_evaluator.py` | Standalone; not imported by the loop |
-| `libreevolve/core/backtracking.py`, `CheckpointedGenerationController` | Used only by the standalone controller in `libreevolve/core/controller_checkpoint.py` |
+| `CheckpointedGenerationController` | Standalone controller in `libreevolve/core/controller_checkpoint.py`; `evolve()` does not use it |
 | `libreevolve/core/archive_event_replay.py` | Library API; no CLI command; see [archive event replay](archive-event-replay.md) |
 | `install_external_command_policy()` | No caller; see [external command policy](external-command-policy.md) |
 

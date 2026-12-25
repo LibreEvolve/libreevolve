@@ -163,16 +163,16 @@ _CYCLES_RE = re.compile(r"^CYCLES=(\d{1,18})\s*$")
 
 # iverilog: ``file.v:12: syntax error`` / ``file.v:5: error: Unknown module``.
 _IVERILOG_DIAG_RE = re.compile(
-    r"^(?P<file>[^:\s][^:]*?):(?P<line>\d+):\s*(?:(?P<level>error|warning|sorry):\s*)?(?P<msg>.+)$"
+    r"^(?P<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?P<line>\d+):\s*(?:(?P<level>error|warning|sorry):\s*)?(?P<msg>.+)$"
 )
 # Verilator: ``%Error: file.v:5:3: msg`` / ``%Warning-WIDTH: file.v:7:9: msg``.
 _VERILATOR_DIAG_RE = re.compile(
     r"^%(?P<level>Error|Warning)(?:-(?P<code>[A-Z0-9_]+))?:\s*"
-    r"(?:(?P<file>[^:\s][^:]*?):(?P<line>\d+):(?:(?P<col>\d+):)?\s*)?(?P<msg>.*)$"
+    r"(?:(?P<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?P<line>\d+):(?:(?P<col>\d+):)?\s*)?(?P<msg>.*)$"
 )
 # Yosys: ``file.v:3: ERROR: msg`` or ``ERROR: msg``.
 _YOSYS_DIAG_RE = re.compile(
-    r"^(?:(?P<file>[^:\s][^:]*?):(?P<line>\d+):\s*)?(?P<level>ERROR|Warning):\s*(?P<msg>.+)$"
+    r"^(?:(?P<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?P<line>\d+):\s*)?(?P<level>ERROR|Warning):\s*(?P<msg>.+)$"
 )
 _IVERILOG_NOISE_RE = re.compile(r"^\d+ error\(s\) during elaboration\.?$|^I give up\.?$")
 
@@ -1271,6 +1271,17 @@ def _copy_workspace(source: Path, destination: Path) -> None:
             shutil.copyfile(path, destination / relative / name)
 
 
+_PLACEHOLDER_PATH_RE = re.compile(r"(\{(?:workspace|build|home|scratch)\})([^\s\"'`]*)")
+
+
+def portable_placeholder_paths(text: str) -> str:
+    """Use ``/`` after a scrubbed-path placeholder, so records match across OSes.
+
+    ``{build}\\sim.vvp`` (Windows) becomes ``{build}/sim.vvp``.
+    """
+    return _PLACEHOLDER_PATH_RE.sub(lambda m: m.group(1) + m.group(2).replace("\\", "/"), text)
+
+
 def _basename(executable: str) -> str:
     return PurePosixPath(executable.replace("\\", "/")).name
 
@@ -1363,7 +1374,7 @@ class VerilogRunner:
                 if raw:
                     text = text.replace(raw, placeholder)
                     text = text.replace(raw.replace("\\", "/"), placeholder)
-            return text
+            return portable_placeholder_paths(text)
 
         return scrub
 

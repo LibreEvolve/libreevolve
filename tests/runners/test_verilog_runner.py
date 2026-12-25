@@ -41,6 +41,7 @@ from libreevolve.runners.verilog import (
     parse_yosys_ltp,
     parse_yosys_stat_json,
     parse_yosys_stat_text,
+    portable_placeholder_paths,
     verilator_binary_path,
 )
 
@@ -400,6 +401,34 @@ def test_parse_diagnostics_tolerates_invalid_utf8_and_scrubs_workspace():
     item = diags.items[0]
     assert item.file == "design.v" and item.line == 2
     assert "\ufffd" in item.message
+
+
+def test_windows_drive_paths_in_diagnostics():
+    data = "C:\\Users\\someone\\lib.v:3: error: Unknown module type: x\r\n"
+    diags = parse_verilog_diagnostics(data, tool="iverilog")
+    assert diags.total == 1 and diags.items[0].file == "<external>/lib.v" and diags.items[0].line == 3
+    inside = parse_verilog_diagnostics(
+        "%Error: C:\\s\\workspace\\rtl\\adder.v:5:3: syntax error\n",
+        tool="verilator",
+        roots=("C:\\s\\workspace",),
+    )
+    assert inside.items[0].location == "rtl/adder.v:5:3"
+    yosys = parse_verilog_diagnostics("D:\\w\\x.v:2: ERROR: bad\n", tool="yosys")
+    assert yosys.items[0].file == "<external>/x.v"
+
+
+def test_scrubbed_windows_paths_are_portable():
+    assert portable_placeholder_paths("{build}\\sim.vvp") == "{build}/sim.vvp"
+    assert portable_placeholder_paths("x {workspace}\\rtl\\a.v: y\\z") == "x {workspace}/rtl/a.v: y\\z"
+    layout = VerilogLayout(
+        scratch=Path("C:\\s"),
+        workspace=Path("C:\\s\\workspace"),
+        build_dir=Path("C:\\s\\build"),
+        home=Path("C:\\s\\home"),
+    )
+    scrub = VerilogRunner()._scrubber(layout)
+    assert scrub("C:\\s\\build\\sim.vvp") == "{build}/sim.vvp"
+    assert scrub("C:/s/workspace/tb.v") == "{workspace}/tb.v"
 
 
 def test_parse_verilator_and_yosys_diagnostics():

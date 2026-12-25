@@ -222,11 +222,10 @@ def test_non_local_providers_are_refused_unless_explicitly_allowed():
 # ---------------------------------------------------------------- Best-of-N
 
 
-class _Result:
-    def __init__(self, fitness, valid=True, metrics=None):
-        self.fitness = fitness
-        self.is_valid = valid
-        self.metrics = {'score': fitness} if metrics is None else metrics
+def _result(fitness, valid=True):
+    from libreevolve.core.evaluator import EvaluationResult
+    return EvaluationResult(fitness=fitness, metrics={'score': fitness, 'is_valid': valid},
+                            is_valid=valid)
 
 
 class _RecordingSampler:
@@ -248,28 +247,59 @@ class _FeedbackEvaluator:
     def evaluate(self, workspace, diff_error):
         self.calls += 1
         if diff_error is not None:
-            return _Result(-1.0, valid=False)
-        return _Result(1.0 if 'x=2' in workspace.code else 0.25 + 0.01 * self.calls)
+            return _result(0.0, valid=False)
+        return _result(1.0 if 'x=2' in workspace.code else 0.25 + 0.01 * self.calls)
 
 
-def test_best_of_n_prompt_is_fixed_and_unconditioned():
+def _bon_config(tmp_path, **kw):
+    spec = _spec(base_config={'backends': [SMALL], 'mutation_mode': 'diff',
+                              'max_generations': 10, **kw},
+                 max_llm_calls=4, max_evaluations=10, arms=('no_evolution',))
+    plan = ar.plan_arms(spec)[0]
+    return ar.run_config(spec, plan, 1, log_dir=str(tmp_path), problem_name='b', run_id='b')
+
+
+def test_best_of_n_prompt_is_fixed_and_unconditioned(tmp_path):
     seed = CandidateWorkspace.from_code('x=1\n')
     prompt = ar.build_best_of_n_prompt('Improve x.', seed.to_dict()['files'], 'diff')
     sampler = _RecordingSampler([EDIT, 'garbage', EDIT, 'garbage'])
     evaluator = _FeedbackEvaluator()
-    out = ar.run_best_of_n(prompt=prompt, seed_workspace=seed, mutation_mode='diff', samples=4,
-                           sampler=sampler, evaluator=evaluator,
-                           apply_mutation=apply_workspace_mutation)
+    progress, budget = ar.run_best_of_n(
+        prompt=prompt, seed_workspaces=[seed], mutation_mode='diff',
+        config=_bon_config(tmp_path), sampler=sampler, evaluator=evaluator,
+        apply_mutation=apply_workspace_mutation)
     assert len(sampler.prompts) == 4 and set(sampler.prompts) == {prompt}
-    assert ar.verify_prompt_invariance(out['prompt_sha256s']) == ar._sha256_text(prompt)
-    assert out['llm_calls_used'] == 4 and out['evaluations_used'] == 5 == evaluator.calls
-    assert out['best_so_far'][0] == pytest.approx(0.26)
-    assert out['best_public_score'] == 1.0
-    # Monotone best-so-far over seed + samples.
-    curve = out['best_so_far']
+    assert ar.verify_prompt_invariance(progress.prompt_sha256s) == ar._sha256_text(prompt)
+    # The repeated x=2 workspace is a cache hit, not a new evaluation; failed
+    # edits are evaluated (as invalid), as the loop does.
+    assert budget.llm_calls == 4 and budget.stop_reason == 'max_llm_calls'
+    assert progress.cache_hits == 1
+    assert budget.evaluations == 4 == evaluator.calls == len(progress.best_so_far)
+    assert progress.best_so_far[0] == pytest.approx(0.26)
+    assert progress.best_public_score == 1.0 and progress.provider_responses == 4
+    curve = progress.best_so_far
     assert all(b >= a for a, b in zip(curve, curve[1:]))
     # The prompt's only inputs are task text, seed files and output format.
     assert 'Improve x.' in prompt and 'x=1' in prompt and 'SEARCH' in prompt
+
+
+def test_best_of_n_stops_at_the_shared_generation_limit(tmp_path):
+    seed = CandidateWorkspace.from_code('x=1\n')
+    config = _bon_config(tmp_path, max_generations=2)
+    sampler = _RecordingSampler(['garbage'] * 4)
+    progress, budget = ar.run_best_of_n(
+        prompt='p', seed_workspaces=[seed], mutation_mode='diff', config=config,
+        sampler=sampler, evaluator=_FeedbackEvaluator(),
+        apply_mutation=apply_workspace_mutation)
+    assert budget.llm_calls == 2 and budget.generations_started == 2
+    assert budget.stop_reason == 'max_generations'
+
+
+def test_unsupported_best_of_n_setting_is_refused():
+    with pytest.raises(ar.AblationSpecError, match='Best-of-N cannot enforce'):
+        ar.check_best_of_n_supported(type('C', (), {**ar.BEST_OF_N_NEUTRAL_SETTINGS,
+                                                     'llm_fallback': True})())
+    ar.check_best_of_n_supported(type('C', (), dict(ar.BEST_OF_N_NEUTRAL_SETTINGS))())
 
 
 def test_prompt_invariance_check_rejects_changed_prompts():
@@ -283,30 +313,41 @@ def test_prompt_invariance_check_rejects_changed_prompts():
 
 
 def _record(arm='full', seed=1, **kw):
+    plan = {p.name: p for p in ar.plan_arms(_spec())}[arm]
     values = dict(arm=arm, seed=seed, status=ar.STATUS_COMPLETED,
-                  provider_models=['ollama:large-fake'], genuine_model_run=False,
+                  provider_models=[f"{b['type']}:{b['model']}" for b in ar._plan_backends(plan)],
                   best_public_score=0.5, best_so_far=[0.25, 0.5], llm_calls_used=1,
-                  evaluations_used=2, public_metric_names=['is_valid', 'score'])
+                  provider_attempts_used=1, evaluations_used=2,
+                  public_metric_names=['is_valid', 'score'], config_sha256=plan.config_sha256())
+    if arm == 'no_evolution':
+        values.update(conditioning=dict(ar.BEST_OF_N_CONDITIONING), prompt_sha256s=['a'])
     values.update(kw)
     return ar.RunRecord(**values)
 
 
-@pytest.mark.parametrize('kw, reason', [
-    (dict(public_metric_names=['held_out_score']), 'held-out'),
-    (dict(public_metric_names=['holdoutAccuracy']), 'held-out'),
-    (dict(llm_calls_used=4), 'llm call budget'),
-    (dict(evaluations_used=5), 'evaluation budget'),
-    (dict(best_so_far=[0.1] * 5), 'curve longer'),
-    (dict(best_public_score=math.inf), 'non-finite'),
-    (dict(conditioning=dict(ar.BEST_OF_N_CONDITIONING), prompt_sha256s=['a', 'b']), 'changed'),
-    (dict(conditioning={**ar.BEST_OF_N_CONDITIONING, 'archive': True}, prompt_sha256s=['a']),
-     'conditioning'),
-    (dict(status='weird'), 'unknown status'),
+@pytest.mark.parametrize('arm, kw, reason', [
+    ('full', dict(public_metric_names=['held_out_score']), ar.REASON_HELD_OUT_IN_SEARCH),
+    ('full', dict(public_metric_names=['holdoutAccuracy']), ar.REASON_HELD_OUT_IN_SEARCH),
+    ('full', dict(llm_calls_used=4), ar.REASON_BUDGET_EXCEEDED),
+    ('full', dict(evaluations_used=5), ar.REASON_BUDGET_EXCEEDED),
+    ('full', dict(best_so_far=[0.1] * 3), ar.REASON_SCORE_CURVE_MISMATCH),
+    ('full', dict(best_public_score=math.inf), ar.REASON_NON_FINITE),
+    ('full', dict(provider_responses=2), ar.REASON_USAGE_EVIDENCE),
+    ('full', dict(seed=99), ar.REASON_UNEXPECTED_RECORD),
+    ('full', dict(offline_fixture='yes'), ar.REASON_INVALID_FIELD),
+    ('no_evolution', dict(prompt_sha256s=['a', 'b'], llm_calls_used=2,
+                          provider_attempts_used=2), ar.REASON_PROMPT_VARIANCE),
+    ('no_evolution', dict(conditioning={**ar.BEST_OF_N_CONDITIONING, 'archive': True}),
+     ar.REASON_CONDITIONING_ENABLED),
+    ('full', dict(status='weird'), ar.REASON_UNKNOWN_STATUS),
 ])
-def test_rule_breaking_records_become_invalid_not_dropped(kw, reason):
-    record = ar.validate_run_record(_record(**kw), _spec())
+def test_rule_breaking_records_become_invalid_not_dropped(arm, kw, reason):
+    spec = _spec()
+    plan = {p.name: p for p in ar.plan_arms(spec)}[arm]
+    record = ar.validate_run_record(_record(arm, **kw), spec, plan)
     assert record.status == ar.STATUS_INVALID
-    assert reason in record.error
+    assert record.invalid_reason == reason and reason in record.error
+    assert record.genuine_model_run is False
 
 
 def test_receipt_summaries_use_reference_verifier_reader():
@@ -407,7 +448,7 @@ def test_report_refuses_mixed_evidence_and_missing_runs(tmp_path):
     budget = {'max_llm_calls': 3, 'max_evaluations': 4, 'seeds': [1, 2, 3],
               'evaluator_identity_sha256': 'x'}
     records = [_record(seed=s) for s in (1, 2, 3)]
-    records[0].genuine_model_run = True
+    records[0].offline_fixture = False
     with pytest.raises(ar.AblationSpecError, match='mix'):
         ar.build_report(spec, plans, records, budget=budget, providers={})
     with pytest.raises(ar.AblationSpecError, match='exactly once'):
@@ -464,7 +505,9 @@ def test_loop_executor_runs_full_and_best_of_n_with_fake_ollama(tmp_path, offlin
         assert run['best_so_far'][0] == 0.25
         assert run['candidate_sha256'] and run['held_out_score'] == 0.5
     bon = runs['no_evolution']
-    assert bon['llm_calls_used'] == 2 and bon['evaluations_used'] == 3
+    assert bon['llm_calls_used'] == 2 and bon['provider_attempts_used'] == 2
+    # The second identical sample is a cache hit, not a new evaluation.
+    assert bon['evaluations_used'] == 2 and bon['evaluation_cache_hits'] == 1
     assert len(set(bon['prompt_sha256s'])) == 1 and len(bon['prompt_sha256s']) == 2
     assert bon['conditioning'] == dict(ar.BEST_OF_N_CONDITIONING)
     # Both arms saw the same fake-ollama model and the same evaluator identity.

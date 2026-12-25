@@ -26,9 +26,20 @@ A gap arm is planned, reported and never executed: it is documented, not faked.
 
 Budget fairness is enforced before anything runs and fails closed
 (:class:`BudgetMismatchError`): every executable arm uses the same
-``max_llm_calls``, ``max_evaluations``, seed set and evaluator identity (a
-hash of ``validate.py``, the evaluation stages, the timeout and the primary
-metric). Arm overrides may not touch those keys.
+``max_llm_calls``, ``max_evaluations``, seed set, evaluator identity (a hash
+of ``validate.py``, the evaluation stages, the timeout and the primary metric)
+and every other hard limit in :data:`SHARED_BUDGET_KEYS` (generation,
+runtime, provider-attempt, evaluator-subprocess and role limits, retry and
+fallback knobs). Arm overrides may not touch those keys. Best-of-N spends
+through the loop's own ``RunBudget`` and ``_generate_with_budget`` in the
+loop's order, so a limit stops both arms at the same point; settings it cannot
+mirror (:data:`BEST_OF_N_NEUTRAL_SETTINGS`) are refused before the first call.
+
+Spend is what a run actually used: the loop's ``runtime.consumed`` counters
+(a cached evaluation replay is not an evaluation) or Best-of-N's budget
+counters, read even when the run fails. A seed is paired in a comparison only
+when both runs completed with a valid score and spent the same LLM calls and
+provider attempts; any other pair is listed as excluded with a typed reason.
 
 Every attempted run is reported, including failed and invalid runs. Search
 statistics use public-partition scores only; held-out scores supplied by an
@@ -39,9 +50,15 @@ makes that run invalid.
 
 Model calls are made only by an executor. The runner refuses any backend that
 is not a loopback Ollama server unless ``allow_non_local_providers`` is set
-explicitly. Each run carries its provider/model labels and a
-``genuine_model_run`` flag, and one report never mixes genuine model runs with
-offline fixtures. Nothing here claims parity with, or reproduction of, the
+explicitly. Each run carries its provider/model labels. ``genuine_model_run``
+is never taken from the executor type or a record's claim: it is true only for
+a non-fixture run that recorded at least one provider response, and
+``live_model_verified`` needs that for every completed run. One report never
+mixes offline fixtures with other runs. Records that break a rule (negative
+counts, a config-hash or provider mismatch, missing fixed-prompt evidence, a
+best score that disagrees with its curve, non-finite scores, overspend) become
+``invalid`` with a typed ``invalid_reason`` and stay in the report. Nothing
+here claims parity with, or reproduction of, the
 paper's results.
 """
 from __future__ import annotations
@@ -56,7 +73,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from libreevolve.core.evidence_partition import is_held_out_metric_name
 from libreevolve.tools.model_comparison import (
@@ -100,12 +117,72 @@ EVALUATOR_KEYS = frozenset({
     'evaluator_stdin_text', 'evaluator_stdin_file', 'candidate_language_runners',
     'candidate_build_systems', 'external_command_policy',
 })
+#: Every hard limit ``RunBudget`` or the LLM ensemble enforces, plus the call
+#: retry/fallback knobs that change how many provider attempts one call uses.
+#: All arms must share each of them exactly.
 SHARED_BUDGET_KEYS = frozenset({
     'max_generations', 'max_runtime_seconds', 'proposals_per_generation',
+    'max_evaluator_seconds', 'max_evaluator_subprocess_attempts',
+    'max_evaluator_stage_samples', 'max_evaluator_retry_attempts',
+    'max_evaluator_timeouts', 'max_evaluator_sample_budget_exhaustions',
+    'max_evaluator_stage_budget_exhaustions',
     'max_llm_provider_attempts', 'max_llm_tokens', 'max_llm_cost_microusd',
-    'max_llm_seconds', 'llm_role_call_limits', 'compute_budget',
+    'max_llm_seconds', 'llm_role_call_limits', 'llm_role_provider_attempt_limits',
+    'llm_role_token_limits', 'llm_role_cost_microusd_limits', 'llm_role_seconds_limits',
+    'llm_max_retries', 'llm_max_call_attempts', 'llm_fallback', 'llm_call_timeout_sec',
+    'compute_budget', 'async_candidate_evaluation', 'async_llm_sampling',
+    'async_generation_window',
 })
 FORBIDDEN_ARM_KEYS = RUNNER_OWNED_KEYS | EVALUATOR_KEYS | SHARED_BUDGET_KEYS
+
+#: Settings the runner-native Best-of-N cannot enforce the way the loop does.
+#: A Best-of-N arm is refused, before anything is spent, when one is not at
+#: its neutral value. (Token, cost and seconds limits are refused because the
+#: arms would stop at different points for reasons Best-of-N cannot mirror.)
+BEST_OF_N_NEUTRAL_SETTINGS: Mapping[str, Any] = {
+    'max_evaluator_seconds': None,
+    'max_evaluator_stage_samples': None,
+    'max_evaluator_retry_attempts': None,
+    'max_evaluator_timeouts': None,
+    'max_evaluator_sample_budget_exhaustions': None,
+    'max_evaluator_stage_budget_exhaustions': None,
+    'max_llm_tokens': None,
+    'max_llm_cost_microusd': None,
+    'max_llm_seconds': None,
+    'llm_role_token_limits': {},
+    'llm_role_cost_microusd_limits': {},
+    'llm_role_seconds_limits': {},
+    'llm_max_retries': 0,
+    'llm_max_call_attempts': 1,
+    'llm_fallback': False,
+    'compute_budget': None,
+    'async_candidate_evaluation': False,
+    'async_llm_sampling': False,
+    'async_generation_window': 1,
+}
+
+# Typed reasons a record is invalid. Invalid records stay in the report.
+REASON_UNKNOWN_STATUS = 'unknown_status'
+REASON_INVALID_COUNT = 'invalid_count'
+REASON_INVALID_FIELD = 'invalid_field'
+REASON_UNEXPECTED_RECORD = 'unexpected_record'
+REASON_CONFIG_HASH_MISMATCH = 'config_hash_mismatch'
+REASON_PROVIDER_MISMATCH = 'provider_label_mismatch'
+REASON_MISSING_PROMPT_EVIDENCE = 'missing_fixed_prompt_evidence'
+REASON_PROMPT_VARIANCE = 'prompt_variance'
+REASON_CONDITIONING_ENABLED = 'conditioning_enabled'
+REASON_SCORE_CURVE_MISMATCH = 'best_score_curve_mismatch'
+REASON_NON_FINITE = 'non_finite_score'
+REASON_BUDGET_EXCEEDED = 'budget_exceeded'
+REASON_HELD_OUT_IN_SEARCH = 'held_out_metric_in_search'
+REASON_USAGE_EVIDENCE = 'usage_evidence_inconsistent'
+#: Why a seed pair is excluded from a comparison.
+REASON_UNEQUAL_ACTUAL_SPEND = 'unequal_actual_spend'
+REASON_NOT_BOTH_COMPLETED = 'not_both_completed_with_valid_score'
+
+EVIDENCE_OFFLINE_FIXTURE = 'offline_fixture'
+EVIDENCE_LIVE_RESPONSES = 'live_provider_responses_recorded'
+EVIDENCE_NO_RESPONSE = 'no_provider_response_recorded'
 
 BEST_OF_N_CONDITIONING: Mapping[str, bool] = {
     'archive': False,
@@ -343,6 +420,18 @@ def check_providers(spec: AblationSpec, plans: Sequence[ArmPlan]) -> dict[str, l
     return report
 
 
+def check_best_of_n_supported(config: Any) -> None:
+    """Refuse, before spending, limits Best-of-N cannot enforce like the loop."""
+    unsupported = sorted(
+        name for name, neutral in BEST_OF_N_NEUTRAL_SETTINGS.items()
+        if getattr(config, name) != neutral
+    )
+    if unsupported:
+        raise AblationSpecError(
+            f'Best-of-N cannot enforce these settings the way the loop does: {unsupported}; '
+            'remove them or drop the no_evolution arm')
+
+
 def evaluator_identity(problem: Any, config: Any) -> str:
     """Hash of the evaluator contract every arm must share."""
     validate_path = Path(problem.validate_path)
@@ -385,7 +474,9 @@ def verify_equal_budget(spec: AblationSpec, configs: Mapping[str, Any],
     if len({sig[1] for sig in signatures.values()}) != 1:
         raise BudgetMismatchError('evaluator identity differs between arms')
     any_sig = next(iter(signatures.values()))
+    first = next(iter(configs.values()))[0]
     return {
+        'shared_hard_limits': {k: _json_safe(getattr(first, k)) for k in sorted(SHARED_BUDGET_KEYS)},
         'max_llm_calls': spec.max_llm_calls,
         'max_evaluations': spec.max_evaluations,
         'seeds': list(spec.seeds),
@@ -401,15 +492,28 @@ def verify_equal_budget(spec: AblationSpec, configs: Mapping[str, Any],
 
 @dataclass
 class RunRecord:
+    """One attempted run. Usage fields are what the run actually spent.
+
+    ``genuine_model_run`` is never trusted from an executor: validation sets
+    it to true only for a non-fixture run that recorded at least one provider
+    response (``provider_responses > 0``).
+    """
+
     arm: str
     seed: int
     status: str
     provider_models: list[str]
-    genuine_model_run: bool
+    offline_fixture: bool = True
+    genuine_model_run: bool = False
     best_public_score: float | None = None
     best_so_far: list[float | None] = field(default_factory=list)
     llm_calls_used: int = 0
+    provider_attempts_used: int = 0
+    provider_responses: int = 0
     evaluations_used: int = 0
+    evaluation_cache_hits: int = 0
+    evaluator_subprocess_attempts_used: int = 0
+    stop_reason: str | None = None
     public_metric_names: list[str] = field(default_factory=list)
     candidate_sha256: str | None = None
     config_sha256: str | None = None
@@ -418,46 +522,116 @@ class RunRecord:
     prompt_sha256s: list[str] = field(default_factory=list)
     conditioning: Mapping[str, bool] | None = None
     error: str | None = None
+    invalid_reason: str | None = None
     elapsed_sec: float = 0.0
 
     def to_json(self) -> dict[str, Any]:
         data = dataclasses.asdict(self)
         data['reference_verification'] = _summarize_receipt(self.reference_verification)
-        return _json_safe(data)
+        return _json_safe(_finite_or_none(data))
 
 
-def validate_run_record(record: RunRecord, spec: AblationSpec) -> RunRecord:
-    """Mark a record invalid (never drop it) when it breaks a runner rule."""
-    if record.status not in RUN_STATUSES:
-        return _invalid(record, f'unknown status {record.status!r}')
-    if record.status != STATUS_COMPLETED:
-        return record
-    held = [name for name in record.public_metric_names if is_held_out_metric_name(name)]
-    if held:
-        return _invalid(record, f'search-time metrics are held-out labeled: {held}')
-    if record.llm_calls_used > spec.max_llm_calls:
-        return _invalid(record, 'llm call budget exceeded')
-    if record.evaluations_used > spec.max_evaluations:
-        return _invalid(record, 'evaluation budget exceeded')
-    if len(record.best_so_far) > spec.max_evaluations:
-        return _invalid(record, 'curve longer than the evaluation budget')
-    for value in [record.best_public_score, *record.best_so_far]:
-        if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool)
-                                  or not math.isfinite(value)):
-            return _invalid(record, 'non-finite public score')
-    if record.conditioning is not None:
-        try:
-            verify_prompt_invariance(record.prompt_sha256s)
-        except PromptInvarianceError as exc:
-            return _invalid(record, str(exc))
+_COUNT_FIELDS = ('llm_calls_used', 'provider_attempts_used', 'provider_responses',
+                 'evaluations_used', 'evaluation_cache_hits',
+                 'evaluator_subprocess_attempts_used')
+
+
+def validate_run_record(record: RunRecord, spec: AblationSpec,
+                        plan: ArmPlan | None) -> RunRecord:
+    """Check one record against the spec and its plan.
+
+    A record that breaks a rule becomes ``invalid`` with a typed
+    ``invalid_reason``; it is never dropped. Count and identity checks apply to
+    failed runs too, so a failure cannot carry forged spend.
+    """
+    record.genuine_model_run = False
+    if not isinstance(record.status, str) or record.status not in RUN_STATUSES:
+        return _invalid(record, REASON_UNKNOWN_STATUS, f'unknown status {record.status!r}')
+    if type(record.offline_fixture) is not bool:
+        return _invalid(record, REASON_INVALID_FIELD, 'offline_fixture must be a bool')
+    for name in _COUNT_FIELDS:
+        value = getattr(record, name)
+        if type(value) is not int or value < 0:
+            return _invalid(record, REASON_INVALID_COUNT, f'{name} must be a non-negative int')
+    if plan is None or not plan.runnable or record.seed not in spec.seeds:
+        return _invalid(record, REASON_UNEXPECTED_RECORD,
+                        f'no runnable planned arm {record.arm!r} for seed {record.seed!r}')
+    if record.config_sha256 != plan.config_sha256():
+        return _invalid(record, REASON_CONFIG_HASH_MISMATCH,
+                        'config_sha256 does not match the planned arm config')
+    expected_labels = [backend_label(b) for b in _plan_backends(plan)]
+    if list(record.provider_models) != expected_labels:
+        return _invalid(record, REASON_PROVIDER_MISMATCH,
+                        f'provider_models {record.provider_models} != planned {expected_labels}')
+    if record.provider_responses > record.llm_calls_used:
+        return _invalid(record, REASON_USAGE_EVIDENCE, 'more provider responses than calls')
+    if record.llm_calls_used > spec.max_llm_calls or record.evaluations_used > spec.max_evaluations:
+        return _invalid(record, REASON_BUDGET_EXCEEDED, 'actual spend exceeds the shared budget')
+    attempts_cap = plan.config_values.get('max_llm_provider_attempts', 3)
+    if attempts_cap is not None and record.provider_attempts_used > attempts_cap:
+        return _invalid(record, REASON_BUDGET_EXCEEDED, 'provider attempts exceed the shared limit')
+    subprocess_cap = plan.config_values.get('max_evaluator_subprocess_attempts')
+    if subprocess_cap is not None and record.evaluator_subprocess_attempts_used > subprocess_cap:
+        return _invalid(record, REASON_BUDGET_EXCEEDED, 'evaluator subprocess attempts exceed the limit')
+    numbers = [record.best_public_score, record.held_out_score, *record.best_so_far]
+    for value in numbers:
+        if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool)):
+            return _invalid(record, REASON_INVALID_FIELD, 'scores must be numbers or null')
+        if value is not None and not math.isfinite(value):
+            return _invalid(record, REASON_NON_FINITE, 'non-finite score')
+    if record.status == STATUS_COMPLETED:
+        held = [n for n in record.public_metric_names if is_held_out_metric_name(n)]
+        if held:
+            return _invalid(record, REASON_HELD_OUT_IN_SEARCH,
+                            f'search-time metrics are held-out labeled: {held}')
+        reason = _curve_problem(record)
+        if reason is not None:
+            return _invalid(record, REASON_SCORE_CURVE_MISMATCH, reason)
+    if plan.kind == KIND_BEST_OF_N:
+        if record.conditioning is None or len(record.prompt_sha256s) != record.llm_calls_used \
+                or (record.status == STATUS_COMPLETED and record.llm_calls_used > 0
+                    and not record.prompt_sha256s):
+            return _invalid(record, REASON_MISSING_PROMPT_EVIDENCE,
+                            'Best-of-N needs its conditioning record and one prompt hash per call')
         if dict(record.conditioning) != dict(BEST_OF_N_CONDITIONING):
-            return _invalid(record, 'Best-of-N conditioning was not fully disabled')
+            return _invalid(record, REASON_CONDITIONING_ENABLED,
+                            'Best-of-N conditioning was not fully disabled')
+        if len(set(record.prompt_sha256s)) > 1:
+            return _invalid(record, REASON_PROMPT_VARIANCE,
+                            'Best-of-N prompts changed across samples')
+    record.genuine_model_run = (not record.offline_fixture) and record.provider_responses > 0
     return record
 
 
-def _invalid(record: RunRecord, reason: str) -> RunRecord:
+def _curve_problem(record: RunRecord) -> str | None:
+    curve = record.best_so_far
+    if len(curve) != record.evaluations_used:
+        return f'curve has {len(curve)} points for {record.evaluations_used} evaluations'
+    seen = [v for v in curve if v is not None]
+    if any(v is None for v in curve[len(curve) - len(seen):]):
+        return 'best-so-far curve loses a valid score'
+    if any(b < a for a, b in zip(seen, seen[1:])):
+        return 'best-so-far curve decreases'
+    final = seen[-1] if seen else None
+    if record.best_public_score != final:
+        return f'best_public_score {record.best_public_score} != curve final {final}'
+    return None
+
+
+def _plan_backends(plan: ArmPlan) -> list:
+    backends = plan.config_values.get('backends') if plan.config_values else None
+    if backends is None:
+        from libreevolve.core.config import Config
+        backends = Config.__dataclass_fields__['backends'].default_factory()
+    return backends
+
+
+def _invalid(record: RunRecord, code: str, detail: str) -> RunRecord:
     record.status = STATUS_INVALID
-    record.error = _bounded(reason)
+    record.invalid_reason = code
+    record.genuine_model_run = False
+    previous = f'; original error: {record.error}' if record.error else ''
+    record.error = _bounded(f'{code}: {detail}{previous}')
     return record
 
 
@@ -507,46 +681,97 @@ def build_best_of_n_prompt(task_description: str, seed_files: Mapping[str, str],
     return '\n'.join(parts) + '\n'
 
 
-def run_best_of_n(*, prompt: str, seed_workspace: Any, mutation_mode: str, samples: int,
-                  sampler: Sampler, evaluator: CandidateEvaluator,
-                  apply_mutation: Callable[..., tuple[Any, str | None]],
-                  ) -> dict[str, Any]:
-    """Evaluate the seed, then ``samples`` independent samples of one prompt.
+@dataclass
+class BestOfNProgress:
+    """Mutable spend and evidence of a Best-of-N run, kept even if it fails."""
 
-    Returns the public best-so-far curve (the seed is evaluation 1, as in the
-    loop), call/evaluation counts and the per-call prompt hashes. Raises
-    :class:`PromptInvarianceError` if a call saw a different prompt.
+    best_public_score: float | None = None
+    best_workspace: Any = None
+    best_so_far: list[float | None] = field(default_factory=list)
+    prompt_sha256s: list[str] = field(default_factory=list)
+    public_metric_names: set[str] = field(default_factory=set)
+    provider_responses: int = 0
+    cache_hits: int = 0
+    failed_proposals: int = 0
+
+
+def run_best_of_n(*, prompt: str, seed_workspaces: Sequence[Any], mutation_mode: str,
+                  config: Any, sampler: Sampler, evaluator: CandidateEvaluator,
+                  apply_mutation: Callable[..., tuple[Any, str | None]],
+                  budget: Any = None, progress: BestOfNProgress | None = None,
+                  ) -> tuple[BestOfNProgress, Any]:
+    """Repeated sampling of one fixed prompt under the loop's own budget rules.
+
+    Spend goes through the loop's :class:`~libreevolve.core.budget.RunBudget`
+    and ``_generate_with_budget``, in the loop's order: every seed is
+    evaluated, then each generation of ``proposals_per_generation`` proposals
+    checks the generation, evaluation and LLM limits before its call. A
+    workspace already evaluated is a cache hit and is not a new evaluation; a
+    proposal whose edit fails to apply is still evaluated (as the loop does).
+    Returns the progress and the budget (whose counters are the actual spend).
     """
+    from libreevolve.core.budget import RunBudget
+    from libreevolve.core.evaluator import evaluation_accounting
+    from libreevolve.core.loop import _generate_with_budget
+
+    budget = RunBudget.from_config(config) if budget is None else budget
+    progress = BestOfNProgress() if progress is None else progress
     prompt_hash = _sha256_text(prompt)
-    seed_result = evaluator.evaluate(seed_workspace, None)
-    metric_names = set(_metric_names(seed_result))
-    curve: list[float | None] = []
-    best: float | None = None
-    best_ws = None
-    best, best_ws = _better(best, best_ws, seed_result, seed_workspace)
-    curve.append(best)
-    hashes: list[str] = []
-    calls = 0
-    for _ in range(samples):
-        # The prompt is never rebuilt: the same immutable string goes to every call.
-        hashes.append(_sha256_text(prompt))
-        verify_prompt_invariance([prompt_hash, *hashes])
-        text, _backend = sampler.generate(prompt, 'mutation')
-        calls += 1
-        child, error = apply_mutation(seed_workspace, text, mutation_mode=mutation_mode)
-        result = evaluator.evaluate(child, error)
-        metric_names.update(_metric_names(result))
-        best, best_ws = _better(best, best_ws, result, child)
-        curve.append(best)
-    return {
-        'best_public_score': best,
-        'best_workspace': best_ws,
-        'best_so_far': curve,
-        'llm_calls_used': calls,
-        'evaluations_used': len(curve),
-        'prompt_sha256s': hashes,
-        'public_metric_names': sorted(metric_names),
-    }
+    cache: dict[str, Any] = {}
+
+    def evaluate(workspace: Any, error: str | None, *, seed: bool) -> None:
+        key = None if error is not None else _sha256_json(workspace.to_dict())
+        if key is not None and key in cache:
+            progress.cache_hits += 1
+            return
+        result = evaluator.evaluate(workspace, error)
+        budget.record_evaluation(float(getattr(result, 'elapsed_sec', 0.0)), seed=seed,
+                                 accounting=evaluation_accounting(result))
+        if key is not None:
+            cache[key] = result
+        progress.public_metric_names.update(_metric_names(result))
+        progress.best_public_score, progress.best_workspace = _better(
+            progress.best_public_score, progress.best_workspace, result, workspace)
+        progress.best_so_far.append(progress.best_public_score)
+
+    for seed_workspace in seed_workspaces:
+        if budget.check_before_evaluation():
+            break
+        evaluate(seed_workspace, None, seed=True)
+        budget.check_before_evaluation()
+    first_seed = seed_workspaces[0]
+    per_generation = config.proposals_per_generation
+    generation_open = False
+    # Same iteration bound as the loop: max_generations x proposals_per_generation.
+    for index in range(config.max_generations * per_generation):
+        if budget.stop_reason is not None:
+            break
+        proposal_index = index % per_generation
+        if proposal_index == 0 and generation_open:
+            budget.record_generation_complete()
+            generation_open = False
+        if proposal_index == 0 and budget.check_before_generation():
+            break
+        if budget.check_before_evaluation() or budget.check_before_llm_call(role='mutation'):
+            break
+        if proposal_index == 0:
+            budget.record_generation_start()
+            generation_open = True
+        # The prompt is never rebuilt: one immutable string for every call.
+        progress.prompt_sha256s.append(_sha256_text(prompt))
+        verify_prompt_invariance([prompt_hash, *progress.prompt_sha256s])
+        try:
+            text, _backend = _generate_with_budget(sampler, budget, prompt, role='mutation')
+        except Exception:
+            progress.failed_proposals += 1
+            continue
+        progress.provider_responses += 1
+        child, error = apply_mutation(first_seed, text, mutation_mode=mutation_mode)
+        evaluate(child, error, seed=False)
+    if generation_open:
+        budget.record_generation_complete()
+    budget.finish(progress.best_public_score is not None)
+    return progress, budget
 
 
 def _metric_names(result: Any) -> list[str]:
@@ -568,9 +793,13 @@ def _better(best: float | None, best_ws: Any, result: Any, workspace: Any) -> tu
 class LoopArmExecutor:
     """Run evolution arms through ``evolve`` and Best-of-N with loop components.
 
-    ``offline_fixture=True`` labels every run ``genuine_model_run: false``;
-    use it whenever provider SDKs are faked. The executor itself makes model
-    calls only through the configured backends.
+    ``offline_fixture=True`` marks every run as fixture evidence; use it
+    whenever provider SDKs are faked. A run counts as a genuine model run only
+    if it is not a fixture *and* recorded at least one provider response; the
+    executor type alone never makes a run live. Usage is the run's actual
+    spend: the loop's ``manifest.json`` ``runtime.consumed`` counters (cache
+    hits are not evaluations), or Best-of-N's ``RunBudget`` counters, read
+    even when the run fails.
     """
 
     def __init__(self, problem: Any, *, offline_fixture: bool,
@@ -592,7 +821,7 @@ class LoopArmExecutor:
     def run(self, plan: ArmPlan, seed: int, config: Any) -> RunRecord:
         record = RunRecord(arm=plan.name, seed=seed, status=STATUS_FAILED,
                            provider_models=[backend_label(b) for b in config.backends],
-                           genuine_model_run=not self.offline_fixture,
+                           offline_fixture=self.offline_fixture,
                            config_sha256=plan.config_sha256())
         if plan.kind == KIND_BEST_OF_N:
             return self._run_best_of_n(record, config)
@@ -604,28 +833,18 @@ class LoopArmExecutor:
         evolve_fn = self._evolve
         if evolve_fn is None:
             from libreevolve.core.loop import evolve as evolve_fn
-        evolve_fn(self.problem, config)
+        error: BaseException | None = None
+        try:
+            evolve_fn(self.problem, config)
+        except Exception as exc:  # the spend is still read and reported
+            error = exc
         run_dir = Path(config.log_dir) / config.problem_name
-        rows = _jsonl(run_dir / 'history.jsonl')
-        calls = [r for r in _jsonl(run_dir / 'llm_calls.jsonl')
-                 if r.get('record_type', 'call') == 'call']
-        best: float | None = None
-        best_row: Mapping[str, Any] | None = None
-        names: set[str] = set()
-        for row in rows:
-            metrics = row.get('metrics') if isinstance(row.get('metrics'), Mapping) else {}
-            names.update(str(k) for k in metrics)
-            fitness = row.get('fitness')
-            valid = metrics.get('is_valid') is True
-            if (valid and isinstance(fitness, (int, float)) and not isinstance(fitness, bool)
-                    and math.isfinite(fitness) and (best is None or fitness > best)):
-                best, best_row = float(fitness), row
-            record.best_so_far.append(best)
+        best_row = _read_loop_usage(record, run_dir)
+        if error is not None:
+            record.status = STATUS_FAILED
+            record.error = _bounded(f'{type(error).__name__}: {error}')
+            return record
         record.status = STATUS_COMPLETED
-        record.best_public_score = best
-        record.evaluations_used = len(rows)
-        record.llm_calls_used = len(calls)
-        record.public_metric_names = sorted(names)
         if best_row is not None:
             files = best_row.get('files')
             record.candidate_sha256 = _sha256_json(files if files is not None else best_row.get('code'))
@@ -633,28 +852,45 @@ class LoopArmExecutor:
         return record
 
     def _run_best_of_n(self, record: RunRecord, config: Any) -> RunRecord:
+        from libreevolve.core.budget import RunBudget
         from libreevolve.core.candidate import CandidateWorkspace, apply_workspace_mutation
-        seed_ws = (self.problem.initial_workspaces[0] if self.problem.initial_workspaces
-                   else CandidateWorkspace.from_code(self.problem.initial_programs[0]))
+        record.conditioning = dict(BEST_OF_N_CONDITIONING)
+        seeds = list(self.problem.initial_workspaces) or [
+            CandidateWorkspace.from_code(code) for code in self.problem.initial_programs]
         mode = config.mutation_mode if config.mutation_mode in ('diff', 'full') else 'full'
         prompt = build_best_of_n_prompt(self.problem.task_description,
-                                        seed_ws.to_dict().get('files', {}), mode)
-        sampler = (self._llm_factory or _default_llm)(config)
-        evaluator = (self._evaluator_factory or _default_evaluator)(self.problem, config)
-        samples = min(config.max_llm_calls, config.max_evaluations - 1)
-        out = run_best_of_n(prompt=prompt, seed_workspace=seed_ws, mutation_mode=mode,
-                            samples=samples, sampler=sampler, evaluator=evaluator,
-                            apply_mutation=apply_workspace_mutation)
+                                        seeds[0].to_dict().get('files', {}), mode)
+        budget = RunBudget.from_config(config)
+        progress = BestOfNProgress()
+        error: BaseException | None = None
+        try:
+            check_best_of_n_supported(config)
+            sampler = (self._llm_factory or _default_llm)(config)
+            evaluator = (self._evaluator_factory or _default_evaluator)(self.problem, config)
+            run_best_of_n(prompt=prompt, seed_workspaces=seeds, mutation_mode=mode,
+                          config=config, sampler=sampler, evaluator=evaluator,
+                          apply_mutation=apply_workspace_mutation, budget=budget,
+                          progress=progress)
+        except Exception as exc:  # the spend is still read and reported
+            error = exc
+        record.best_public_score = progress.best_public_score
+        record.best_so_far = list(progress.best_so_far)
+        record.llm_calls_used = budget.llm_calls
+        record.provider_attempts_used = budget.llm_provider_attempts
+        record.provider_responses = progress.provider_responses
+        record.evaluations_used = budget.evaluations
+        record.evaluation_cache_hits = progress.cache_hits
+        record.evaluator_subprocess_attempts_used = budget.evaluator_subprocess_attempts
+        record.stop_reason = budget.stop_reason
+        record.prompt_sha256s = list(progress.prompt_sha256s)
+        record.public_metric_names = sorted(progress.public_metric_names)
+        if error is not None:
+            record.status = STATUS_FAILED
+            record.error = _bounded(f'{type(error).__name__}: {error}')
+            return record
         record.status = STATUS_COMPLETED
-        record.best_public_score = out['best_public_score']
-        record.best_so_far = out['best_so_far']
-        record.llm_calls_used = out['llm_calls_used']
-        record.evaluations_used = out['evaluations_used']
-        record.prompt_sha256s = out['prompt_sha256s']
-        record.public_metric_names = out['public_metric_names']
-        record.conditioning = dict(BEST_OF_N_CONDITIONING)
-        if out['best_workspace'] is not None:
-            ws_dict = out['best_workspace'].to_dict()
+        if progress.best_workspace is not None:
+            ws_dict = progress.best_workspace.to_dict()
             record.candidate_sha256 = _sha256_json(ws_dict.get('files'))
             self._post_search(record, ws_dict)
         return record
@@ -665,6 +901,57 @@ class LoopArmExecutor:
             record.held_out_score = self._held_out_scorer(best)
         if self._reference_verifier is not None:
             record.reference_verification = self._reference_verifier(best)
+
+
+def _read_loop_usage(record: RunRecord, run_dir: Path) -> Mapping[str, Any] | None:
+    """Fill actual spend and the public curve from a loop run directory.
+
+    Spend comes from ``runtime.consumed``; history rows that replayed a cached
+    evaluation are left out of the curve because they were not evaluations.
+    Returns the best valid history row.
+    """
+    manifest_path = run_dir / 'manifest.json'
+    runtime: Mapping[str, Any] = {}
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        if isinstance(manifest, Mapping) and isinstance(manifest.get('runtime'), Mapping):
+            runtime = manifest['runtime']
+    consumed = runtime.get('consumed') if isinstance(runtime.get('consumed'), Mapping) else {}
+    record.llm_calls_used = _count(consumed.get('llm_calls'))
+    record.provider_attempts_used = _count(consumed.get('llm_provider_attempts'))
+    record.evaluations_used = _count(consumed.get('evaluations'))
+    record.evaluator_subprocess_attempts_used = _count(consumed.get('evaluator_subprocess_attempts'))
+    stop_reason = runtime.get('stop_reason')
+    record.stop_reason = stop_reason if isinstance(stop_reason, str) else None
+    accounting = runtime.get('llm_accounting')
+    roles = accounting.get('role_accounting') if isinstance(accounting, Mapping) else None
+    if isinstance(roles, Mapping):
+        record.provider_responses = sum(
+            _count(r.get('successes')) for r in roles.values() if isinstance(r, Mapping))
+    best: float | None = None
+    best_row: Mapping[str, Any] | None = None
+    names: set[str] = set()
+    for row in _jsonl(run_dir / 'history.jsonl'):
+        metadata = row.get('metadata') if isinstance(row.get('metadata'), Mapping) else {}
+        cache = metadata.get('evaluation_cache')
+        if isinstance(cache, Mapping) and cache.get('cache_hit') is True:
+            record.evaluation_cache_hits += 1
+            continue
+        metrics = row.get('metrics') if isinstance(row.get('metrics'), Mapping) else {}
+        names.update(str(k) for k in metrics)
+        fitness = row.get('fitness')
+        if (metrics.get('is_valid') is True and isinstance(fitness, (int, float))
+                and not isinstance(fitness, bool) and math.isfinite(fitness)
+                and (best is None or fitness > best)):
+            best, best_row = float(fitness), row
+        record.best_so_far.append(best)
+    record.best_public_score = best
+    record.public_metric_names = sorted(names)
+    return best_row
+
+
+def _count(value: Any) -> int:
+    return value if type(value) is int and value >= 0 else 0
 
 
 def _default_llm(config: Any) -> Sampler:
@@ -697,7 +984,12 @@ def _default_evaluator(problem: Any, config: Any) -> CandidateEvaluator:
 
 def run_ablation(spec: AblationSpec, problem: Any, executor: ArmExecutor, *,
                  output_dir: str | Path, seed_public_score: float | None = None) -> dict[str, Any]:
-    """Plan, verify and execute every arm x seed, then build the report."""
+    """Plan, verify and execute every arm x seed, then build the report.
+
+    Every refusal (spec, providers, unequal or unsupported limits) happens
+    before the first executor call, so nothing is spent on a run that could
+    not be compared.
+    """
     plans = plan_arms(spec)
     providers = check_providers(spec, plans)
     runnable = [p for p in plans if p.runnable]
@@ -712,9 +1004,14 @@ def run_ablation(spec: AblationSpec, problem: Any, executor: ArmExecutor, *,
             run_id = f'{plan.name}-seed{seed}'
             per_seed.append(run_config(spec, plan, seed, log_dir=str(out / 'runs'),
                                        problem_name=run_id, run_id=run_id))
+        if plan.kind == KIND_BEST_OF_N:
+            check_best_of_n_supported(per_seed[0])
         configs[plan.name] = per_seed
         identities[plan.name] = evaluator_identity(problem, per_seed[0])
     budget = verify_equal_budget(spec, configs, identities)
+    offline_fixture = getattr(executor, 'offline_fixture', None)
+    if type(offline_fixture) is not bool:
+        raise AblationSpecError('executor must declare offline_fixture as a bool')
     records: list[RunRecord] = []
     for plan in runnable:
         for config in configs[plan.name]:
@@ -725,11 +1022,11 @@ def run_ablation(spec: AblationSpec, problem: Any, executor: ArmExecutor, *,
                 record = RunRecord(
                     arm=plan.name, seed=config.seed, status=STATUS_FAILED,
                     provider_models=[backend_label(b) for b in config.backends],
-                    genuine_model_run=not getattr(executor, 'offline_fixture', False),
+                    offline_fixture=offline_fixture,
                     config_sha256=plan.config_sha256(),
                     error=_bounded(f'{type(exc).__name__}: {exc}'))
             record.elapsed_sec = round(time.monotonic() - started, 6)
-            records.append(validate_run_record(record, spec))
+            records.append(record)
     return build_report(spec, plans, records, budget=budget, providers=providers,
                         seed_public_score=seed_public_score)
 
@@ -737,67 +1034,88 @@ def run_ablation(spec: AblationSpec, problem: Any, executor: ArmExecutor, *,
 def build_report(spec: AblationSpec, plans: Sequence[ArmPlan], records: Sequence[RunRecord], *,
                  budget: Mapping[str, Any], providers: Mapping[str, Any],
                  seed_public_score: float | None = None) -> dict[str, Any]:
-    flags = {r.genuine_model_run for r in records}
-    if len(flags) > 1:
+    """Validate every record, then summarize. Invalid records are kept and listed."""
+    by_name = {p.name: p for p in plans}
+    for record in records:
+        validate_run_record(record, spec, by_name.get(record.arm))
+    fixture_flags = {r.offline_fixture for r in records if type(r.offline_fixture) is bool}
+    if len(fixture_flags) > 1:
         raise AblationSpecError('one report may not mix genuine model runs and offline fixtures')
-    genuine = flags.pop() if flags else False
     expected = {(p.name, s) for p in plans if p.runnable for s in spec.seeds}
     seen = [(r.arm, r.seed) for r in records]
     if len(seen) != len(set(seen)) or set(seen) != expected:
         raise AblationSpecError('records must cover every runnable arm x seed exactly once')
+    offline = fixture_flags.pop() if fixture_flags else True
+    completed = [r for r in records if r.status == STATUS_COMPLETED]
+    live_verified = (not offline) and bool(completed) and all(r.genuine_model_run for r in completed)
+    any_genuine = any(r.genuine_model_run for r in records)
+    if offline:
+        evidence = EVIDENCE_OFFLINE_FIXTURE
+    elif any_genuine:
+        evidence = EVIDENCE_LIVE_RESPONSES
+    else:
+        evidence = EVIDENCE_NO_RESPONSE
     arms: dict[str, Any] = {}
-    finals: dict[str, dict[int, float]] = {}
+    done_by_arm: dict[str, dict[int, RunRecord]] = {}
     for plan in plans:
         if not plan.runnable:
             arms[plan.name] = {'plan': plan.to_json(), 'executed': False}
             continue
         mine = [r for r in records if r.arm == plan.name]
         done = [r for r in mine if r.status == STATUS_COMPLETED]
-        finals[plan.name] = {r.seed: r.best_public_score for r in done
-                             if r.best_public_score is not None}
+        done_by_arm[plan.name] = {r.seed: r for r in done}
         arms[plan.name] = {
             'plan': plan.to_json(),
             'executed': True,
             'counts': {s: sum(r.status == s for r in mine) for s in RUN_STATUSES},
+            'invalid_reasons': sorted({r.invalid_reason for r in mine if r.invalid_reason}),
             'completed_without_valid_candidate': sum(r.best_public_score is None for r in done),
-            'final_public_score': summarize(list(finals[plan.name].values())),
+            'final_public_score': summarize([r.best_public_score for r in done
+                                             if r.best_public_score is not None]),
             'sample_efficiency_curve': _curve(done, spec.max_evaluations),
-            'llm_calls_used': summarize([float(r.llm_calls_used) for r in done]),
-            'evaluations_used': summarize([float(r.evaluations_used) for r in done]),
+            'actual_spend_all_attempts': {
+                name: summarize([float(getattr(r, name)) for r in mine
+                                 if r.invalid_reason != REASON_INVALID_COUNT])
+                for name in _COUNT_FIELDS
+            },
         }
     comparisons: dict[str, Any] = {}
     for baseline in (ARM_NO_EVOLUTION, ARM_FULL):
-        if baseline not in finals:
+        if baseline not in done_by_arm:
             continue
         comparisons[f'vs_{baseline}'] = {
-            arm: paired_difference(finals[arm], finals[baseline])
-            for arm in finals if arm != baseline
+            arm: _paired(done_by_arm[arm], done_by_arm[baseline], spec.seeds)
+            for arm in done_by_arm if arm != baseline
         }
     seed_source = 'supplied'
     if seed_public_score is None:
-        seed_public_score, seed_source = _derive_seed_score(records)
+        seed_public_score, seed_source = _derive_seed_score(completed)
     if seed_public_score is not None:
         comparisons['vs_seed'] = {
-            arm: summarize([v - seed_public_score for v in finals[arm].values()])
-            for arm in finals
+            arm: summarize([r.best_public_score - seed_public_score for r in done.values()
+                            if r.best_public_score is not None])
+            for arm, done in done_by_arm.items()
         }
-    held_out = {}
-    for arm in finals:
-        scores = [r.held_out_score for r in records if r.arm == arm
-                  and r.status == STATUS_COMPLETED and r.held_out_score is not None]
-        held_out[arm] = summarize([float(s) for s in scores])
+    held_out = {
+        arm: summarize([float(r.held_out_score) for r in done.values()
+                        if r.held_out_score is not None])
+        for arm, done in done_by_arm.items()
+    }
     return {
         'kind': REPORT_KIND,
-        'genuine_model_run': genuine,
-        'evidence_label': 'genuine_model_run' if genuine else 'offline_fixture',
+        'genuine_model_run': any_genuine,
+        'evidence_label': evidence,
         'spec': spec.to_json(),
         'spec_sha256': _sha256_json(spec.to_json()),
-        'budget_verification': dict(budget),
+        'budget_verification': _json_safe(dict(budget)),
         'providers': _json_safe(providers),
         'seed_public_score': seed_public_score,
         'seed_public_score_source': seed_source,
         'arms': arms,
         'comparisons': comparisons,
+        'pairing_rule': ('a seed is paired only when both runs completed with a valid score '
+                         'and spent the same llm calls and provider attempts; evaluator '
+                         'spend is reported per run'),
         'post_search_held_out': {
             'note': 'Computed after search; never used for search, curves or stopping.',
             'arms': held_out,
@@ -805,9 +1123,30 @@ def build_report(spec: AblationSpec, plans: Sequence[ArmPlan], records: Sequence
         'runs': [r.to_json() for r in records],
         'gaps': [p.to_json() for p in plans if not p.runnable],
         'honesty_note': HONESTY_NOTE,
-        'live_model_verified': genuine,
+        'live_model_verified': live_verified,
         'source_parity_verified': False,
     }
+
+
+_SPEND_FIELDS = ('llm_calls_used', 'provider_attempts_used')
+
+
+def _paired(arm: Mapping[int, RunRecord], baseline: Mapping[int, RunRecord],
+            seeds: Sequence[int]) -> dict[str, Any]:
+    diffs: dict[int, float] = {}
+    excluded = []
+    for seed in seeds:
+        a, b = arm.get(seed), baseline.get(seed)
+        if a is None or b is None or a.best_public_score is None or b.best_public_score is None:
+            excluded.append({'seed': seed, 'reason': REASON_NOT_BOTH_COMPLETED})
+        elif any(getattr(a, f) != getattr(b, f) for f in _SPEND_FIELDS):
+            excluded.append({'seed': seed, 'reason': REASON_UNEQUAL_ACTUAL_SPEND})
+        else:
+            diffs[seed] = a.best_public_score - b.best_public_score
+    result = summarize(list(diffs.values()))
+    result['paired_seeds'] = sorted(diffs)
+    result['excluded'] = excluded
+    return result
 
 
 def _derive_seed_score(records: Sequence[RunRecord]) -> tuple[float | None, str]:
@@ -886,7 +1225,9 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     label = report['evidence_label']
     lines = [
         '# Equal-budget ablation report', '',
-        f'- Evidence: **{label}** (genuine_model_run={str(report["genuine_model_run"]).lower()})',
+        f'- Evidence: **{label}** (genuine_model_run={str(report["genuine_model_run"]).lower()}, '
+        f'live_model_verified={str(report["live_model_verified"]).lower()})',
+        f'- Pairing rule: {report["pairing_rule"]}',
         f'- Budget per run: max_llm_calls={report["budget_verification"]["max_llm_calls"]}, '
         f'max_evaluations={report["budget_verification"]["max_evaluations"]}',
         f'- Seeds: {report["budget_verification"]["seeds"]}',
@@ -908,9 +1249,10 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             f'{_fmt(s["mean"])} | {_fmt(s["std"])} | {_ci(s)} |')
     for key, table in report['comparisons'].items():
         lines += ['', f'## Difference {key.replace("_", " ")}', '',
-                  '| Arm | n | Mean diff | 95% CI |', '|---|---|---|---|']
+                  '| Arm | n | Mean diff | 95% CI | Excluded seeds |', '|---|---|---|---|---|']
         for name, s in table.items():
-            lines.append(f'| {name} | {s["n"]} | {_fmt(s["mean"])} | {_ci(s)} |')
+            excluded = ', '.join(f'{e["seed"]} ({e["reason"]})' for e in s.get('excluded', []))
+            lines.append(f'| {name} | {s["n"]} | {_fmt(s["mean"])} | {_ci(s)} | {excluded or "-"} |')
     executed = [n for n, a in report['arms'].items() if a['executed']]
     lines += ['', '## Sample-efficiency curves (mean best-so-far public score)', '',
               '| Evaluation | ' + ' | '.join(executed) + ' |',
@@ -934,18 +1276,22 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     else:
         lines.append('- none')
     lines += ['', '## All attempted runs', '',
-              '| Arm | Seed | Status | Provider/model | Genuine | Best public | Calls | Evals | Receipt | Error |',
-              '|---|---|---|---|---|---|---|---|---|---|']
+              '| Arm | Seed | Status | Reason | Provider/model | Genuine | Best public | Calls | '
+              'Attempts | Responses | Evals | Cache hits | Subprocesses | Receipt | Error |',
+              '|---' * 15 + '|']
     for run in report['runs']:
         receipt = run['reference_verification']
         receipt_text = '-' if receipt is None else (
             'usable' if receipt.get('acceptance_usable') else receipt.get('unusable_reason', 'unusable'))
         error = (run['error'] or '').replace('|', '\\|').replace('\n', ' ')
         lines.append(
-            f'| {run["arm"]} | {run["seed"]} | {run["status"]} | '
-            f'{", ".join(run["provider_models"])} | {str(run["genuine_model_run"]).lower()} | '
-            f'{_fmt(run["best_public_score"])} | {run["llm_calls_used"]} | '
-            f'{run["evaluations_used"]} | {receipt_text} | {error} |')
+            f'| {run["arm"]} | {run["seed"]} | {run["status"]} | {run["invalid_reason"] or "-"} | '
+            f'{", ".join(map(str, run["provider_models"]))} | '
+            f'{str(run["genuine_model_run"]).lower()} | {_fmt(run["best_public_score"])} | '
+            f'{run["llm_calls_used"]} | {run["provider_attempts_used"]} | '
+            f'{run["provider_responses"]} | {run["evaluations_used"]} | '
+            f'{run["evaluation_cache_hits"]} | {run["evaluator_subprocess_attempts_used"]} | '
+            f'{receipt_text} | {error} |')
     return '\n'.join(lines) + '\n'
 
 
@@ -995,6 +1341,17 @@ def _jsonl(path: Path) -> list[dict[str, Any]]:
             if isinstance(value, dict):
                 rows.append(value)
     return rows
+
+
+def _finite_or_none(value: Any) -> Any:
+    """Replace non-finite floats with ``None`` so an invalid record never aborts JSON."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, Mapping):
+        return {k: _finite_or_none(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_or_none(v) for v in value]
+    return value
 
 
 def _json_safe(value: Any) -> Any:

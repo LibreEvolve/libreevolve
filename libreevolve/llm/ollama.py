@@ -72,6 +72,7 @@ from urllib.parse import urlparse
 
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.llm.client_context import validate_endpoint_url
+from libreevolve.llm.live_cancellation import redact_provider_text
 from libreevolve.llm.ensemble import (
     ProviderResponseError,
     validate_backend_max_tokens,
@@ -593,12 +594,13 @@ class OllamaBackend:
         """Redact header values and secret-like substrings from error text."""
         for value in self._headers.values():
             text = text.replace(value, _REDACTED)
-        return redact_sensitive_text(text)
+        return redact_provider_text(text)
 
     def _translate_error(self, exc: Exception) -> Exception:
         """Map SDK / transport exceptions onto typed backend errors.
 
-        Unknown exceptions are returned unchanged and are never retried.
+        Unknown exceptions are never retried; one whose message would change
+        under redaction is replaced by a redacted ``OllamaRequestError``.
         """
         if isinstance(exc, OllamaBackendError):
             return exc
@@ -632,6 +634,12 @@ class OllamaBackend:
                 "'ollama serve' (or the Ollama app), or set OLLAMA_HOST to the "
                 "server URL."
             )
+        # An unclassified exception may echo request headers or a key in its
+        # message. Raise a redacted, unchained, non-retryable error instead.
+        original = f"{type(exc).__name__}: {exc}"
+        scrubbed = self._scrub(original)
+        if scrubbed != original:
+            return OllamaRequestError(f"Ollama SDK error: {scrubbed[:500]}")
         return exc
 
     def _is_sdk_error(self, exc: Exception, class_name: str) -> bool:

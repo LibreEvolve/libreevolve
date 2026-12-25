@@ -66,6 +66,7 @@ __all__ = [
     "StageGraphDependencyTypeError",
     "StageGraphDuplicateNameError",
     "StageGraphError",
+    "StageGraphLevelOrderError",
     "StageGraphSelfLoopError",
     "StageGraphUnknownDependencyError",
     "StageNode",
@@ -139,6 +140,21 @@ class StageGraphCycleError(StageGraphError):
         )
 
 
+class StageGraphLevelOrderError(StageGraphError):
+    """Declared difficulty levels do not strictly increase in execution order."""
+
+    code = "stage_graph_level_order"
+
+    def __init__(self, previous: str, current: str, previous_level: int, level: int):
+        self.previous = previous
+        self.current = current
+        super().__init__(
+            "eval_stages difficulty_or_scale.level values must be strictly "
+            f"increasing in execution order: {current!r} (level {level}) runs "
+            f"after {previous!r} (level {previous_level})"
+        )
+
+
 # --- graph model --------------------------------------------------------------
 
 
@@ -202,6 +218,27 @@ class StageGraph:
         """True when no stage declares ``depends_on`` (the legacy cascade)."""
 
         return not any(node.explicit_dependencies for node in self.nodes)
+
+    def require_increasing_levels(self, levels: Sequence[int]) -> None:
+        """Fail closed unless ``levels`` (by declaration index) strictly increase
+        along :attr:`order`, the order the scheduler executes stages in.
+
+        For a linear cascade this is declaration order, so the rule is the
+        same as before. Because :attr:`order` is a topological order, every
+        stage also gets a higher level than each stage it depends on, and two
+        independent branches never share a level.
+        """
+
+        if len(levels) != len(self.nodes):
+            raise ValueError("levels must give one level per configured stage")
+        previous: StageNode | None = None
+        for name in self.order:
+            node = self.node(name)
+            if previous is not None and levels[node.index] <= levels[previous.index]:
+                raise StageGraphLevelOrderError(
+                    previous.name, node.name, levels[previous.index], levels[node.index]
+                )
+            previous = node
 
     def node(self, name: str) -> StageNode:
         for node in self.nodes:

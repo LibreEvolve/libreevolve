@@ -24,8 +24,10 @@ from libreevolve.core.seed_policy import (
     SEED_IDEA_ORIGIN_CHOICES,
     SEED_INDEX_MODULO,
     SEED_ISLAND_METADATA_KEY,
+    STRICT_SEED_REJECTION_REASON,
     STRICT_STOP_REASON,
     InitialProgramValidityError,
+    InitialProgramValidityWarning,
     build_seed_initialization_plan,
     initial_program_validity_exit,
     pinned_seed_island,
@@ -289,13 +291,14 @@ def test_permissive_default_run_has_no_new_manifest_blocks(tmp_path):
 
 def test_strict_invalid_seed_writes_the_exit_record_and_never_calls_the_llm(tmp_path):
     problem = load_problem(_problem_dir(tmp_path, "x=1\n", "INVALID = True\nx=1\n"))
-    llm, history, manifest = _run(
-        tmp_path,
-        problem,
-        "strict",
-        initial_program_validity_policy=ALPHAEVOLVE_STRICT,
-        seed_idea_origins=["simple_baseline", "random_construction"],
-    )
+    with pytest.warns(InitialProgramValidityWarning):
+        llm, history, manifest = _run(
+            tmp_path,
+            problem,
+            "strict",
+            initial_program_validity_policy=ALPHAEVOLVE_STRICT,
+            seed_idea_origins=["simple_baseline", "random_construction"],
+        )
     runtime = manifest["runtime"]
     assert runtime["stop_reason"] == STRICT_STOP_REASON
     exit_record = runtime["initial_program_validity"]
@@ -371,3 +374,165 @@ def test_mismatched_origin_count_fails_before_any_evaluation(tmp_path):
             evolve(problem, config)
     assert llm.call_history == []
     assert not (tmp_path / "runs" / "bad-origins" / "history.jsonl").exists()
+
+
+# -- strict failures never promote or export a rejected seed (#620 follow-up) --
+
+MATH = Path(loop_module.__file__).resolve().parents[1] / "problems" / "examples" / (
+    "embedded_evaluate_math"
+)
+
+
+def _altered_math_problem():
+    """Load the strict example, then edit its seed bytes after load pinned them."""
+    problem = load_problem(MATH)
+    seed = problem.initial_workspaces[0]
+    original = seed.files[seed.primary_file]
+    altered = original.replace("return x + 1", "return x * (x + 1)")
+    assert altered != original
+    seed.files[seed.primary_file] = altered
+    return problem, altered
+
+
+def _math_config(tmp_path: Path, name: str):
+    from libreevolve.cli import _build_config
+
+    problem = load_problem(MATH)
+    config = _build_config(problem, max_generations=1)
+    config.log_dir = str(tmp_path / "runs")
+    config.problem_name = name
+    config.validate()
+    assert config.initial_program_validity_policy == ALPHAEVOLVE_STRICT
+    return config
+
+
+def _rows_of(run_dir: Path, name: str) -> list[dict]:
+    path = run_dir / name
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _assert_nothing_exported(run_dir: Path) -> None:
+    assert not (run_dir / "best.py").exists()
+    assert not (run_dir / "best_workspace").exists()
+    runtime = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))["runtime"]
+    assert "best_artifact_export" not in runtime
+    assert runtime["initial_program_validity"]["best_program_exported"] is False
+
+
+def test_strict_altered_seed_is_never_admitted_promoted_or_exported(tmp_path):
+    problem, altered = _altered_math_problem()
+    config = _math_config(tmp_path, "altered")
+    llm = _FakeLLM()
+    with patch.object(loop_module, "build_llm", return_value=llm):
+        with pytest.warns(InitialProgramValidityWarning, match="seed_workspace_mutated"):
+            best = evolve(problem, config)
+    run_dir = tmp_path / "runs" / "altered"
+
+    assert best is None
+    assert llm.call_history == []
+    _assert_nothing_exported(run_dir)
+    (seed,) = _rows_of(run_dir, "history.jsonl")
+    assert seed["metadata"]["seed_validation"]["code"] == "seed_workspace_mutated"
+    assert seed["fitness"] == 1.0  # evidence kept: the altered bytes scored 1.0
+    assert seed["files"][seed["primary_file"]] == altered
+    assert not [
+        row for row in _rows_of(run_dir, "archive_events.jsonl")
+        if row.get("program_id") == seed["id"]
+    ], "a strict-rejected seed must never reach the archive"
+    (failure,) = _rows_of(run_dir, "failure_history.jsonl")
+    assert failure["program_id"] == seed["id"]
+    assert failure["admission_reason"] == STRICT_SEED_REJECTION_REASON
+    assert failure["archive_admission"]["seed_validation_code"] == "seed_workspace_mutated"
+
+
+def test_strict_mixed_seeds_stop_without_exporting_the_valid_seed(tmp_path):
+    problem = load_problem(_problem_dir(tmp_path, "x=1\n", "INVALID = True\nx=1\n"))
+    with pytest.warns(InitialProgramValidityWarning, match="seed_evaluator_invalid"):
+        llm, history, manifest = _run(
+            tmp_path, problem, "mixed-strict",
+            initial_program_validity_policy=ALPHAEVOLVE_STRICT,
+        )
+    run_dir = tmp_path / "runs" / "mixed-strict"
+    assert llm.call_history == []
+    _assert_nothing_exported(run_dir)
+    valid, invalid = _seed_rows(history)
+    admitted = {
+        row["program_id"] for row in _archive_rows(tmp_path, "mixed-strict")
+        if row.get("admitted") is True
+    }
+    # The valid seed stays inspectable in the archive; the invalid one never enters.
+    assert admitted == {valid["id"]}
+    assert invalid["id"] not in {
+        row.get("program_id") for row in _archive_rows(tmp_path, "mixed-strict")
+    }
+
+
+def test_permissive_fallback_still_admits_and_exports(tmp_path):
+    problem = load_problem(_problem_dir(tmp_path, "x=1\n", "INVALID = True\nx=1\n"))
+    llm, _history, manifest = _run(tmp_path, problem, "mixed-permissive")
+    run_dir = tmp_path / "runs" / "mixed-permissive"
+    assert llm.call_history
+    assert manifest["runtime"]["best_artifact_export"]["status"] == "completed"
+    assert "initial_program_validity" not in manifest["runtime"]
+    assert (run_dir / "best.py").exists()
+
+
+def test_strict_stop_writes_no_controller_checkpoint_to_resume(tmp_path):
+    """#626: a strict stop leaves no checkpoint, so resume cannot re-admit a seed."""
+    from libreevolve.core.controller_checkpoint import (
+        ControllerCheckpointMissingError,
+        controller_checkpoint_path,
+    )
+    from libreevolve.core.evolve_resume import EvolveResumeError, load_evolve_resume_bundle
+
+    problem, _altered = _altered_math_problem()
+    config = _math_config(tmp_path, "altered-checkpoint")
+    with patch.object(loop_module, "build_llm", return_value=_FakeLLM()):
+        with pytest.warns(InitialProgramValidityWarning):
+            assert evolve(problem, config, controller_checkpoint=True) is None
+    run_dir = tmp_path / "runs" / "altered-checkpoint"
+    assert not controller_checkpoint_path(run_dir).exists()
+    with pytest.raises((ControllerCheckpointMissingError, EvolveResumeError)):
+        load_evolve_resume_bundle(run_dir)
+
+
+def _cli_run(tmp_path: Path, monkeypatch, problem, name: str):
+    from click.testing import CliRunner
+
+    import libreevolve.problems.loader as loader_module
+    from libreevolve.cli import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(loader_module, "load_problem", lambda _path: problem)
+    llm = _FakeLLM()
+    with patch.object(loop_module, "build_llm", return_value=llm), patch(
+        "libreevolve.llm.ensemble.build_llm", return_value=llm
+    ):
+        result = CliRunner().invoke(
+            cli, ["run", str(MATH), "--max-generations", "1", "--run-name", name]
+        )
+    return result, llm
+
+
+def test_cli_discloses_strict_altered_seed_with_non_zero_exit(tmp_path, monkeypatch):
+    problem, _altered = _altered_math_problem()
+    result, llm = _cli_run(tmp_path, monkeypatch, problem, "cli-altered")
+    assert result.exit_code != 0, result.output
+    assert "Best program saved" not in result.output
+    assert llm.call_history == []
+    run_dir = tmp_path / "runs" / "cli-altered"
+    _assert_nothing_exported(run_dir)
+
+
+def test_cli_discloses_strict_mixed_seeds_with_non_zero_exit(tmp_path, monkeypatch):
+    problem_dir = _problem_dir(tmp_path, "x=1\n", "INVALID = True\nx=1\n")
+    (problem_dir / "config.yaml").write_text(
+        "initial_program_validity_policy: alphaevolve_strict\n", encoding="utf-8"
+    )
+    problem = load_problem(problem_dir)
+    result, llm = _cli_run(tmp_path, monkeypatch, problem, "cli-mixed")
+    assert result.exit_code != 0, result.output
+    assert "Best program saved" not in result.output
+    assert llm.call_history == []

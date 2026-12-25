@@ -35,6 +35,9 @@ from libreevolve.core.seed_policy import (
     build_seed_initialization_plan,
     initial_program_validity_exit,
     require_valid_initial_programs,
+    strict_rejects_seed,
+    strict_seed_rejection_event,
+    warn_initial_program_validity_stop,
 )
 from libreevolve.core.diff import extract_explanatory_preamble, extract_proposal_metadata, strip_proposal_metadata, validate_proposal_metadata_preamble
 from libreevolve.core.evaluator import (
@@ -847,7 +850,11 @@ def evolve(
                 **seed_validation.to_record(),
             }
             _annotate_metric_policy(program, problem)
-            admission = db.admit(program, threshold=VALID_THRESHOLD)
+            if strict_rejects_seed(config.initial_program_validity_policy, seed_validation):
+                # Strict: a rejected seed never enters the archive (#309).
+                admission = strict_seed_rejection_event(program.id, seed_validation.code.value)
+            else:
+                admission = db.admit(program, threshold=VALID_THRESHOLD)
             if not admission.get("admitted"):
                 failure = db.log_seed_failure(program, admission)
                 recent_failures.append(failure)
@@ -897,7 +904,13 @@ def evolve(
                         valid_threshold=VALID_THRESHOLD,
                     )
                     seed_validations.append(seed_validation)
-                db.admit(program, threshold=VALID_THRESHOLD)
+                if not (
+                    entry.kind == "seed"
+                    and strict_rejects_seed(
+                        config.initial_program_validity_policy, seed_validation
+                    )
+                ):
+                    db.admit(program, threshold=VALID_THRESHOLD)
                 db.log(program)
                 if (
                     entry.kind == "generated"
@@ -934,6 +947,7 @@ def evolve(
             orchestration["initial_program_validity"] = (
                 initial_program_validity_exit(seed_policy_stop)
             )
+            warn_initial_program_validity_stop(orchestration["initial_program_validity"])
             if budget.stop_reason is None:
                 budget.stop_reason = STRICT_STOP_REASON
         def _admit_prepared_candidate(
@@ -1871,7 +1885,7 @@ def evolve(
             phase = "async_evaluation_window_close"
             evaluation_window.close()
             orchestration["async_evaluation_window"] = evaluation_window.snapshot()
-        best = db.best()
+        best = None if "initial_program_validity" in orchestration else db.best()
         for plugin in active_plugins:
             phase = "plugin_on_run_end"
             plugin.on_run_end(best)
@@ -2578,7 +2592,8 @@ def _write_aborted_runtime(
         _note_abort_finalization_failure(exc, finalize_exc)
     best = None
     try:
-        best = db.best()
+        if "initial_program_validity" not in (orchestration or {}):
+            best = db.best()
     except BaseException as finalize_exc:
         _note_abort_finalization_failure(exc, finalize_exc)
     best_export = None

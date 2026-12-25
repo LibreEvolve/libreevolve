@@ -11,9 +11,11 @@ from a problem-owned validator.
 from __future__ import annotations
 
 from libreevolve.runners.rust import RustRunner
+from libreevolve.runners.verilog import VerilogRunner
 
 RUNNERS: dict[str, type] = {
     RustRunner.language: RustRunner,
+    VerilogRunner.language: VerilogRunner,
 }
 
 

@@ -1,0 +1,147 @@
+{
+  "schema": "libreevolve.ablation_registry.v1",
+  "source_paper_id": "2506.13131",
+  "source_section": "AlphaEvolve Section 4 / Figure 8",
+  "runner": {
+    "module": "libreevolve.tools.ablation_runner",
+    "spec_kind": "ablation_runner_spec_v1",
+    "report_kind": "ablation_runner_report_v1"
+  },
+  "panel_variant_ids": {
+    "matrix_tensor_decomposition": [
+      "full_system",
+      "no_meta_prompt_evolution",
+      "small_base_llm_only",
+      "no_context_in_prompt",
+      "no_full_file_evolution",
+      "no_evolution"
+    ],
+    "kissing_number_sphere_packing": [
+      "full_system",
+      "no_context_in_prompt",
+      "no_evolution"
+    ]
+  },
+  "variants": [
+    {
+      "id": "full_system",
+      "name": "Full system",
+      "paper_label": "Full method",
+      "variant_role": "baseline",
+      "runner_arm": "full",
+      "execution": "evolution_loop",
+      "status": "implemented",
+      "config_transform": {"op": "identity"},
+      "disable_components": [],
+      "description": "The base Config as declared: archive, parent selection, inspirations, evaluator feedback and (when meta_prompt_interval > 0) meta-prompt evolution all enabled.",
+      "rationale": "Baseline variant for comparing component-disabled ablations.",
+      "paper_citations": ["2506.13131"]
+    },
+    {
+      "id": "no_evolution",
+      "name": "No evolution",
+      "paper_label": "No evolution",
+      "variant_role": "ablation",
+      "runner_arm": "no_evolution",
+      "execution": "best_of_n",
+      "status": "implemented",
+      "config_transform": {"op": "runner_best_of_n"},
+      "disable_components": ["evolutionary_database", "parent_selection", "inspirations", "evaluator_feedback", "meta_prompt"],
+      "description": "Runner-native repeated sampling (Best-of-N) of one fixed prompt built from the task text and the first seed only, under the loop's own RunBudget.",
+      "rationale": "Tests whether iterative evolutionary selection and archive feedback improve over non-evolutionary sampling.",
+      "paper_citations": ["2506.13131"],
+      "paper_scope_boundary": {
+        "alphaevolve_setup": "same_initial_program_repeated_sampling_no_evolutionary_feedback",
+        "current_scope": "runner_best_of_n_fixed_seed_prompt_with_prompt_hash_evidence",
+        "paper_match_status": "not_claimed"
+      }
+    },
+    {
+      "id": "no_context_in_prompt",
+      "name": "No context in the prompt",
+      "paper_label": "No context in the prompt",
+      "variant_role": "ablation",
+      "runner_arm": "no_context",
+      "execution": "gap",
+      "status": "definition_only",
+      "config_transform": {"op": "gap", "gap_reason": "problem context/ files have no Config switch the runner maps yet"},
+      "disable_components": ["problem_specific_context"],
+      "description": "Remove explicit problem-specific context from the prompt. Planned and reported by the runner, never executed until a Config switch exists.",
+      "rationale": "Tests whether problem-specific prompt context contributes to search quality.",
+      "paper_citations": ["2506.13131"],
+      "paper_scope_boundary": {
+        "alphaevolve_setup": "explicit_problem_specific_context_removed",
+        "current_scope": "documented_gap_not_executed",
+        "paper_match_status": "not_claimed"
+      }
+    },
+    {
+      "id": "no_meta_prompt_evolution",
+      "name": "No meta prompt evolution",
+      "paper_label": "No meta prompt evolution",
+      "variant_role": "ablation",
+      "runner_arm": "no_meta_prompt",
+      "execution": "evolution_loop",
+      "status": "implemented",
+      "config_transform": {"op": "set", "values": {"meta_prompt_interval": 0}, "requires_positive_base": "meta_prompt_interval"},
+      "disable_components": ["meta_prompt_evolution"],
+      "description": "meta_prompt_interval = 0. A gap when the base config already has meta_prompt_interval = 0, since the arm would equal full.",
+      "rationale": "Tests whether evolving prompt instructions improves performance over a fixed prompt policy.",
+      "paper_citations": ["2506.13131"],
+      "paper_scope_boundary": {
+        "alphaevolve_setup": "meta_prompt_evolution_disabled_only_for_ablation",
+        "current_scope": "meta_prompt_interval_zero",
+        "paper_match_status": "not_claimed"
+      }
+    },
+    {
+      "id": "no_full_file_evolution",
+      "name": "No full-file evolution",
+      "paper_label": "No full-file evolution",
+      "variant_role": "ablation",
+      "runner_arm": "no_full_file",
+      "execution": "gap",
+      "status": "definition_only",
+      "config_transform": {"op": "gap", "gap_reason": "mutation_mode=diff changes the edit format, not the evolved scope; no switch restricts evolution to a single function such as a loss function"},
+      "disable_components": ["full_file_evolution"],
+      "description": "Evolve only one function (the paper's tensor-decomposition loss function) instead of the whole file. Planned and reported, never executed.",
+      "rationale": "Tests whether whole-file evolution improves over evolving a single function.",
+      "paper_citations": ["2506.13131"],
+      "paper_scope_boundary": {
+        "alphaevolve_setup": "tensor_decomposition_loss_function_only",
+        "current_scope": "documented_gap_not_executed",
+        "paper_match_status": "not_claimed"
+      }
+    },
+    {
+      "id": "small_base_llm_only",
+      "name": "Small base LLM only",
+      "paper_label": "Small base LLM only",
+      "variant_role": "ablation",
+      "runner_arm": "small_llm_only",
+      "execution": "evolution_loop",
+      "status": "implemented",
+      "config_transform": {"op": "restrict_backends_to_small_model"},
+      "disable_components": ["large_model_backends"],
+      "description": "backends restricted to the declared small model; requires an ensemble of two or more backends and no llm_role_backend_indices.",
+      "rationale": "Tests whether the larger or mixed LLM ensemble contributes beyond a small base model.",
+      "paper_citations": ["2506.13131"],
+      "paper_scope_boundary": {
+        "alphaevolve_setup": "single_small_base_model_generation_only",
+        "current_scope": "backends_restricted_to_declared_small_model",
+        "paper_match_status": "not_claimed"
+      }
+    }
+  ],
+  "controlled_comparison": {
+    "module": "libreevolve.tools.ablation_comparison",
+    "report_kind": "ablation_comparison_report_v1",
+    "reference_mode": "loss_only_evolution",
+    "modes": {
+      "context_only": "Top-ranked archive context in the prompt with a fixed instruction.",
+      "meta_prompt_evolution": "No archive context; the instruction is chosen from a small population by UCB1.",
+      "loss_only_evolution": "No context and a fixed instruction; the prompt shows only the parent and its loss. The paired reference arm."
+    },
+    "controls": ["positive_control", "negative_control"]
+  }
+}

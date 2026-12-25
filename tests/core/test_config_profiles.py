@@ -223,7 +223,13 @@ def test_backend_shorthand_with_model_and_env_reference():
     assert parse_backend_shorthand("openai:gpt-4.1", api_key_env=FAKE_ENV_NAME) == {
         "type": "openai", "model": "gpt-4.1", "api_key_env": FAKE_ENV_NAME,
     }
-    assert parse_backend_shorthand("ollama:llama3.1") == {"type": "ollama", "model": "llama3.1"}
+
+
+def test_ollama_shorthand_supplies_an_explicit_loopback_host(monkeypatch):
+    monkeypatch.setenv("OLLAMA_HOST", "https://remote.example.test")
+    backend = parse_backend_shorthand("ollama:llama3.1")
+    assert backend == {"type": "ollama", "model": "llama3.1", "host": "http://localhost:11434"}
+    assert Config(backends=[backend]).backends == [backend]
 
 
 @pytest.mark.parametrize(

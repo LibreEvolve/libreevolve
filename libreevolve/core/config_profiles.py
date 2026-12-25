@@ -320,6 +320,11 @@ def parse_backend_shorthand(spec: str, *, api_key_env: str | None = None) -> dic
         raise ConfigProfileError(f"--backend {backend_type} needs a model, as {backend_type}:MODEL")
     else:
         backend = {"type": backend_type, "model": model}
+        if backend_type == "ollama":
+            # Shorthand replaces the entire backend. Pin loopback independently of OLLAMA_HOST.
+            from libreevolve.llm.ollama import DEFAULT_OLLAMA_HOST
+
+            backend["host"] = DEFAULT_OLLAMA_HOST
     if api_key_env is not None:
         if backend_type not in _API_KEY_ENV_BACKEND_TYPES:
             raise ConfigProfileError(

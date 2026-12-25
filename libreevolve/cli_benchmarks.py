@@ -157,6 +157,12 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         quality_rule="network score must be positive",
     ),
     BenchmarkSpec(
+        "graceful_labeling", "graceful_labeling", "solve",
+        "Graceful graph labeling with exact integer edge differences.",
+        min_score=1.0, min_score_inclusive=True,
+        quality_rule="every public graph must have an exact graceful labeling",
+    ),
+    BenchmarkSpec(
         "workspace_math", "workspace_math", "solve",
         "Multi-file workspace; every reference case must return its answer.",
         min_score=1.0, min_score_inclusive=True,
@@ -321,7 +327,8 @@ def scaffold_problem(
 
     ``config_yaml``, when given, is written as the task's ``config.yaml`` and
     ``extra_dirs`` are created empty (for example a Codex working directory
-    kept outside the evaluator files). The destination must not exist. When
+    kept outside the evaluator files). Held-out validation stays in the bundled
+    source. The destination must not exist. When
     the offline preflight fails, the directory this call created is removed
     again so no half-valid task is left.
     """
@@ -330,7 +337,11 @@ def scaffold_problem(
         raise CliProblemError("Destination already exists. Choose a new directory.")
     if config_yaml is not None and (source / "config.yaml").exists():
         raise CliProblemError(f"problem {name!r} ships its own config.yaml")
-    shutil.copytree(source, destination, ignore=shutil.ignore_patterns(*_SCAFFOLD_IGNORE))
+    shutil.copytree(
+        source,
+        destination,
+        ignore=shutil.ignore_patterns(*_SCAFFOLD_IGNORE, "held_out"),
+    )
     try:
         for rel in extra_dirs:
             (destination / rel).mkdir()

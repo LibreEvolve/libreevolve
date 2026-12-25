@@ -1,0 +1,9 @@
+metrics:
+  - name: distinct_weight_fraction
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: exact_graceful
+    direction: maximize
+    primary: false
+    bounds: [0.0, 1.0]

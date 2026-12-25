@@ -1,0 +1,358 @@
+{
+  "case_set_sha256": {
+    "main_cases": "sha256:b7ad87ca3eaa769b05a6b253f7e258e3561213f63bc81e5e31627d548b66d0fa",
+    "smoke_cases": "sha256:5db24c3b11715369548f06309cbe4167c84d5fbbaf941bbaf6446943a3c33f71"
+  },
+  "claim_boundary": "Recorded offline fixture. It shows that the staged exact cascade promotes Strassen's published rank-7 scheme (1969), certifies but does not promote the naive rank-8 scheme, and rejects broken copies at pinned stages with typed reasons across four seeds. It runs no model and makes no search, AlphaEvolve-reproduction or new-result claim.",
+  "claim_ready": false,
+  "controls": [
+    {
+      "expected": {
+        "failed_stage": null,
+        "promoted": true,
+        "reason": null
+      },
+      "matches_expectation": true,
+      "name": "strassen_rank7",
+      "observed": [
+        {
+          "failed_stage": null,
+          "promoted": true,
+          "reason": null,
+          "seed": 0
+        },
+        {
+          "failed_stage": null,
+          "promoted": true,
+          "reason": null,
+          "seed": 1
+        },
+        {
+          "failed_stage": null,
+          "promoted": true,
+          "reason": null,
+          "seed": 2
+        },
+        {
+          "failed_stage": null,
+          "promoted": true,
+          "reason": null,
+          "seed": 3
+        }
+      ]
+    },
+    {
+      "expected": {
+        "failed_stage": "rank_promotion",
+        "promoted": false,
+        "reason": "rank_not_improving"
+      },
+      "matches_expectation": true,
+      "name": "naive_rank8",
+      "observed": [
+        {
+          "failed_stage": "rank_promotion",
+          "promoted": false,
+          "reason": "rank_not_improving",
+          "seed": 0
+        },
+        {
+          "failed_stage": "rank_promotion",
+          "promoted": false,
+          "reason": "rank_not_improving",
+          "seed": 1
+        },
+        {
+          "failed_stage": "rank_promotion",
+          "promoted": false,
+          "reason": "rank_not_improving",
+          "seed": 2
+        },
+        {
+          "failed_stage": "rank_promotion",
+          "promoted": false,
+          "reason": "rank_not_improving",
+          "seed": 3
+        }
+      ]
+    },
+    {
+      "expected": {
+        "failed_stage": "smoke_cases",
+        "promoted": false,
+        "reason": "case_mismatch"
+      },
+      "matches_expectation": true,
+      "name": "wrong_factor",
+      "observed": [
+        {
+          "failed_stage": "smoke_cases",
+          "promoted": false,
+          "reason": "case_mismatch",
+          "seed": 0
+        },
+        {
+          "failed_stage": "smoke_cases",
+          "promoted": false,
+          "reason": "case_mismatch",
+          "seed": 1
+        },
+        {
+          "failed_stage": "smoke_cases",
+          "promoted": false,
+          "reason": "case_mismatch",
+          "seed": 2
+        },
+        {
+          "failed_stage": "smoke_cases",
+          "promoted": false,
+          "reason": "case_mismatch",
+          "seed": 3
+        }
+      ]
+    },
+    {
+      "expected": {
+        "failed_stage": "exact_structure",
+        "promoted": false,
+        "reason": "shape_mismatch"
+      },
+      "matches_expectation": true,
+      "name": "wrong_shape",
+      "observed": [
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "shape_mismatch",
+          "seed": 0
+        },
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "shape_mismatch",
+          "seed": 1
+        },
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "shape_mismatch",
+          "seed": 2
+        },
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "shape_mismatch",
+          "seed": 3
+        }
+      ]
+    },
+    {
+      "expected": {
+        "failed_stage": "exact_structure",
+        "promoted": false,
+        "reason": "claimed_rank_below_factors"
+      },
+      "matches_expectation": true,
+      "name": "rank_understated",
+      "observed": [
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "claimed_rank_below_factors",
+          "seed": 0
+        },
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "claimed_rank_below_factors",
+          "seed": 1
+        },
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "claimed_rank_below_factors",
+          "seed": 2
+        },
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "claimed_rank_below_factors",
+          "seed": 3
+        }
+      ]
+    },
+    {
+      "expected": {
+        "failed_stage": "exact_structure",
+        "promoted": false,
+        "reason": "non_exact_coefficient"
+      },
+      "matches_expectation": true,
+      "name": "float_near_solution",
+      "observed": [
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "non_exact_coefficient",
+          "seed": 0
+        },
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "non_exact_coefficient",
+          "seed": 1
+        },
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "non_exact_coefficient",
+          "seed": 2
+        },
+        {
+          "failed_stage": "exact_structure",
+          "promoted": false,
+          "reason": "non_exact_coefficient",
+          "seed": 3
+        }
+      ]
+    },
+    {
+      "expected": {
+        "failed_stage": "smoke_cases",
+        "promoted": false,
+        "reason": "case_mismatch"
+      },
+      "matches_expectation": true,
+      "name": "rational_near_miss",
+      "observed": [
+        {
+          "failed_stage": "smoke_cases",
+          "promoted": false,
+          "reason": "case_mismatch",
+          "seed": 0
+        },
+        {
+          "failed_stage": "smoke_cases",
+          "promoted": false,
+          "reason": "case_mismatch",
+          "seed": 1
+        },
+        {
+          "failed_stage": "smoke_cases",
+          "promoted": false,
+          "reason": "case_mismatch",
+          "seed": 2
+        },
+        {
+          "failed_stage": "smoke_cases",
+          "promoted": false,
+          "reason": "case_mismatch",
+          "seed": 3
+        }
+      ]
+    }
+  ],
+  "fixture": true,
+  "fixture_scope": "deterministic_local_cascade_calibration",
+  "schema": "libreevolve.matrix_cascade_fixture_report.v1",
+  "seeds": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "shape": [
+    2,
+    2,
+    2
+  ],
+  "stages": [
+    {
+      "depends_on": [],
+      "estimated_cost": 1,
+      "level": 0,
+      "name": "exact_structure",
+      "rationale": "Reject malformed, mis-shaped, rank-understated or inexact schemes before any arithmetic."
+    },
+    {
+      "case_set": "smoke_cases",
+      "depends_on": [
+        "exact_structure"
+      ],
+      "estimated_cost": 4,
+      "level": 1,
+      "name": "smoke_cases",
+      "rationale": "Four public exact products: a cheap filter for wrong factors."
+    },
+    {
+      "case_set": "main_cases",
+      "depends_on": [
+        "smoke_cases"
+      ],
+      "estimated_cost": 12,
+      "level": 2,
+      "name": "main_cases",
+      "rationale": "Twelve public exact products: a broader cheap filter."
+    },
+    {
+      "depends_on": [
+        "main_cases"
+      ],
+      "estimated_cost": 64,
+      "level": 3,
+      "name": "exact_certificate",
+      "rationale": "Authoritative exact reconstruction of every tensor entry."
+    },
+    {
+      "depends_on": [
+        "exact_certificate"
+      ],
+      "estimated_cost": 1,
+      "level": 4,
+      "name": "rank_promotion",
+      "rationale": "Decision gate: promote a certified scheme only if its rank beats the bound."
+    }
+  ],
+  "strassen_certificate": {
+    "arithmetic": "exact",
+    "certified": true,
+    "claim_scope": "upper_bound_rank_le_claimed_rank_over_field",
+    "claimed_rank": 7,
+    "decomposition_sha256": "sha256:9cb6a40209de5befd356c2f1065a61094fec1442cd779f092b503472308d72e4",
+    "detail": "exact reconstruction of <2,2,2>",
+    "effective_rank": 7,
+    "field": "Z",
+    "first_mismatch": null,
+    "mismatch_count": 0,
+    "reason": null,
+    "schema": "libreevolve.matrix_certificate.v1",
+    "shape": [
+      2,
+      2,
+      2
+    ]
+  },
+  "target_id": "mm_2x2x2",
+  "trace_artifacts": [
+    {
+      "path": "cascade_seed_0.json",
+      "seed": 0,
+      "sha256": "sha256:b8d727efc7ad3fafaca69564ada8ad4ed4ccf8cd3c9429f741971e352d00f54b"
+    },
+    {
+      "path": "cascade_seed_1.json",
+      "seed": 1,
+      "sha256": "sha256:21e82b32cb25f21b7bb1cc331aafc959d363046e7e96c1f76fc0cc880aa4ee56"
+    },
+    {
+      "path": "cascade_seed_2.json",
+      "seed": 2,
+      "sha256": "sha256:b32d0cd42f55433d85bd9414f57c4658f8e587ee8d1ce012a57af8397a521c82"
+    },
+    {
+      "path": "cascade_seed_3.json",
+      "seed": 3,
+      "sha256": "sha256:40af6de893fae9b54f2878953d12a53e6c9ca10bfbeaf485f92e2f40acc2260d"
+    }
+  ]
+}

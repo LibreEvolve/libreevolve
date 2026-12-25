@@ -1,0 +1,19 @@
+{
+  "arithmetic": "exact",
+  "certified": true,
+  "claim_scope": "upper_bound_rank_le_claimed_rank_over_field",
+  "claimed_rank": 7,
+  "decomposition_sha256": "sha256:9cb6a40209de5befd356c2f1065a61094fec1442cd779f092b503472308d72e4",
+  "detail": "exact reconstruction of <2,2,2>",
+  "effective_rank": 7,
+  "field": "Z",
+  "first_mismatch": null,
+  "mismatch_count": 0,
+  "reason": null,
+  "schema": "libreevolve.matrix_certificate.v1",
+  "shape": [
+    2,
+    2,
+    2
+  ]
+}

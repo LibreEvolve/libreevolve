@@ -76,8 +76,16 @@ serial and records `enabled: false` with the reason. Candidates record
 adds `runtime.async_evaluation_window` (`libreevolve.async_evaluation_window.v1`)
 with the coordinator's completion and admission order. Archive event replay
 verifies these runs like serial ones. A larger `async_generation_window` uses
-cross-generation lookahead instead (`runtime.controller_telemetry`). LLM calls
-stay serial, and `async_llm_sampling` is not used by the loop yet. The workers
+cross-generation lookahead instead (`runtime.controller_telemetry`). Both
+dispatch evaluations through `AsyncCandidateEvaluationController`, so their
+records gain an additive `async_candidate_evaluation_controller` block: the
+controller report (`libreevolve.async_candidate_evaluation_controller.v1`,
+with interval-overlap telemetry and its validation result) and an exactly-once
+dispatch ledger (`libreevolve.async_evaluation_dispatch_ledger.v1`). The ledger
+puts every dispatched candidate in one disposition. Evaluated, failed and
+timed-out attempts are charged. Work cancelled after it started is charged as
+uncertain, and work that never started is not charged. The ledger is a record:
+`RunBudget` still charges only released evaluations. LLM calls stay serial, and `async_llm_sampling` is not used by the loop yet. The workers
 are local threads, not a sandbox.
 
 Python callers can pass `evolve(problem, config, plugins=[...])` with

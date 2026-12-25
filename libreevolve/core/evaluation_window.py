@@ -8,6 +8,15 @@ runs evaluations on the existing
 worker threads, so evaluation of proposal ``k`` overlaps preparation of
 proposal ``k + 1``.
 
+By default every evaluation is dispatched through
+:class:`~libreevolve.core.async_evaluator.AsyncCandidateEvaluationController`
+(via :class:`~libreevolve.core.async_evaluation_dispatch.ControllerEvaluationDispatcher`),
+which wraps that same coordinator, validates in-order release and records
+interval-overlap telemetry and an exactly-once dispatch ledger. Results and
+release order are identical to the direct path, which stays available as
+``dispatch=DISPATCH_DIRECT_COORDINATOR`` or through an explicit
+``coordinator_factory``.
+
 Everything that mutates shared run state stays on the main thread and in
 submission order:
 
@@ -38,6 +47,12 @@ from dataclasses import dataclass, field
 import threading
 from typing import Any
 
+from libreevolve.core.async_evaluation_dispatch import (
+    DISPATCH_ASYNC_CONTROLLER,
+    DISPATCH_DIRECT_COORDINATOR,
+    DISPATCH_MODES,
+    ControllerEvaluationDispatcher,
+)
 from libreevolve.core.async_coordinator import (
     STATUS_EVALUATED,
     STATUS_FAILED,
@@ -111,20 +126,53 @@ class AsyncEvaluationWindow:
         *,
         worker_count: int,
         queue_capacity: int,
-        coordinator_factory: Callable[..., BoundedEvaluationCoordinator] = (
-            BoundedEvaluationCoordinator
-        ),
+        coordinator_factory: Callable[..., Any] | None = None,
+        dispatch: str = DISPATCH_ASYNC_CONTROLLER,
+        timeout_sec: float | None = None,
+        restore_state: Mapping[str, Any] | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
+        """``dispatch`` picks the async controller (default) or the direct
+        coordinator. An explicit ``coordinator_factory`` is used as given and
+        implies the direct path. ``timeout_sec`` bounds each running
+        evaluation (``None``: no timeout, as before) on ``clock`` (default
+        ``time.monotonic``). ``restore_state`` is a saved
+        :meth:`dispatch_state` record from an earlier segment.
+        """
         if not callable(evaluate):
             raise ValueError("evaluate must be callable")
+        if dispatch not in DISPATCH_MODES:
+            raise ValueError(f"dispatch must be one of {DISPATCH_MODES}")
+        if coordinator_factory is not None:
+            dispatch = DISPATCH_DIRECT_COORDINATOR
+        self._dispatch = dispatch
         self._evaluate = evaluate
         self._failures: dict[str, BaseException] = {}
         self._failures_lock = threading.Lock()
-        self._coordinator = coordinator_factory(
-            self._evaluate_recording_failure,
-            worker_count=worker_count,
-            queue_capacity=queue_capacity,
-        )
+        self._dispatcher: ControllerEvaluationDispatcher | None = None
+        if dispatch == DISPATCH_ASYNC_CONTROLLER:
+            self._dispatcher = ControllerEvaluationDispatcher(
+                self._evaluate_recording_failure,
+                worker_count=worker_count,
+                queue_capacity=queue_capacity,
+                timeout_sec=timeout_sec,
+                restore_state=restore_state,
+                **({} if clock is None else {"clock": clock}),
+            )
+            self._coordinator: Any = self._dispatcher
+        else:
+            if restore_state is not None:
+                raise ValueError("restore_state needs the async controller dispatch")
+            factory = coordinator_factory or BoundedEvaluationCoordinator
+            kwargs: dict[str, Any] = {
+                "worker_count": worker_count,
+                "queue_capacity": queue_capacity,
+            }
+            if timeout_sec is not None:
+                kwargs["timeout_sec"] = timeout_sec
+            if clock is not None:
+                kwargs["clock"] = clock
+            self._coordinator = factory(self._evaluate_recording_failure, **kwargs)
         self._items: list[WindowItem] = []
         self._next_order = 0
         self._candidate_ids: set[str] = set()
@@ -361,7 +409,33 @@ class AsyncEvaluationWindow:
                     "rejected_receipts",
                 )
             },
+            **self._dispatch_telemetry(),
         }
+
+    def _dispatch_telemetry(self) -> dict[str, Any]:
+        if self._dispatcher is None:
+            return {}
+        return {"async_candidate_evaluation_controller": self._dispatcher.telemetry()}
+
+    @property
+    def dispatch(self) -> str:
+        return self._dispatch
+
+    def dispatch_ledger(self) -> dict[str, Any] | None:
+        """The exactly-once dispatch ledger (``None`` on the direct path)."""
+        return None if self._dispatcher is None else self._dispatcher.ledger()
+
+    def dispatch_state(self) -> dict[str, Any]:
+        """A resumable dispatch record; refused while items are pending."""
+        if self._dispatcher is None:
+            raise AsyncEvaluationWindowError(
+                "dispatch state needs the async controller dispatch"
+            )
+        if self._items:
+            raise AsyncEvaluationWindowError(
+                "dispatch state can only be saved once the window is drained"
+            )
+        return self._dispatcher.dispatch_state()
 
 
 def workspace_dedupe_keys(

@@ -42,6 +42,12 @@ def repo(tmp_path: Path, matrix_data: dict) -> Path:
     return tmp_path
 
 
+def _as_crlf(data: bytes) -> bytes:
+    """Simulate a CRLF checkout whether the working tree is LF or already CRLF."""
+
+    return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+
+
 def _claim(data: dict, claim_id: str) -> dict:
     return next(claim for claim in data["claims"] if claim["id"] == claim_id)
 
@@ -247,8 +253,17 @@ def test_edited_record_without_repinning_fails_the_hash(repo: Path, matrix_data:
 
 def test_crlf_checkout_keeps_the_same_hash(repo: Path, matrix_data: dict) -> None:
     path = repo / _record_ref(matrix_data, "AE-V01")["path"]
-    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    path.write_bytes(_as_crlf(path.read_bytes()))
     pm.validate_matrix(copy.deepcopy(matrix_data), repo)
+
+
+def test_already_crlf_record_hashes_to_the_canonical_pin(matrix_data: dict) -> None:
+    ref = _record_ref(matrix_data, "AE-V01")
+    raw = (ROOT / ref["path"]).read_bytes()
+    lf = raw.replace(b"\r\n", b"\n")
+    crlf = _as_crlf(raw)
+    assert b"\r\r" not in crlf and b"\r\r" not in _as_crlf(crlf)
+    assert pm.pin(raw) == pm.pin(lf) == pm.pin(crlf) == pm.pin(_as_crlf(crlf)) == ref["sha256"]
 
 
 def test_missing_record_file_fails(repo: Path, matrix_data: dict) -> None:
@@ -343,7 +358,7 @@ def test_stale_markdown_fails_and_write_repairs_it(repo: Path) -> None:
 
 def test_crlf_markdown_checkout_is_not_stale(repo: Path) -> None:
     markdown = repo / pm.MARKDOWN_PATH
-    markdown.write_bytes(markdown.read_bytes().replace(b"\n", b"\r\n"))
+    markdown.write_bytes(_as_crlf(markdown.read_bytes()))
     pm.check_rendered(repo, pm.load_matrix(repo))
 
 

@@ -54,6 +54,7 @@ from libreevolve.core.controller_checkpoint import (
     write_controller_checkpoint,
 )
 from libreevolve.core.evaluator import EvaluationResult
+from libreevolve.core.prompt_guards import PROMPT_HOLDOUT_LEAK_ERROR
 from libreevolve.population.program import Program
 
 EVOLVE_RESUME_FINGERPRINT_SCHEMA = "libreevolve.evolve_resume_fingerprint.v1"
@@ -260,10 +261,24 @@ def load_dispatch_intent_charges(path: Path) -> dict:
     its row was not yet durable, so its work was never dispatched.
     """
 
+    charges, _ = _read_dispatch_intents(path, required=False)
+    return charges
+
+
+def _read_dispatch_intents(path: Path, *, required: bool) -> tuple[dict[str, int], set[int]]:
+    """Read counters and actual dispatched steps from the same durable prefix."""
     charges = {"evaluations": 0, "llm_calls": 0, "llm_provider_attempts": 0}
-    if not path.exists():
-        return charges
-    text = path.read_text(encoding="utf-8")
+    mutation_steps: set[int] = set()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        if not required:
+            return charges, mutation_steps
+        # An empty log is a valid checkpoint boundary. A missing log might
+        # instead mean that the backup omitted outstanding work.
+        raise _bundle_error("dispatch intent log is missing", "checkpoint_source_mismatch") from exc
+    except (OSError, UnicodeError) as exc:
+        raise _bundle_error("dispatch intent log is unreadable", "intent_log_corrupt") from exc
     lines = text.split("\n")
     complete = lines[:-1]  # the last element is "" or a torn row
     for number, line in enumerate(complete, start=1):
@@ -284,7 +299,13 @@ def load_dispatch_intent_charges(path: Path) -> dict:
                     f"dispatch intent line {number} has an invalid {key}", "intent_log_corrupt"
                 )
             charges[key] += value
-    return charges
+        if row.get("kind") == "llm_request" and row.get("role") == "mutation":
+            step = row.get("step")
+            if type(step) is not int or step < 0:
+                raise _bundle_error(f"invalid intent step on line {number}", "intent_log_corrupt")
+            if row.get("llm_calls", 0) and row.get("llm_provider_attempts", 0):
+                mutation_steps.add(step)
+    return charges, mutation_steps
 
 
 # ----------------------------------------------------------------- recorder
@@ -581,6 +602,124 @@ def _bundle_error(message: str, code: str) -> EvolveResumeError:
     return EvolveResumeError(f"resume bundle is invalid: {message}", code=code)
 
 
+def _recorded_work(path: Path) -> dict[str, int]:
+    """Count completed operations, including any not yet in program history."""
+    from libreevolve.core.budget_contract import validate_controller_budget_event
+    from libreevolve.core.jsonl import iter_strict_jsonl_objects
+
+    totals = {"evaluations": 0, "llm_calls": 0, "llm_provider_attempts": 0}
+    try:
+        for row in iter_strict_jsonl_objects(path):
+            event = validate_controller_budget_event(row)
+            if event["kind"] in ("seed_evaluation", "candidate_evaluation"):
+                totals["evaluations"] += 1
+            elif event["kind"] == "llm_call":
+                totals["llm_calls"] += 1
+                totals["llm_provider_attempts"] += event.get("provider_attempts", 0)
+    except (ValueError, OSError) as exc:
+        raise _bundle_error("invalid controller budget event stream", "budget_events_corrupt") from exc
+    return totals
+
+
+def _check_source_progress(
+    source: Path,
+    checkpoint: ControllerCheckpoint,
+    runtime: Mapping[str, Any],
+    programs: Mapping[str, Program],
+    failures: Sequence[Mapping[str, Any]],
+    covered: set[str],
+    charges: Mapping[str, int],
+    mutation_steps: set[int],
+) -> None:
+    """Reject mixed backups before returning authority to run more work.
+
+    The recorder commits each full generation before starting the next.
+    Only one partial generation may follow the saved cursor. Intent rows may
+    overestimate work (including a crash before log rotation), but a retry
+    reservation for one proposal cannot cover a different proposal.
+    """
+    def mismatch(detail: str) -> EvolveResumeError:
+        return _bundle_error(detail, "checkpoint_source_mismatch")
+
+    cursor = checkpoint.cursor
+    published = runtime.get("evolve_controller_checkpoint")
+    if isinstance(published, Mapping):
+        if published.get("run_fingerprint", checkpoint.run_fingerprint) != checkpoint.run_fingerprint:
+            raise mismatch("manifest and checkpoint run fingerprints disagree")
+        for field, saved in (
+            ("last_next_step", cursor.next_step),
+            ("last_generations_completed", cursor.generations_completed),
+        ):
+            reported = published.get(field)
+            if reported is not None and (type(reported) is not int or reported > saved):
+                raise mismatch(f"manifest {field} is inconsistent with the saved cursor")
+
+    def check_budget(consumed: object) -> None:
+        if not isinstance(consumed, Mapping):
+            return
+        for key, reserved in charges.items():
+            value = consumed.get(key, 0)
+            if type(value) is not int or value < 0:
+                raise mismatch(f"invalid recorded counter for {key}")
+            if value > checkpoint.budget_counters[key] + reserved:
+                if key == "llm_provider_attempts":
+                    # Adapter retries can consume several attempts per call.
+                    # A call reservation alone cannot prove those are covered.
+                    raise _bundle_error(
+                        "provider attempts exceed durable reservations, possibly due to retries",
+                        "insufficient_provider_reservation",
+                    )
+                raise mismatch(f"{key} exceeds checkpoint and dispatch reservations")
+
+    check_budget(runtime.get("consumed"))
+    events = source / "controller_budget_events.jsonl"
+    if events.exists():
+        # In a resumed run the stream may only cover later work, so this is
+        # a lower bound. Cache-hit events never consume evaluations.
+        check_budget(_recorded_work(events))
+    generation = cursor.generations_completed + 1
+    end = min(cursor.total_steps, cursor.next_step + cursor.proposals_per_generation)
+    window = range(cursor.next_step, end)
+    if any(step >= end for step in mutation_steps):
+        raise mismatch("mutation intent is beyond the next generation")
+    seen: set[int] = set()
+
+    def check_step(step: object, *, dispatched: bool) -> None:
+        if type(step) is not int or step not in window or step in seen:
+            raise mismatch("history does not fit the next generation")
+        if dispatched and step not in mutation_steps:
+            raise mismatch("proposal after the checkpoint has no matching mutation intent")
+        seen.add(step)
+
+    for program_id, program in programs.items():
+        if program_id in covered:
+            continue
+        batch = program.metadata.get("proposal_batch")
+        if program.generation != generation or not isinstance(batch, Mapping):
+            raise mismatch("program history is inconsistent with the saved generation")
+        check_step(batch.get("loop_proposal_index"), dispatched=True)
+        budget = program.metadata.get("budget")
+        if isinstance(budget, Mapping):
+            check_budget(budget.get("consumed"))
+
+    for row in failures:
+        program_id = row["program_id"]
+        if program_id in covered or program_id in programs:
+            continue
+        # Failure-only rows omit proposal_batch. Their generated ID encodes
+        # the generation, zero-based loop generation and proposal index.
+        prefix = f"candidate-gen-{generation}-{generation - 1}-p"
+        if row.get("generation") != generation or not program_id.startswith(prefix):
+            raise mismatch("failure history is inconsistent with the saved generation")
+        index = program_id[len(prefix):].partition("-")[0]
+        if not index.isdecimal() or len(index) > len(str(cursor.proposals_per_generation)):
+            raise mismatch("failure history has an invalid proposal index")
+        check_step(
+            cursor.next_step + int(index),
+            dispatched=row.get("error") != PROMPT_HOLDOUT_LEAK_ERROR,
+        )
+
+
 def load_evolve_resume_bundle(
     run_dir: str | Path,
     *,
@@ -606,14 +745,16 @@ def load_evolve_resume_bundle(
     checkpoint = load_controller_checkpoint(
         controller_checkpoint_path(source), run_fingerprint=run_fingerprint
     )
+    runtime: Mapping[str, Any] = {}
     manifest_path = source / "manifest.json"
     if manifest_path.exists():
         try:
             manifest = load_strict_json_object(manifest_path, source="manifest.json")
         except (OSError, ValueError) as exc:
             raise _bundle_error(f"manifest.json is unreadable: {exc}", "manifest_unreadable") from exc
-        runtime = manifest.get("runtime")
-        if isinstance(runtime, Mapping) and runtime.get("status") == "completed":
+        if isinstance(manifest.get("runtime"), Mapping):
+            runtime = manifest["runtime"]
+        if runtime.get("status") == "completed":
             raise _bundle_error(
                 "the source run completed; resuming it would repeat finished work",
                 "source_run_completed",
@@ -673,15 +814,17 @@ def load_evolve_resume_bundle(
             )
 
     failure_path = source / "failure_history.jsonl"
-    failures: list[dict] = []
+    records: list[dict] = []
     if failure_path.exists():
         try:
             records = load_failure_history_records(failure_path)
         except HistoryRestoreError as exc:
             raise _bundle_error(str(exc), "failure_history_unreadable") from exc
-        failures = [record for record in records if record.get("program_id") in covered_ids]
-
-    uncertain = load_dispatch_intent_charges(dispatch_intent_path(source))
+    uncertain, mutation_steps = _read_dispatch_intents(dispatch_intent_path(source), required=True)
+    _check_source_progress(
+        source, checkpoint, runtime, programs, records, covered_ids, uncertain, mutation_steps
+    )
+    failures = [record for record in records if record.get("program_id") in covered_ids]
     seeds = sum(1 for entry in entries if entry.kind == "seed")
     validation = {
         "schema": EVOLVE_RESUME_BUNDLE_SCHEMA,

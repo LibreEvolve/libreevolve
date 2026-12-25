@@ -20,7 +20,13 @@ The loader and the evaluator enforce the split with the checks below:
   (:func:`require_public_metric_schema`), and a search-time evaluator result
   that reports one is rejected before stage thresholds, sequential stopping,
   gates, selection or archive admission can read it
-  (:func:`require_public_metrics`).
+  (:func:`require_public_metrics`). The raw evaluator payload is scanned
+  before schema conversion (:func:`require_public_result_payload`), so an
+  undeclared held-out field fails closed with a label-free reason instead of
+  being quoted back as a malformed result, and output text carrying a
+  held-out label is discarded (:func:`text_has_held_out_label`);
+* held-out files are never evaluator companion sources, so their bytes do not
+  change evaluator provenance, evaluation-cache identities or prompts.
 
 These are fail-closed checks on paths, links and bytes. Local subprocess
 execution is still not a security sandbox: code that bypasses Python's
@@ -49,6 +55,13 @@ MAX_HELD_OUT_FILES = 10_000
 # Search-time code never consumes such a metric.
 HELD_OUT_METRIC_MARKERS = ("heldout", "holdout")
 _CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
+# An acronym followed by a title-case word: ``AUCHeldOut`` -> ``AUC_HeldOut``.
+_ACRONYM_BOUNDARY = re.compile(r"([A-Z]+)([A-Z][a-z])")
+# A label-like token in free text (output streams, nested string values).
+_LABEL_TOKEN = re.compile(r"[A-Za-z0-9_.\-]+")
+# Nested raw evaluator results are scanned to this depth; deeper nesting is
+# itself treated as unreadable and fails closed.
+MAX_RESULT_SCAN_DEPTH = 32
 _METRIC_NAME_WORD = re.compile(r"[0-9a-z]+")
 
 
@@ -305,13 +318,15 @@ def verify_workspace_isolation(
 def is_held_out_metric_name(name: object) -> bool:
     """Whether ``name`` labels a metric as held-out evidence.
 
-    Words are split on separators and camelCase, so ``held_out_score``,
-    ``HoldOut-Accuracy`` and ``test.heldout`` are held-out labels while
-    ``threshold_out`` is not.
+    Words are split on separators, camelCase and acronym-to-title-case
+    boundaries, so ``held_out_score``, ``HoldOut-Accuracy``, ``test.heldout``
+    and ``AUCHeldOutScore`` are held-out labels while ``threshold_out`` and
+    ``household`` are not.
     """
     if not isinstance(name, str):
         return False
-    words = _METRIC_NAME_WORD.findall(_CAMEL_BOUNDARY.sub(r"\1_\2", name).casefold())
+    split = _ACRONYM_BOUNDARY.sub(r"\1_\2", _CAMEL_BOUNDARY.sub(r"\1_\2", name))
+    words = _METRIC_NAME_WORD.findall(split.casefold())
     candidates = [*words, *(a + b for a, b in zip(words, words[1:]))]
     return any(word.startswith(HELD_OUT_METRIC_MARKERS) for word in candidates)
 
@@ -364,6 +379,63 @@ def require_public_metrics(
             "held_out_metric_leak",
             f"{label} reported {len(leaked)} held-out-labeled metric(s); "
             "search-time scores must come from the public partition only",
+        )
+
+
+def text_has_held_out_label(text: object) -> bool:
+    """Whether free text (an output stream, a message) carries a held-out label."""
+    if not isinstance(text, str) or not text:
+        return False
+    return any(is_held_out_metric_name(token) for token in _LABEL_TOKEN.findall(text))
+
+
+def count_held_out_labels(value: object, *, max_depth: int = MAX_RESULT_SCAN_DEPTH) -> int:
+    """Count held-out labels in a raw nested evaluator result.
+
+    Mapping keys are checked as metric names and string values (and keys) as
+    free text, at every nesting level. Nesting deeper than ``max_depth`` counts
+    as one label so an unreadable payload fails closed.
+    """
+    found = 0
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > max_depth:
+            found += 1
+            continue
+        if isinstance(item, Mapping):
+            for key, child in item.items():
+                if is_held_out_metric_name(key) or text_has_held_out_label(key):
+                    found += 1
+                stack.append((child, depth + 1))
+        elif isinstance(item, (list, tuple)):
+            stack.extend((child, depth + 1) for child in item)
+        elif text_has_held_out_label(item):
+            found += 1
+    return found
+
+
+def require_public_result_payload(
+    partition: HeldOutPartition | None,
+    raw: object,
+    *,
+    label: str,
+) -> None:
+    """Reject a raw evaluator result that carries a held-out label anywhere.
+
+    Runs on the raw payload before schema conversion, so an undeclared
+    held-out field fails as an isolation violation rather than as a malformed
+    result whose diagnostics would quote it. The error names a count only. A
+    no-op when the problem has no held-out partition.
+    """
+    if partition is None:
+        return
+    leaked = count_held_out_labels(raw)
+    if leaked:
+        raise HeldOutIsolationError(
+            "held_out_result_leak",
+            f"{label} returned {leaked} held-out-labeled result field(s); "
+            "search-time results must come from the public partition only",
         )
 
 

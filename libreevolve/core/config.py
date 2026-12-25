@@ -251,6 +251,9 @@ class Config:
     # Independent per-role routes (#362): {role: {backends, weights?,
     # fallback?, max_calls?}} for mutation, critique, feedback, meta_prompt.
     llm_role_routes:        dict[str, dict] = field(default_factory=dict)
+    # Capped exponential quarantine cooldown (#361): {role: {base_calls,
+    # max_calls}} for roles that have llm_role_failure_quarantine_after.
+    llm_role_quarantine_cooldown: dict[str, dict] = field(default_factory=dict)
     llm_prompt_roles:       dict  = field(default_factory=dict)
     # Plugins
     # Logging
@@ -555,6 +558,10 @@ class Config:
             self.llm_role_routes,
             backend_count=len(self.backends),
             role_backend_indices=self.llm_role_backend_indices,
+        )
+        self.llm_role_quarantine_cooldown = _validate_llm_role_quarantine_cooldown(
+            self.llm_role_quarantine_cooldown,
+            thresholds=self.llm_role_failure_quarantine_after,
         )
         if not isinstance(self.prompt_variants, list) or not all(
             isinstance(item, str) for item in self.prompt_variants
@@ -2146,6 +2153,26 @@ def _validate_llm_role_routes(
         }
         for role, route in routes.items()
     }
+
+
+def _validate_llm_role_quarantine_cooldown(
+    value: object,
+    *,
+    thresholds: dict[str, int],
+) -> dict[str, dict]:
+    """Validate ``llm_role_quarantine_cooldown``; the typed cooldown error is the cause."""
+    from libreevolve.llm.quarantine_cooldown import (
+        QuarantineCooldownError,
+        parse_quarantine_cooldowns,
+    )
+
+    if not isinstance(value, dict):
+        raise ConfigError("llm_role_quarantine_cooldown must be a mapping of role to cooldown")
+    try:
+        specs = parse_quarantine_cooldowns(value, thresholds=thresholds)
+    except QuarantineCooldownError as exc:
+        raise ConfigError(str(exc)) from exc
+    return {role: spec.as_record() for role, spec in specs.items()}
 
 
 def _validate_llm_role_failure_quarantine_after(value: object) -> dict[str, int]:

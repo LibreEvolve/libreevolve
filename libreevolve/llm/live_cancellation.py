@@ -39,12 +39,13 @@ import http.client
 import json
 import re
 import socket
+import sys
 import threading
 import time
 import urllib.error
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.llm.ensemble import ProviderResponseError
@@ -211,6 +212,15 @@ class ProviderCallFailure(Exception):
 
 class ProviderCallCancelled(ProviderCallFailure):
     """The call was aborted by a deadline, an interrupt or a controller."""
+
+    #: Set by :func:`run_cancellable_call`: whether the worker was joined.
+    call_outcome: "CancellableCallOutcome | None" = None
+
+    def to_record(self) -> dict[str, Any]:
+        record = super().to_record()
+        if self.call_outcome is not None:
+            record["worker_joined"] = self.call_outcome.worker_joined
+        return record
 
 
 class ProviderCallTimeout(ProviderCallFailure, TimeoutError):
@@ -403,30 +413,40 @@ class ProviderCancelToken:
             self.closer_errors.append(redact_provider_text(type(exc).__name__))
 
 
-def force_close_socket(sock: socket.socket) -> bool:
-    """Abort every blocked read on ``sock`` and really close its OS handle.
+# Only Winsock needs the real close: there ``shutdown()`` does not wake a
+# thread blocked in ``recv()``.
+REAL_CLOSE_ON_ABORT = sys.platform == "win32"
 
-    ``sock.close()`` alone is not enough: while a ``sock.makefile()`` reader
-    is alive (``http.client`` responses hold one), the socket's ``_io_refs``
-    count is non-zero and ``close()`` defers the real ``close``/``closesocket``
-    call. POSIX ``shutdown()`` wakes a thread blocked in ``recv()``, but on
-    Winsock it does not, so a deferred close leaves the reader blocked.
 
-    The same steps run on every platform, so POSIX CI exercises the Windows
-    path: ``shutdown()`` (which wakes the reader on POSIX), then ``detach()``,
-    which marks the Python object closed and gives the handle to us whatever
-    ``_io_refs`` is, then ``socket.close(handle)``, the real ``close`` or
-    ``closesocket``. On Windows it is that real close that aborts the pending
-    ``recv()``. Later reads through the makefile reader fail with an
-    ``OSError``, because the object no longer owns a handle, so a reused
-    descriptor number is never touched.
+def force_close_socket(sock: socket.socket, *, real_close: bool | None = None) -> bool:
+    """Abort every read blocked on ``sock``, now and later. Returns ``True`` if aborted.
 
-    Returns ``True`` if this call closed an OS handle.
+    **POSIX** (``real_close=False``, the default off Windows): ``shutdown()``
+    wakes a thread blocked in ``recv()``, and every later read returns EOF at
+    once. The descriptor stays owned by the socket object until its own
+    thread closes it. This is deliberate. Closing it here would let the OS
+    hand the same descriptor number to a new connection, possibly another
+    thread's, while the reader is between fetching the number and calling
+    ``poll``/``recv``. The reader would then wait on someone else's socket.
+    The #361 part 2 thread-isolation test reproduced exactly that.
+
+    **Windows** (``real_close=True``): ``shutdown()`` does not wake a blocked
+    ``recv()``. While a ``sock.makefile()`` reader is alive (``http.client``
+    responses hold one), ``_io_refs > 0`` and ``close()`` only defers the
+    real ``closesocket``. So the socket is shut down, then ``detach()``
+    takes the handle from the object whatever ``_io_refs`` is, and
+    ``socket.close(handle)`` performs the real ``closesocket``. That aborts
+    the pending ``recv()``. The stale object no longer owns a handle, so its
+    later reads fail with ``OSError``.
     """
+    real = REAL_CLOSE_ON_ABORT if real_close is None else real_close
     try:
         sock.shutdown(socket.SHUT_RDWR)
+        shut = True
     except OSError:
-        pass
+        shut = False
+    if not real:
+        return shut
     try:
         handle = sock.detach()
     except OSError:
@@ -548,6 +568,8 @@ def run_cancellable_call(
     secrets: Sequence[str] = (),
     provider: str = "provider",
     on_outcome: Callable[[CancellableCallOutcome], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    classify_errors: bool = True,
 ) -> T:
     """Run ``call(token)`` in a worker thread, aborting it on cancellation.
 
@@ -558,12 +580,21 @@ def run_cancellable_call(
 
     A ``KeyboardInterrupt`` received while waiting is re-raised unchanged
     after the abort, so callers keep the original cancellation exception.
-    Other failures raise a redacted :class:`ProviderCallFailure`.
+    Other failures raise a redacted :class:`ProviderCallFailure`, or, with
+    ``classify_errors=False``, the worker's original exception unchanged (for
+    adapters that translate SDK errors themselves).
+
+    ``cancel_event`` is the plain ``threading.Event`` the ensemble passes to
+    ``generate_cancellable``: once set, the call is cancelled with reason
+    ``cancelled_controller``. A raised :class:`ProviderCallCancelled` carries
+    the attempt's :class:`CancellableCallOutcome` as ``call_outcome``.
     """
     deadline = _validate_positive(deadline_sec, "deadline_sec")
     join_timeout = _validate_positive(join_timeout_sec, "join_timeout_sec")
     assert join_timeout is not None
     started = time.monotonic()
+    if cancel_event is not None and cancel_event.is_set():
+        token.cancel(ProviderFailureReason.CANCELLED_CONTROLLER)
     token.raise_if_cancelled(provider)
     result = _WorkerResult()
 
@@ -585,6 +616,9 @@ def run_cancellable_call(
             if deadline is not None and time.monotonic() - started >= deadline:
                 token.cancel(ProviderFailureReason.CANCELLED_DEADLINE)
                 break
+            if cancel_event is not None and cancel_event.is_set():
+                token.cancel(ProviderFailureReason.CANCELLED_CONTROLLER)
+                break
             # Short slices keep the waiting thread responsive to SIGINT on
             # platforms where a long Event.wait is not interruptible.
             result.finished.wait(_POLL_SLICE_SEC)
@@ -594,6 +628,15 @@ def run_cancellable_call(
     if thread.ident is not None:
         thread.join(join_timeout)
     joined = not thread.is_alive()
+    if (
+        cancel_event is not None
+        and cancel_event.is_set()
+        and not token.cancelled
+        and (result.error is not None or not result.finished.is_set())
+    ):
+        # The worker failed (typically because the abort closed its transport)
+        # before the poll loop saw the event: report the cancellation.
+        token.cancel(ProviderFailureReason.CANCELLED_CONTROLLER)
     # Decide the outcome once, after the join. ``token.cancel()`` runs the
     # closers synchronously, so the aborted worker may already have failed and
     # set ``finished`` by the time the cancel returns; checking ``finished``
@@ -603,6 +646,7 @@ def run_cancellable_call(
     result.error = None
     cancel_reason = token.reason if token.cancelled else None
     failure: ProviderCallFailure | None = None
+    passthrough: BaseException | None = None
     if interrupt is None:
         if cancel_reason is not None and (not finished or error is not None):
             suffix = "" if joined else "; worker did not exit within join timeout"
@@ -611,6 +655,8 @@ def run_cancellable_call(
             )
         elif error is not None:
             failure = classify_provider_exception(error, secrets=secrets, provider=provider)
+            if not classify_errors:
+                passthrough = error
         elif not finished:  # pragma: no cover - the wait loop only exits finished or cancelled
             failure = ProviderCallCancelled(
                 f"{provider} call cancelled ({ProviderFailureReason.CANCELLED_CONTROLLER.value})",
@@ -631,9 +677,97 @@ def run_cancellable_call(
         on_outcome(outcome)
     if interrupt is not None:
         raise interrupt
+    if passthrough is not None:
+        raise passthrough
     if failure is not None:
+        if isinstance(failure, ProviderCallCancelled):
+            failure.call_outcome = outcome
         raise failure from None
     return result.value  # type: ignore[no-any-return]
+
+
+# ---------------------------------------------------------------------------
+# Provider adapter attempts
+
+
+@runtime_checkable
+class AttemptAborter(Protocol):
+    """Aborts the network I/O a given worker thread is doing, and only that.
+
+    :class:`~libreevolve.llm.abortable_transport.AbortableNetworkBackend`
+    implements it for httpx-based SDK clients. ``abort_thread`` must make
+    the thread's current and later reads fail until ``release_thread`` runs.
+    """
+
+    def abort_thread(self, thread_ident: int) -> None: ...
+
+    def release_thread(self, thread_ident: int) -> None: ...
+
+
+def run_provider_attempt(
+    call: Callable[[], T],
+    *,
+    cancel_event: threading.Event | None,
+    aborter: AttemptAborter | None = None,
+    provider: str = "provider",
+    join_timeout_sec: float = DEFAULT_JOIN_TIMEOUT_SEC,
+    on_outcome: Callable[[CancellableCallOutcome], None] | None = None,
+) -> T:
+    """Run one provider SDK attempt so that ``cancel_event`` aborts it in flight.
+
+    Without a ``cancel_event`` this is exactly ``call()``: the plain
+    ``generate`` path keeps its behaviour and its records. With one, the call
+    runs in a worker thread. Once the event is set, ``aborter`` (if any)
+    aborts that thread's sockets and the worker is joined within
+    ``join_timeout_sec``. The attempt then raises a typed
+    :class:`ProviderCallCancelled` (``cancelled_controller``) whose
+    ``call_outcome`` records whether the worker exited.
+
+    SDK exceptions are re-raised unchanged so each adapter keeps its own
+    translation and redaction.
+    """
+    if cancel_event is None:
+        return call()
+
+    def attempt(token: ProviderCancelToken) -> T:
+        ident = threading.get_ident()
+        unregister: Callable[[], None] = lambda: None
+        if aborter is not None:
+            unregister = token.register_closer(lambda: aborter.abort_thread(ident))
+        try:
+            return call()
+        finally:
+            unregister()
+            if aborter is not None:
+                aborter.release_thread(ident)
+
+    return run_cancellable_call(
+        attempt,
+        token=ProviderCancelToken(),
+        cancel_event=cancel_event,
+        classify_errors=False,
+        join_timeout_sec=join_timeout_sec,
+        provider=provider,
+        on_outcome=on_outcome,
+    )
+
+
+def wait_backoff_or_cancel(
+    delay: float,
+    cancel_event: threading.Event | None,
+    *,
+    sleep: Callable[[float], None],
+    provider: str = "provider",
+) -> None:
+    """Back off between attempts; with ``cancel_event``, stop as soon as it is set."""
+    if cancel_event is None:
+        sleep(delay)
+        return
+    if cancel_event.wait(max(delay, 0.0)) or cancel_event.is_set():
+        raise ProviderCallCancelled(
+            f"{provider} call cancelled during retry back-off",
+            reason=ProviderFailureReason.CANCELLED_CONTROLLER,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -906,3 +1040,76 @@ def call_with_bounded_retries(
             return value
         finally:
             unlink()
+
+
+# ---------------------------------------------------------------------------
+# Adapter-level attempt accounting
+
+
+PROVIDER_ATTEMPT_ACCOUNTING_SCHEMA = "libreevolve.provider_attempt_accounting.v1"
+
+
+class ProviderAttemptAccounting:
+    """Cumulative, record-once attempt outcomes for one provider adapter.
+
+    Each ``generate`` call opens an :class:`AdapterCallAttempts` scope with
+    its own :class:`ProviderAttemptLedger`. That ledger enforces the adapter's
+    ``provider_max_retries`` and counts every attempt exactly once. Only
+    totals are kept here, so memory stays bounded over long runs.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._calls = 0
+        self._outcomes = {name: 0 for name in sorted(ATTEMPT_OUTCOMES)}
+        self._reasons: dict[str, int] = {}
+
+    def call(self, max_retries: int) -> "AdapterCallAttempts":
+        with self._lock:
+            self._calls += 1
+        return AdapterCallAttempts(self, max_retries)
+
+    def _add(self, outcome: str, reason: ProviderFailureReason | None) -> None:
+        with self._lock:
+            self._outcomes[outcome] += 1
+            if reason is not None:
+                self._reasons[reason.value] = self._reasons.get(reason.value, 0) + 1
+
+    def summary(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "schema": PROVIDER_ATTEMPT_ACCOUNTING_SCHEMA,
+                "calls": self._calls,
+                "attempts": sum(self._outcomes.values()),
+                **self._outcomes,
+                "failure_reasons": dict(sorted(self._reasons.items())),
+                "billing_evidence": "uncertain_attempts_may_have_been_billed",
+            }
+
+
+class AdapterCallAttempts:
+    """Attempt scope for one adapter ``generate`` call."""
+
+    _CALL_ID = "call"
+
+    def __init__(self, accounting: ProviderAttemptAccounting, max_retries: int) -> None:
+        self._accounting = accounting
+        self._ledger = ProviderAttemptLedger(max_retries=max_retries)
+        self._current: int | None = None
+
+    def begin(self) -> int:
+        self._current = self._ledger.begin(self._CALL_ID)
+        return self._current
+
+    def succeeded(self) -> None:
+        self._finish("succeeded", None)
+
+    def failed(self, exc: BaseException) -> None:
+        failure = classify_provider_exception(exc)
+        self._finish(failure.outcome, failure.reason)
+
+    def _finish(self, outcome: str, reason: ProviderFailureReason | None) -> None:
+        if self._current is None:
+            return
+        if self._ledger.finish(self._CALL_ID, self._current, outcome, reason=reason):
+            self._accounting._add(outcome, reason)

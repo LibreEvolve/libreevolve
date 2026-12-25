@@ -260,6 +260,7 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `llm_role_scheduler_scope` | `'shared'` |
 | `llm_role_backend_indices` | `{}` |
 | `llm_role_failure_quarantine_after` | `{}` |
+| `llm_role_quarantine_cooldown` | `{}` |
 | `llm_role_routes` | `{}` |
 | `llm_prompt_roles` | `{}` |
 

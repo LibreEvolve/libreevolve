@@ -72,7 +72,16 @@ from urllib.parse import urlparse
 
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.llm.client_context import validate_endpoint_url
-from libreevolve.llm.live_cancellation import redact_provider_text
+from libreevolve.llm.abortable_transport import abortable_httpx_transport
+from libreevolve.llm.live_cancellation import (
+    AttemptAborter,
+    CancellableCallOutcome,
+    ProviderAttemptAccounting,
+    ProviderCallCancelled,
+    ProviderFailureReason,
+    redact_provider_text,
+    run_provider_attempt,
+)
 from libreevolve.llm.ensemble import (
     ProviderResponseError,
     validate_backend_max_tokens,
@@ -205,8 +214,32 @@ class OllamaModelNotFoundError(OllamaRequestError):
     """The requested model is not available on the server (HTTP 404)."""
 
 
-class OllamaCallCancelledError(OllamaBackendError):
+class OllamaCallCancelledError(OllamaBackendError, ProviderCallCancelled):
     """``generate_cancellable`` observed its cancel event before finishing."""
+
+    #: Typed cancellation reason; the ensemble counts it as neither a backend
+    #: failure nor a success.
+    #: It is also a :class:`ProviderCallCancelled`, so a cancellation has
+    #: one type whether it is seen between attempts or during one.
+    reason = ProviderFailureReason.CANCELLED_CONTROLLER
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: ProviderFailureReason = ProviderFailureReason.CANCELLED_CONTROLLER,
+        call_outcome: CancellableCallOutcome | None = None,
+    ) -> None:
+        OllamaBackendError.__init__(self, message)
+        self.reason = reason
+        self.source_type = None
+        self.call_outcome = call_outcome
+
+    @classmethod
+    def from_cancelled(cls, exc: ProviderCallCancelled) -> "OllamaCallCancelledError":
+        if isinstance(exc, cls):
+            return exc
+        return cls(str(exc), reason=exc.reason, call_outcome=exc.call_outcome)
 
 
 # --------------------------------------------------------------------------
@@ -425,11 +458,21 @@ class OllamaBackend:
         self._prompt_roles = validate_prompt_role_policy(prompt_roles or {})
         self._provider_response_metadata: dict = {}
         self._sdk: ModuleType | None
+        # Aborts in-flight requests on cancellation; only for clients this
+        # adapter builds with the real SDK (fakes and injected clients keep
+        # local cancellation only).
+        self._aborter: AttemptAborter | None = None
+        self._attempt_accounting = ProviderAttemptAccounting()
         if client is None:
             self._sdk = _load_ollama_sdk()
             client_kwargs: dict[str, object] = {"host": self._host, "timeout": self._timeout_sec}
             if self._headers:
                 client_kwargs["headers"] = dict(self._headers)
+            sdk_client = getattr(self._sdk, "Client", None)
+            if isinstance(sdk_client, type) and sdk_client.__module__.split(".")[0] == "ollama":
+                abortable = abortable_httpx_transport()
+                if abortable is not None:
+                    client_kwargs["transport"], self._aborter = abortable
             self._client = self._sdk.Client(**client_kwargs)
         else:
             self._sdk = None
@@ -508,8 +551,18 @@ class OllamaBackend:
         role: str = "mutation",
         **_kwargs: object,
     ) -> str:
-        """Like ``generate`` but stops between attempts once ``cancel_event`` is set."""
+        """Like ``generate``, but ``cancel_event`` stops it before, during or between attempts.
+
+        During an attempt the in-flight request is aborted (adapter-built
+        clients) and a typed ``ProviderCallCancelled`` is raised once the
+        worker is joined.
+        """
         return self._generate(prompt, role=role, cancel_event=cancel_event)
+
+    @property
+    def attempt_accounting(self) -> dict:
+        """Record-once totals of this adapter's provider attempts."""
+        return self._attempt_accounting.summary()
 
     def _generate(
         self,
@@ -530,14 +583,30 @@ class OllamaBackend:
             request["keep_alive"] = self._keep_alive
         self._provider_response_metadata = {}
         failures: list[dict] = []
+        accounting = self._attempt_accounting.call(self._provider_max_retries)
         for attempt in range(self._provider_max_retries + 1):
             if cancel_event is not None and cancel_event.is_set():
                 raise OllamaCallCancelledError(
                     f"Ollama call cancelled before attempt {attempt + 1}"
                 )
+            accounting.begin()
             try:
-                raw = self._client.chat(**request)
+                raw = run_provider_attempt(
+                    lambda: self._client.chat(**request),
+                    cancel_event=cancel_event,
+                    aborter=self._aborter,
+                    provider="ollama",
+                )
+            except ProviderCallCancelled as exc:
+                accounting.failed(exc)
+                failures.append(provider_retry_failure(attempt, exc))
+                self._set_metadata({}, attempts=attempt + 1, failures=failures)
+                cancelled = OllamaCallCancelledError.from_cancelled(exc)
+                if cancelled is exc:
+                    raise
+                raise cancelled from None
             except Exception as exc:
+                accounting.failed(exc)
                 error = self._translate_error(exc)
                 failures.append(provider_retry_failure(attempt, error))
                 self._set_metadata({}, attempts=attempt + 1, failures=failures)
@@ -549,7 +618,10 @@ class OllamaBackend:
                 continue
             parsed = _parse_chat_response(raw)
             if parsed.error is not None:
+                accounting.failed(parsed.error)
                 failures.append(provider_retry_failure(attempt, parsed.error))
+            else:
+                accounting.succeeded()
             self._set_metadata(parsed.metadata, attempts=attempt + 1, failures=failures)
             if parsed.error is not None:
                 raise parsed.error

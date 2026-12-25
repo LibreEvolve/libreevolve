@@ -55,6 +55,11 @@ from libreevolve.llm.prompt_roles import (
     prompt_role_policy_record,
     validate_prompt_role_policy,
 )
+from libreevolve.llm.quarantine_cooldown import (
+    QuarantineCooldown,
+    parse_quarantine_cooldowns,
+    validate_quarantine_cooldown_state,
+)
 from libreevolve.llm.role_routing import (
     InvalidRoleRouteError,
     RoleRouter,
@@ -158,6 +163,7 @@ class LLMEnsemble:
         lane_quotas: Mapping[str, float] | None = None,
         breakthrough_reward_threshold: float = DEFAULT_BREAKTHROUGH_REWARD_THRESHOLD,
         role_routes: Mapping[str, Mapping] | None = None,
+        role_quarantine_cooldown: Mapping[str, Mapping[str, int]] | None = None,
     ):
         if not backends:
             raise ValueError("LLMEnsemble requires at least one backend.")
@@ -261,6 +267,17 @@ class LLMEnsemble:
                 backend_count=len(self.backends),
                 seed=0 if routing_seed is None else routing_seed,
             )
+        # Capped exponential quarantine cooldown (#361). None keeps the
+        # threshold-only quarantine, with records identical to an ensemble
+        # built without this argument.
+        cooldown_specs = parse_quarantine_cooldowns(
+            role_quarantine_cooldown,
+            thresholds=self.role_failure_quarantine_after,
+        )
+        self._quarantine_cooldown: QuarantineCooldown | None = (
+            QuarantineCooldown(cooldown_specs) if cooldown_specs else None
+        )
+        self._pending_quarantine_transitions: list[dict] = []
 
     def generate(self, prompt: str, role: str = "mutation") -> tuple[str, int]:
         """Returns (diff_text, backend_index)."""
@@ -288,7 +305,9 @@ class LLMEnsemble:
         if route is not None:
             self._enforce_role_route_call_limit(role, route.role, route.max_calls)
         self._logical_role_calls[role] = self._logical_role_calls.get(role, 0) + 1
-        excluded: set[int] = set(self._quarantined_backend_indices(role))
+        quarantine_key = self._quarantine_key(role)
+        self._advance_quarantine_cooldown(quarantine_key)
+        excluded: set[int] = set(self._quarantined_backend_indices(quarantine_key))
         fallback = (
             self.fallback
             if route is None or route.fallback is None
@@ -301,9 +320,12 @@ class LLMEnsemble:
         for fallback_attempt in range(backend_attempts):
             if attempt_index >= self.max_call_attempts:
                 break
-            if role_backend_indices is not None and not (
-                role_backend_indices - excluded
-            ):
+            eligible_indices = (
+                set(range(len(self.backends)))
+                if role_backend_indices is None
+                else role_backend_indices
+            )
+            if not (eligible_indices - excluded):
                 break
             selection_record = (
                 self._role_scheduler_record(role)
@@ -390,6 +412,9 @@ class LLMEnsemble:
                     )
                 except Exception as exc:
                     last_exc = exc
+                    # A cancellation is neither a backend failure nor a
+                    # success: no retry, fallback, penalty or quarantine.
+                    cancelled = _is_provider_cancellation(exc)
                     error_text, error_retention = _provider_error_retention_record(
                         exc,
                         mode=self.provider_error_retention_mode,
@@ -402,14 +427,19 @@ class LLMEnsemble:
                             provider_metadata_diagnostic
                         )
                     attempts_remaining = attempt_index < self.max_call_attempts
-                    will_retry = retry_attempt < self.max_retries and attempts_remaining
+                    will_retry = (
+                        not cancelled
+                        and retry_attempt < self.max_retries
+                        and attempts_remaining
+                    )
                     will_fallback = (
-                        retry_attempt >= self.max_retries
+                        not cancelled
+                        and retry_attempt >= self.max_retries
                         and fallback
                         and fallback_attempt < backend_attempts - 1
                         and attempts_remaining
                     )
-                    if reward_accounted and not will_retry:
+                    if reward_accounted and not will_retry and not cancelled:
                         self._counts[idx] += 1
                         self._record_role_scheduler_count(role, idx)
                         self._observe_bandit_pull(policy_owner, idx, None)
@@ -421,12 +451,16 @@ class LLMEnsemble:
                             provider_metadata.get("usage"),
                             exc=exc if failure_category == "rate_limit" else None,
                         )
-                    failure_policy_state = self._record_provider_failure_policy_state(
-                        role=role,
-                        backend_idx=idx,
-                        category=failure_category,
-                        will_retry=will_retry,
-                        reward_accounted=reward_accounted,
+                    failure_policy_state = (
+                        _CANCELLATION_FAILURE_POLICY_STATE
+                        if cancelled
+                        else self._record_provider_failure_policy_state(
+                            role=quarantine_key,
+                            backend_idx=idx,
+                            category=failure_category,
+                            will_retry=will_retry,
+                            reward_accounted=reward_accounted,
+                        )
                     )
                     cost_estimate = _provider_cost_estimate_record(
                         record["backend_metadata"],
@@ -451,6 +485,10 @@ class LLMEnsemble:
                                 will_retry=will_retry,
                                 will_fallback=will_fallback,
                                 state=failure_policy_state,
+                                cooldown_configured=(
+                                    self._quarantine_cooldown is not None
+                                    and self._quarantine_cooldown.has(quarantine_key)
+                                ),
                             ),
                             "cancellation_record": _provider_cancellation_record(
                                 record,
@@ -471,6 +509,8 @@ class LLMEnsemble:
                         }
                     )
                     self._append_call_record(record)
+                    if cancelled:
+                        raise
                     continue
                 provider_metadata, provider_metadata_diagnostic = (
                     _backend_provider_response_metadata_telemetry(backend)
@@ -489,7 +529,7 @@ class LLMEnsemble:
                     self._counts[idx] += 1
                     self._record_role_scheduler_count(role, idx)
                     self._observe_bandit_pull(policy_owner, idx, record["id"])
-                self._record_provider_success(role, idx)
+                self._record_provider_success(quarantine_key, idx)
                 cost_estimate = _provider_cost_estimate_record(
                     record["backend_metadata"],
                     provider_metadata.get("usage"),
@@ -527,7 +567,11 @@ class LLMEnsemble:
                     )
                 return response, idx
             excluded.add(idx)
-        assert last_exc is not None
+        if last_exc is None:
+            raise LLMBackendsQuarantinedError(
+                f"every backend eligible for role {role!r} is quarantined "
+                f"(quarantine key {quarantine_key!r}); no provider attempt was made"
+            )
         raise last_exc
 
     def _acquire_rate_limit(
@@ -617,6 +661,8 @@ class LLMEnsemble:
             self.call_history_retention,
         )
         summary["usage_provenance"] = self.usage_provenance_summary
+        if self._quarantine_cooldown is not None:
+            summary["provider_quarantine_cooldown"] = self._quarantine_cooldown.summary()
         return summary
 
     @property
@@ -694,6 +740,13 @@ class LLMEnsemble:
                 if self._role_router is None
                 else {"role_routing_state": self._role_router.snapshot()}
             ),
+            **(
+                {}
+                if self._quarantine_cooldown is None
+                else {
+                    "provider_quarantine_cooldown_state": self._quarantine_cooldown.snapshot()
+                }
+            ),
         }
 
     @property
@@ -770,6 +823,8 @@ class LLMEnsemble:
             payload["bandit_policy_state"] = self._bandit_policy.fingerprint_payload()
         if self._role_router is not None:
             payload["role_routing_state"] = self._role_router.snapshot()
+        if self._quarantine_cooldown is not None:
+            payload["provider_quarantine_cooldown_state"] = self._quarantine_cooldown.snapshot()
         canonical = json.dumps(
             payload,
             sort_keys=True,
@@ -839,6 +894,19 @@ class LLMEnsemble:
                     "without role routes"
                 )
             self._role_router.restore(routing_state)
+        cooldown_state = state.get("provider_quarantine_cooldown_state")
+        if cooldown_state is not None:
+            if self._quarantine_cooldown is None:
+                raise ValueError(
+                    "scheduler provider_quarantine_cooldown_state cannot restore into an "
+                    "ensemble without role_quarantine_cooldown"
+                )
+            self._quarantine_cooldown.restore(cooldown_state, backend_count=len(self.backends))
+        elif self._quarantine_cooldown is not None:
+            # A snapshot from before the cooldown was configured: restart the
+            # cooldown clocks, but leave the threshold quarantine state as restored.
+            self._quarantine_cooldown = QuarantineCooldown(self._quarantine_cooldown.specs)
+        self._pending_quarantine_transitions = []
 
     def set_call_record_sink(self, sink: Callable[[dict], None] | None) -> None:
         if sink is not None and not callable(sink):
@@ -893,6 +961,11 @@ class LLMEnsemble:
 
     def _append_call_record(self, record: dict) -> None:
         record = dict(record)
+        if self._pending_quarantine_transitions:
+            # Optional and versioned: present only on records where a
+            # quarantine cooldown transition happened.
+            record["quarantine_transitions"] = self._pending_quarantine_transitions
+            self._pending_quarantine_transitions = []
         record["sequence_id"] = self._call_history_total_records + 1
         self._call_history_total_records += 1
         if record.get("status") in {"ok", "error"}:
@@ -1145,6 +1218,32 @@ class LLMEnsemble:
         }
         return matches or None
 
+    def _quarantine_key(self, role: str) -> str:
+        """Quarantine scope of a call role.
+
+        It is the role itself when it has a threshold (unchanged behaviour).
+        Otherwise, for a #362-routed role whose route role has a threshold,
+        it is that route role, so ``feedback:*`` labels share one quarantine
+        of the ``feedback`` route's backends.
+        """
+        if role in self.role_failure_quarantine_after or self._role_router is None:
+            return role
+        route = self._role_router.route_for(role)
+        if route is not None and route.role in self.role_failure_quarantine_after:
+            return route.role
+        return role
+
+    def _advance_quarantine_cooldown(self, key: str) -> None:
+        cooldown = self._quarantine_cooldown
+        if cooldown is None or not cooldown.has(key):
+            return
+        for transition in cooldown.tick(key):
+            backend_state = self._provider_failure_state.get(key, {}).get(transition["backend_idx"])
+            if backend_state is not None:
+                backend_state["quarantined"] = False
+                backend_state["consecutive_failures"] = 0
+            self._pending_quarantine_transitions.append(transition)
+
     def _record_provider_failure_policy_state(
         self,
         *,
@@ -1190,9 +1289,21 @@ class LLMEnsemble:
         backend_state["total_failures"] += 1
         backend_state["consecutive_failures"] += 1
         backend_state["last_failure_category"] = category
-        if backend_state["consecutive_failures"] >= threshold:
+        was_quarantined = bool(backend_state["quarantined"])
+        cooldown = self._quarantine_cooldown
+        if cooldown is not None and cooldown.has(role) and cooldown.in_probation(role, backend_idx):
+            # A released backend that fails again goes straight back, for a
+            # doubled (capped) cooldown.
+            backend_state["quarantined"] = True
+            quarantine_decision = "quarantined_role_backend_on_probation_failure"
+            self._pending_quarantine_transitions.append(cooldown.quarantine(role, backend_idx))
+        elif backend_state["consecutive_failures"] >= threshold:
             backend_state["quarantined"] = True
             quarantine_decision = "quarantined_role_backend_after_threshold"
+            if cooldown is not None and cooldown.has(role) and not was_quarantined:
+                self._pending_quarantine_transitions.append(
+                    cooldown.quarantine(role, backend_idx)
+                )
         else:
             quarantine_decision = "not_quarantined_below_role_threshold"
         penalty_decision = (
@@ -1211,6 +1322,11 @@ class LLMEnsemble:
         }
 
     def _record_provider_success(self, role: str, backend_idx: int) -> None:
+        cooldown = self._quarantine_cooldown
+        if cooldown is not None and cooldown.has(role):
+            recovered = cooldown.succeed(role, backend_idx)
+            if recovered is not None:
+                self._pending_quarantine_transitions.append(recovered)
         role_state = self._provider_failure_state.get(role)
         if role_state is None:
             return
@@ -1669,6 +1785,37 @@ class ProviderResponseError(ValueError):
         self.category = category
         self.source = source
         self.value_type = value_type
+
+
+class LLMBackendsQuarantinedError(RuntimeError):
+    """Every backend a role may use is quarantined, so no attempt was made."""
+
+
+# Failure-policy state recorded for a cancelled attempt: it is counted as
+# neither a failure nor a success, so no quarantine or penalty applies.
+_CANCELLATION_FAILURE_POLICY_STATE = {
+    "quarantine_policy": "disabled",
+    "quarantine_decision": "not_counted_cancellation",
+    "penalty_policy": "disabled",
+    "penalty_decision": "not_penalized_cancellation",
+    "quarantine_threshold": None,
+    "consecutive_failures": None,
+    "backend_quarantined": False,
+}
+
+
+def _is_provider_cancellation(exc: BaseException) -> bool:
+    """Whether ``exc`` is a typed controller/interrupt cancellation.
+
+    Duck-typed on a ``reason`` with ``is_cancellation`` (see
+    ``live_cancellation.ProviderFailureReason``) so this module does not
+    import the adapters. A per-attempt deadline is a timeout, not a
+    cancellation, and still counts as a failure.
+    """
+    reason = getattr(exc, "reason", None)
+    if getattr(reason, "is_cancellation", False) is not True:
+        return False
+    return getattr(reason, "value", None) != "cancelled_deadline"
 
 
 class LLMRoleCallLimitError(RuntimeError):
@@ -2152,6 +2299,7 @@ def _provider_failure_policy_record(
     will_retry: bool,
     will_fallback: bool,
     state: dict,
+    cooldown_configured: bool = False,
 ) -> dict:
     record = {
         "schema": "libreevolve.provider_failure_policy.v1",
@@ -2172,7 +2320,11 @@ def _provider_failure_policy_record(
             "consecutive_failures": state["consecutive_failures"],
             "backend_quarantined": state["backend_quarantined"],
             "remaining_gap": (
-                "role_specific_quarantine_penalty_and_cross_run_resume_policy_not_implemented"
+                # With a cooldown, quarantine recovers and resumes from snapshots;
+                # what stays unverified is the live provider's own health.
+                "live_provider_health_unverified_offline_policy_only"
+                if cooldown_configured
+                else "role_specific_quarantine_penalty_and_cross_run_resume_policy_not_implemented"
             ),
         })
     return record
@@ -2588,6 +2740,7 @@ def _validate_scheduler_state(
         "selection_seed_state",
         "bandit_policy_state",
         "role_routing_state",
+        "provider_quarantine_cooldown_state",
     }
     unsupported = sorted(set(state) - supported_fields)
     if unsupported:
@@ -2595,6 +2748,11 @@ def _validate_scheduler_state(
     if "role_routing_state" in state:
         validate_role_routing_state(
             state["role_routing_state"],
+            backend_count=backend_count,
+        )
+    if "provider_quarantine_cooldown_state" in state:
+        validate_quarantine_cooldown_state(
+            state["provider_quarantine_cooldown_state"],
             backend_count=backend_count,
         )
     if "counts" not in state or "wins" not in state or "total" not in state:
@@ -4279,6 +4437,7 @@ def build_llm(config) -> LLMEnsemble:
         role_backend_indices=config.llm_role_backend_indices,
         role_failure_quarantine_after=config.llm_role_failure_quarantine_after,
         role_routes=getattr(config, "llm_role_routes", None) or None,
+        role_quarantine_cooldown=getattr(config, "llm_role_quarantine_cooldown", None) or None,
         # Only the #290 breadth-depth strategies draw from this seed.
         bandit_seed=_bandit_seed_from_config(config),
     )

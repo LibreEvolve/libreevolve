@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import random
+import threading
 import time
 from collections.abc import Callable, Mapping
 from copy import deepcopy
@@ -24,6 +25,7 @@ from types import ModuleType
 from typing import Any
 
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.llm.abortable_transport import abortable_sdk_http_client
 from libreevolve.llm.client_context import copy_client_context
 from libreevolve.llm.ensemble import (
     ProviderResponseError,
@@ -31,6 +33,13 @@ from libreevolve.llm.ensemble import (
     validate_backend_model_id,
     validate_llm_prompt,
     validate_llm_response_text,
+)
+from libreevolve.llm.live_cancellation import (
+    AttemptAborter,
+    ProviderAttemptAccounting,
+    ProviderCallCancelled,
+    run_provider_attempt,
+    wait_backoff_or_cancel,
 )
 from libreevolve.llm.openai_compat import (
     DEFAULT_OPENAI_API_KEY_ENV,
@@ -262,6 +271,10 @@ class OpenAIBackend:
         self._settings = settings
         self._client_context = settings.client_context()
         self._secrets = (settings.api_key,)
+        # Aborts in-flight requests on cancellation; only for clients this
+        # adapter builds (an injected client keeps local cancellation only).
+        self._aborter: AttemptAborter | None = None
+        self._attempt_accounting = ProviderAttemptAccounting()
         self._client = client if client is not None else self._build_client(settings)
         self._provider_response_metadata: dict = {}
         self._last_usage: OpenAITokenUsage | None = None
@@ -274,6 +287,9 @@ class OpenAIBackend:
             "max_retries": 0,
         }
         kwargs.update(settings.client_context())
+        abortable = abortable_sdk_http_client(sdk)
+        if abortable is not None:
+            kwargs["http_client"], self._aborter = abortable
         try:
             return sdk.OpenAI(**kwargs)
         except Exception as exc:
@@ -295,6 +311,35 @@ class OpenAIBackend:
         return f"openai/{self._model}"
 
     def generate(self, prompt: str, **kwargs: Any) -> str:
+        return self._generate(prompt, kwargs, cancel_event=None)
+
+    def generate_cancellable(
+        self,
+        prompt: str,
+        *,
+        cancel_event: threading.Event,
+        role: str = "mutation",
+        **kwargs: Any,
+    ) -> str:
+        """Like ``generate``, but ``cancel_event`` aborts the request in flight.
+
+        A set event raises a typed ``ProviderCallCancelled``
+        (``cancelled_controller``) instead of starting or retrying an attempt.
+        """
+        return self._generate(prompt, {**kwargs, "role": role}, cancel_event=cancel_event)
+
+    @property
+    def attempt_accounting(self) -> dict:
+        """Record-once totals of this adapter's provider attempts."""
+        return self._attempt_accounting.summary()
+
+    def _generate(
+        self,
+        prompt: str,
+        kwargs: Mapping[str, Any],
+        *,
+        cancel_event: threading.Event | None,
+    ) -> str:
         prompt = validate_llm_prompt(prompt)
         role = kwargs.get("role") or "mutation"
         system = kwargs.get("system")
@@ -303,17 +348,31 @@ class OpenAIBackend:
         self._provider_response_metadata = {}
         self._last_usage = None
         failures: list[dict] = []
+        attempts = self._attempt_accounting.call(self._provider_max_retries)
+        generate_once = (
+            self._generate_responses if self._api_mode == "responses" else self._generate_chat
+        )
         for attempt in range(self._provider_max_retries + 1):
+            attempts.begin()
             try:
-                if self._api_mode == "responses":
-                    text = self._generate_responses(prompt, role=role, system=system)
-                else:
-                    text = self._generate_chat(prompt, role=role, system=system)
+                text = run_provider_attempt(
+                    lambda: generate_once(prompt, role=role, system=system),
+                    cancel_event=cancel_event,
+                    aborter=self._aborter,
+                    provider="openai",
+                )
+            except ProviderCallCancelled as exc:
+                attempts.failed(exc)
+                failures.append(provider_retry_failure(attempt, exc))
+                self._record_retry(attempt, failures)
+                raise
             except ProviderResponseError as exc:
+                attempts.failed(exc)
                 failures.append(provider_retry_failure(attempt, exc))
                 self._record_retry(attempt, failures)
                 raise
             except Exception as exc:
+                attempts.failed(exc)
                 failure = self._translate_error(exc, attempts=attempt + 1)
                 if failure is None:
                     leak_guard = self._unclassified_redaction_error(exc, attempts=attempt + 1)
@@ -326,8 +385,18 @@ class OpenAIBackend:
                 self._record_retry(attempt, failures)
                 if not failure.retryable or attempt >= self._provider_max_retries:
                     raise failure from None
-                self._sleep(self._backoff_delay(attempt, exc))
+                try:
+                    wait_backoff_or_cancel(
+                        self._backoff_delay(attempt, exc),
+                        cancel_event,
+                        sleep=self._sleep,
+                        provider="openai",
+                    )
+                except ProviderCallCancelled as cancelled:
+                    # Unchained: the SDK exception being handled may echo headers.
+                    raise cancelled from None
                 continue
+            attempts.succeeded()
             self._record_retry(attempt, failures)
             return text
         raise AssertionError("unreachable: retry loop always returns or raises")

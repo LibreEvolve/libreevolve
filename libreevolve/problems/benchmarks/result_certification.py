@@ -20,6 +20,19 @@ Supported claim kinds (``libreevolve.result_claim.v1``):
     :func:`libreevolve.cli_benchmarks.verify_benchmark` against a freshly
     pinned reference bundle; the claimed quantized score, acceptance and
     (optionally) receipt digest must match the fresh run.
+``tensor_rank_witness`` (#263 part 2)
+    The claim cites a ``libreevolve.tensor_rank_witness`` record, which is
+    re-verified exactly over the claimed field with
+    :func:`libreevolve.problems.benchmarks.tensor_rank_witness.verify_witness_record`.
+    The shape and rank must match.
+``geometry_construction`` (#263 part 2)
+    The claim cites a ``libreevolve.combinatorial_geometry.construction``
+    record (Heilbronn, spherical code or polygon separation). It is
+    re-verified exactly with
+    :func:`libreevolve.problems.benchmarks.combinatorial_geometry.verify_construction_record`.
+    The exact rational objective, quantized at the claim's precision, must
+    equal ``claimed_value``. The verifier's display float is dropped from the
+    record.
 
 Every cited artifact is re-hashed first. A claim whose artifacts changed
 since it was written is rejected with ``artifact_digest_mismatch`` before
@@ -35,7 +48,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal, localcontext
 from enum import Enum
+from fractions import Fraction
 import json
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -56,7 +71,7 @@ from .matrix_certification import verify_certificate_record
 
 CLAIM_SCHEMA = "libreevolve.result_claim.v1"
 RESULT_CERTIFICATION_SCHEMA = "libreevolve.result_certification.v1"
-CLAIM_KINDS = ("matrix_decomposition", "benchmark_candidate")
+CLAIM_KINDS = ("matrix_decomposition", "benchmark_candidate", "tensor_rank_witness", "geometry_construction")
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 
 
@@ -299,6 +314,76 @@ def _certify_benchmark(claim: Mapping[str, Any], resolved: Mapping[str, Path], r
     return record
 
 
+def _certify_witness(claim: Mapping[str, Any], resolved: Mapping[str, Path]) -> dict[str, Any]:
+    from .tensor_rank_witness import verify_witness_record
+
+    shape = claim.get("expected_shape")
+    rank = claim.get("claimed_rank")
+    field_name = claim.get("field")
+    if (
+        not isinstance(shape, list)
+        or len(shape) != 3
+        or any(type(item) is not int or item < 1 for item in shape)
+        or type(rank) is not int
+        or rank < 1
+        or field_name not in ("Z", "Q", "R", "C", "F2")
+    ):
+        raise _Reject(
+            CertificationReason.CLAIM_MALFORMED, "expected_shape [n,m,p], claimed_rank >= 1 and a field required"
+        )
+    fresh = verify_witness_record(_load_json(_cited(claim, "witness_path", resolved)), field_name)  # type: ignore[arg-type]
+    record = fresh.to_record()
+    if not fresh.valid:
+        raise _Reject(CertificationReason.FRESH_CHECK_FAILED, f"witness rejected: {list(fresh.issues)}", record)
+    if fresh.claimed_rank != rank or fresh.shape != tuple(shape):
+        raise _Reject(
+            CertificationReason.CLAIMED_VALUE_MISMATCH,
+            f"claim says rank {rank} for {tuple(shape)}, witness has rank {fresh.claimed_rank} for {fresh.shape}",
+            record,
+        )
+    return record
+
+
+def _fraction_decimal(value: Fraction, precision: int) -> str:
+    with localcontext() as context:
+        context.prec = 60
+        return quantize(str(Decimal(value.numerator) / Decimal(value.denominator)), precision)
+
+
+def _certify_geometry(claim: Mapping[str, Any], resolved: Mapping[str, Path]) -> dict[str, Any]:
+    from .combinatorial_geometry import verify_construction_record
+
+    precision = claim.get("score_precision")
+    claimed = claim.get("claimed_value")
+    problem = claim.get("problem")
+    if (
+        not valid_precision(precision)
+        or parse_quantized(claimed, precision) is None  # type: ignore[arg-type]
+        or not isinstance(problem, str)
+    ):
+        raise _Reject(
+            CertificationReason.CLAIM_MALFORMED,
+            "geometry claims need problem, score_precision and a quantized claimed_value",
+        )
+    construction = _load_json(_cited(claim, "construction_path", resolved))  # type: ignore[arg-type]
+    if not isinstance(construction, Mapping):
+        raise _Reject(CertificationReason.ARTIFACT_UNREADABLE, "construction must be a JSON object")
+    fresh = verify_construction_record(construction)
+    record = fresh.to_record()
+    record.pop("approx_value", None)  # display float; never part of a certificate
+    if not fresh.valid or fresh.exact_value is None:
+        raise _Reject(CertificationReason.FRESH_CHECK_FAILED, f"construction rejected: {list(fresh.issues)}", record)
+    if fresh.problem != problem:
+        raise _Reject(CertificationReason.CLAIMED_VALUE_MISMATCH, f"construction is a {fresh.problem!r} instance", record)
+    value = _fraction_decimal(fresh.exact_value, precision)  # type: ignore[arg-type]
+    record["value_quantized"] = value
+    if value != claimed:
+        raise _Reject(
+            CertificationReason.CLAIMED_VALUE_MISMATCH, f"claimed value {claimed} != exact value {value}", record
+        )
+    return record
+
+
 def certify_result(claim: object, artifact_root: str | Path) -> ResultCertification:
     """Re-certify ``claim`` from the artifacts under ``artifact_root``.
 
@@ -328,9 +413,15 @@ def certify_result(claim: object, artifact_root: str | Path) -> ResultCertificat
         if kind == "matrix_decomposition":
             fresh = _certify_matrix(claim, resolved)
             detail = "exact certificate re-derived from the decomposition artifact"
-        else:
+        elif kind == "benchmark_candidate":
             fresh = _certify_benchmark(claim, resolved, root)
             detail = "candidate re-scored by a freshly pinned reference verifier"
+        elif kind == "tensor_rank_witness":
+            fresh = _certify_witness(claim, resolved)
+            detail = "tensor-rank witness re-verified exactly over its field"
+        else:
+            fresh = _certify_geometry(claim, resolved)
+            detail = "geometry construction re-verified exactly"
     except _Reject as rejection:
         return ResultCertification(
             claim_id, claim_digest, kind, tier, False, rejection.reason, rejection.detail, rejection.fresh

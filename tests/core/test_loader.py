@@ -8,7 +8,12 @@ import subprocess
 import sys
 import pytest, yaml
 from libreevolve.core.yaml_utils import safe_load_unique
-from libreevolve.problems.loader import load_problem, Problem
+from libreevolve.problems.loader import (
+    load_problem,
+    Problem,
+    ProblemLoadError,
+    ProblemLoadReason,
+)
 
 def _make(tmp):
     d = Path(tmp)
@@ -184,10 +189,13 @@ def test_rejects_secret_like_top_level_seed_file_path_without_leak():
         secret_name = "api_key=sk-proj_seedpathsecret1234567890.py"  # pragma: allowlist secret
         (seed_root / secret_name).write_text("x = 1\n", encoding="utf-8")
 
-        with pytest.raises(ValueError, match="secret-like text") as excinfo:
+        # The load-time preflight rejects the path before any seed is read.
+        with pytest.raises(ProblemLoadError) as excinfo:
             load_problem(d)
 
+        assert excinfo.value.reason is ProblemLoadReason.NONCANONICAL_SEED_PATH
         assert "sk-proj_seedpathsecret" not in str(excinfo.value)
+        assert "sk-proj_seedpathsecret" not in repr(excinfo.value)
 
 
 def test_raises_on_missing_dir():
@@ -1084,10 +1092,12 @@ def test_rejects_secret_like_seed_workspace_directory_path_without_leak():
         seed.mkdir()
         (seed / "main.py").write_text("x = 1\n", encoding="utf-8")
 
-        with pytest.raises(ValueError, match="Seed source path must not contain secret-like text") as excinfo:
+        with pytest.raises(ProblemLoadError) as excinfo:
             load_problem(d)
 
+        assert excinfo.value.reason is ProblemLoadReason.NONCANONICAL_SEED_PATH
         assert "sk-proj_seedworkspacepathsecret" not in str(excinfo.value)
+        assert "sk-proj_seedworkspacepathsecret" not in repr(excinfo.value)
 
 
 def test_skips_hidden_top_level_seed_file():
@@ -1506,8 +1516,11 @@ def test_rejects_unicode_equivalent_seed_workspace_paths():
         if len([p for p in seed.iterdir() if p.is_file()]) < 2:
             pytest.skip("filesystem normalizes Unicode filenames")
 
-        with pytest.raises(ValueError, match="Duplicate candidate path after normalization"):
+        # The decomposed spelling is not a canonical candidate path, so the
+        # load-time preflight rejects it before duplicates are compared.
+        with pytest.raises(ProblemLoadError) as excinfo:
             load_problem(d)
+        assert excinfo.value.reason is ProblemLoadReason.NONCANONICAL_SEED_PATH
 
 
 def test_rejects_malformed_top_level_seed_evolve_blocks():
@@ -1654,8 +1667,10 @@ def test_rejects_linked_initial_programs_root_before_seed_loading(tmp_path, monk
 
     monkeypatch.setattr("libreevolve.problems.loader._is_link", fake_is_link)
 
-    with pytest.raises(ValueError, match="Seed root links are not supported"):
+    with pytest.raises(ProblemLoadError) as excinfo:
         load_problem(d)
+    assert excinfo.value.reason is ProblemLoadReason.LINK
+    assert excinfo.value.path == "initial_programs"
 
 
 def test_rejects_unreadable_initial_programs_root_with_redacted_diagnostic(
@@ -1710,8 +1725,10 @@ def test_rejects_initial_programs_directory_symlink_root(tmp_path):
     except OSError as exc:
         pytest.skip(f"directory symlink creation is unavailable: {exc}")
 
-    with pytest.raises(ValueError, match="Seed root links are not supported"):
+    with pytest.raises(ProblemLoadError) as excinfo:
         load_problem(d)
+    assert excinfo.value.reason is ProblemLoadReason.LINK
+    assert excinfo.value.path == "initial_programs"
 
 
 def test_allows_marker_like_literals_in_workspace_seed_files():
@@ -1751,8 +1768,9 @@ def test_rejects_seed_workspace_file_symlink_escape(tmp_path):
     except OSError as exc:
         pytest.skip(f"file symlink creation is unavailable: {exc}")
 
-    with pytest.raises(ValueError, match="Seed workspace links are not supported"):
+    with pytest.raises(ProblemLoadError) as excinfo:
         load_problem(d)
+    assert excinfo.value.reason is ProblemLoadReason.LINK
 
 
 def test_embedded_only_validator_exemption_requires_every_stage_to_be_embedded():
@@ -1830,8 +1848,9 @@ def test_rejects_windows_junction_in_seed_workspace(tmp_path):
     if result.returncode != 0:
         pytest.skip(f"junction creation is unavailable: {result.stderr or result.stdout}")
 
-    with pytest.raises(ValueError, match="Seed workspace links are not supported"):
+    with pytest.raises(ProblemLoadError) as excinfo:
         load_problem(d)
+    assert excinfo.value.reason is ProblemLoadReason.LINK
 
 
 # ---------------------------------------------------------------------------
@@ -2145,8 +2164,10 @@ def test_context_file_symlink_escaping_problem_is_rejected(tmp_path):
     _symlink_or_skip(_context(problem) / "leak.txt", outside)
     error = _context_error(problem)
     assert error.code is ContextLoadFailure.LINK
-    with pytest.raises(ContextLoadError):
+    with pytest.raises(ProblemLoadError) as excinfo:
         load_problem(problem)
+    assert excinfo.value.reason is ProblemLoadReason.LINK
+    assert excinfo.value.path == "context/leak.txt"
 
 
 def test_context_directory_symlinks_are_rejected(tmp_path):

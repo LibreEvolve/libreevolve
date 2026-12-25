@@ -12,6 +12,7 @@ recursive-include libreevolve/problems/examples/candidate_runner_c *.md *.txt *.
 recursive-include libreevolve/problems/examples/candidate_runner_python_oci *.md *.txt *.yaml *.py *.lock
 recursive-include examples *.md *.py *.jsonl
 recursive-include libreevolve/problems/examples/matrix_multiplication *.md *.txt *.yaml *.json
+recursive-include libreevolve/problems/examples/matrix_4x4_complex *.md *.txt *.yaml
 recursive-include libreevolve/problems/benchmarks/tcs_hardness *.md
 recursive-include docs *.md
 recursive-include brand *.md *.json *.py

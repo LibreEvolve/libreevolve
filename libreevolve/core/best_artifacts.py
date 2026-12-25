@@ -5,7 +5,15 @@ import shutil
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
+from libreevolve.core.export_validator_boundary import (
+    VALIDATOR_BOUNDARY_BINDING_FIELD,
+    VALIDATOR_BOUNDARY_BINDING_REASONS,
+    ValidatorBoundaryBindingError,
+    compute_validator_boundary_binding,
+)
 from libreevolve.core.jsonl import (
+    StrictJsonlError,
+    iter_strict_jsonl_objects,
     load_strict_json_object,
     strict_json_dump,
 )
@@ -28,11 +36,63 @@ def writes_best_py(primary_file: object) -> bool:
 
 
 def export_best_artifacts(program, run_dir: Path) -> dict:
+    """Write ``best.py``/``best_workspace`` and return the export record.
+
+    When ``run_dir`` holds a run ``manifest.json``, the program must first
+    pass the run's validator boundary (#658): otherwise nothing is written and
+    the failed record carries a typed ``reason`` from
+    :data:`BEST_ARTIFACT_VALIDATOR_BOUNDARY_REASONS`. A completed record then
+    carries the optional ``validator_boundary_binding`` field.
+    """
     try:
+        binding = best_artifact_validator_boundary_binding(program, run_dir)
         best_py, best_workspace = _write_best_artifacts(program, run_dir)
     except Exception as exc:
         return best_artifact_export_failure_record(run_dir, exc)
-    return best_artifact_export_success_record(run_dir, best_py, best_workspace)
+    record = best_artifact_export_success_record(run_dir, best_py, best_workspace)
+    if binding is not None:
+        record[VALIDATOR_BOUNDARY_BINDING_FIELD] = binding
+    return record
+
+
+def best_artifact_validator_boundary_binding(program, run_dir: Path) -> dict | None:
+    """Bind ``program`` to the validator boundary recorded in ``run_dir``.
+
+    Returns ``None`` when ``run_dir`` has no ``manifest.json`` (a bare
+    directory is not a run, so there is no boundary to bind). Raises
+    :class:`BestArtifactValidatorBoundaryError` when the run's validator
+    boundary did not admit ``program``. Reads only; never writes the run.
+    """
+    run_dir = Path(run_dir)
+    manifest_path = run_dir / "manifest.json"
+    if not manifest_path.exists() and not manifest_path.is_symlink():
+        return None
+    try:
+        manifest = load_strict_json_object(manifest_path, source="manifest.json")
+        history_path = run_dir / "history.jsonl"
+        history = (
+            list(iter_strict_jsonl_objects(history_path, stream_name="history.jsonl"))
+            if history_path.exists()
+            else []
+        )
+    except (OSError, ValueError, StrictJsonlError) as exc:
+        raise BestArtifactValidatorBoundaryError(
+            "validator_boundary_inconsistent",
+            f"run records are unreadable: {_bounded_redacted_text(str(exc))}",
+        ) from exc
+    primary_file = getattr(program, "primary_file", "main.py")
+    try:
+        workspace = program.workspace()
+        return compute_validator_boundary_binding(
+            run_dir,
+            manifest,
+            history,
+            program.id,
+            expected_files=dict(workspace.files),
+            expected_primary_file=primary_file,
+        )
+    except ValidatorBoundaryBindingError as exc:
+        raise BestArtifactValidatorBoundaryError(exc.reason, exc.detail) from exc
 
 
 def attach_best_artifact_export(runtime: dict, record: dict | None) -> None:
@@ -514,6 +574,38 @@ class BestArtifactExportStatusError(BestArtifactExportError):
         self.cleanup_errors = []
         self.preserved_paths = ()
         OSError.__init__(self, _bounded_redacted_text(message))
+
+    def to_manifest_record(self) -> dict:
+        record = super().to_manifest_record()
+        record["reason"] = self.reason
+        return record
+
+
+#: Reasons :func:`export_best_artifacts` refuses a best program at the
+#: validator boundary (#658).
+BEST_ARTIFACT_VALIDATOR_BOUNDARY_REASONS = VALIDATOR_BOUNDARY_BINDING_REASONS
+
+
+class BestArtifactValidatorBoundaryError(BestArtifactExportError):
+    """The best program did not pass the validator boundary that admits a best.
+
+    A :class:`BestArtifactExportError`. ``reason`` is one of
+    :data:`BEST_ARTIFACT_VALIDATOR_BOUNDARY_REASONS`. Raised before any file
+    is written.
+    """
+
+    def __init__(self, reason: str, message: str) -> None:
+        if reason not in BEST_ARTIFACT_VALIDATOR_BOUNDARY_REASONS:
+            raise ValueError(f"unknown best-artifact validator boundary reason: {reason!r}")
+        self.reason = reason
+        self.original_error_type = reason
+        self.original_error = _bounded_redacted_text(message)
+        self.rollback_errors = []
+        self.cleanup_errors = []
+        self.preserved_paths = ()
+        OSError.__init__(
+            self, _bounded_redacted_text(f"validator boundary refused export [{reason}]: {message}")
+        )
 
     def to_manifest_record(self) -> dict:
         record = super().to_manifest_record()

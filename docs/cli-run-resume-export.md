@@ -45,3 +45,17 @@ python3 -m libreevolve verify-export --export exported/ --problem PROBLEM_DIR \
 `verify-export` runs `libreevolve.export_verification` in a fresh `-I`
 interpreter and exits 0 only when the receipt passed. Candidate code runs in
 local host subprocesses, which are not a security sandbox.
+
+Both exports are bound to the run's validator boundary (#658). The run's own
+`best.py`/`best_workspace` export, `export` and `verify-export` refuse a best
+program that is invalid, was not admitted as valid, has no validator
+boundary, did not run and pass all its stages, or was scored by a validator
+the run manifest does not pin. They also refuse a run whose persisted
+validator-boundary evidence is inconsistent. Each refusal carries one typed
+reason. A completed export records the optional
+`libreevolve.export_validator_boundary_binding.v1` record as
+`validator_boundary_binding`. `verify-export` recomputes it from the copied
+run records and checks that the problem directory's validator bytes still
+match. A mismatch fails with `validator_boundary_mismatch`. The binding shows
+that the records agree with each other. It cannot show they were not forged
+as a whole.

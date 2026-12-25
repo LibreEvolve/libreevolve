@@ -20,6 +20,13 @@ Two steps, meant to run in **different processes**:
    ``failed`` and, on failure, exactly one reason from
    :class:`ExportVerificationFailure`.
 
+Both export and verification also bind the best program to the run's
+validator boundary (#658, :mod:`libreevolve.core.export_validator_boundary`):
+the export manifest's optional ``validator_boundary_binding`` field records
+the validator execution policy, evaluator source bundle, validator file and
+evaluation result the export is bound to, and verification recomputes it from
+the copied run records and the problem directory.
+
 Both schemas are new versioned records. They do not change any of the frozen
 cross-tier formats in ``docs/adr/alphaevolve_data_contracts.md``.
 
@@ -55,6 +62,8 @@ RUN_RECORDS_DIR = "run"
 EXPORT_MANIFEST_NAME = "export_manifest.json"
 RUN_MANIFEST_NAME = "manifest.json"
 RUN_HISTORY_NAME = "history.jsonl"
+#: Optional export-manifest field; see :mod:`libreevolve.core.export_validator_boundary`.
+VALIDATOR_BOUNDARY_BINDING_FIELD = "validator_boundary_binding"
 
 DEFAULT_SCORE_TOLERANCE = 1e-9
 MAX_EXPORT_FILES = 1_000
@@ -79,6 +88,7 @@ class ExportVerificationFailure(str, Enum):
     REFERENCE_REJECTED = "reference_rejected"
     REFERENCE_INVALID = "reference_invalid"
     SCORE_MISMATCH = "score_mismatch"
+    VALIDATOR_BOUNDARY_MISMATCH = "validator_boundary_mismatch"
 
 
 class ExportError(ValueError):
@@ -317,6 +327,9 @@ def export_best_artifact(run_dir: str | os.PathLike[str], destination: str | os.
     claimed = _finite((best_row.get("metrics") or {}).get(metric))
     if claimed is None:
         raise ExportError("score_missing", f"best program has no finite {metric!r} metric")
+    binding = _export_validator_boundary_binding(
+        run_path, run_manifest, history, best_row, best_export
+    )
 
     manifest = {
         "schema": EXPORT_MANIFEST_SCHEMA,
@@ -338,6 +351,7 @@ def export_best_artifact(run_dir: str | os.PathLike[str], destination: str | os.
             "seed_index": seed_index,
             "workspace_sha256": _canonical_workspace_sha256(seed_files, seed_primary),
         },
+        VALIDATOR_BOUNDARY_BINDING_FIELD: binding,
     }
     staging = dest.with_name(dest.name + ".partial")
     if staging.exists() or _is_link(staging):
@@ -359,6 +373,32 @@ def export_best_artifact(run_dir: str | os.PathLike[str], destination: str | os.
         shutil.rmtree(staging, ignore_errors=True)
         raise
     return ExportResult(destination=dest, manifest=manifest)
+
+
+def _export_validator_boundary_binding(
+    run_path: Path, run_manifest: dict, history: list[dict], best_row: dict, best_export: dict
+) -> dict:
+    """Recompute the best program's validator-boundary binding (#658).
+
+    The fresh recomputation is the authority. A binding the run recorded at
+    finalization must equal it. Raises :class:`ExportError` with a reason from
+    :data:`~libreevolve.core.export_validator_boundary.VALIDATOR_BOUNDARY_BINDING_REASONS`.
+    """
+    from libreevolve.core.export_validator_boundary import (
+        ValidatorBoundaryBindingError,
+        compute_validator_boundary_binding,
+        require_matching_binding,
+    )
+
+    try:
+        binding = compute_validator_boundary_binding(
+            run_path, run_manifest, history, best_row["id"]
+        )
+        if VALIDATOR_BOUNDARY_BINDING_FIELD in best_export:
+            require_matching_binding(best_export[VALIDATOR_BOUNDARY_BINDING_FIELD], binding)
+    except ValidatorBoundaryBindingError as exc:
+        raise ExportError(exc.reason, str(exc)) from exc
+    return binding
 
 
 # --------------------------------------------------------------------------
@@ -395,6 +435,7 @@ def verify_export(
         "checks": checks,
         "export": {},
         "seed": {},
+        "validator_boundary": None,
         "reference": None,
         "claimed_score": None,
         "recomputed_score": None,
@@ -432,6 +473,11 @@ def verify_export(
 
         rows_by_id = _check_lineage(history, export_manifest, files)
         passed("lineage", " -> ".join(export_manifest["lineage"]))
+
+        receipt["validator_boundary"] = _check_validator_boundary(
+            export_path, Path(problem_dir), run_manifest, history, export_manifest
+        )
+        passed("validator_boundary", receipt["validator_boundary"]["evaluator_bundle_sha256"])
 
         receipt["seed"] = _check_seed(
             Path(problem_dir), rows_by_id, export_manifest, expected_seed_sha256
@@ -616,6 +662,49 @@ def _check_lineage(history: list[dict], export_manifest: dict, files: dict[str, 
     if recorded_score != export_manifest["claimed_score"]:
         raise _Failed(fail, "history score for the best program differs from the export's claim")
     return rows_by_id
+
+
+def _check_validator_boundary(
+    export_path: Path,
+    problem_dir: Path,
+    run_manifest: dict,
+    history: list[dict],
+    export_manifest: dict,
+) -> dict:
+    """Recompute the validator-boundary binding from the copied run records."""
+    from libreevolve.core.export_validator_boundary import (
+        ValidatorBoundaryBindingError,
+        compute_validator_boundary_binding,
+        problem_validator_sha256,
+        require_matching_binding,
+    )
+
+    fail = ExportVerificationFailure.VALIDATOR_BOUNDARY_MISMATCH
+    recorded = export_manifest.get(VALIDATOR_BOUNDARY_BINDING_FIELD)
+    if not isinstance(recorded, dict):
+        raise _Failed(fail, "validator_boundary_binding_mismatch: export manifest has no binding")
+    try:
+        computed = compute_validator_boundary_binding(
+            export_path / RUN_RECORDS_DIR,
+            run_manifest,
+            history,
+            export_manifest["best_program_id"],
+        )
+        require_matching_binding(recorded, computed)
+        best_export = (run_manifest.get("runtime") or {}).get("best_artifact_export") or {}
+        if VALIDATOR_BOUNDARY_BINDING_FIELD in best_export:
+            require_matching_binding(best_export[VALIDATOR_BOUNDARY_BINDING_FIELD], computed)
+        validator_sha256 = problem_validator_sha256(problem_dir, computed.get("validator"))
+    except ValidatorBoundaryBindingError as exc:
+        raise _Failed(fail, str(exc)) from exc
+    return {
+        "verified": True,
+        "schema": computed["schema"],
+        "validator_execution_policy_sha256": computed["validator_execution_policy_sha256"],
+        "evaluator_bundle_sha256": computed["evaluator_bundle_sha256"],
+        "problem_validator_sha256": validator_sha256,
+        "problem_validator_checked": validator_sha256 is not None,
+    }
 
 
 def _check_seed(

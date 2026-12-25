@@ -34,6 +34,10 @@ on `main`.
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
+- Best-artifact export and verified export are bound to the run's validator
+  boundary. Invalid, non-admitted or unpinned-validator best programs and
+  drifted boundary records are refused with typed reasons, and
+  `verify-export` rechecks the binding (#658).
 - A local sanitized share-export workflow that inspects an allowlisted frozen
   record and renders deterministic static files without executing candidate code
   during rendering.

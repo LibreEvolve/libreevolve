@@ -367,6 +367,16 @@ re-raising cancellation. Secondary persistence errors must not mask the original
 interruption. Local process cleanup does not prove remote provider cancellation.
 
 Subscription charges and quota may be unknown; missing usage is not zero cost.
+Each `ok` or `error` row in `llm_calls.jsonl` carries a
+`usage_provenance` record (`libreevolve.llm_usage_provenance.v1`) that labels
+tokens and cost as `provider_reported`, `locally_estimated` (with the
+estimator or configured price-table version) or `unknown`. Estimates never
+replace the provider `usage` field. The manifest's provider diagnostics carry
+a `usage_provenance` summary with separate totals per basis and a
+`budget_enforcement_basis`: runtime budgets charge only provider-reported
+`total_tokens` and configured-rate cost estimates derived from them, so
+estimated or unknown usage is reported but not charged, and remote billing
+stays `unknown` with no guaranteed cap.
 Local subprocesses are not a security sandbox. Treat source, logs and HTML as
 local research data: redaction reduces accidental exposure but is not a
 guarantee that arbitrary candidate source is safe to publish.

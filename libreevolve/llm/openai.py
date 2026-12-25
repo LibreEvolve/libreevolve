@@ -316,7 +316,12 @@ class OpenAIBackend:
             except Exception as exc:
                 failure = self._translate_error(exc, attempts=attempt + 1)
                 if failure is None:
-                    raise
+                    leak_guard = self._unclassified_redaction_error(exc, attempts=attempt + 1)
+                    if leak_guard is None:
+                        raise
+                    failures.append(provider_retry_failure(attempt, leak_guard))
+                    self._record_retry(attempt, failures)
+                    raise leak_guard from None
                 failures.append(provider_retry_failure(attempt, failure))
                 self._record_retry(attempt, failures)
                 if not failure.retryable or attempt >= self._provider_max_retries:
@@ -605,6 +610,30 @@ class OpenAIBackend:
         if any(name in {"openaierror", "apierror"} for name in mro_names):
             return OpenAIProviderError(f"OpenAI request failed ({sdk_type}): {detail}", **common)
         return None
+
+    def _unclassified_redaction_error(
+        self, exc: BaseException, *, attempts: int
+    ) -> OpenAIProviderError | None:
+        """Guard unclassified exceptions whose message carries a secret.
+
+        Programming errors still propagate unchanged (and unretried) when
+        their message is clean. If the message would be altered by redaction
+        (for example an SDK ``RuntimeError`` echoing the API key), a
+        non-retryable redacted ``OpenAIProviderError`` is raised instead and
+        the original is not chained, so the secret cannot reach call records.
+        """
+        raw = str(exc)
+        detail = self._redact(raw)
+        if detail == raw:
+            return None
+        sdk_type = type(exc).__name__
+        return OpenAIProviderError(
+            f"OpenAI adapter raised unclassified {sdk_type} (message redacted): "
+            f"{detail[:500]}",
+            sdk_error_type=sdk_type,
+            status_code=None,
+            attempts=attempts,
+        )
 
     def _backoff_delay(self, attempt: int, exc: BaseException) -> float:
         """Full-jitter exponential backoff, raised to honour ``Retry-After``."""

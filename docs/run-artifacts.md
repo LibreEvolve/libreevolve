@@ -283,6 +283,31 @@ adds inspirations, models, lanes, prompt program and call ids to its
 not show that a remote call happened as logged. LLM failures and prompt-leak
 rejections write no program, so they have no lineage record.
 
+### Phylogeny graph and stepping stones
+
+`libreevolve.population.lineage.read_phylogeny(run_dir)` rebuilds the run's
+ancestry DAG from `history.jsonl` (and `failures.jsonl`, when present) alone.
+Edges are `parent` or `inspiration` links, the latter with their sampled
+role and order; nodes carry generation, fitness, validity, models and lanes.
+`PhylogenyGraph` answers ancestors and descendants (over parent edges, or
+parent and inspiration edges together), `path_to_root`, `depth`,
+`most_recent_common_ancestor`, `branching_statistics` and `subtree_summary`.
+Building it checks that every parent and inspiration exists and that the
+graph has no cycle. Old runs without lineage records load through the
+derived view. `ProgramDatabase.phylogeny_graph()` builds the same graph from
+the programs in memory, deriving lineage for copies that carry no stored record.
+
+`libreevolve.population.stepping_stones` adds an opt-in policy
+(`libreevolve.stepping_stone_policy.v1`, off by default) that resurfaces older
+programs whose descendants later improved by at least `min_improvement`,
+even when their own score was low. It is seeded, and its state round-trips
+through `libreevolve.stepping_stone_state.v1` snapshots. Invalid programs,
+gate rejections, logged failures and ids the candidate-status policy keeps
+out of sampling are never resurfaced unless the policy sets `allow_invalid`.
+The ineligible ids are never resurfaced even then. `ProgramDatabase.resurface_stepping_stones()`
+is the database seam. The loop does not call it yet, so default selection is
+unchanged. Nothing here writes a new run artifact.
+
 ## Prompt guard records
 
 A `failure_history.jsonl` row, and the candidate's `metadata` in

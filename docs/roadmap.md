@@ -38,6 +38,11 @@ on `main`.
 - Load-time problem preflight: `load_problem` rejects links in `initial_programs/`, `context/` and `held_out/`, held-out or credential leaks in task/context text, and non-canonical seed paths with a typed `ProblemLoadError`.
 - Host-independent benchmark artifact path policy (#827): `safe_relative_path` rejects POSIX/Windows absolute, UNC, drive, traversal and NUL paths plus Windows device names, NTFS streams, trailing dots/spaces, control characters and lone surrogates, and `certify_result` shape-checks every declared artifact before any filesystem access.
 - Line-ending invariant EVOLVE-BLOCK parsing and mutation for LF, CRLF (`autocrlf`) and CR files.
+- Offline harness attribution: `tools/harness_attribution.py` validates a
+  complete matrix of declared in-situ scores and matched baseline identities,
+  then reports updating means, benefit maxima, independent loading and
+  adherence rates, and possible ceiling compression. It runs no evaluations
+  and does not establish held-out performance or validate provenance.
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
   Opt-in `alpha export --reference-verify --reference-bundle PATH
   --reference-entrypoint NAME [--expected-reference-sha256 HEX]` also writes

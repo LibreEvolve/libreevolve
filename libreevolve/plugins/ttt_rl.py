@@ -71,6 +71,9 @@ class TTTRLPlugin(PluginBase):
 
     Hooks: ``on_run_start`` (export directory), ``on_evaluated`` (collect),
     ``on_generation_end`` (periodic export) and ``on_run_end`` (final flush).
+    ``group_size`` optionally batches each parent and prompt digest when
+    formatting. Clipping telemetry counts accepted trajectories collected by
+    this instance, including evicted records but excluding restored records.
     """
 
     def __init__(
@@ -85,6 +88,7 @@ class TTTRLPlugin(PluginBase):
         max_total_chars: int = DEFAULT_MAX_TOTAL_CHARS,
         clip_min: float = 0.0,
         clip_max: float | None = None,
+        group_size: int | None = None,
         holdout_guard: HoldoutLeakGuard | None = None,
         trainer: TrainerCallback | None = None,
     ) -> None:
@@ -98,6 +102,8 @@ class TTTRLPlugin(PluginBase):
             ("max_total_chars", max_total_chars),
         ):
             _require_positive_int(name, value)
+        if group_size is not None:
+            _require_positive_int("group_size", group_size)
         clip_min_value = _finite_number("clip_min", clip_min)
         clip_max_value = None if clip_max is None else _finite_number("clip_max", clip_max)
         if clip_max_value is not None and clip_max_value < clip_min_value:
@@ -117,6 +123,7 @@ class TTTRLPlugin(PluginBase):
         self._max_total_chars = max_total_chars
         self._clip_min = clip_min_value
         self._clip_max = clip_max_value
+        self._group_size = group_size
         self._holdout_guard = holdout_guard
         self._trainer = trainer
 
@@ -132,6 +139,7 @@ class TTTRLPlugin(PluginBase):
         self._redacted_trajectories = 0
         self._truncated_trajectories = 0
         self._duplicate_penalized = 0
+        self._clipped = 0
         self._trainer_calls = 0
         self._trainer_examples = 0
         self._last_trainer_summary: dict[str, Any] | None = None
@@ -191,7 +199,7 @@ class TTTRLPlugin(PluginBase):
 
     def training_examples(self) -> list[dict]:
         """Group-relative training examples for the retained trajectories."""
-        return format_training_examples(self._retained)
+        return format_training_examples(self._retained, group_size=self._group_size)
 
     def run_artifacts_metadata(self) -> dict:
         if not self._opt_in:
@@ -215,6 +223,9 @@ class TTTRLPlugin(PluginBase):
             "reward_source": "public_score_minus_duplicate_penalty",
             "clip_min": self._clip_min,
             "clip_max": self._clip_max,
+            "group_size": self._group_size,
+            "clipped_trajectories": self._clipped,
+            "clipped_fraction": self._clipped / self._collected if self._collected else 0.0,
             "advantage_policy": ADVANTAGE_POLICY,
             "payload_policy": PAYLOAD_POLICY,
             "redaction_schema": REDACTION_GRAMMAR_VERSION,
@@ -287,6 +298,8 @@ class TTTRLPlugin(PluginBase):
         )
         penalty = _duplicate_penalty(metadata.get("duplicate_work"))
         reward = raw_score - penalty
+        if reward < self._clip_min or (self._clip_max is not None and reward > self._clip_max):
+            self._clipped += 1
         reward = max(self._clip_min, reward)
         if self._clip_max is not None:
             reward = min(self._clip_max, reward)
@@ -364,7 +377,7 @@ class TTTRLPlugin(PluginBase):
 
     def _call_trainer(self, batch: list[dict]) -> None:
         assert self._trainer is not None
-        examples = format_training_examples(batch)
+        examples = format_training_examples(batch, group_size=self._group_size)
         result = self._trainer(copy.deepcopy(examples))
         self._trainer_calls += 1
         self._trainer_examples += len(examples)
@@ -422,26 +435,45 @@ class TTTRLPlugin(PluginBase):
 # ----------------------------------------------------------------------
 
 
-def format_training_examples(trajectories: Iterable[Mapping[str, Any]]) -> list[dict]:
+def format_training_examples(
+    trajectories: Iterable[Mapping[str, Any]], *, group_size: int | None = None
+) -> list[dict]:
     """Return group-relative training examples for valid trajectories.
 
     Trajectories sharing a ``prompt_sha256`` form one group; each example's
     ``advantage`` is its reward minus the group mean, divided by the group's
     population standard deviation (zero when the group has one member or no
-    spread). Invalid records are ignored. Inputs are not mutated.
+    spread). With ``group_size``, each prompt digest and parent ID is split
+    into consecutive batches in input order; an incomplete tail is standardized
+    using its actual size. Missing parent IDs share a group for that digest.
+    Grouping is local to this call, including each trainer flush or retained
+    snapshot. Invalid records are ignored. Inputs are not mutated.
     """
+    if group_size is not None:
+        _require_positive_int("group_size", group_size)
     valid = [item for item in trajectories if is_trajectory_record(item)]
-    groups: dict[str, list[float]] = {}
+    groups: dict[tuple, list[float]] = {}
+    keys: list[tuple] = []
+    counts: dict[tuple, int] = {}
     for item in valid:
-        groups.setdefault(item["prompt_sha256"], []).append(float(item["reward"]))
-    stats: dict[str, tuple[float, float, int]] = {}
+        base = (item["prompt_sha256"],)
+        if group_size is not None:
+            base += (_optional_text(item.get("parent_id")),)
+            count = counts.get(base, 0)
+            counts[base] = count + 1
+            key = (*base, count // group_size)
+        else:
+            key = base
+        keys.append(key)
+        groups.setdefault(key, []).append(float(item["reward"]))
+    stats: dict[tuple, tuple[float, float, int]] = {}
     for key, rewards in groups.items():
         mean = math.fsum(rewards) / len(rewards)
         variance = math.fsum((reward - mean) ** 2 for reward in rewards) / len(rewards)
         stats[key] = (mean, math.sqrt(variance), len(rewards))
     examples = []
-    for item in valid:
-        mean, std, size = stats[item["prompt_sha256"]]
+    for item, key in zip(valid, keys):
+        mean, std, size = stats[key]
         reward = float(item["reward"])
         advantage = (reward - mean) / std if std > 0.0 else 0.0
         examples.append(

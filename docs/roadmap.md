@@ -170,6 +170,9 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: standalone `population/mcgs.py` provides a code-state DAG,
+  reference provenance and budget-scheduled UCB selection with path updates.
+  It is not connected to mutation execution, plugins or archive sampling.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing

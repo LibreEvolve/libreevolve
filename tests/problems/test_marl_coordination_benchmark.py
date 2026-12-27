@@ -42,6 +42,52 @@ def test_scores_preserve_small_terms_when_large_rewards_cancel():
     assert result.external_regret == (1, large)
 
 
+@pytest.mark.parametrize("payoffs", [
+    [[[2**53], [2**53 + 1]], [[-(2**53)], [-(2**53)]]],
+    [[[2**53], [2**53 + 1]], [[0.0], [0.0]]],
+])
+def test_lossy_integer_payoffs_rejected_before_callbacks(payoffs):
+    calls = []
+    def select(state, rng):
+        calls.append(True)
+        return 0
+    with pytest.raises(ValueError, match="payoffs"):
+        run_game(payoffs, 1, 0, (select, select), (update, update), ({}, {}))
+    assert not calls
+
+
+def test_large_finite_mean_and_regret_do_not_overflow_intermediate_sum():
+    result = run_game([[[1e308]], [[0.0]]], 2, 0,
+                      (choose, choose), (update, update),
+                      (policy([0, 0]), policy([0, 0])))
+    assert result.mean_team_reward == 1e308
+    assert result.external_regret == (0, 0)
+
+
+def test_regret_cancellation_survives_intermediate_overflow():
+    payoffs = [[[1e308, -1e308], [-1e308, 1e308]], [[0, 0], [0, 0]]]
+    result = run_game(payoffs, 2, 0, (choose, choose), (update, update),
+                      (policy([1, 1]), policy([0, 1])))
+    assert result.mean_team_reward == 0
+    assert result.external_regret == (0, 0)
+
+
+def test_exact_large_integer_payoffs_are_accepted():
+    large = 2**54
+    result = run_game([[[large]], [[-large]]], 1, 0,
+                      (choose, choose), (update, update),
+                      (policy([0]), policy([0])))
+    assert result.mean_team_reward == 0
+    assert result.external_regret == (0, 0)
+
+
+def test_unrepresentable_final_score_is_rejected():
+    with pytest.raises(ValueError, match="scores are not finite"):
+        run_game([[[1e308]], [[1e308]]], 1, 0,
+                 (choose, choose), (update, update),
+                 (policy([0]), policy([0])))
+
+
 def test_cooperative_equilibrium_and_separate_player_state():
     shared = policy([0, 0, 0])
     result = run_game([[[4, 0], [0, 2]]] * 2, 3, 1,

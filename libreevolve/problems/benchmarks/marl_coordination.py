@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 from numbers import Integral
 from typing import Any, Callable, Sequence
@@ -34,6 +35,12 @@ class GameResult:
 
 def _payoffs(value: object) -> np.ndarray:
     try:
+        # Inspect the original scalars before NumPy promotes mixed integer and
+        # floating-point inputs, which can silently round large integers.
+        original = np.asarray(value, dtype=object)
+        for item in original.flat:
+            if isinstance(item, Integral) and int(float(item)) != int(item):
+                raise ValueError("integer payoffs must be exactly representable as floats")
         raw = np.asarray(value)
         if raw.dtype.kind not in "iuf":
             raise ValueError("payoffs must be real numeric values")
@@ -61,6 +68,8 @@ def run_game(
     both selected actions have been validated. Random generators are private
     to this run and separately seeded for each player. Exceptions from policy
     callbacks propagate; external callback side effects cannot be rolled back.
+    Integer payoffs must be exactly representable as floats. Scores outside
+    the finite float range are rejected after the episode.
     """
     tables = _payoffs(payoffs)
     if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, Integral) or horizon <= 0:
@@ -98,6 +107,22 @@ def run_game(
         )
         if not all(math.isfinite(x) for x in (team, *regret)):
             raise ValueError("game scores are not finite")
-    except OverflowError as exc:
-        raise ValueError("game scores are not finite") from exc
+    except OverflowError:
+        # fsum can overflow on an intermediate total even if later terms
+        # cancel, or if dividing the total yields a finite mean.
+        exact = lambda x: Fraction.from_float(float(x))
+        team_exact = sum((exact(value) for reward in rewards for value in reward), Fraction()) / horizon
+        regret_exact = (
+            max(sum((exact(tables[0, a, opponent]) - exact(reward[0])
+                     for (_, opponent), reward in zip(actions, rewards)), Fraction())
+                for a in range(tables.shape[1])),
+            max(sum((exact(tables[1, opponent, a]) - exact(reward[1])
+                     for (opponent, _), reward in zip(actions, rewards)), Fraction())
+                for a in range(tables.shape[2])),
+        )
+        try:
+            team = float(team_exact)
+            regret = tuple(float(value) for value in regret_exact)
+        except OverflowError as exc:
+            raise ValueError("game scores are not finite") from exc
     return GameResult(tuple(actions), tuple(rewards), team, regret)

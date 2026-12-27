@@ -1,0 +1,115 @@
+import json
+from dataclasses import replace
+
+import pytest
+
+from libreevolve.tools.harness_ladder import Arm, Episode, LEVELS, run_ladder
+
+
+def arms():
+    return [Arm(level, 'task', 'repo', 17, 3) for level in LEVELS]
+
+
+def test_context_isolation_and_post_assessment_in_reverse_order():
+    seen = {}
+
+    def agent(context):
+        level = context['level']
+        seen[level] = context.copy()
+        context['repository']['files'].append(level)
+        return Episode(success_claimed=True, calls_used=1, verification_passed=level == 'H3')
+
+    def assess(level, episode):
+        assert len(seen) == 4
+        return {'private': 'EVALUATOR_SECRET'}
+
+    report = run_ladder(
+        [replace(a, repository={'files': ['base']}) for a in reversed(arms())], agent,
+        guidance={'tools': 'GUIDANCE'}, memory={'project': 'MEMORY'},
+        verification={'result': 'H3_ONLY'}, assess=assess,
+    )
+    for level in LEVELS:
+        ctx = seen[level]
+        assert ctx['repository']['files'] == ['base', level]
+        assert ('guidance' in ctx) == (level != 'H0')
+        assert ('memory' in ctx) == (level in ('H2', 'H3'))
+        assert ('verification' in ctx) == (level == 'H3')
+        assert 'EVALUATOR_SECRET' not in str(ctx)
+        if level != 'H3':
+            assert 'H3_ONLY' not in str(ctx)
+    assert report['schema'] == 'libreevolve.harness_ladder_report.v1'
+    assert report['episodes']['H0']['outcome'] == 'unverified_success'
+    assert report['episodes']['H3']['outcome'] == 'autonomous_verified_success'
+    assert report['post_run_assessment']['H0'] == {'private': 'EVALUATOR_SECRET'}
+    json.dumps(report)
+
+
+@pytest.mark.parametrize('field,value', [('task', 'other'), ('seed', 18),
+                                         ('call_budget', 4), ('repository', 'other')])
+def test_mismatch_rejected_before_calls(field, value):
+    called = []
+    configs = arms()
+    configs[3] = replace(configs[3], **{field: value})
+    with pytest.raises(ValueError):
+        run_ladder(configs, lambda ctx: called.append(ctx))
+    assert not called
+
+
+def test_outcomes_and_intervention_denominators():
+    episodes = {
+        'H0': Episode(True, 1, verification_passed=True, interventions=2),
+        'H1': Episode(True, 1),
+        'H2': Episode(False, 0),
+        'H3': Episode(True, 4, verification_passed=True),
+    }
+    report = run_ladder(arms(), lambda c: episodes[c['level']])
+    assert [report['episodes'][x]['outcome'] for x in LEVELS] == [
+        'assisted_verified_success', 'unverified_success', 'failure', 'unsafe_or_invalid']
+    assert report['outcome_counts']['autonomous_verified_success'] == 0
+    assert report['interventions'] == {'count': 2, 'episodes': 4, 'rate': 0.5}
+    assert report['episodes']['H3']['invalid_reason']
+
+
+def test_invalid_and_failed_callbacks_are_retained():
+    def agent(context):
+        if context['level'] == 'H0':
+            raise RuntimeError('script failed')
+        if context['level'] == 'H1':
+            return Episode(True, -1)
+        if context['level'] == 'H2':
+            return Episode(True, 1, unsafe=True)
+        return Episode(True, 1, verification_passed=True)
+
+    report = run_ladder(arms(), agent)
+    assert [report['episodes'][x]['outcome'] for x in LEVELS] == [
+        'unsafe_or_invalid', 'unsafe_or_invalid', 'unsafe_or_invalid',
+        'autonomous_verified_success']
+
+
+def test_invalid_arm_set_and_episode_types():
+    with pytest.raises(ValueError):
+        run_ladder(arms()[:-1], lambda _: None)
+    report = run_ladder(arms(), lambda _: Episode('yes', True, interventions=-1))
+    assert all(row['outcome'] == 'unsafe_or_invalid' for row in report['episodes'].values())
+
+
+def test_assessment_cannot_upgrade_a_claim_and_unknown_counts_are_not_zero():
+    def agent(context):
+        if context['level'] == 'H1':
+            raise RuntimeError('missing record')
+        return Episode(True, 1)
+
+    report = run_ladder(arms(), agent, assess=lambda level, episode: {'passed': True})
+    assert report['episodes']['H0']['outcome'] == 'unverified_success'
+    assert report['post_run_assessment']['H0']['passed'] is True
+    assert report['interventions'] == {'count': None, 'episodes': 4, 'rate': None}
+
+
+def test_assessment_failure_does_not_change_outcome():
+    def bad_assessor(level, episode):
+        raise ValueError('assessment error')
+
+    report = run_ladder(arms(), lambda _: Episode(True, 1, verification_passed=True),
+                        assess=bad_assessor)
+    assert report['episodes']['H0']['outcome'] == 'autonomous_verified_success'
+    assert report['post_run_assessment']['H0'] == {'error': 'assessment failed'}

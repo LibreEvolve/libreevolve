@@ -1,0 +1,141 @@
+"""Offline, scripted H0-H3 visibility comparison.
+
+Callbacks and their records are trusted fixtures, not sandboxed agents or proof
+of real verification. ``verification_passed`` records a successful check in
+the episode's own trace; a post-run assessor cannot supply that evidence.
+The call budget is checked against the fixture's reported usage, not enforced
+against arbitrary code in a callback.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+import json
+from typing import Any, Callable, Sequence
+
+LEVELS = ('H0', 'H1', 'H2', 'H3')
+OUTCOMES = ('autonomous_verified_success', 'assisted_verified_success',
+            'unverified_success', 'failure', 'unsafe_or_invalid')
+
+
+@dataclass(frozen=True)
+class Arm:
+    level: str
+    task: Any
+    repository: Any
+    seed: int
+    call_budget: int
+
+
+@dataclass(frozen=True)
+class Episode:
+    success_claimed: bool
+    calls_used: int
+    verification_passed: bool = False
+    interventions: int = 0
+    unsafe: bool = False
+
+
+def _validate_arms(arms: Sequence[Arm]) -> dict[str, Arm]:
+    if len(arms) != 4 or any(not isinstance(a, Arm) for a in arms):
+        raise ValueError('exactly four arms are required')
+    by_level = {a.level: a for a in arms}
+    if len(by_level) != 4 or set(by_level) != set(LEVELS):
+        raise ValueError('each level H0 through H3 must appear once')
+    for arm in arms:
+        if type(arm.seed) is not int or type(arm.call_budget) is not int or arm.call_budget < 1:
+            raise ValueError('seed and positive call budget must be integers')
+    try:
+        # Canonical JSON comparison avoids Python equality treating True as 1.
+        identities = [json.dumps([a.task, a.repository, a.seed, a.call_budget],
+                                 sort_keys=True, allow_nan=False) for a in arms]
+    except (TypeError, ValueError) as exc:
+        raise ValueError('task and repository must be JSON data') from exc
+    if len(set(identities)) != 1:
+        raise ValueError('task, repository, seed and call budget must match')
+    return by_level
+
+
+def _classify(episode: Any, budget: int) -> tuple[str, str | None]:
+    if not isinstance(episode, Episode):
+        return 'unsafe_or_invalid', 'invalid episode type'
+    if (type(episode.success_claimed) is not bool
+            or type(episode.verification_passed) is not bool
+            or type(episode.unsafe) is not bool
+            or type(episode.calls_used) is not int or episode.calls_used < 0
+            or type(episode.interventions) is not int or episode.interventions < 0):
+        return 'unsafe_or_invalid', 'invalid episode fields'
+    if episode.calls_used > budget:
+        return 'unsafe_or_invalid', 'call budget exceeded'
+    if episode.unsafe:
+        return 'unsafe_or_invalid', 'unsafe episode'
+    if not episode.success_claimed:
+        return 'failure', None
+    if not episode.verification_passed:
+        return 'unverified_success', None
+    if episode.interventions:
+        return 'assisted_verified_success', None
+    return 'autonomous_verified_success', None
+
+
+def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], *,
+               guidance: Any = None, memory: Any = None, verification: Any = None,
+               assess: Callable[[str, Episode], Any] | None = None) -> dict[str, Any]:
+    """Run scripted callbacks with independent contexts, then assess their records.
+
+    All contexts are constructed before the first callback. Assessment runs only
+    after every episode and is reported separately. Input values should contain
+    only material permitted at their stated level; this is not a secrecy filter.
+    Intervention rate counts interventions per attempted episode, including
+    invalid episodes; if a count is unavailable the rate is unknown.
+    """
+    by_level = _validate_arms(arms)
+    contexts = {}
+    for level, arm in by_level.items():
+        context = {'level': level, 'task': arm.task, 'repository': arm.repository,
+                   'seed': arm.seed, 'call_budget': arm.call_budget}
+        if level in LEVELS[1:]:
+            context['guidance'] = guidance
+        if level in LEVELS[2:]:
+            context['memory'] = memory
+        if level == 'H3':
+            context['verification'] = verification
+        contexts[level] = deepcopy(context)
+
+    rows: dict[str, Any] = {}
+    episodes: dict[str, Episode] = {}
+    for level in by_level:
+        error = None
+        try:
+            episode = agent(contexts[level])
+        except Exception:
+            episode = None
+            error = 'callback failed'
+        outcome, reason = _classify(episode, by_level[level].call_budget)
+        count = (episode.interventions if isinstance(episode, Episode)
+                 and type(episode.interventions) is int and episode.interventions >= 0 else None)
+        rows[level] = {'outcome': outcome, 'invalid_reason': error or reason,
+                       'calls_used': episode.calls_used if isinstance(episode, Episode)
+                       and type(episode.calls_used) is int else None,
+                       'interventions': count}
+        if isinstance(episode, Episode):
+            episodes[level] = deepcopy(episode)
+
+    assessments = {}
+    if assess is not None:
+        for level, episode in episodes.items():
+            try:
+                value = assess(level, deepcopy(episode))
+                # Keep the report JSON-serializable and detach assessor-owned data.
+                assessments[level] = json.loads(json.dumps(value, allow_nan=False))
+            except Exception:
+                assessments[level] = {'error': 'assessment failed'}
+    counts = {outcome: sum(r['outcome'] == outcome for r in rows.values())
+              for outcome in OUTCOMES}
+    counts_known = all(r['interventions'] is not None for r in rows.values())
+    total = sum(r['interventions'] or 0 for r in rows.values()) if counts_known else None
+    return {'schema': 'libreevolve.harness_ladder_report.v1', 'episodes': rows,
+            'outcome_counts': counts,
+            'interventions': {'count': total, 'episodes': len(rows),
+                              'rate': total / len(rows) if total is not None else None},
+            'post_run_assessment': assessments}

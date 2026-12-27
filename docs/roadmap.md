@@ -148,6 +148,12 @@ offline tests and the "Available today" lists are updated.
   `core/memory_system.py` is a standalone MemEvolve-style encode/store/retrieve/manage
   memory pipeline (rule-based encoding, TF-IDF/keyword/recency retrieval, versioned
   snapshots); it is not yet wired into the prompt or loop (#366).
+- Available today (offline fixtures only): `tools/harness_ladder.py` compares
+  H0–H3 scripted callbacks with matched task, repository, seed and call
+  budget, isolated progressive context, five outcomes and intervention
+  counts. Post-run assessment is separate from agent-visible context.
+  Fixture-reported checks and usage are not independent verification or
+  evidence about live models.
 - Available today (prompt only, not yet wired into the loop): context-policy
   `mutation_instruction_variant` values `exploratory` (breadth) and
   `depth_refinement` (depth on near-optimal elites), plus a `crossover` variant

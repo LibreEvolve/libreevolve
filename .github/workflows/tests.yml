@@ -178,9 +178,15 @@ jobs:
 
       - name: Install wheel and smoke CLI
         run: |
+          set -e
           python -m venv .venv-wheel-smoke
           . .venv-wheel-smoke/bin/activate
           python -m pip install --upgrade pip
           python -m pip install dist/*.whl
+          smoke_root=$(mktemp -d)
+          trap 'rm -rf "$smoke_root"' EXIT
+          cd "$smoke_root"
           libreevolve --help
           python -m libreevolve --help
+          libreevolve init --problem circle_packing registered-task
+          libreevolve doctor registered-task --offline

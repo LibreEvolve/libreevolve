@@ -612,6 +612,20 @@ def run(problem_dir, run_name=None, overwrite=False, controller_checkpoint=False
                     controller_checkpoint=controller_checkpoint, resume_from=None)
 
 
+@cli.command("compare")
+@click.argument("run_dirs", nargs=-1, type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def compare(run_dirs, as_json):
+    """Compare two or more saved runs without executing candidates."""
+    from libreevolve.tools.run_compare import compare_runs, render_markdown
+
+    try:
+        data = compare_runs(run_dirs)
+    except RunInspectionError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(data, sort_keys=True, allow_nan=False) if as_json else render_markdown(data))
+
+
 @cli.command()
 @click.argument("run_dir", type=click.Path(exists=True, file_okay=False))
 @click.option(

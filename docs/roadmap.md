@@ -16,6 +16,8 @@ Every item in this section is implemented and covered by the offline test suite
 on `main`.
 
 - Source installation from the public checkout.
+- Offline comparison of saved runs with `libreevolve compare`, including
+  training metrics, recorded budgets, and provenance drift warnings.
 - Bounded Python bin-packing initialization and local offline preflight.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
   access and explicit subscription authorization. Built-in backends: `codex`

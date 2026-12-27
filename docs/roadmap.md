@@ -201,7 +201,11 @@ offline tests and the "Available today" lists are updated.
   exact integer verification, partial scoring, and a separate held-out evaluator.
   A standalone integer van der Waerden coloring verifier checks supplied
   two-color length-four and length-five and three-color length-three instances;
-  it does not provide a registered benchmark or search.
+  it does not provide a registered benchmark or search. A standalone regular
+  graph verifier checks simple 3- and 4-regular graphs of up to 64 vertices,
+  girth, exact independence fractions up to 24 vertices and witness lower
+  bounds above that cutoff. It does not provide spectral scoring or a registered
+  benchmark.
   The standalone [symbolic regression scorer](../libreevolve/problems/benchmarks/symbolic_regression.py)
   scores bounded arithmetic expressions by negative RMSE and inverse node count.
   Callers supply samples, choose training and holdout splits, and handle archive

@@ -1,0 +1,100 @@
+"""Offline arithmetic reference and indexed observation checks."""
+
+import pytest
+
+from libreevolve.problems.benchmarks.verilog_rtl_harness import (
+    ArithmeticSpec,
+    compare_observations,
+    generate_vectors,
+)
+
+
+def observations(vectors):
+    return [(v.index, v.expected) for v in vectors.cases]
+
+
+def test_complete_truth_table_and_reordered_observations():
+    vectors = generate_vectors(ArithmeticSpec("multiply", 2, 4))
+    assert vectors.coverage == "exhaustive"
+    assert vectors.domain_size == 16
+    assert [(v.inputs, v.expected) for v in vectors.cases] == [
+        ((a, b), a * b) for a in range(4) for b in range(4)
+    ]
+    result = compare_observations(vectors, reversed(observations(vectors)))
+    assert result.passed and result.checked == 16 and result.missing == 0
+
+
+def test_overflow_and_carry_are_modulo_explicit_output_width():
+    multiply = generate_vectors(ArithmeticSpec("multiply", 3, 4))
+    assert next(v.expected for v in multiply.cases if v.inputs == (7, 7)) == 1
+    mac = generate_vectors(ArithmeticSpec("multiply_accumulate", 3, 4))
+    assert next(v.expected for v in mac.cases if v.inputs == (7, 7, 7)) == 8
+    assert next(v.expected for v in mac.cases if v.inputs == (3, 3, 7)) == 0
+
+
+def test_single_wrong_bit_and_bounded_examples():
+    vectors = generate_vectors(ArithmeticSpec("multiply", 2, 4))
+    data = observations(vectors)
+    data[7] = (7, data[7][1] ^ 1)
+    result = compare_observations(vectors, data)
+    assert not result.passed and result.mismatched == 1
+    assert result.examples[0].index == 7 and result.examples[0].reason == "mismatch"
+    result = compare_observations(vectors, [(i, 15) for i in range(16)], max_examples=2)
+    assert result.mismatched > 2 and len(result.examples) == 2
+
+
+def test_missing_duplicate_unexpected_unknown_and_empty_rejected():
+    vectors = generate_vectors(ArithmeticSpec("multiply", 2, 4))
+    data = observations(vectors)
+    result = compare_observations(vectors, data[:-1] + [data[0], (99, 0)])
+    assert not result.passed
+    assert (result.missing, result.duplicate, result.unexpected) == (1, 1, 1)
+    result = compare_observations(vectors, [])
+    assert not result.passed and result.missing == 16 and result.checked == 0
+    for unknown in ("00x0", "zzzz", None, True, -1, 16, "00000", "001"):
+        result = compare_observations(vectors, [(0, unknown)] + data[1:])
+        assert not result.passed and result.invalid == 1
+    assert compare_observations(vectors, [(0, "0000")] + data[1:]).passed
+
+
+def test_sampling_is_deterministic_unique_and_honest():
+    spec = ArithmeticSpec("multiply_accumulate", 10, 20)
+    first = generate_vectors(spec, max_vectors=40, seed=23)
+    assert first == generate_vectors(spec, max_vectors=40, seed=23)
+    assert first != generate_vectors(spec, max_vectors=40, seed=24)
+    assert first.coverage == "sampled" and first.domain_size == 2**30
+    assert len({v.inputs for v in first.cases}) == 40
+    result = compare_observations(first, observations(first))
+    assert result.passed and result.coverage == "sampled" and result.checked == 40
+
+
+@pytest.mark.parametrize("args", [
+    ("divide", 2, 4), ("multiply", 0, 4), ("multiply", True, 4),
+    ("multiply", 2, 0), ("multiply", 65, 4), ("multiply", 2, 129),
+])
+def test_invalid_spec(args):
+    with pytest.raises(ValueError):
+        ArithmeticSpec(*args)
+
+
+@pytest.mark.parametrize("kwargs", [{"max_vectors": 0}, {"max_vectors": True}, {"seed": True}])
+def test_invalid_generation_options(kwargs):
+    with pytest.raises(ValueError):
+        generate_vectors(ArithmeticSpec("multiply", 2, 4), **kwargs)
+
+
+def test_empty_vector_set_cannot_pass_and_indices_are_strict():
+    from dataclasses import replace
+
+    vectors = generate_vectors(ArithmeticSpec("multiply", 1, 2))
+    assert not compare_observations(replace(vectors, cases=()), []).passed
+    result = compare_observations(vectors, observations(vectors) + [(True, 0), (None, 0)])
+    assert not result.passed and result.unexpected == 2
+
+
+def test_exact_sampling_boundary_and_output_extension():
+    vectors = generate_vectors(ArithmeticSpec("multiply", 2, 8), max_vectors=16)
+    assert vectors.coverage == "exhaustive"
+    assert compare_observations(vectors, [(v.index, f"{v.expected:08b}") for v in vectors.cases]).passed
+    result = compare_observations(vectors, [(v.index, f"{v.expected:04b}") for v in vectors.cases])
+    assert not result.passed and result.invalid == 16

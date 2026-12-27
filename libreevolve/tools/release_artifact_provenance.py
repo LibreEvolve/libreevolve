@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 
 from libreevolve.tools.git_identity_capture import (
@@ -107,6 +108,61 @@ def validate_release_artifact_provenance(record: object) -> list[str]:
     return issues
 
 
+def compare_release_artifact_provenance(
+    first: object, second: object, source_date_epoch: int,
+) -> dict[str, Any]:
+    """Compare v1 records; the epoch is the caller's declaration for both builds.
+
+    Records do not capture the build environment. Matching records therefore do
+    not establish that the declared epoch was actually used, or that untracked
+    inputs and build tools were identical.
+    """
+    if type(source_date_epoch) is not int or source_date_epoch < 0:
+        raise ValueError("SOURCE_DATE_EPOCH must be a non-negative integer")
+    inventories = []
+    sources = []
+    for label, record in (("first", first), ("second", second)):
+        if validate_release_artifact_provenance(record):
+            raise ValueError(f"{label} provenance is invalid")
+        assert isinstance(record, dict)
+        source = record["source"]
+        commit = source.get("git_commit")
+        hashes = source["source_file_sha256"]
+        if (not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit)
+                or source.get("tracked_files_dirty") is not False
+                or any(not isinstance(k, str) or not isinstance(v, str)
+                       or not re.fullmatch(r"[0-9a-f]{64}", v) for k, v in hashes.items())):
+            raise ValueError(f"{label} source identity is invalid or dirty")
+        inventory = {}
+        for artifact in record["artifacts"]:
+            name = artifact["filename"]
+            if (name in (".", "..") or "/" in name or "\\" in name
+                    or any(ord(char) < 32 or ord(char) == 127 for char in name)
+                    or name in inventory
+                    or not re.fullmatch(r"[0-9a-f]{64}", artifact["sha256"])
+                    or type(artifact["size_bytes"]) is not int
+                    or not name.endswith(".whl" if artifact["kind"] == "wheel" else ".tar.gz")):
+                raise ValueError(f"{label} artifact inventory is invalid")
+            inventory[name] = artifact
+        inventories.append(inventory)
+        sources.append((commit, hashes))
+    if sources[0] != sources[1]:
+        raise ValueError("source identities differ")
+    left, right = inventories
+    differences = []
+    for name in sorted(left.keys() | right.keys()):
+        if name not in left:
+            differences.append(f"{name}: only in second")
+        elif name not in right:
+            differences.append(f"{name}: only in first")
+        else:
+            if left[name]["size_bytes"] != right[name]["size_bytes"]:
+                differences.append(f"{name}: size differs")
+            if left[name]["sha256"] != right[name]["sha256"]:
+                differences.append(f"{name}: sha256 differs")
+    return {"match": not differences, "differences": differences}
+
+
 def write_release_artifact_provenance(
     output: str | Path,
     root: str | Path = ".",
@@ -134,7 +190,20 @@ def main(argv: list[str] | None = None) -> int:
         default="dist/release_artifact_provenance.json",
         help="Output JSON path.",
     )
+    parser.add_argument("--compare-dist", help="Compare with a second artifact directory.")
+    parser.add_argument("--source-date-epoch", type=int, help="Epoch declared for both builds.")
     args = parser.parse_args(argv)
+    if args.compare_dist is not None:
+        try:
+            first = collect_release_artifact_provenance(args.root, args.dist)
+            second = collect_release_artifact_provenance(args.root, args.compare_dist)
+            result = compare_release_artifact_provenance(first, second, args.source_date_epoch)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["match"] else 1
+    if args.source_date_epoch is not None:
+        parser.error("--source-date-epoch requires --compare-dist")
     try:
         record = write_release_artifact_provenance(
             output=Path(args.root) / args.output,

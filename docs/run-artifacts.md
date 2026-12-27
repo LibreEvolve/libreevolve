@@ -355,6 +355,16 @@ never held-out text) and, for example copies, the candidate file.
 status and archive-retained selection. Legacy history-only data may be shown as
 such; it is not a completed or verified preview run.
 
+`libreevolve compare RUN RUN [RUN ...]` reads saved runs without executing
+candidates or contacting providers. Use `--json` for deterministic structured
+output; the default is a Markdown table. It reports the highest fitness among
+archive-admitted valid history rows (or the highest legacy fitness), its named
+metrics, rates over logged history rows, and recorded runtime budget counters
+and limits. Missing evidence is unknown. Warnings identify differing or missing
+evaluator identity, configuration, metric definitions and budget limits;
+review these before interpreting differences. Rates exclude unlogged failures,
+and recorded usage does not establish remote billing or fresh verification.
+
 `libreevolve alpha report RUN --output result.html` builds a fresh local report.
 The command reevaluates the baseline and the on-disk
 `RUN/best_workspace/seed.py` candidate in timed local subprocesses, then writes

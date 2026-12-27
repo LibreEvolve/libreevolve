@@ -170,6 +170,10 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today (reader only): `tools/warm_start.py` selects bounded, valid
+  saved workspaces with source provenance. Historical scores and evidence are
+  discarded; candidates require fresh evaluation under the target contract.
+  The reader is not wired into `evolve()` or configuration.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing

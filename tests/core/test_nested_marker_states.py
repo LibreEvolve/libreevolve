@@ -1,0 +1,59 @@
+import pytest
+
+from libreevolve.core.nested_marker_states import _scan_nested_line_states
+from libreevolve.core.text_edit_regions import split_text_lines
+
+
+def scan(text, lexer):
+    return _scan_nested_line_states(split_text_lines(text), lexer)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"])
+@pytest.mark.parametrize(
+    ("lexer", "opening", "closing", "marker"),
+    [("julia", "#=", "=#", "#"), ("lean", "/-", "-/", "--")],
+)
+def test_nested_comments_and_marker_after_close(newline, lexer, opening, closing, marker):
+    text = newline.join([opening, opening, closing, closing, f"{marker} EVOLVE-BLOCK-START", "x"])
+    assert scan(text, lexer) == (
+        ["code", "comment", "comment", "comment", "code", "code"], "code", False
+    )
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"])
+@pytest.mark.parametrize(
+    ("lexer", "text"),
+    [
+        ("julia", ['x = """#= \\" still string', '# EVOLVE-BLOCK-START', '=#"""', "x = 'a' # #=", "x = A'", '# EVOLVE-BLOCK-END']),
+        ("lean", ['def x := " /- \\" still string', '-- EVOLVE-BLOCK-START', '-/"', "def x' := 'a' -- /-", '-- EVOLVE-BLOCK-END']),
+    ],
+)
+def test_literals_and_line_comments(newline, lexer, text):
+    states, final, ambiguous = scan(newline.join(text), lexer)
+    assert states[1:3] == ["string_literal", "string_literal"]
+    assert states[3:] == ["code"] * (len(text) - 3)
+    assert (final, ambiguous) == ("code", False)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"])
+@pytest.mark.parametrize("lexer,opener", [("julia", "#="), ("lean", "/-")])
+def test_incomplete_contexts_are_visible(newline, lexer, opener):
+    assert scan(f"{opener}{newline}nested {opener}", lexer) == (["code", "comment"], "comment", False)
+    assert scan(f'"unfinished{newline}still unfinished', lexer) == (["code", "string_literal"], "string_literal", False)
+
+
+def test_unknown_lexer_rejected():
+    with pytest.raises(ValueError):
+        scan("x", "other")
+
+
+def test_lean_character_and_identifier_apostrophes():
+    text = "'\"'\ndef name' := 1\n-- EVOLVE-BLOCK-START\n"
+    assert scan(text, "lean") == (["code", "code", "code"], "code", False)
+
+
+def test_julia_command_and_unfinished_character():
+    assert scan('`#=\n# EVOLVE-BLOCK-START\n=#`\n', "julia") == (
+        ["code", "string_literal", "string_literal"], "code", False
+    )
+    assert scan("x = '", "julia") == (["code"], "string_literal", False)

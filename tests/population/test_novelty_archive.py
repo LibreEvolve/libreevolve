@@ -1,4 +1,5 @@
 import math
+import sys
 
 import pytest
 
@@ -31,6 +32,26 @@ def test_snapshot_ties_reordering_threshold_and_eviction():
     assert list(a.entries) == ["b", "c"]  # equality does not insert
     assert a.score_and_insert({"e": point(10)}) == {"e": 8.0}
     assert list(a.entries) == ["c", "e"]
+
+
+def test_mean_equal_to_threshold_is_not_admitted():
+    a = archive(rho_min=7)
+    scores = a.score_and_insert({
+        "origin": point(0), "a": point(1), "b": point(1),
+        "c": point(11), "d": point(11), "e": point(11),
+    })
+    assert scores["origin"] == 7.0
+    assert "origin" not in a.entries
+
+
+def test_mean_of_maximum_finite_distances_is_finite():
+    a = archive()
+    maximum = sys.float_info.max
+    scores = a.score_and_insert({
+        "origin": point(0), "a": point(maximum),
+        "b": point(maximum), "c": point(maximum),
+    })
+    assert scores["origin"] == maximum
 
 
 def test_identity_dedup_and_conflicts_are_atomic():

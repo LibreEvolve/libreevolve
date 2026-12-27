@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import math
+import statistics
 
 from libreevolve.core.evidence_partition import is_held_out_metric_name
 
@@ -111,7 +112,7 @@ scores its entire cohort or leaves the archive unchanged.
                         raise ValueError("descriptor distance is not finite")
                     distances.append((distance, other_id))
             nearest = sorted(distances)[: self.k]
-            scores[identity] = math.fsum(d / len(nearest) for d, _ in nearest) if nearest else 0.0
+            scores[identity] = statistics.mean(d for d, _ in nearest) if nearest else 0.0
         for identity in scores:
             if scores[identity] > self.rho_min and identity not in original_ids:
                 self._entries[identity] = vectors[identity]

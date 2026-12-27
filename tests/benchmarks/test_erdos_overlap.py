@@ -69,3 +69,52 @@ def test_invalid_witness_through_cascade():
     assert result.error == "domain_invalid"
     assert result.metrics == {"is_valid": False, "overlap": 1.0}
     assert result.metadata["program_outputs"]["value"] == {"shift": 0.0}
+
+
+def test_installed_distribution_loads_benchmark(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import tarfile
+
+    root = Path(__file__).resolve().parents[2]
+    source = tmp_path / "source"
+    shutil.copytree(root, source, ignore=shutil.ignore_patterns(
+        ".git", "*.egg-info", "__pycache__", ".pytest_cache", "build", "dist"
+    ))
+    dist = tmp_path / "dist"
+    subprocess.run(
+        [sys.executable, "-m", "build", "--no-isolation", "--outdir", str(dist)],
+        cwd=source, check=True, capture_output=True, text=True,
+    )
+    (sdist,) = dist.glob("*.tar.gz")
+    with tarfile.open(sdist) as archive:
+        names = archive.getnames()
+        for filename in ("task_description.txt", "metrics.yaml"):
+            assert any(name.endswith("/erdos_overlap/" + filename) for name in names)
+
+    (wheel,) = dist.glob("*.whl")
+    target = tmp_path / "installed"
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--no-deps", "--target", str(target), str(wheel)],
+        cwd=tmp_path, check=True, capture_output=True, text=True,
+    )
+    script = '''
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import libreevolve
+from libreevolve.problems.loader import load_problem
+from libreevolve.problems.benchmarks.erdos_overlap.validate import evaluate
+problem_dir = pathlib.Path(libreevolve.__file__).parent / "problems/benchmarks/erdos_overlap"
+assert problem_dir.is_relative_to(pathlib.Path(sys.argv[1]))
+problem = load_problem(problem_dir)
+assert problem.task_description
+assert evaluate(problem.initial_workspaces[0].code)["is_valid"]
+'''
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    subprocess.run(
+        [sys.executable, "-I", "-c", script, str(target)],
+        cwd=tmp_path, env=env, check=True, capture_output=True, text=True,
+    )

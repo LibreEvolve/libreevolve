@@ -93,6 +93,23 @@ def test_extreme_finite_scores_do_not_overflow_comparisons():
     assert select_lexicase_parent(pool, ["x"], random.Random(0)).id == "a"
 
 
+@pytest.mark.parametrize("source", ["vector", "mapping", "metrics"])
+def test_large_integer_scores_remain_distinct(source):
+    low, high = 2**53, 2**53 + 1
+    if source == "vector":
+        pool = [program("a", cases=[low]), program("b", cases=[high])]
+    elif source == "mapping":
+        pool = [program("a", cases={"x": low}), program("b", cases={"x": high})]
+    else:
+        pool = [program("a", {"x": low}), program("b", {"x": high})]
+    assert select_lexicase_parent(pool, ["x"], random.Random(0), 0).id == "b"
+
+
+def test_large_integer_epsilon_remains_exact():
+    pool = [program("a", cases=[-1], score=1), program("b", cases=[2**53])]
+    assert select_lexicase_parent(pool, [], random.Random(0), 2**53 + 1).id == "a"
+
+
 def test_explicit_invalid_case_scores_are_not_silently_ignored():
     p = program("a", {"x": 1})
     p.evaluation["metadata"] = {"case_scores": None}

@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from fractions import Fraction
 import math
-from numbers import Real
+from numbers import Integral, Real
 import random
 from statistics import median
 
@@ -19,16 +19,18 @@ from libreevolve.population.map_elites import _selection_key
 from libreevolve.population.program import Program
 
 
-def _number(value: object) -> float:
+def _number(value: object) -> Fraction:
     if isinstance(value, bool) or not isinstance(value, Real):
         raise ValueError("lexicase scores and epsilon must be finite numbers")
+    if isinstance(value, Integral):
+        return Fraction(int(value))
     try:
         result = float(value)
     except (OverflowError, ValueError) as exc:
         raise ValueError("lexicase scores and epsilon must be finite numbers") from exc
     if not math.isfinite(result):
         raise ValueError("lexicase scores and epsilon must be finite numbers")
-    return result
+    return Fraction.from_float(result)
 
 
 def _public_names(names: Sequence[str]) -> list[str]:
@@ -72,7 +74,7 @@ def select_lexicase_parent(
     has_cases = [source is not missing for source in sources]
     if any(has_cases) and not all(has_cases):
         raise ValueError("case scores must be supplied for every program")
-    vectors: list[list[float]] = []
+    vectors: list[list[Fraction]] = []
     if all(has_cases):
         first = sources[0]
         if isinstance(first, Mapping):
@@ -104,22 +106,20 @@ def select_lexicase_parent(
     if not names:
         raise ValueError("lexicase requires at least one public case")
     # Exact arithmetic avoids overflow in finite extremes and median midpoints.
-    exact_vectors = [[Fraction.from_float(value) for value in row] for row in vectors]
-    exact_tolerance = None if tolerance is None else Fraction.from_float(tolerance)
     cases = list(range(len(names)))
     rng.shuffle(cases)
     survivors = list(range(len(pool)))
     for case in cases:
-        values = [exact_vectors[index][case] for index in survivors]
+        values = [vectors[index][case] for index in survivors]
         elite = max(values)
-        if exact_tolerance is None:
+        if tolerance is None:
             center = median(values)
             width = median([abs(value - center) for value in values])
         else:
-            width = exact_tolerance
+            width = tolerance
         survivors = [
             index for index in survivors
-            if elite - exact_vectors[index][case] <= width
+            if elite - vectors[index][case] <= width
         ]
         if len(survivors) == 1:
             break

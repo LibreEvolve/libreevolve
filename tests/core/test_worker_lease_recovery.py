@@ -12,6 +12,7 @@ deadlines rather than fixed sleeps. Nothing here makes network or model calls.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -100,9 +101,89 @@ def evaluate_fixture(task: WorkerTask) -> dict:
 def _evidence(path: Path) -> list[tuple[str, int]]:
     rows = []
     for receipt in sorted(path.parent.glob(f"{path.name}-*.start")):
-        work_id, attempt, _generation, _pid = receipt.read_text(encoding="ascii").split()
+        # A freshly renamed file can briefly be unavailable for reading on Windows.
+        # Retry only access-denied reads, and surface the original error on expiry.
+        deadline = time.monotonic() + 1.0
+        while True:
+            try:
+                line = receipt.read_text(encoding="ascii")
+                break
+            except PermissionError as exc:
+                remaining = deadline - time.monotonic()
+                if exc.errno != errno.EACCES or remaining <= 0:
+                    raise
+                time.sleep(min(0.01, remaining))
+        work_id, attempt, _generation, _pid = line.split()
         rows.append((work_id, int(attempt)))
     return rows
+
+
+def test_evidence_retries_transient_permission_error_without_losing_rows(tmp_path, monkeypatch):
+    log = tmp_path / "evaluations.log"
+    first = tmp_path / "evaluations.log-1.start"
+    second = tmp_path / "evaluations.log-2.start"
+    first.write_text("a 1 0 123\n", encoding="ascii")
+    second.write_text("a 1 0 124\n", encoding="ascii")
+    read_text = Path.read_text
+    calls = []
+
+    def flaky_read(path, *args, **kwargs):
+        calls.append(path)
+        if path == second and calls.count(second) == 1:
+            raise PermissionError(errno.EACCES, "sharing violation", str(path))
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    assert _evidence(log) == [("a", 1), ("a", 1)]
+    assert calls == [first, second, second]
+
+
+def test_evidence_surfaces_persistent_permission_error(tmp_path, monkeypatch):
+    log = tmp_path / "evaluations.log"
+    receipt = tmp_path / "evaluations.log-1.start"
+    receipt.touch()
+    error = PermissionError(errno.EACCES, "sharing violation", str(receipt))
+    clock = [0.0]
+    calls = []
+
+    def fail_read(path, *args, **kwargs):
+        calls.append(path)
+        raise error
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda duration: clock.__setitem__(0, clock[0] + duration))
+    with pytest.raises(PermissionError) as caught:
+        _evidence(log)
+    assert caught.value is error
+    assert 1 < len(calls) < 1000
+    assert 0 < clock[0] <= 2
+
+
+def test_evidence_does_not_retry_unrelated_errors(tmp_path, monkeypatch):
+    log = tmp_path / "evaluations.log"
+    receipt = tmp_path / "evaluations.log-1.start"
+    receipt.touch()
+    error = PermissionError(errno.EPERM, "different failure", str(receipt))
+    calls = []
+
+    def fail_read(path, *args, **kwargs):
+        calls.append(path)
+        raise error
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    with pytest.raises(PermissionError) as caught:
+        _evidence(log)
+    assert caught.value is error
+    assert calls == [receipt]
+
+
+def test_evidence_rejects_malformed_receipt(tmp_path):
+    log = tmp_path / "evaluations.log"
+    (tmp_path / "evaluations.log-1.start").write_text("incomplete", encoding="ascii")
+    with pytest.raises(ValueError):
+        _evidence(log)
 
 
 def _poll_until(pool: ProcessWorkerPool, predicate, *, timeout: float = 60.0) -> None:

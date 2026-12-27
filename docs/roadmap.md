@@ -201,7 +201,11 @@ offline tests and the "Available today" lists are updated.
   exact integer verification, partial scoring, and a separate held-out evaluator.
   A standalone integer van der Waerden coloring verifier checks supplied
   two-color length-four and length-five and three-color length-three instances;
-  it does not provide a registered benchmark or search. Research dossiers under
+  it does not provide a registered benchmark or search. Standalone verifiers
+  `verify_sphere_packing` and `verify_hypergraph` check exact unit-cube sphere
+  packings and bounded clique witnesses in uniform hypergraphs, respectively
+  (`libreevolve/problems/benchmarks/math_67_packing_and_hypergraph.py`);
+  they do not provide registered benchmarks or searches. Research dossiers under
   [docs](README.md#research) are documentation only.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.

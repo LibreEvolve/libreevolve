@@ -1,5 +1,6 @@
 from fractions import Fraction as F
 from itertools import combinations
+from pathlib import Path
 
 import pytest
 
@@ -74,3 +75,12 @@ def test_enumeration_work_limit_is_checked_up_front():
     for cap in (-1, True, MAX_ENUMERATION_WORK + 1):
         with pytest.raises(ValueError):
             verify_hypergraph(4, 3, 4, edges, max_work=cap)
+
+
+def test_roadmap_lists_standalone_verifiers():
+    roadmap = (Path(__file__).resolve().parents[2] / "docs" / "roadmap.md").read_text()
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    available = section.split("- Planned:", 1)[0]
+    assert "verify_sphere_packing" in available
+    assert "verify_hypergraph" in available
+    assert "standalone" in available

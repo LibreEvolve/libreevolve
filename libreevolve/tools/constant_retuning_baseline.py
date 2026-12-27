@@ -19,13 +19,13 @@ class Constant:
     """A finite real literal and its half-open UTF-8 byte span in the source."""
     start: int
     end: int
-    value: float
+    value: int | float
     number_start: int | None = None
     number_end: int | None = None
 
 
 def extract_constants(source: str) -> list[Constant]:
-    """Find finite real numeric literals, including directly signed literals."""
+    """Find finite real literals outside patterns, including signed literals."""
     tree = ast.parse(source)
     lines = source.encode('utf-8').splitlines(keepends=True)
     offsets = [0]
@@ -34,6 +34,14 @@ def extract_constants(source: str) -> list[Constant]:
     found: list[Constant] = []
 
     def visit(node: ast.AST) -> None:
+        # Pattern values and mapping keys have a restricted literal grammar.
+        # Leave them unchanged while still visiting the mapping's subpatterns.
+        if isinstance(node, ast.MatchValue):
+            return
+        if isinstance(node, ast.MatchMapping):
+            for pattern in node.patterns:
+                visit(pattern)
+            return
         if (isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub))
                 and isinstance(node.operand, ast.Constant)
                 and type(node.operand.value) in (int, float)):
@@ -48,10 +56,11 @@ def extract_constants(source: str) -> list[Constant]:
     def add(node: ast.AST, value: int | float, sign: int,
             operand: ast.Constant | None = None) -> None:
         try:
-            number = float(value) * sign
+            number = value * sign
+            finite = math.isfinite(number)
         except OverflowError:
             return
-        if math.isfinite(number):
+        if finite:
             assert node.end_lineno is not None and node.end_col_offset is not None
             found.append(Constant(offsets[node.lineno - 1] + node.col_offset,
                                   offsets[node.end_lineno - 1] + node.end_col_offset,
@@ -86,6 +95,8 @@ def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
 
     Each literal is sampled independently in a finite interval centered on its
     seed value, with radius twice max(1, abs(value)), clipped to finite floats.
+    Integer proposals are rounded and clamped to integer bounds. Numeric
+    literals in match patterns are left unchanged.
     Evaluator exceptions and non-finite/non-numeric scores consume a call and
     cannot win. With no literals only the seed is evaluated. ``evolved_better``
     is a strict comparison, or None when either valid score is unavailable.
@@ -117,6 +128,10 @@ def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
                 value = factor * radius
                 if not math.isfinite(value):
                     value = math.copysign(limit, factor)
+                if type(item.value) is int:
+                    integer_radius = max(1, abs(item.value))
+                    value = max(item.value - 2 * integer_radius,
+                                min(item.value + 2 * integer_radius, round(value)))
                 if item.number_start is None:
                     replacement = ('(' + repr(value) + ')').encode('ascii')
                 else:

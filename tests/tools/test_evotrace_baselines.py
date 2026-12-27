@@ -103,7 +103,7 @@ def test_minimize_comparison_and_invalid_seed_can_recover():
 
 def test_negative_power_base_preserves_structure_and_value():
     proposals = []
-    retune('x = 1 ** n\n', lambda code: proposals.append(code) or 0, budget=2, seed=1)
+    retune('x = 1.0 ** n\n', lambda code: proposals.append(code) or 0, budget=2, seed=1)
     class Mask(ast.NodeTransformer):
         def visit_UnaryOp(self, node):
             if isinstance(node.op, (ast.UAdd, ast.USub)) and isinstance(node.operand, ast.Constant):
@@ -123,7 +123,7 @@ def test_negative_power_base_preserves_structure_and_value():
 
 @pytest.mark.parametrize('sign, seed', [('-', 0), ('+', 1)])
 def test_signed_literal_keeps_intervening_text_when_sign_changes(sign, seed):
-    source = f'x = {sign}(\n    # keep this\n    2\n)\n'
+    source = f'x = {sign}(\n    # keep this\n    2.0\n)\n'
     proposals = []
     retune(source, lambda code: proposals.append(code) or 0, budget=2, seed=seed)
     candidate = proposals[1]
@@ -149,3 +149,35 @@ def test_integer_scores_keep_exact_order_and_comparison():
     assert result.best_source != 'x = 1'
     assert result.best_score == 2**53 + 1
     assert result.evolved_better is False
+
+
+def test_integer_index_and_float_are_usable_in_proposals():
+    source = 'def f():\n    return [10, 20, 30][-1] * 1.0\n'
+    seen = []
+    def evaluate(code):
+        namespace = {}
+        exec(code, namespace)
+        result = namespace['f']()
+        seen.append((code, result))
+        return result
+    result = retune(source, evaluate, budget=40, seed=7)
+    assert len(seen) > 1
+    assert any(code != source for code, _ in seen)
+    assert result.best_score > seen[0][1]
+    for code, _ in seen:
+        literals = extract_constants(code)
+        assert all(type(item.value) is int for item in literals[:-1])
+        assert type(literals[-1].value) is float
+
+
+def test_pattern_literals_stay_parseable_and_other_literals_retune():
+    source = ('def f(x):\n    match x:\n'
+              '        case {1: value}: return value * 1.0\n'
+              '        case -1: return 2.0\n')
+    proposals = []
+    retune(source, lambda code: proposals.append(code) or 0, budget=30, seed=1)
+    for code in proposals[1:]:
+        compile(code, '<proposal>', 'exec')
+        assert 'case {1: value}' in code
+        assert 'case -1:' in code
+    assert proposals[1] != source

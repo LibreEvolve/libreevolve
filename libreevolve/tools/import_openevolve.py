@@ -42,7 +42,9 @@ def _read(root: Path, name: str) -> str:
 
 def _parse_python(source: str, name: str) -> ast.Module:
     try:
-        return ast.parse(source, filename=name)
+        tree = ast.parse(source, filename=name)
+        compile(tree, name, "exec", dont_inherit=True)
+        return tree
     except (SyntaxError, ValueError) as exc:
         raise ValueError(f"invalid Python in {name}") from exc
 
@@ -63,6 +65,9 @@ def _expects_path(tree: ast.Module) -> bool:
     # Rebindings make the statically identified entry point ambiguous.
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == "evaluate" and isinstance(node.ctx, (ast.Store, ast.Del)):
+            raise ValueError("ambiguous evaluate binding")
+        if (isinstance(node, (ast.MatchAs, ast.MatchStar, ast.ExceptHandler)) and node.name == "evaluate"
+                or isinstance(node, ast.MatchMapping) and node.rest == "evaluate"):
             raise ValueError("ambiguous evaluate binding")
         if node is not entry and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == "evaluate":
             raise ValueError("ambiguous evaluate binding")
@@ -95,10 +100,11 @@ def inspect_layout(root: str | Path, *, metrics: Mapping[str, str]) -> Conversio
     skeleton = extract_evolve_skeleton(seed, path=seed_name)
     evaluator = _parse_python(_read(root, "evaluator.py"), "evaluator.py")
     expects_path = _expects_path(evaluator)
+    config_text = _read(root, "config.yaml")
     try:
-        config = safe_load_unique(_read(root, "config.yaml"))
-    except yaml.YAMLError as exc:
-        raise ValueError("invalid config.yaml") from exc
+        config = safe_load_unique(config_text)
+    except (yaml.YAMLError, ValueError, OverflowError):
+        raise ValueError("invalid config.yaml") from None
     if not isinstance(config, dict) or not all(isinstance(key, str) for key in config):
         raise ValueError("config.yaml must contain a string-keyed mapping")
     return ConversionPlan(

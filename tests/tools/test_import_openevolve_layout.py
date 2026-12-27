@@ -1,4 +1,5 @@
 from pathlib import Path
+import traceback
 
 import pytest
 
@@ -117,3 +118,36 @@ def test_ambiguous_bindings(layout, source):
     (layout / "evaluator.py").write_text(source)
     with pytest.raises(ValueError):
         inspect(layout)
+
+
+@pytest.mark.parametrize(("name", "source"), [
+    ("initial_program.py", "return 1\n"),
+    ("evaluator.py", "def evaluate(path):\n    break\n"),
+])
+def test_rejects_compile_errors(layout, name, source):
+    (layout / name).write_text(source)
+    with pytest.raises(ValueError, match="invalid Python"):
+        inspect(layout)
+
+
+@pytest.mark.parametrize("binding", [
+    "match 0:\n    case evaluate: pass\n",
+    "match [0]:\n    case [*evaluate]: pass\n",
+    "match {}:\n    case {**evaluate}: pass\n",
+    "try:\n    raise Exception()\nexcept Exception as evaluate:\n    pass\n",
+])
+def test_rejects_string_stored_bindings(layout, binding):
+    (layout / "evaluator.py").write_text("def evaluate(path): pass\n" + binding)
+    with pytest.raises(ValueError, match="ambiguous evaluate binding"):
+        inspect(layout)
+
+
+@pytest.mark.parametrize("config", [
+    "api_key: secret-sentinel-one\napi_key: secret-sentinel-two\n",
+    "number: !!int secret-sentinel\n",
+])
+def test_invalid_config_traceback_hides_values(layout, config):
+    (layout / "config.yaml").write_text(config)
+    with pytest.raises(ValueError, match="invalid config.yaml") as error:
+        inspect(layout)
+    assert "secret-sentinel" not in "".join(traceback.format_exception(error.value))

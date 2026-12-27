@@ -64,7 +64,12 @@ class ExplorationScheduler:
             if generations_since_improvement >= self.plateau_generations:
                 return max(self.ratio, self.maximum)
             return self.ratio
-        progress = generation / (max_generations - 1) if max_generations > 1 else 0.0
+        if generation == 0:
+            return self.maximum
+        if generation == max_generations - 1:
+            return self.minimum
+        progress = generation / (max_generations - 1)
         if self.mode == "cosine_anneal":
             progress = (1.0 - cos(pi * progress)) / 2.0
-        return self.maximum + (self.minimum - self.maximum) * progress
+        value = self.maximum + (self.minimum - self.maximum) * progress
+        return max(self.minimum, min(self.maximum, value))

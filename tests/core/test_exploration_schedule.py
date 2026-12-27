@@ -16,10 +16,21 @@ def test_constant_preserves_ratio_outside_decay_bounds(ratio):
 @pytest.mark.parametrize("mode", ["linear_decay", "cosine_anneal"])
 def test_decay_endpoints_and_midpoint(mode):
     policy = ExplorationScheduler(mode=mode, minimum=0.2, maximum=0.8)
-    assert policy.ratio_at(0, 5, 0) == pytest.approx(0.8)
+    assert policy.ratio_at(0, 5, 0) == 0.8
     assert policy.ratio_at(2, 5, 0) == pytest.approx(0.5)
-    assert policy.ratio_at(4, 5, 0) == pytest.approx(0.2)
-    assert policy.ratio_at(0, 1, 0) == pytest.approx(0.8)
+    assert policy.ratio_at(4, 5, 0) == 0.2
+    assert policy.ratio_at(0, 1, 0) == 0.8
+
+
+@pytest.mark.parametrize("mode", ["linear_decay", "cosine_anneal"])
+def test_decay_keeps_small_positive_floor(mode):
+    policy = ExplorationScheduler(mode=mode, minimum=1e-17, maximum=1.0)
+    assert policy.ratio_at(0, 2, 0) == 1.0
+    assert policy.ratio_at(1, 2, 0) == 1e-17
+    assert policy.ratio_at(0, 1, 0) == 1.0
+    # Extremely long horizons can round intermediate progress to 1.0.
+    horizon = 10**20
+    assert policy.minimum <= policy.ratio_at(horizon - 2, horizon, 0) <= policy.maximum
 
 
 def test_decay_curves_differ_between_endpoints():

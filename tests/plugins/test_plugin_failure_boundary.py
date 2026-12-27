@@ -1,12 +1,15 @@
 import asyncio
 import json
+import threading
 import traceback
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 
 import pytest
 
 from libreevolve.core.plugin_failures import PluginFailureBoundary
+from libreevolve.llm.adapter_contract import ProviderAdapterError, ProviderErrorKind
 from libreevolve.llm.anthropic import AnthropicCancelledError
+from libreevolve.llm.codex_cli import CodexCLIBackend, _communicate_cancellable
 from libreevolve.llm.live_cancellation import ProviderCallCancelled, ProviderCancelToken, ProviderFailureReason
 from libreevolve.llm.ollama import OllamaCallCancelledError
 
@@ -65,6 +68,10 @@ def test_diagnostics_do_not_retain_error_text(tmp_path):
 
 
 @pytest.mark.parametrize("error", [
+    ProviderAdapterError(ProviderErrorKind.CANCELLED, "stopped"),
+    ExceptionGroup("hook", [RuntimeError(), ExceptionGroup("child", [
+        ProviderAdapterError(ProviderErrorKind.CANCELLED, "stopped"),
+    ])]),
     KeyboardInterrupt(),
     SystemExit(),
     asyncio.CancelledError(),
@@ -88,6 +95,45 @@ def test_interruption_propagates_without_state_or_log(tmp_path, error):
     assert boundary.active_slots == (0,)
     assert boundary.quarantined_slots == ()
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("before_launch", [True, False])
+def test_codex_cancellation_propagates_without_state_or_log(tmp_path, before_launch):
+    event = threading.Event()
+    event.set()
+    backend = CodexCLIBackend(cwd=str(tmp_path), codex_home=str(tmp_path / "auth"))
+    with pytest.raises(RuntimeError, match="Codex local call cancelled") as cancelled:
+        if before_launch:
+            backend.generate_cancellable("prompt", cancel_event=event)
+        else:
+            _communicate_cancellable(object(), "prompt", timeout_sec=1, cancel_event=event)
+
+    boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
+
+    def hook():
+        raise cancelled.value
+
+    with pytest.raises(RuntimeError) as caught:
+        boundary.invoke(0, "on_run_start", hook)
+    assert caught.value is cancelled.value
+    assert boundary.active_slots == (0,)
+    assert boundary.quarantined_slots == ()
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("error", [
+    ProviderAdapterError(ProviderErrorKind.TIMEOUT, "cancelled"),
+    RuntimeError("Codex local call cancelled"),
+])
+def test_ordinary_failures_count_even_with_cancellation_text(tmp_path, error):
+    boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
+
+    def hook():
+        raise error
+
+    assert boundary.invoke(0, "on_run_start", hook).status == "failed"
+    assert boundary.quarantined_slots == (0,)
+    assert rows(tmp_path / "plugin_failures.jsonl")[0]["failure_count"] == 1
 
 
 @pytest.mark.parametrize("reason", [None, ProviderFailureReason.CANCELLED_INTERRUPT, ProviderFailureReason.CANCELLED_DEADLINE])

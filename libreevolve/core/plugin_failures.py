@@ -16,7 +16,9 @@ from threading import RLock
 from typing import Generic, Literal, TypeVar
 
 from libreevolve.core.jsonl import append_strict_jsonl
+from libreevolve.llm.adapter_contract import ProviderAdapterError, ProviderErrorKind
 from libreevolve.llm.anthropic import AnthropicCancelledError
+from libreevolve.llm.codex_cli import CodexCancelledError
 from libreevolve.llm.live_cancellation import ProviderCallCancelled
 from libreevolve.llm.ollama import OllamaCallCancelledError
 
@@ -24,6 +26,7 @@ T = TypeVar("T")
 Status = Literal["success", "failed", "skipped"]
 _CANCELLATIONS = (
     CancelledError,
+    CodexCancelledError,
     ProviderCallCancelled,
     AnthropicCancelledError,
     OllamaCallCancelledError,
@@ -34,6 +37,12 @@ _HOOKS = frozenset({
     "on_generation_end", "on_run_end", "prompt_context",
     "prompt_context_metadata", "run_artifacts_metadata",
 })
+
+
+def _is_cancellation(error: BaseException) -> bool:
+    return isinstance(error, _CANCELLATIONS) or (
+        isinstance(error, ProviderAdapterError) and error.kind is ProviderErrorKind.CANCELLED
+    )
 
 
 @dataclass(frozen=True)
@@ -94,12 +103,10 @@ class PluginFailureBoundary:
                 return HookOutcome("skipped")
             try:
                 value = call()
-            except _CANCELLATIONS:
-                raise
             except Exception as error:
-                if self._policy == "fail_closed":
+                if self._policy == "fail_closed" or _is_cancellation(error):
                     raise
-                if isinstance(error, ExceptionGroup) and error.subgroup(_CANCELLATIONS) is not None:
+                if isinstance(error, ExceptionGroup) and error.subgroup(_is_cancellation) is not None:
                     raise
                 self._counts[slot] += 1
             else:

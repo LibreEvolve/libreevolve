@@ -177,3 +177,25 @@ def test_julia_repeated_negation_before_character():
     assert scan("c = !!'\"'\n# EVOLVE-BLOCK-START", "julia") == (
         ["code", "code"], "code", False
     )
+
+
+@pytest.mark.parametrize("literal", [
+    '!r#"a " /- b"#',
+    '!s!"{"/-"}"',
+    '!!m!"{"/-"}"',
+    '!!f!"{"/-"}"',
+])
+def test_lean_negated_string_prefixes(literal):
+    text = f"def b := {literal}.isEmpty\n-- EVOLVE-BLOCK-START"
+    assert scan(text, "lean") == (["code", "code"], "code", False)
+
+
+@pytest.mark.parametrize("expression", ['flag!r#"text"', 'flag!?s!"{"', "flag!!'"])
+def test_lean_identifier_suffixes_do_not_start_literals(expression):
+    text = f"{expression}\n-- EVOLVE-BLOCK-START"
+    assert scan(text, "lean") == (["code", "code"], "code", False)
+
+
+def test_lean_repeated_negation_before_character():
+    text = "def b := !!'\"'.isWhitespace\n-- EVOLVE-BLOCK-START"
+    assert scan(text, "lean") == (["code", "code"], "code", False)

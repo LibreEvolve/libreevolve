@@ -117,21 +117,22 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                 if not frame["depth"]:
                     stack.pop()
             else:
-                previous = body[i - 1] if i else ""
-                raw = (_LEAN_RAW.match(body, i) if lexer == "lean" and not _identifier_continue(previous, lexer) else None)
+                raw = _LEAN_RAW.match(body, i) if lexer == "lean" else None
                 if raw:
                     stack.append({"kind": "literal", "end": '"' + raw.group(1), "escape": False, "interpolate": False})
                     i = raw.end()
                 elif lexer == "lean" and body[i] == "«":
                     stack.append({"kind": "literal", "end": "»", "escape": False, "interpolate": False})
                     i += 1
-                elif (
-                    lexer == "lean"
-                    and body.startswith(('s!"', 'm!"', 'f!"'), i)
-                    and not _identifier_continue(previous, lexer)
-                ):
+                elif lexer == "lean" and body.startswith(('s!"', 'm!"', 'f!"'), i):
                     stack.append({"kind": "literal", "end": '"', "escape": True, "interpolate": "lean"})
                     i += 3
+                elif lexer == "lean" and (body[i] == "_" or body[i].isalpha()):
+                    # Consume suffix punctuation only as part of a name. A
+                    # standalone ! leaves the next literal prefix visible.
+                    i += 1
+                    while i < len(body) and _identifier_continue(body[i], lexer):
+                        i += 1
                 elif body[i] == '"' or (lexer == "julia" and body[i] == "`"):
                     end = body[i]
                     if lexer == "julia" and body.startswith(end * 3, i):
@@ -143,11 +144,10 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                     })
                     i += len(end)
                 elif body[i] == "'":
-                    identifier = _identifier_continue(previous, lexer)
+                    previous = body[i - 1] if i else ""
+                    identifier = lexer == "julia" and _identifier_continue(previous, lexer)
                     if lexer == "julia" and previous == "!":
                         identifier = _julia_identifier_before(body, i)
-                    elif lexer == "lean" and previous in ("!", "?"):
-                        identifier = i >= 2 and _identifier_continue(body[i - 2], lexer)
                     if identifier or (lexer == "julia" and previous in "`)]}'\"" and previous):
                         i += 1
                     else:

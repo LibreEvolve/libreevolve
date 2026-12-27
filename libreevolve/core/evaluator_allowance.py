@@ -64,7 +64,7 @@ class EvaluatorAllowance:
         self._reserved: list[int | Fraction] = [0, 0, 0, Fraction(0)]
         self._lock = Lock()
         self._completed_samples: dict[Hashable, bool] = {}
-        self._active_samples: set[Hashable] = set()
+        self._active_samples: dict[Hashable, EvaluatorResourceReservation] = {}
 
     def reserve(self, sample: Hashable, timeout_sec: float, *,
                 configured_sample: bool) -> EvaluatorResourceReservation | None:
@@ -92,8 +92,9 @@ class EvaluatorAllowance:
                 return None
             for i, value in enumerate(requested):
                 self._reserved[i] += value
-            self._active_samples.add(sample)
-            return EvaluatorResourceReservation(self, sample, configured_sample, amounts)
+            handle = EvaluatorResourceReservation(self, sample, configured_sample, amounts)
+            self._active_samples[sample] = handle
+            return handle
 
     def _settle(self, handle: EvaluatorResourceReservation, *, started: bool,
                 elapsed_sec: float) -> None:
@@ -103,8 +104,8 @@ class EvaluatorAllowance:
         if not started and elapsed != 0:
             raise ValueError("an unstarted attempt cannot consume time")
         with self._lock:
-            if handle._settled:
-                raise RuntimeError("reservation already settled")
+            if self._active_samples.get(handle._sample) is not handle:
+                raise RuntimeError("reservation is not active")
             amounts = handle._amounts
             reserved = (amounts.attempts, amounts.samples, amounts.retries, amounts.seconds)
             for i, value in enumerate(reserved):
@@ -114,8 +115,7 @@ class EvaluatorAllowance:
                                            amounts.retries, elapsed)):
                     self._spent[i] += value
                 self._completed_samples[handle._sample] = handle._configured_sample
-            self._active_samples.remove(handle._sample)
-            handle._settled = True
+            del self._active_samples[handle._sample]
 
 
 class EvaluatorResourceReservation:
@@ -127,7 +127,6 @@ class EvaluatorResourceReservation:
         self._sample = sample
         self._configured_sample = configured_sample
         self._amounts = amounts
-        self._settled = False
 
     def settle(self, *, started: bool, elapsed_sec: float) -> None:
         """Release unstarted capacity or retain started work and actual time."""

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from threading import Barrier
 
 import pytest
@@ -151,6 +152,31 @@ def test_concurrent_duplicate_settlement_charges_only_once():
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(lambda _: settle(), range(2))) == [False, True]
     assert ledger.reserve(2, 0, configured_sample=True) is not None
+
+
+def test_copied_handle_cannot_release_live_reservation():
+    ledger = budget(max_evaluator_subprocess_attempts=2).evaluator_allowance()
+    first = ledger.reserve("a", 1, configured_sample=True)
+    assert first is not None
+    with pytest.raises(RuntimeError):
+        copy(first).settle(started=False, elapsed_sec=0)
+    first.settle(started=True, elapsed_sec=0)
+
+
+def test_stale_copy_cannot_release_retry():
+    ledger = budget(max_evaluator_subprocess_attempts=2).evaluator_allowance()
+    first = ledger.reserve("a", 1, configured_sample=True)
+    assert first is not None
+    stale = copy(first)
+    first.settle(started=True, elapsed_sec=0)
+    retry = ledger.reserve("a", 1, configured_sample=True)
+    assert retry is not None
+    with pytest.raises(RuntimeError):
+        stale.settle(started=False, elapsed_sec=0)
+    assert ledger.reserve("b", 0, configured_sample=True) is None
+    assert ledger.reserve("a", 0, configured_sample=True) is None
+    retry.settle(started=True, elapsed_sec=0)
+    assert ledger.reserve("b", 0, configured_sample=True) is None
 
 
 def test_each_count_dimension_can_independently_refuse():

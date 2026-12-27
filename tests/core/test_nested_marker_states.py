@@ -243,6 +243,8 @@ def test_lean_only_immediately_preceding_token_enables_interpolation(expression)
 @pytest.mark.parametrize("prefix", [
     "throwError", "throwError /- why -/", "dbg_trace", "trace[Elab.step]",
     "throwErrorAt ref", "throwErrorAt (mkRef stx)",
+    "throwErrorAt Ns.«ref»", "throwErrorAt «Ns».ref",
+    "throwNamedErrorAt Ns.«a./-».ref «lean».«bad»",
     "throwNamedError lean.bad", "throwNamedErrorAt stx lean.bad",
     "logNamedError lean.bad", "logNamedErrorAt stx lean.bad",
     "logNamedWarning lean.bad", "logNamedWarningAt stx lean.bad",
@@ -279,3 +281,10 @@ def test_julia_operator_suffix_does_not_create_string_macro():
 def test_lean_escaped_message_reference():
     text = 'throwErrorAt «ref» "bad {"/-"}"\n-- EVOLVE-BLOCK-START'
     assert scan(text, "lean") == (["code", "code"], "code", False)
+
+
+def test_lean_multiline_dotted_message_reference():
+    text = 'throwErrorAt Ns.«a\n/-».ref "bad {"/-"}"\n-- EVOLVE-BLOCK-START'
+    assert scan(text, "lean") == (
+        ["code", "string_literal", "code"], "code", False
+    )

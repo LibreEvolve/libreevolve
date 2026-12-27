@@ -117,6 +117,21 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
         kind = stack[-1]["kind"]
         return {"code": "code", "literal": "string_literal", "comment": "comment"}[kind]
 
+    def finish_component(body: str, i: int, pending: int) -> int:
+        # A dotted name counts once, even when it mixes both kinds of component.
+        while i + 1 < len(body) and body[i] == ".":
+            if not _identifier_continue(body[i + 1], "lean"):
+                break
+            i += 2
+            while i < len(body) and _identifier_continue(body[i], "lean"):
+                i += 1
+        if body.startswith(".«", i):
+            # Let the literal scanner handle even multiline escaped components.
+            stack[-1]["lean_args"] = pending
+            return i + 1
+        stack[-1]["lean_args"] = pending - 1
+        return i
+
     for line in lines:
         states.append(state())
         body = line.removesuffix("\n").removesuffix("\r")
@@ -144,6 +159,8 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                 elif body.startswith(frame["end"], i):
                     i += len(frame["end"])
                     stack.pop()
+                    if frame.get("lean_args"):
+                        i = finish_component(body, i, frame["lean_args"])
                 elif quote is not None and body[i] in "'\"":
                     if not quote or quote == body[i]:
                         frame["command_quote"] = "" if quote else body[i]
@@ -185,9 +202,10 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                     stack.append({"kind": "literal", "end": '"' + raw.group(1), "escape": False, "interpolate": False})
                     i = raw.end()
                 elif lexer == "lean" and body[i] == "«":
-                    if pending:
-                        frame["lean_args"] = pending - 1
-                    stack.append({"kind": "literal", "end": "»", "escape": False, "interpolate": False})
+                    stack.append({
+                        "kind": "literal", "end": "»", "escape": False,
+                        "interpolate": False, "lean_args": pending,
+                    })
                     i += 1
                 elif pending == 0 and body[i] == '"':
                     stack.append({"kind": "literal", "end": '"', "escape": True, "interpolate": "lean"})
@@ -201,12 +219,7 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                         i += 1
                     name = body[start:i]
                     if pending:
-                        # A dotted message name or reference is one argument.
-                        while i < len(body) and body[i] == ".":
-                            i += 1
-                            while i < len(body) and _identifier_continue(body[i], lexer):
-                                i += 1
-                        frame["lean_args"] = pending - 1
+                        i = finish_component(body, i, pending)
                     elif not start or body[start - 1] != ".":
                         if name in _LEAN_MESSAGES:
                             frame["lean_args"] = _LEAN_MESSAGES[name]

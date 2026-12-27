@@ -20,6 +20,8 @@ class Constant:
     start: int
     end: int
     value: float
+    number_start: int | None = None
+    number_end: int | None = None
 
 
 def extract_constants(source: str) -> list[Constant]:
@@ -35,7 +37,7 @@ def extract_constants(source: str) -> list[Constant]:
         if (isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub))
                 and isinstance(node.operand, ast.Constant)
                 and type(node.operand.value) in (int, float)):
-            add(node, node.operand.value, -1 if isinstance(node.op, ast.USub) else 1)
+            add(node, node.operand.value, -1 if isinstance(node.op, ast.USub) else 1, node.operand)
             return
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
             add(node, node.value, 1)
@@ -43,7 +45,8 @@ def extract_constants(source: str) -> list[Constant]:
         for child in ast.iter_child_nodes(node):
             visit(child)
 
-    def add(node: ast.AST, value: int | float, sign: int) -> None:
+    def add(node: ast.AST, value: int | float, sign: int,
+            operand: ast.Constant | None = None) -> None:
         try:
             number = float(value) * sign
         except OverflowError:
@@ -52,7 +55,9 @@ def extract_constants(source: str) -> list[Constant]:
             assert node.end_lineno is not None and node.end_col_offset is not None
             found.append(Constant(offsets[node.lineno - 1] + node.col_offset,
                                   offsets[node.end_lineno - 1] + node.end_col_offset,
-                                  number))
+                                  number,
+                                  offsets[operand.lineno - 1] + operand.col_offset if operand else None,
+                                  offsets[operand.end_lineno - 1] + operand.end_col_offset if operand else None))
 
     visit(tree)
     return sorted(found, key=lambda item: item.start)
@@ -61,24 +66,22 @@ def extract_constants(source: str) -> list[Constant]:
 @dataclass(frozen=True)
 class RetuningResult:
     best_source: str | None
-    best_score: float | None
+    best_score: int | float | None
     evaluations: int
     evolved_better: bool | None
 
 
-def _score(value: object) -> float | None:
-    if type(value) not in (int, float):
-        return None
-    try:
-        number = float(value)
-    except OverflowError:
-        return None
-    return number if math.isfinite(number) else None
+def _score(value: object) -> int | float | None:
+    if type(value) is int:
+        return value
+    if type(value) is float and math.isfinite(value):
+        return value
+    return None
 
 
-def retune(source: str, evaluator: Callable[[str], float], *, budget: int,
+def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
            seed: int = 0, maximize: bool = True,
-           evolved_score: float | None = None) -> RetuningResult:
+           evolved_score: int | float | None = None) -> RetuningResult:
     """Evaluate the seed then random proposals up to ``budget`` calls.
 
     Each literal is sampled independently in a finite interval centered on its
@@ -104,13 +107,24 @@ def retune(source: str, evaluator: Callable[[str], float], *, budget: int,
             pieces = []
             previous = 0
             for item in constants:
-                # Multiplication before addition avoids overflowing endpoints.
                 radius = max(1.0, abs(item.value))
-                delta = rng.uniform(-2.0, 2.0) * radius
-                value = item.value + delta
+                multiplier = rng.uniform(-2.0, 2.0)
+                # Combine before scaling so a large intermediate delta cannot
+                # overflow when the final sum is still representable.
+                factor = item.value / radius + multiplier
+                limit = float.fromhex('0x1.fffffffffffffp+1023')
+                factor = max(-limit / radius, min(limit / radius, factor))
+                value = factor * radius
                 if not math.isfinite(value):
-                    value = math.copysign(float.fromhex('0x1.fffffffffffffp+1023'), value)
-                pieces.extend((raw[previous:item.start], repr(value).encode('ascii')))
+                    value = math.copysign(limit, factor)
+                if item.number_start is None:
+                    replacement = ('(' + repr(value) + ')').encode('ascii')
+                else:
+                    sign = b'-' if math.copysign(1.0, value) < 0 else b'+'
+                    replacement = (sign + raw[item.start + 1:item.number_start]
+                                   + repr(abs(value)).encode('ascii')
+                                   + raw[item.number_end:item.end])
+                pieces.extend((raw[previous:item.start], replacement))
                 previous = item.end
             pieces.append(raw[previous:])
             candidate = b''.join(pieces).decode('utf-8')

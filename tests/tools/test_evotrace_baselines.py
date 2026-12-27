@@ -99,3 +99,53 @@ def test_minimize_comparison_and_invalid_seed_can_recover():
     result = retune('x=1', lambda _: next(values), budget=3, maximize=False, evolved_score=0)
     assert result.evaluations == 3 and result.best_score == 1
     assert result.evolved_better is True
+
+
+def test_negative_power_base_preserves_structure_and_value():
+    proposals = []
+    retune('x = 1 ** n\n', lambda code: proposals.append(code) or 0, budget=2, seed=1)
+    class Mask(ast.NodeTransformer):
+        def visit_UnaryOp(self, node):
+            if isinstance(node.op, (ast.UAdd, ast.USub)) and isinstance(node.operand, ast.Constant):
+                return ast.Constant(value=0)
+            return self.generic_visit(node)
+
+        def visit_Constant(self, node):
+            return ast.Constant(value=0) if type(node.value) in (int, float) else node
+
+    tree = ast.parse(proposals[1])
+    assert ast.dump(Mask().visit(ast.parse(proposals[1]))) == ast.dump(Mask().visit(ast.parse(proposals[0])))
+    power = tree.body[0].value
+    assert isinstance(power, ast.BinOp) and isinstance(power.op, ast.Pow)
+    assert isinstance(power.left, ast.UnaryOp) and isinstance(power.left.op, ast.USub)
+    assert eval(compile(ast.Expression(power), '<test>', 'eval'), {'n': 2}) > 0
+
+
+@pytest.mark.parametrize('sign, seed', [('-', 0), ('+', 1)])
+def test_signed_literal_keeps_intervening_text_when_sign_changes(sign, seed):
+    source = f'x = {sign}(\n    # keep this\n    2\n)\n'
+    proposals = []
+    retune(source, lambda code: proposals.append(code) or 0, budget=2, seed=seed)
+    candidate = proposals[1]
+    assert '(\n    # keep this\n    ' in candidate and '\n)\n' in candidate
+    assert math.copysign(1, extract_constants(candidate)[0].value) != (-1 if sign == '-' else 1)
+
+
+@pytest.mark.parametrize('literal, seed', [('1.7e308', 1), ('-1.7e308', 0)])
+def test_large_proposals_remain_inside_bounds(literal, seed):
+    proposals = []
+    retune('x = ' + literal, lambda code: proposals.append(code) or 0, budget=2, seed=seed)
+    value = extract_constants(proposals[1])[0].value
+    if literal.startswith('-'):
+        assert -float.fromhex('0x1.fffffffffffffp+1023') <= value <= 1.7e308
+    else:
+        assert -1.7e308 <= value <= float.fromhex('0x1.fffffffffffffp+1023')
+    assert value == pytest.approx(((-1 if literal.startswith('-') else 1) + random.Random(seed).uniform(-2, 2)) * 1.7e308)
+
+
+def test_integer_scores_keep_exact_order_and_comparison():
+    scores = iter([2**53, 2**53 + 1])
+    result = retune('x = 1', lambda _: next(scores), budget=2, evolved_score=2**53 + 1)
+    assert result.best_source != 'x = 1'
+    assert result.best_score == 2**53 + 1
+    assert result.evolved_better is False

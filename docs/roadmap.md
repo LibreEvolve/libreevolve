@@ -167,6 +167,11 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: the standalone per-run `population/artifact_index.py`
+  indexes evaluator-supplied training excerpts and stored-byte digests, with
+  bounded, guarded retrieval by type, metric or novelty. Callers supply the
+  problem partition and collected metadata; it does not read candidate paths.
+  It is not integrated with ProgramDatabase or prompt selection.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing

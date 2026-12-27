@@ -9,7 +9,7 @@ the paper's training or evaluation results.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 import math
 import sys
@@ -40,6 +40,7 @@ class StateStats:
     visits: int = 0
     max_reward: float | None = None
     mean_reward: float | None = None
+    _reward_sum: Fraction = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         prior = _finite(self.prior, "prior")
@@ -52,6 +53,7 @@ class StateStats:
         if self.visits == 0:
             if self.max_reward is not None or self.mean_reward is not None:
                 raise ValueError("unvisited states have no reward statistics")
+            object.__setattr__(self, "_reward_sum", Fraction(0))
         else:
             maximum = _finite(self.max_reward, "max_reward")
             mean = _finite(self.mean_reward, "mean_reward")
@@ -61,6 +63,7 @@ class StateStats:
                 raise ValueError("a single reward must equal its mean and maximum")
             object.__setattr__(self, "max_reward", maximum)
             object.__setattr__(self, "mean_reward", mean)
+            object.__setattr__(self, "_reward_sum", Fraction(mean) * self.visits)
 
     def record(self, public_reward: float) -> StateStats:
         """Return a new record after one finite public reward observation."""
@@ -71,10 +74,12 @@ class StateStats:
             return StateStats(self.prior, 1, reward, reward)
         assert self.max_reward is not None and self.mean_reward is not None
         count = self.visits + 1
-        # Round only after cancellation and division, even if the total overflows float.
-        total = Fraction(self.mean_reward) * self.visits + Fraction(reward)
+        # Preserve the exact sum across updates; round only the exposed mean.
+        total = self._reward_sum + Fraction(reward)
         mean = float(total / count)
-        return StateStats(self.prior, count, max(self.max_reward, reward), mean)
+        updated = StateStats(self.prior, count, max(self.max_reward, reward), mean)
+        object.__setattr__(updated, "_reward_sum", total)
+        return updated
 
 
 def select_state(
@@ -100,16 +105,17 @@ def select_state(
     # root so proportional priors tie and a negative Q can cancel a large bonus.
     scale = Fraction(c) * Fraction(math.sqrt(max(1, total)))
     best_id: str | None = None
-    best_score = -math.inf
+    best_score: Fraction | None = None
     for state_id in sorted(states):
         state = states[state_id]
         q = (state.max_reward if value == "max" else state.mean_reward)
         ratio = Fraction(state.prior) / (1 + state.visits)
+        score = Fraction(q if q is not None else 0.0) + scale * ratio
         try:
-            score = float(Fraction(q if q is not None else 0.0) + scale * ratio)
+            float(score)  # Retain the finite-range check without rounding comparisons.
         except OverflowError as exc:
             raise ValueError("selection score exceeds finite range") from exc
-        if score > best_score:
+        if best_score is None or score > best_score:
             best_id, best_score = state_id, score
     assert best_id is not None
     return best_id

@@ -197,6 +197,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   Research dossiers under [docs](README.md#research) are documentation only.
+  The standalone job-shop simulator provides deterministic integer-tick dispatch
+  and FIFO/SPT comparisons on locally generated instances; a bundled job-shop
+  task and held-out evaluation remain planned.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

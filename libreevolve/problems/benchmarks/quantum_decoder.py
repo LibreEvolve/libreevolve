@@ -15,6 +15,7 @@ noise schedules. Callers own those boundaries.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import islice
 from random import Random
 
 
@@ -74,9 +75,22 @@ def make_code(family: str, distance: int) -> BinaryCode:
 def _binary_vector(value: object, n: int) -> tuple[int, ...] | None:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         return None
-    if len(value) != n or any(type(bit) is not int or bit not in (0, 1) for bit in value):
+    try:
+        if isinstance(value, memoryview) and value.ndim != 1:
+            return None
+        if len(value) != n:
+            return None
+        vector = tuple(islice(iter(value), n + 1))
+    except Exception:
         return None
-    return tuple(value)
+    if len(vector) != n or any(type(bit) is not int or bit not in (0, 1) for bit in vector):
+        return None
+    return vector
+
+
+def _syndrome(code: BinaryCode, vector: tuple[int, ...]) -> tuple[int, ...]:
+    return tuple(sum(a * b for a, b in zip(row, vector)) % 2
+                 for row in code.parity_matrix)
 
 
 def syndrome(code: BinaryCode, error: object) -> tuple[int, ...]:
@@ -84,20 +98,20 @@ def syndrome(code: BinaryCode, error: object) -> tuple[int, ...]:
     vector = _binary_vector(error, len(code.logical_observable))
     if vector is None:
         raise ValueError("error must be a binary vector of the code's length")
-    return tuple(sum(a * b for a, b in zip(row, vector)) % 2
-                 for row in code.parity_matrix)
+    return _syndrome(code, vector)
 
 
 def verify_recovery(code: BinaryCode, error: object, recovery: object) -> RecoveryResult:
     """Check Hc=He and measure logical Z on the residual error e+c."""
-    expected = syndrome(code, error)
+    error_vector = _binary_vector(error, len(code.logical_observable))
+    if error_vector is None:
+        raise ValueError("error must be a binary vector of the code's length")
     vector = _binary_vector(recovery, len(code.logical_observable))
     if vector is None:
         return RecoveryResult(False, None)
-    # syndrome() has already validated error, so it is a strict binary sequence.
-    residual = tuple(a ^ b for a, b in zip(error, vector))
+    residual = tuple(a ^ b for a, b in zip(error_vector, vector))
     logical = bool(sum(a * b for a, b in zip(code.logical_observable, residual)) % 2)
-    return RecoveryResult(syndrome(code, vector) == expected, logical)
+    return RecoveryResult(_syndrome(code, vector) == _syndrome(code, error_vector), logical)
 
 
 def sample_pauli_errors(code: BinaryCode, probability: float, shots: int, *,

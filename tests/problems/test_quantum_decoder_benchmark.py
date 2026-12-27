@@ -98,6 +98,63 @@ def test_strict_recovery_and_error_validation(bad):
         verify_recovery(code, bad, [0, 0, 0])
 
 
+@pytest.mark.parametrize("bad", [memoryview(bytes(6)).cast("B", shape=(3, 2)),
+                                 range(2**100)])
+def test_unreadable_sequences_are_rejected(bad):
+    code = make_code("repetition", 3)
+    assert verify_recovery(code, [0, 0, 0], bad).logical_failure is None
+    assert not verify_recovery(code, [0, 0, 0], bad).valid
+    with pytest.raises(ValueError):
+        syndrome(code, bad)
+    with pytest.raises(ValueError):
+        verify_recovery(code, bad, [0, 0, 0])
+
+
+def test_each_sequence_is_captured_once_and_validated():
+    class Changing(list):
+        def __init__(self, first, later):
+            super().__init__(first)
+            self.first, self.later = first, later
+            self.calls = 0
+
+        def __iter__(self):
+            self.calls += 1
+            return iter(self.first if self.calls == 1 else self.later)
+
+    code = make_code("repetition", 3)
+    error = Changing([1, 1, 1], [0, 0, 0])
+    recovery = Changing([0, 0, 0], [1, 1, 1])
+    result = verify_recovery(code, error, recovery)
+    assert result.valid and result.logical_failure
+    assert error.calls == recovery.calls == 1
+    class ThirdReadChanges(list):
+        def __init__(self):
+            super().__init__([1, 1, 1])
+            self.calls = 0
+
+        def __iter__(self):
+            self.calls += 1
+            return iter([1, 1, 1] if self.calls <= 2 else [0, 0, 0])
+
+    result = verify_recovery(code, ThirdReadChanges(), [0, 0, 0])
+    assert result.valid and result.logical_failure
+    bad = Changing([0, 0, 2], [0, 0, 0])
+    assert verify_recovery(code, [0, 0, 0], bad).logical_failure is None
+
+
+@pytest.mark.parametrize("items", [[0, 0], [0, 0, 0, 0]])
+def test_captured_length_is_checked_even_if_reported_length_matches(items):
+    class Misreported(list):
+        def __len__(self):
+            return 3
+
+    code = make_code("repetition", 3)
+    bad = Misreported(items)
+    assert verify_recovery(code, [0, 0, 0], bad).logical_failure is None
+    with pytest.raises(ValueError):
+        syndrome(code, bad)
+
+
 def test_seeded_depolarizing_noise():
     code = make_code("surface", 3)
     shots = sample_pauli_errors(code, 1.0, 100, seed=19)

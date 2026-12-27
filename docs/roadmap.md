@@ -223,6 +223,7 @@ offline tests and the "Available today" lists are updated.
   `best_workspace/`), git and runtime provenance, the HTML report, verified
   export, sanitized share export and release-artifact provenance checks. See
   the [artifact contract](run-artifacts.md).
+- Available today: the offline Python `query_artifacts` function searches bounded saved public candidate evidence across runs, with digest checks and best-effort redaction. It does not register a command or execute candidates; see [saved artifacts](run-artifacts.md).
 - Planned: lineage views, dashboards and cross-run comparison that read the
   same artifacts.
 

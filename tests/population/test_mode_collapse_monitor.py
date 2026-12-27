@@ -39,6 +39,21 @@ def test_convergence_recovery_and_finite_rescue():
     assert not monitor.observe(cells, ["alpha", "beta"]).rescue_active
 
 
+def test_default_threshold_boundary_does_not_collapse_and_rearms():
+    monitor = DiversityMonitor()
+    cells = [(0,), (1,)]
+    boundary = ["a b c d e f g h i", "a b c d e f g h i j"]
+
+    fresh = monitor.observe(cells, boundary)
+    assert fresh.metrics.token_diversity == 0.1
+    assert fresh.warning is None and not fresh.rescue_active
+
+    assert monitor.observe(cells, ["a", "a"]).warning == "mode_collapse_warning"
+    recovered = monitor.observe(cells, boundary)
+    assert recovered.warning is None and not recovered.rescue_active
+    assert monitor.observe(cells, ["a", "a"]).warning == "mode_collapse_warning"
+
+
 def test_insufficient_data_does_not_trigger():
     monitor = DiversityMonitor(threshold=0.2, rescue_interval=2)
     for cells, texts in [([], []), ([(0,)], ["a"])]:

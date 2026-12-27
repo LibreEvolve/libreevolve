@@ -92,7 +92,7 @@ def measure_diversity(
     distances = []
     for left, right in islice(combinations(token_sets, 2), max_pairs):
         union = left | right
-        distances.append(1 - len(left & right) / len(union) if union else 0.0)
+        distances.append(len(left ^ right) / len(union) if union else 0.0)
     return DiversityMetrics(
         cell_entropy=entropy,
         token_diversity=math.fsum(distances) / len(distances) if distances else None,

@@ -71,16 +71,10 @@ class StateStats:
             return StateStats(self.prior, 1, reward, reward)
         assert self.max_reward is not None and self.mean_reward is not None
         count = self.visits + 1
-        total = self.mean_reward * self.visits
-        updated_total = total + reward
-        if math.isfinite(total) and math.isfinite(updated_total):
-            mean = updated_total / count
-        else:
-            # A convex combination avoids overflow in the accumulated total.
-            mean = self.mean_reward * (self.visits / count) + reward / count
-        mean = max(min(self.mean_reward, reward), min(mean, max(self.mean_reward, reward)))
-        maximum = max(self.max_reward, reward)
-        return StateStats(self.prior, count, maximum, min(mean, maximum))
+        # Round only after cancellation and division, even if the total overflows float.
+        total = Fraction(self.mean_reward) * self.visits + Fraction(reward)
+        mean = float(total / count)
+        return StateStats(self.prior, count, max(self.max_reward, reward), mean)
 
 
 def select_state(
@@ -102,25 +96,19 @@ def select_state(
                          for k, v in states.items()):
         raise ValueError("states must map string IDs to state statistics")
     total = sum(state.visits for state in states.values())
-    root = math.sqrt(max(1, total))
+    # Keep the common scale and each prior/visit ratio exact after the square
+    # root so proportional priors tie and a negative Q can cancel a large bonus.
+    scale = Fraction(c) * Fraction(math.sqrt(max(1, total)))
     best_id: str | None = None
     best_score = -math.inf
     for state_id in sorted(states):
         state = states[state_id]
         q = (state.max_reward if value == "max" else state.mean_reward)
-        multiplier = state.prior * (root / (1 + state.visits))
-        exploration = c * multiplier
-        q = q if q is not None else 0.0
-        if math.isfinite(exploration):
-            score = q + exploration
-        else:
-            # The product can exceed float range while its sum with q does not.
-            try:
-                score = float(Fraction(c) * Fraction(multiplier) + Fraction(q))
-            except OverflowError as exc:
-                raise ValueError("selection score exceeds finite range") from exc
-        if not math.isfinite(score):
-            raise ValueError("selection score exceeds finite range")
+        ratio = Fraction(state.prior) / (1 + state.visits)
+        try:
+            score = float(Fraction(q if q is not None else 0.0) + scale * ratio)
+        except OverflowError as exc:
+            raise ValueError("selection score exceeds finite range") from exc
         if score > best_score:
             best_id, best_score = state_id, score
     assert best_id is not None

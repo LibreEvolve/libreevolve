@@ -117,3 +117,25 @@ def test_overflowing_exploration_can_cancel_negative_value():
     with pytest.raises(ValueError, match="selection score exceeds finite range"):
         select_state({"a": StateStats(1, 1, 0, 0), "b": states["b"]},
                      c_puct=maximum)
+
+
+def test_proportional_priors_tie_in_both_mapping_orders():
+    a = StateStats(26 / 32, 25, 0, 0)
+    b = StateStats(25 / 32, 24, 0, 0)
+    assert select_state({"a": a, "b": b}) == "a"
+    assert select_state({"b": b, "a": a}) == "a"
+
+
+def test_exploration_exactly_cancels_negative_reward():
+    states = {"a": StateStats(0, 25, 0, 0), "b": StateStats(1, 24, -7, -7)}
+    assert select_state(states, c_puct=25) == "a"
+
+
+def test_mean_selection_after_cancellation_of_large_product():
+    state = StateStats(0.5)
+    for _ in range(3):
+        state = state.record(10_000_000_000_000_002)
+    state = state.record(-30_000_000_000_000_008)
+    assert state.mean_reward == -0.5
+    states = {"a": state, "b": StateStats(0.5).record(-0.25)}
+    assert select_state(states, c_puct=0, value="mean") == "b"

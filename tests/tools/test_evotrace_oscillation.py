@@ -78,3 +78,44 @@ def test_remove_add_remove_and_repeated_reversals():
         {"program_ids": ["a", "b", "c"], "count": 1},
         {"program_ids": ["b", "c", "d"], "count": 1},
     ]
+
+
+def test_embedded_form_feed_remains_one_physical_line():
+    comment = "# one\fsecond\n"
+    rows = [row("s", None, 0, {"a.py": ""}),
+            row("a", "s", 1, {"a.py": comment}),
+            row("b", "a", 2, {"a.py": ""}),
+            row("c", "b", 3, {"a.py": comment})]
+    diag = analyze_history_rows(rows).oscillation
+    assert diag["events"] == [{"program_ids": ["a", "b", "c"], "count": 1}]
+
+
+def test_diagnostic_counts_repeated_lines_without_alignment(monkeypatch):
+    from libreevolve.tools import evotrace
+
+    repeated = "0\n" * 50000
+    def program(pid, parent, generation, changing):
+        return evotrace._Program(0, pid, parent, generation,
+                                 {"stable": repeated, "changing": changing},
+                                 None, None, "", (), "", "")
+
+    programs = {p.program_id: p for p in [
+        program("s", None, 0, "x\nx\n"),
+        program("a", "s", 1, "x\n"),
+        program("b", "a", 2, "x\nx\nx\n"),
+        program("c", "b", 3, "x\n"),
+    ]}
+    original_lines = evotrace._lines
+
+    def lines(text):
+        assert text != repeated, "unchanged files must be skipped"
+        return original_lines(text)
+
+    def no_alignment(*args, **kwargs):
+        raise AssertionError("diagnostic must not align lines")
+
+    monkeypatch.setattr(evotrace, "_lines", lines)
+    monkeypatch.setattr(evotrace.difflib, "SequenceMatcher", no_alignment)
+    diag = evotrace._oscillation_diagnostic(
+        programs, {"s": ["a"], "a": ["b"], "b": ["c"]}, ["s"])
+    assert diag["events"] == [{"program_ids": ["a", "b", "c"], "count": 1}]

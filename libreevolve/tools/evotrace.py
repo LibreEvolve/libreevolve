@@ -935,24 +935,17 @@ def _oscillation_diagnostic(
                     status = MISSING_SOURCE
                     state.clear()
                 else:
-                    changes: dict[tuple[str, str], list[int]] = {}
+                    changes: Counter = Counter()
                     for path in sorted(set(parent.sources) | set(program.sources)):
-                        old = [line.strip() for line in parent.sources.get(path, "").splitlines()
-                               if line.strip()]
-                        new = [line.strip() for line in program.sources.get(path, "").splitlines()
-                               if line.strip()]
-                        matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
-                        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-                            if tag in ("delete", "replace"):
-                                for line in old[i1:i2]:
-                                    changes.setdefault((path, line), [0, 0])[0] += 1
-                            if tag in ("insert", "replace"):
-                                for line in new[j1:j2]:
-                                    changes.setdefault((path, line), [0, 0])[1] += 1
+                        old = parent.sources.get(path)
+                        new = program.sources.get(path)
+                        if old == new:
+                            continue
+                        counts = Counter(line.strip() for line in _lines(new) if line.strip())
+                        counts.subtract(line.strip() for line in _lines(old) if line.strip())
+                        changes.update({(path, line): delta for line, delta in counts.items()})
                     status = "changed" if parent.sources != program.sources else "unchanged"
-                    for key, (removed, added) in changes.items():
-                        # Cancel matching moves within an edge.
-                        delta = added - removed
+                    for key, delta in changes.items():
                         if not delta:
                             continue
                         direction = 1 if delta > 0 else -1

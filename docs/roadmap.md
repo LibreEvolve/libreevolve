@@ -119,6 +119,9 @@ offline tests and the "Available today" lists are updated.
   type; Codex entries keep the `gpt-5.6-luna`/high lane, Ollama entries need
   an explicit loopback `host`, and `custom` entries still need the caller's
   allowlist, which config cannot supply.
+- Available today (standalone): `llm/response_schema.py` validates a bounded
+  schema subset and strictly parses JSON responses with content-free errors.
+  Provider requests, feedback parsing and retries do not yet use this contract.
 - Planned: a config-level custom-backend opt-in, and fast/strong model mixes
   in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.

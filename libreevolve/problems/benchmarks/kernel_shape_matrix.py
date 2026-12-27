@@ -112,22 +112,17 @@ def run_matrix(candidate: Callable, *, max_failures: int = 8) -> dict:
             if len(output) != c.m or any(len(row) != c.n for row in output):
                 fail('shape')
             else:
-                # Validate every value before making approximate comparisons.
-                finite = True
                 for i in range(c.m):
                     for j in range(c.n):
                         value = output[i][j]
                         if (isinstance(value, bool) or not isinstance(value, (int, float))
                                 or not math.isfinite(value)):
-                            finite = False
                             fail('nonfinite', row=i, column=j)
-                if finite:
-                    for i in range(c.m):
-                        for j in range(c.n):
-                            expected = math.fsum(c.a[i][p] * c.b[p][j] for p in range(c.k))
-                            if not math.isclose(output[i][j], expected, rel_tol=1e-12, abs_tol=1e-12):
-                                fail('mismatch', row=i, column=j,
-                                     expected=expected, actual=output[i][j])
+                            continue
+                        expected = math.fsum(c.a[i][p] * c.b[p][j] for p in range(c.k))
+                        if not math.isclose(value, expected, rel_tol=1e-12, abs_tol=1e-12):
+                            fail('mismatch', row=i, column=j,
+                                 expected=expected, actual=value)
         except Exception:
             fail('candidate_error')
         records.append({

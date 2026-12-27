@@ -87,6 +87,7 @@ def analyze_bidirectional_lineage(
         metadata = metadata if isinstance(metadata, Mapping) else {}
         mode = metadata.get("mutation_mode")
         mode = mode if isinstance(mode, str) and mode else None
+        # Match RunLineage.check: legacy calls may omit the mutation role.
         producing = [call for call in lineage.calls if call.role in (None, "mutation")]
         backend = producing[-1].backend_name if producing else None
         for name, label in (("mutation_mode_yield", mode), ("backend_yield", backend)):

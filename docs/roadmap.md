@@ -223,6 +223,9 @@ offline tests and the "Available today" lists are updated.
   `best_workspace/`), git and runtime provenance, the HTML report, verified
   export, sanitized share export and release-artifact provenance checks. See
   the [artifact contract](run-artifacts.md).
+- Available today: an offline library comparison of validated configuration profiles,
+  with categorized, redacted changes and fairness flags. The command-line
+  interface for this comparison remains planned.
 - Planned: lineage views, dashboards and cross-run comparison that read the
   same artifacts.
 

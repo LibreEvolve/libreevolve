@@ -79,6 +79,18 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_roadmap_lists_kuhn_oracle_and_its_limits_in_both_available_sections():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    for section in (_available_today_section(roadmap), epic):
+        text = " ".join(section.lower().split())
+        for phrase in (
+            "kuhn", "supplied strategies", "best-response values", "nashconv",
+            "exploitability", "training", "task registration", "planned",
+        ):
+            assert phrase in text, phrase
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

@@ -15,6 +15,13 @@ vectors exactly. The centers `2*x/||x||` touch the central unit sphere and
 are separated when their directions are at least 60 degrees apart. There is no
 floating-point normalization or angular tolerance.
 
+`verify` returns exact Python integers for all computed measurements.
+In `evaluate(code)["outputs"]`, each of `max_squared_norm`,
+`min_squared_separation` and `margin` stays numeric through 640 decimal digits.
+Larger magnitudes use hexadecimal strings (`0x…` or `-0x…`) to avoid Python's
+decimal conversion limit during JSON transport. Decode these strings with
+`int(value, 16)`. The evaluator may omit large outputs from saved metadata.
+
 Run the offline checks from the repository root:
 
 ```sh

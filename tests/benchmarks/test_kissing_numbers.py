@@ -1,4 +1,7 @@
 """Offline tests for the strict integral kissing witness."""
+import json
+import subprocess
+import sys
 from fractions import Fraction
 from itertools import product
 from pathlib import Path
@@ -125,3 +128,49 @@ def test_verification_cancellation_propagates(monkeypatch):
     monkeypatch.setattr(validate, "verify", interrupted)
     with pytest.raises(KeyboardInterrupt):
         validate.evaluate("def solve(d): return []")
+
+
+def test_worker_preserves_large_witness_score_and_certificate(tmp_path):
+    from libreevolve.core.evaluator import _RUNNER
+
+    validator = Path(__file__).resolve().parents[2] / (
+        "libreevolve/problems/benchmarks/kissing_numbers/validate.py"
+    )
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(
+        "def solve(d): return [[x] + [0] * (d - 1) for x in (10**2200, -10**2200)]",
+        encoding="utf-8",
+    )
+    stage = tmp_path / "stage.json"
+    stage.write_text("{}", encoding="utf-8")
+    result_path = tmp_path / "result.json"
+    subprocess.run(
+        [sys.executable, "-c", _RUNNER, validator, candidate, tmp_path, stage,
+         result_path, validator.parent, "[]"],
+        check=True,
+    )
+    envelope = json.loads(result_path.read_text(encoding="utf-8"))
+    assert envelope["ok"], envelope.get("message")
+    result = envelope["result"]
+    assert result["is_valid"] and result["count"] == 2
+    outputs = result["outputs"]
+    assert int(outputs["max_squared_norm"], 16) == 10**4400
+    assert int(outputs["min_squared_separation"], 16) == 4 * 10**4400
+    assert int(outputs["margin"], 16) == 3 * 10**4400
+
+
+def test_large_negative_margin_retains_sign():
+    n = 10**2200
+    assert verify([[n], [n]], 1)["margin"] == -(n**2)
+    result = evaluate("def solve(d): return [[10**2200] + [0] * (d - 1)] * 2")
+    assert not result["is_valid"] and result["count"] == 0
+    assert result["outputs"]["min_squared_separation"] == 0
+    assert result["outputs"]["margin"] == hex(-(n**2))
+
+
+def test_output_encoding_applies_per_measurement_at_decimal_limit():
+    result = evaluate("def solve(d): return [[x] + [0] * (d - 1) for x in (5*10**319, -5*10**319)]")
+    outputs = result["outputs"]
+    assert outputs["max_squared_norm"] == 25 * 10**638
+    assert outputs["min_squared_separation"] == hex(10**640)
+    assert outputs["margin"] == 75 * 10**638

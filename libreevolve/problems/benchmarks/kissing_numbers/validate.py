@@ -8,6 +8,8 @@ from libreevolve.problems.benchmarks.geometry_validators import (
 )
 
 DIMENSION = 11
+# Python permits decimal conversion up to 640 digits even at its lowest limit.
+_HEX_THRESHOLD = 10**640
 
 
 def verify(points: object, dimension: int = DIMENSION) -> dict:
@@ -82,6 +84,10 @@ def evaluate(code: str) -> dict:
         verdict = verify(solve(DIMENSION), DIMENSION)
     except (Exception, SystemExit) as exc:
         verdict = {"is_valid": False, "count": None, "reason": type(exc).__name__}
+    for field in ("max_squared_norm", "min_squared_separation", "margin"):
+        value = verdict.get(field)
+        if value is not None and abs(value) >= _HEX_THRESHOLD:
+            verdict[field] = hex(value)
     return {
         "is_valid": verdict["is_valid"],
         "count": verdict["count"] if verdict["is_valid"] else 0,

@@ -12,11 +12,14 @@ def _invalid(reason):
 
 def verify(raw):
     """Check a list or tuple of distinct built-in integers and score it."""
-    if type(raw) not in (list, tuple):
+    if type(raw) is not list and type(raw) is not tuple:
         return _invalid("malformed_output")
     if not 2 <= len(raw) <= MAX_WITNESS_SIZE:
         return _invalid("wrong_size")
+    # A list can change between the early size check and the snapshot.
     witness = tuple(raw)
+    if not 2 <= len(witness) <= MAX_WITNESS_SIZE:
+        return _invalid("wrong_size")
     if any(type(value) is not int for value in witness):
         return _invalid("non_integer")
     if any(value < 0 for value in witness) or 0 not in witness:

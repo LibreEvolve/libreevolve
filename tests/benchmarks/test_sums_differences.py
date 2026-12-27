@@ -44,6 +44,39 @@ def test_size_bound_before_enumeration():
     assert verdict["reason"] == "wrong_size"
 
 
+@pytest.mark.parametrize("container", [list, tuple])
+def test_rejects_subclasses_with_misleading_type_and_length(container):
+    class MisleadingType(type):
+        def __eq__(cls, other):
+            return other is container
+
+    class MisleadingWitness(container, metaclass=MisleadingType):
+        def __len__(self):
+            return 2
+
+    verdict = validate.verify(MisleadingWitness(range(validate.MAX_WITNESS_SIZE + 1)))
+    assert not verdict["is_valid"]
+    assert verdict["reason"] == "malformed_output"
+    assert verdict["sum_count"] is None
+
+
+@pytest.mark.parametrize("size", [1, validate.MAX_WITNESS_SIZE + 1])
+def test_rechecks_size_if_list_changes_before_copy(monkeypatch, size):
+    raw = [0, 1]
+
+    def resize_after_length_check(value):
+        length = len(value)
+        if value is raw:
+            raw[:] = range(size)
+        return length
+
+    monkeypatch.setattr(validate, "len", resize_after_length_check, raising=False)
+    verdict = validate.verify(raw)
+    assert not verdict["is_valid"]
+    assert verdict["reason"] == "wrong_size"
+    assert verdict["sum_count"] is None
+
+
 def test_candidate_failures():
     for source in ("invalid syntax!", "x = 1", "def solve():\n raise ValueError()", "def solve():\n return [0, 0]"):
         result = validate.evaluate(source)

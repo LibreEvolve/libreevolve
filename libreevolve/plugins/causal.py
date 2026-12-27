@@ -15,6 +15,7 @@ by it.
 from __future__ import annotations
 
 from collections import defaultdict
+from copy import deepcopy
 import math
 import re
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -44,6 +45,10 @@ _FACTOR_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 _TOKEN_RE = re.compile(r"\S+")
 _RECENT_OUTCOMES_IN_CONTEXT = 5
+_SNAPSHOT_BASELINE_SOURCES = frozenset({
+    "parent_program", "metadata_baseline", "metadata_parent_score",
+    "legacy_previous_history_score", "legacy_zero_initial_baseline",
+})
 
 
 class CausalHistoryEntry(TypedDict):
@@ -169,6 +174,50 @@ class CausalPlugin(PluginBase):
             ),
             "factor_selection_policy": "pull_once_then_ucb1_like",
         }
+
+    def state_snapshot(self) -> dict:
+        """Return detached, versioned bandit state without arbitrary evidence text.
+
+        Baseline identifiers are omitted and unrecognized source labels normalized:
+        both originate in caller metadata and can contain sensitive text. The
+        history limit is part of the state and is restored along with the tail.
+        """
+        history = []
+        for entry in self._history:
+            record = {key: deepcopy(entry[key]) for key in (
+                "factors", "delta", "score", "baseline_score", "baseline_source",
+                "mutation_evidence_status", "mutation_mode",
+            )}
+            if record["baseline_source"] not in _SNAPSHOT_BASELINE_SOURCES:
+                record["baseline_source"] = "metadata_baseline"
+            record["baseline_parent_id"] = None
+            history.append(record)
+        snapshot = {
+            "version": 1,
+            "history_limit": self._history_limit,
+            "factor_rewards": {factor: self._wins.get(factor, 0.0) for factor in self.FACTORS},
+            "factor_counts": {factor: self._counts.get(factor, 0) for factor in self.FACTORS},
+            "total_evaluations": self._total,
+            "history": history,
+            "dropped_history_entries": self._dropped_history_entries,
+            "quarantined_history_entries": self._quarantined_history_entries,
+            "malformed_mutation_evidence_entries": self._malformed_mutation_evidence_entries,
+        }
+        _validate_snapshot(snapshot, self.FACTORS)
+        return snapshot
+
+    def restore_from_snapshot(self, snapshot: object) -> None:
+        """Replace state atomically after validating the entire snapshot."""
+        _validate_snapshot(snapshot, self.FACTORS)
+        state = deepcopy(snapshot)
+        self._history_limit = state["history_limit"]
+        self._wins = defaultdict(float, state["factor_rewards"])
+        self._counts = defaultdict(int, state["factor_counts"])
+        self._total = state["total_evaluations"]
+        self._history = state["history"]
+        self._dropped_history_entries = state["dropped_history_entries"]
+        self._quarantined_history_entries = state["quarantined_history_entries"]
+        self._malformed_mutation_evidence_entries = state["malformed_mutation_evidence_entries"]
 
     # --- Attribution helpers -------------------------------------------------
 
@@ -311,3 +360,57 @@ def _finite_number(value: object) -> bool:
         return math.isfinite(float(value))
     except OverflowError:
         return False
+
+
+def _validate_snapshot(snapshot: object, factors: tuple[str, ...]) -> None:
+    """Reject malformed or inconsistent snapshots without changing plugin state."""
+    def require(condition: bool) -> None:
+        if not condition:
+            raise ValueError("Invalid causal snapshot")
+
+    def count(value: object) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+    keys = {"version", "history_limit", "factor_rewards", "factor_counts", "total_evaluations",
+            "history", "dropped_history_entries", "quarantined_history_entries",
+            "malformed_mutation_evidence_entries"}
+    require(isinstance(snapshot, dict) and set(snapshot) == keys)
+    require(type(snapshot["version"]) is int and snapshot["version"] == 1)
+    limit = snapshot["history_limit"]
+    total = snapshot["total_evaluations"]
+    require(count(limit) and limit > 0 and count(total))
+    for key in ("dropped_history_entries", "quarantined_history_entries",
+                "malformed_mutation_evidence_entries"):
+        require(count(snapshot[key]))
+    require(snapshot["malformed_mutation_evidence_entries"] <= total)
+    counts = snapshot["factor_counts"]
+    rewards = snapshot["factor_rewards"]
+    require(isinstance(counts, dict) and set(counts) == set(factors))
+    require(isinstance(rewards, dict) and set(rewards) == set(factors))
+    for factor in factors:
+        require(count(counts[factor]) and counts[factor] <= total)
+        require(_finite_number(rewards[factor]) and rewards[factor] >= 0)
+        require(counts[factor] != 0 or rewards[factor] == 0)
+    require(total <= sum(counts.values()) <= total * len(factors))
+    history = snapshot["history"]
+    require(isinstance(history, list) and len(history) <= limit)
+    require(len(history) + snapshot["dropped_history_entries"] <= total)
+    entry_keys = {"factors", "delta", "score", "baseline_score", "baseline_source",
+                  "baseline_parent_id", "mutation_evidence_status", "mutation_mode"}
+    retained_counts = dict.fromkeys(factors, 0)
+    for entry in history:
+        require(isinstance(entry, dict) and set(entry) == entry_keys)
+        names = entry["factors"]
+        require(isinstance(names, list) and bool(names))
+        require(all(isinstance(name, str) and name in factors for name in names))
+        require(len(set(names)) == len(names))
+        for name in names:
+            retained_counts[name] += 1
+        require(all(_finite_number(entry[key]) for key in ("delta", "score", "baseline_score")))
+        difference = entry["score"] - entry["baseline_score"]
+        require(math.isfinite(difference) and math.isclose(entry["delta"], difference, rel_tol=1e-12, abs_tol=1e-12))
+        require(isinstance(entry["baseline_source"], str) and entry["baseline_source"] in _SNAPSHOT_BASELINE_SOURCES)
+        require(entry["baseline_parent_id"] is None)
+        require(entry["mutation_evidence_status"] in ("text", "missing", "non_text"))
+        require(entry["mutation_mode"] in ("diff", "full"))
+    require(all(retained_counts[factor] <= counts[factor] for factor in factors))

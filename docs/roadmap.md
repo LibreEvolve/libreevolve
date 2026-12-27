@@ -90,6 +90,11 @@ offline tests and the "Available today" lists are updated.
   cancelled after it started as uncertain. The ledger can be saved and
   restored between segments, but `core/loop.py` does not yet save it, charge
   uncertain work to `RunBudget`, or set an evaluation timeout.
+  `core/leased_dispatch.py` provides a standalone direct-window adapter for
+  local spawn-process workers, with bounded physical dispatches and validated
+  uncertain-attempt counters. It requires an explicit spawn-safe evaluator;
+  configuration, window selection and RunBudget charging remain integration
+  work.
   `core/async_sampler.py` runs proposal requests on bounded asyncio workers
   that each own one LLM, merging results in submission order. It is not wired
   into `core/loop.py` yet, so LLM calls stay serial even when

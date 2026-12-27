@@ -14,10 +14,11 @@ _WORD = re.compile(
     r"\d+(?:\.\d+)?|(?:[a-zA-Z0-9_$]|[^\x00-\x7f\s\ufeff]|\\u\{[\da-fA-F]+\})+"
 )
 _JSX_OPEN = re.compile(r"<(?:[a-zA-Z_$/>]|[^\x00-\x7f])")
-# Contextual words (of, yield, await) may be identifiers. A slash after
-# them must take the ambiguous division path.
+# Contextual words may be identifiers, and void can end a TypeScript
+# type assertion. A following slash could be division in either case.
+_UNCERTAIN_WORDS = {"of", "yield", "await", "void"}
 _EXPR_KEYWORDS = {
-    "return", "throw", "case", "delete", "void", "typeof", "instanceof",
+    "return", "throw", "case", "delete", "typeof", "instanceof",
     "in", "new", "else", "do", "default", "extends",
 }
 
@@ -156,7 +157,10 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
                 frame["expect"] = False
                 i += 1
             elif char == "!":
-                # Prefix negation or TypeScript postfix non-null assertion.
+                # A line break rules out a TypeScript postfix assertion.
+                # The ! can start a new expression after a completed operand.
+                if after_break and frame["expect"] is False:
+                    frame["expect"] = None
                 i += 1
             elif char == "{" and len(stack) > 1:
                 frame["depth"] += 1
@@ -177,7 +181,7 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
             else:
                 word = _WORD.match(body, i)
                 if word:
-                    if not property_name and word.group() in {"of", "yield", "await"}:
+                    if not property_name and word.group() in _UNCERTAIN_WORDS:
                         frame["expect"] = None
                     else:
                         frame["expect"] = not property_name and word.group() in _EXPR_KEYWORDS

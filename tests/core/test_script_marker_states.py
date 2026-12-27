@@ -162,9 +162,10 @@ def test_spaced_jsx_after_expression_prefix(prefix):
 
 @pytest.mark.parametrize('operand', [
     '1 as Box< number>', '1 as Box< Box< number>>', 'fn< number>!',
+    'value as any | void',
 ])
 @pytest.mark.parametrize('gap', ['', ' ', ' /* note */\n', ' // note\r\n'])
-def test_division_after_type_arguments_preserves_tagged_template(operand, gap):
+def test_division_after_types_preserves_tagged_template(operand, gap):
     text = f'const x = {operand}{gap}/ num`a/b\n// EVOLVE-BLOCK-START\n// EVOLVE-BLOCK-END\n`; // `'
     states, final, ambiguous = scan(text)
     assert ambiguous
@@ -179,6 +180,7 @@ def test_regex_after_expression_prefix(prefix):
 
 @pytest.mark.parametrize('newline', ['\n', '\r\n', '\r'])
 @pytest.mark.parametrize('prefix', [
+    'let x\n!', 'let x /* note\n */ !!',
     'let x\n', 'debugger\n', 'let x // note\n  /* more */ ',
     'debugger /* note\n */ ', 'let x\n\n// note\n',
 ])
@@ -190,7 +192,7 @@ def test_spaced_jsx_after_automatic_semicolon_insertion(prefix, newline):
     assert final != 'code'
 
 
-@pytest.mark.parametrize('operand', ['value /* note */', '`a\nb`', '"a\\\nb"'])
+@pytest.mark.parametrize('operand', ['value!', 'value /* note */', '`a\nb`', '"a\\\nb"'])
 def test_spaced_comparison_after_operand_on_same_line(operand):
     states, final, ambiguous = scan(f'const ok =\n{operand} < limit;\n// marker')
     assert states[-1] == final == 'code'

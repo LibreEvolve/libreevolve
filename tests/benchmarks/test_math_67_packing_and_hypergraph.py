@@ -97,3 +97,5 @@ def test_roadmap_lists_standalone_verifiers():
     assert "verify_sphere_packing" in available
     assert "verify_hypergraph" in available
     assert "standalone" in available
+    assert "regular\n  graph verifier" in available
+    assert "independence fractions" in available

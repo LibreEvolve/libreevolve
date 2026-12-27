@@ -205,7 +205,11 @@ offline tests and the "Available today" lists are updated.
   `verify_sphere_packing` and `verify_hypergraph` check exact unit-cube sphere
   packings and bounded clique witnesses in uniform hypergraphs, respectively
   (`libreevolve/problems/benchmarks/math_67_packing_and_hypergraph.py`);
-  they do not provide registered benchmarks or searches. Research dossiers under
+  they do not provide registered benchmarks or searches. A standalone regular
+  graph verifier checks simple 3- and 4-regular graphs of up to 64 vertices,
+  girth, exact independence fractions up to 24 vertices and witness lower
+  bounds above that cutoff. It does not provide spectral scoring or a registered
+  benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.

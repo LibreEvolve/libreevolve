@@ -74,6 +74,18 @@ def test_heilbronn_out_of_domain_numeric_overflow_is_rejected():
     assert result.issues and "overflow" in result.issues[0].lower()
 
 
+@pytest.mark.parametrize("row_id,witness", [
+    ("b11_d11_lower", KissingWitness([range(10**30)])),
+    ("b12_n26_sum_radii", CircleWitness(range(10**30))),
+    ("b12_n32_sum_radii", CircleWitness(range(10**30))),
+])
+def test_oversized_sequences_are_rejected(row_id, witness):
+    result = verify_witness(row_id, witness)
+    assert result.status == "invalid_witness"
+    assert result.value is None
+    assert result.issues and "overflow" in result.issues[0].lower()
+
+
 def test_circle_counts_and_strict_square():
     for n, other in ((26, 32), (32, 26)):
         row = f"b12_n{n}_sum_radii"

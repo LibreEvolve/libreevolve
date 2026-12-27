@@ -102,22 +102,22 @@ def verify_witness(row_id: str, witness: object = None) -> WitnessResult:
     if witness is None:
         return WitnessResult(row_id, "pending_evidence", None, ("construction required",))
     params = dict(row.parameters)
-    if kind == "heilbronn" and isinstance(witness, HeilbronnWitness):
-        domain = "triangle" if row.family_id == "heilbronn_triangle" else "convex_hull"
-        try:
+    try:
+        if kind == "heilbronn" and isinstance(witness, HeilbronnWitness):
+            domain = "triangle" if row.family_id == "heilbronn_triangle" else "convex_hull"
             checked = verify_heilbronn(witness.points, domain, n=params["n"])
-        except OverflowError:
-            return WitnessResult(row_id, "invalid_witness", None, ("numeric overflow checking witness",))
-        value = checked.exact_value
-    elif kind == "kissing" and isinstance(witness, KissingWitness):
-        checked = verify_kissing_configuration(witness.points, dimension=params["dimension"])
-        value = checked.count
-    elif kind == "circle" and isinstance(witness, CircleWitness):
-        checked = verify_circle_packing(witness.circles, width=1, height=1, tolerance=0,
-                                        expected_count=params["n"])
-        value = checked.sum_of_radii
-    else:
-        return WitnessResult(row_id, "invalid_witness", None, ("wrong witness type",))
+            value = checked.exact_value
+        elif kind == "kissing" and isinstance(witness, KissingWitness):
+            checked = verify_kissing_configuration(witness.points, dimension=params["dimension"])
+            value = checked.count
+        elif kind == "circle" and isinstance(witness, CircleWitness):
+            checked = verify_circle_packing(witness.circles, width=1, height=1, tolerance=0,
+                                            expected_count=params["n"])
+            value = checked.sum_of_radii
+        else:
+            return WitnessResult(row_id, "invalid_witness", None, ("wrong witness type",))
+    except OverflowError:
+        return WitnessResult(row_id, "invalid_witness", None, ("overflow checking witness",))
     if not checked.valid:
         return WitnessResult(row_id, "invalid_witness", None, checked.issues)
     return WitnessResult(row_id, "valid_witness", value, ())

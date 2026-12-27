@@ -1,0 +1,69 @@
+import copy
+import hashlib
+import json
+
+import pytest
+
+from libreevolve.core.candidate import CandidateWorkspace, workspace_tree_sha256
+from libreevolve.core.remote_artifact_stream import WorkspaceBlobManifest
+
+
+def digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def test_chunking_identity_and_round_trip():
+    files = {"z.bin": b"abab\xff", "main.py": "a€b", "empty": b"", "repeat": b"abab"}
+    manifest = WorkspaceBlobManifest.from_files(files, chunk_size=2)
+    record = manifest.to_dict()
+    assert record == WorkspaceBlobManifest.from_files(dict(reversed(list(files.items()))), chunk_size=2).to_dict()
+    assert WorkspaceBlobManifest.from_dict(json.loads(json.dumps(record))).to_dict() == record
+    entries = {item["path"]: item for item in record["files"]}
+    assert entries["main.py"]["chunks"] == [digest(b"a\xe2"), digest(b"\x82\xac"), digest(b"b")]
+    assert entries["repeat"]["chunks"] == [digest(b"ab"), digest(b"ab")]
+    assert entries["empty"]["chunks"] == []
+    assert entries["z.bin"]["sha256"] == digest(b"abab\xff")
+    assert record["tree_sha256"] == workspace_tree_sha256(CandidateWorkspace(files=files))
+    assert record["total_bytes"] == 14
+    assert record["chunk_count"] == 8
+
+
+@pytest.mark.parametrize("files", [{"../x": "x"}, {"A": "x", "a": "y"}, {"a": "x", "a/b": "y"}, {"é": "x", "e\u0301": "y"}])
+def test_unsafe_paths_and_collisions(files):
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_files(files)
+
+
+@pytest.mark.parametrize("kwargs", [{"chunk_size": 0}, {"chunk_size": True}, {"chunk_size": -1}, {"max_files": 0}, {"max_bytes": 1}, {"max_chunks": 1, "chunk_size": 1}])
+def test_build_limits(kwargs):
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_files({"main.py": "abc"}, **kwargs)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda r: r.update(total_bytes=0),
+    lambda r: r.update(chunk_count=0),
+    lambda r: r.update(tree_sha256="0" * 64),
+    lambda r: r.update(schema="bad"),
+    lambda r: r.update(extra=True),
+    lambda r: r["files"][0].update(size=3),
+    lambda r: r["files"][0].update(chunks=["bad"]),
+    lambda r: r["files"][0].update(path="../x"),
+    lambda r: r["files"][0].update(sha256="A" * 64),
+    lambda r: r["files"].append(copy.deepcopy(r["files"][0])),
+])
+def test_reader_rejects_inconsistent_records(mutate):
+    record = WorkspaceBlobManifest.from_files({"main.py": "ab"}, chunk_size=2).to_dict()
+    mutate(record)
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)
+
+
+def test_reader_enforces_local_limits_and_canonical_order():
+    record = WorkspaceBlobManifest.from_files({"a": "a", "b": "b"}, chunk_size=1).to_dict()
+    for limits in ({"max_files": 1}, {"max_bytes": 1}, {"max_chunks": 1}):
+        with pytest.raises(ValueError):
+            WorkspaceBlobManifest.from_dict(record, **limits)
+    record["files"].reverse()
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)

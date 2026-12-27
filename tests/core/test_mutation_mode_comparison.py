@@ -1,0 +1,99 @@
+from dataclasses import replace
+
+import pytest
+
+from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.config import Config
+from libreevolve.core.mutation_mode_selection import select_mutation_mode
+from libreevolve.problems.benchmarks.mutation_modes import (
+    ComparisonContract, MutationAttempt, MutationRun, compare_mutation_runs,
+)
+
+
+def contract(seed=1):
+    return ComparisonContract(
+        problem="task", seed=seed, initial_program_id="program-hash",
+        model_id="model", model_settings_id="settings-hash",
+        evaluator_id="evaluator", evaluator_settings_id="evaluator-hash",
+        llm_call_limit=3, evaluation_limit=2, initial_training_fitness=1.0,
+    )
+
+
+def runs(seed=1):
+    settings = Config(mutation_mode="adaptive", adaptive_mutation_failure_switch_count=1)
+    workspace = CandidateWorkspace.from_code("x = 1\n")
+    _, first = select_mutation_mode(settings, workspace, "p", [])
+    _, second = select_mutation_mode(settings, workspace, "p", [
+        {"parent_id": "p", "mutation_mode_selection": first},
+    ])
+    assert (first["selected_mode"], second["selected_mode"]) == ("full", "diff")
+    return [
+        MutationRun(contract(seed), "diff", (
+            MutationAttempt("diff", "application_failure"),
+            MutationAttempt("diff", "valid"),
+        ), 2.0),
+        MutationRun(contract(seed), "full", (MutationAttempt("full", "invalid"),), 1.0),
+        MutationRun(contract(seed), "adaptive", (
+            MutationAttempt(first["selected_mode"], "application_failure"),
+            MutationAttempt(second["selected_mode"], "valid"),
+        ), 3.0),
+    ]
+
+
+def test_switch_counts_pairing_and_stable_order():
+    items = runs(2) + runs(1)
+    report = compare_mutation_runs(items)
+    assert report == compare_mutation_runs(list(reversed(items)))
+    assert [(group.problem, group.seed) for group in report.groups] == [("task", 1), ("task", 2)]
+    group = report.groups[0]
+    assert [arm.arm for arm in group.arms] == ["diff", "full", "adaptive"]
+    adaptive = group.arms[2]
+    assert (adaptive.attempted_edits, adaptive.application_failures, adaptive.valid_evaluations) == (2, 1, 1)
+    assert (adaptive.diff_attempts, adaptive.full_attempts) == (1, 1)
+    assert adaptive.application_failure_rate == 0.5
+    assert adaptive.valid_evaluation_rate == 0.5
+    assert [arm.training_fitness_change for arm in group.arms] == [1.0, 0.0, 2.0]
+    assert [arm.change_vs_diff for arm in group.arms] == [0.0, -1.0, 1.0]
+    assert report.to_record()["groups"][0]["seed"] == 1
+
+
+@pytest.mark.parametrize("kind", ["missing", "duplicate", "seed", "model", "model_settings", "evaluator", "evaluator_settings", "budget", "llm_budget", "initial", "fitness"])
+def test_unpaired_or_mismatched_runs_are_rejected(kind):
+    items = runs()
+    if kind == "missing":
+        items.pop()
+    elif kind == "duplicate":
+        items.append(items[0])
+    else:
+        changes = {
+            "seed": {"seed": 2}, "model": {"model_id": "other"},
+            "model_settings": {"model_settings_id": "other"},
+            "evaluator": {"evaluator_id": "other"},
+            "evaluator_settings": {"evaluator_settings_id": "other"},
+            "budget": {"evaluation_limit": 1}, "llm_budget": {"llm_call_limit": 4}, "initial": {"initial_program_id": "other"},
+            "fitness": {"initial_training_fitness": 2.0},
+        }
+        items[1] = replace(items[1], contract=replace(items[1].contract, **changes[kind]))
+    with pytest.raises(ValueError):
+        compare_mutation_runs(items)
+
+
+def test_invalid_observations_and_budget_are_rejected():
+    items = runs()
+    for bad in [
+        replace(items[0], attempts=(MutationAttempt("full", "valid"),)),
+        replace(items[0], attempts=(MutationAttempt("diff", "unknown"),)),
+        replace(items[0], attempts=(MutationAttempt("diff", "valid"),) * 4),
+        replace(items[0], attempts=(MutationAttempt("diff", "valid"),) * 3),
+        replace(items[0], final_training_fitness=float("nan")),
+    ]:
+        with pytest.raises(ValueError):
+            compare_mutation_runs([bad, *items[1:]])
+    with pytest.raises(ValueError):
+        compare_mutation_runs([])
+
+
+def test_empty_attempts_have_undefined_rates():
+    items = [replace(run, attempts=()) for run in runs()]
+    arm = compare_mutation_runs(items).groups[0].arms[0]
+    assert arm.application_failure_rate is None and arm.valid_evaluation_rate is None

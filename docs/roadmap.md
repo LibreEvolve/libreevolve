@@ -167,6 +167,10 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: a standalone snapshot diversity monitor reports cell occupancy
+  entropy, token diversity and cell churn, with a finite collapse rescue signal
+  (`population/diversity_monitor.py`). Island sampling and persistent events
+  are not connected to this monitor.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing

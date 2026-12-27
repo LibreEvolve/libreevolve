@@ -223,8 +223,12 @@ offline tests and the "Available today" lists are updated.
   `best_workspace/`), git and runtime provenance, the HTML report, verified
   export, sanitized share export and release-artifact provenance checks. See
   the [artifact contract](run-artifacts.md).
-- Planned: lineage views, dashboards and cross-run comparison that read the
-  same artifacts.
+- Available today: `tools/pool_divergence.py` compares admitted history rows
+  with saved generation-zero seeds without executing programs and summarizes
+  runs. Missing source or explicitly public, complete output remains unknown;
+  the report contains no source or raw outputs.
+- Planned: lineage views, dashboards and further cross-run comparison that read
+  the same artifacts.
 
 ## Intentionally outside the public lane
 

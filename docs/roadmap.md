@@ -33,6 +33,7 @@ on `main`.
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
+- `unit_distance_graph`: standalone verifier for approximate finite unit-distance graphs; benchmark registration remains planned.
 - `libreevolve/runners/rust.py`: offline Rust candidate runner (`rustc`, or `cargo test`/`cargo bench` with `--offline`, an isolated per-run `CARGO_TARGET_DIR`/`CARGO_HOME` and a minimal environment), redacted JSON compiler/Clippy diagnostic feedback, integer-nanosecond timing scores and a typed skip when the toolchain is absent; a local subprocess, not a sandbox, and not yet wired into `Config`.
 - Example scope tiers (#828): `problems/benchmarks/example_scope.py` classifies every bundled `problems/examples/*` task as `smoke`, `toy` or `benchmark` in `example_benchmark_scope.v1` records, all `alphaevolve_comparable=False`, and fails closed on unclassified directories or comparable `smoke`/`toy` claims.
 - Load-time problem preflight: `load_problem` rejects links in `initial_programs/`, `context/` and `held_out/`, held-out or credential leaks in task/context text, and non-canonical seed paths with a typed `ProblemLoadError`.

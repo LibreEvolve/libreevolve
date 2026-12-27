@@ -25,7 +25,7 @@ Each entry records:
 | Status | Meaning | Count |
 |---|---|---|
 | `bundled_verified` | A bundled problem registered as a `libreevolve benchmark`, with named tests | 1 |
-| `verifier_only` | An offline verifier for an instance of the problem, with named tests | 5 |
+| `verifier_only` | A tested offline verifier for an instance of the problem, without CLI benchmark registration | 5 |
 | `contract_only` | Contract recorded from the source; no LibreEvolve verifier | 55 |
 | `not_attempted` | No verifier, and the source declares no scoring rule to implement | 6 |
 

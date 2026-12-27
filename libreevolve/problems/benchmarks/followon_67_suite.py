@@ -20,8 +20,9 @@ each problem it records:
       A bundled example problem whose ``validate.py`` is registered as a
       ``libreevolve benchmark`` and is exercised by named tests.
   ``verifier_only``
-      An offline benchmark verifier module covers (some instance of) the
-      problem and is exercised by named tests, but no problem is bundled.
+      Named tests exercise an offline verifier for an instance of the problem.
+      The problem has no CLI registration under ``libreevolve benchmark``.
+      A bundled task may still be loaded by path.
   ``contract_only``
       The evaluation contract is recorded here from the source; no LibreEvolve
       code checks candidates.
@@ -458,7 +459,10 @@ class _Checker:
                 self.fail(f"{where}: bundled_verified needs at least one test node")
         elif status == "verifier_only":
             if problem_dir is not None or benchmark is not None:
-                self.fail(f"{where}: verifier_only has no bundled problem or benchmark")
+                self.fail(
+                    f"{where}: verifier_only has no CLI registration, "
+                    "so problem_dir and benchmark must be null"
+                )
             if not verifiers or not tests:
                 self.fail(f"{where}: verifier_only needs a verifier and a test node")
         else:

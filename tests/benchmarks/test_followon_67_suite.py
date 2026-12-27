@@ -70,6 +70,27 @@ def test_every_linked_verifier_passes_its_smoke_check(audit: dict[str, Any]) -> 
     assert named == set(results) <= set(suite.SMOKE_CHECKS)
 
 
+def test_overlap_is_loadable_by_path_without_cli_registration(audit: dict[str, Any]) -> None:
+    from libreevolve.cli_benchmarks import benchmark_names
+    from libreevolve.problems.loader import load_problem
+
+    entry = _problem(audit, "ae-math-05")["libreevolve"]
+    path = "libreevolve/problems/benchmarks/erdos_overlap"
+    assert entry["status"] == "verifier_only"
+    assert entry["problem_dir"] is None and entry["benchmark"] is None
+    assert "erdos_overlap" not in benchmark_names()
+    assert path in entry["scope"]
+    assert load_problem(REPO_ROOT / path).initial_workspaces
+
+
+@pytest.mark.parametrize("field", ["problem_dir", "benchmark"])
+def test_verifier_only_requires_null_registration_fields(audit: dict[str, Any], field: str) -> None:
+    data = copy.deepcopy(audit)
+    _problem(data, "ae-math-05")["libreevolve"][field] = "erdos_overlap"
+    report = suite.check_audit(data, REPO_ROOT)
+    assert any("problem_dir and benchmark must be null" in issue for issue in report.issues)
+
+
 def test_overlap_smoke_check_uses_the_seed(monkeypatch) -> None:
     from libreevolve.problems.benchmarks.erdos_overlap.initial_programs import seed
 

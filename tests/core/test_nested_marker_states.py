@@ -157,3 +157,23 @@ def test_lean_multiline_escaped_identifier_in_interpolation():
     assert scan(text, "lean") == (
         ["code", "string_literal", "string_literal", "code"], "code", False
     )
+
+
+@pytest.mark.parametrize("literal", ['!flag"$("', '!!flag!"""$("""', '!flag`$(`'])
+def test_julia_negated_macro_literals_do_not_interpolate(literal):
+    assert scan(f"ok = {literal}\n# EVOLVE-BLOCK-START", "julia") == (
+        ["code", "code"], "code", False
+    )
+
+
+@pytest.mark.parametrize("command", ["mat`x`", "mat```x```", "`x`"])
+def test_julia_adjoint_after_command(command):
+    assert scan(f"B = {command}'\n# EVOLVE-BLOCK-START", "julia") == (
+        ["code", "code"], "code", False
+    )
+
+
+def test_julia_repeated_negation_before_character():
+    assert scan("c = !!'\"'\n# EVOLVE-BLOCK-START", "julia") == (
+        ["code", "code"], "code", False
+    )

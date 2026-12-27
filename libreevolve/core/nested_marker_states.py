@@ -43,11 +43,14 @@ def _identifier_continue(char: str, lexer: str) -> bool:
     )
 
 
-def _julia_macro_prefix(body: str, quote: int) -> bool:
-    start = quote
-    while start and _identifier_continue(body[start - 1], "julia"):
-        start -= 1
-    return start < quote and _julia_identifier_start(body[start])
+def _julia_identifier_before(body: str, end: int) -> bool:
+    # Stop at the first valid start so unary ! stays outside the name,
+    # while trailing ! and other identifier suffixes remain attached.
+    while end and _identifier_continue(body[end - 1], "julia"):
+        end -= 1
+        if _julia_identifier_start(body[end]):
+            return True
+    return False
 
 
 def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
@@ -133,7 +136,7 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                     end = body[i]
                     if lexer == "julia" and body.startswith(end * 3, i):
                         end *= 3
-                    interpolate = lexer == "julia" and not _julia_macro_prefix(body, i)
+                    interpolate = lexer == "julia" and not _julia_identifier_before(body, i)
                     stack.append({
                         "kind": "literal", "end": end, "escape": True,
                         "interpolate": "julia" if interpolate else False,
@@ -141,9 +144,11 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                     i += len(end)
                 elif body[i] == "'":
                     identifier = _identifier_continue(previous, lexer)
-                    if previous in "!?" and previous:
+                    if lexer == "julia" and previous == "!":
+                        identifier = _julia_identifier_before(body, i)
+                    elif lexer == "lean" and previous in ("!", "?"):
                         identifier = i >= 2 and _identifier_continue(body[i - 2], lexer)
-                    if identifier or (lexer == "julia" and previous in ")]}'\"" and previous):
+                    if identifier or (lexer == "julia" and previous in "`)]}'\"" and previous):
                         i += 1
                     else:
                         stack.append({"kind": "literal", "end": "'", "escape": True, "interpolate": False})

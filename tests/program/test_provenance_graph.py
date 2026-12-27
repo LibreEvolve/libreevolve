@@ -1,0 +1,124 @@
+"""Offline inventory joins for promoted findings."""
+
+from dataclasses import replace
+
+import pytest
+
+from libreevolve.tools.provenance_graph import (
+    Component, Edge, Finding, Graph, Issue, NamedTest, SourceLocator, validate_graph,
+)
+
+
+@pytest.fixture
+def graph():
+    return Graph(
+        sources=(SourceLocator("s", "https://example.org/paper", "v1", "section 2"),),
+        findings=(Finding("f", True), Finding("draft", False)),
+        components=(Component("c"),),
+        issues=(Issue("i"), Issue("i2")),
+        tests=(NamedTest("t", "tests/test_example.py::test_one"), NamedTest("t2", "tests/test_example.py::test_two")),
+        edges=(Edge("s", "f"), Edge("s", "draft"), Edge("f", "c"),
+               Edge("c", "i"), Edge("i", "t"), Edge("c", "i2"), Edge("i2", "t2")),
+    )
+
+
+def test_shared_component_draft_and_deterministic_paths(graph):
+    graph = replace(graph, findings=graph.findings + (Finding("f2", True),),
+                    edges=graph.edges + (Edge("s", "f2"), Edge("f2", "c")))
+    result = validate_graph(graph)
+    assert result.diagnostics == ()
+    assert [(p.finding, p.component, p.issue, p.test) for p in result.paths] == [
+        ("f", "c", "i", "t"), ("f", "c", "i2", "t2"),
+        ("f2", "c", "i", "t"), ("f2", "c", "i2", "t2"),
+    ]
+    assert result.paths[0].source == graph.sources[0]
+    assert result.paths[0].test_name == "tests/test_example.py::test_one"
+    shuffled = replace(graph, edges=tuple(reversed(graph.edges)), findings=tuple(reversed(graph.findings)))
+    assert validate_graph(shuffled) == result
+
+
+@pytest.mark.parametrize(("edge", "message"), [
+    (Edge("f", "missing"), "f -> missing"),
+    (Edge("f", "i"), "f -> i"),
+    (Edge("missing", "t"), "missing -> t"),
+])
+def test_missing_or_wrong_edges_are_rejected(graph, edge, message):
+    result = validate_graph(replace(graph, edges=graph.edges + (edge,)))
+    assert result.paths == ()
+    assert any(message in error for error in result.diagnostics)
+
+
+def test_duplicate_ids_across_and_within_inventories_rejected(graph):
+    for changed in (replace(graph, components=graph.components + (Component("c"),)),
+                    replace(graph, issues=graph.issues + (Issue("c"),))):
+        result = validate_graph(changed)
+        assert result.paths == ()
+        assert any("c" in error and "duplicate" in error for error in result.diagnostics)
+
+
+def test_promoted_branch_missing_test_beside_valid_sibling(graph):
+    result = validate_graph(replace(graph, edges=tuple(e for e in graph.edges if e != Edge("i2", "t2"))))
+    assert result.paths == ()
+    assert any("i2" in e and "test" in e for e in result.diagnostics)
+
+
+def test_promoted_finding_missing_locator(graph):
+    result = validate_graph(replace(graph, edges=tuple(e for e in graph.edges if e != Edge("s", "f"))))
+    assert result.paths == ()
+    assert any("f" in e and "source" in e for e in result.diagnostics)
+
+
+def test_orphan_test_edge_rejected(graph):
+    result = validate_graph(replace(graph, issues=graph.issues + (Issue("orphan"),),
+                                    edges=graph.edges + (Edge("orphan", "t"),)))
+    assert result.paths == ()
+    assert any("orphan" in e and "component" in e for e in result.diagnostics)
+
+
+def test_draft_may_be_incomplete_and_unused_inventory_allowed(graph):
+    result = validate_graph(graph)
+    assert result.diagnostics == ()
+    assert all(p.finding != "draft" for p in result.paths)
+
+
+def test_invalid_inventory_fields_and_duplicate_edges(graph):
+    bad = replace(graph, sources=(SourceLocator("s", "", "", ""),),
+                  edges=graph.edges + (graph.edges[0],))
+    result = validate_graph(bad)
+    assert result.paths == ()
+    assert any("s" in e and "version" in e for e in result.diagnostics)
+    assert any("duplicate edge" in e for e in result.diagnostics)
+
+
+def test_unpromoted_cannot_hide_wrong_edge_or_missing_reference(graph):
+    result = validate_graph(replace(graph, edges=graph.edges + (Edge("draft", "missing"),)))
+    assert result.paths == ()
+    assert any("draft -> missing" in e for e in result.diagnostics)
+
+
+def test_missing_component_and_missing_issue_on_promoted_branches(graph):
+    no_component = replace(graph, edges=tuple(e for e in graph.edges if e.source != "f"))
+    assert any("f: missing component" in e for e in validate_graph(no_component).diagnostics)
+    extra = replace(graph, components=graph.components + (Component("c2"),),
+                    edges=graph.edges + (Edge("f", "c2"),))
+    assert any("c2" in e and "issue" in e for e in validate_graph(extra).diagnostics)
+
+
+def test_diagnostics_are_deterministic(graph):
+    edges = graph.edges + (Edge("f", "z"), Edge("i", "c"))
+    result = validate_graph(replace(graph, edges=edges))
+    assert result == validate_graph(replace(graph, edges=tuple(reversed(edges))))
+
+
+def test_test_name_and_promotion_type_required(graph):
+    bad = replace(graph, tests=(NamedTest("t", ""),) + graph.tests[1:],
+                  findings=(Finding("f", "yes"),) + graph.findings[1:])
+    result = validate_graph(bad)
+    assert result.paths == ()
+    assert any("test name" in e for e in result.diagnostics)
+    assert any("promoted must be boolean" in e for e in result.diagnostics)
+
+
+def test_malformed_source_url_is_reported(graph):
+    bad = replace(graph, sources=(SourceLocator("s", "https://[invalid", "v1", "section 2"),))
+    assert any("HTTPS source URL" in e for e in validate_graph(bad).diagnostics)

@@ -1,5 +1,6 @@
 """Offline checks for exact Hadamard verification."""
 
+import numpy as np
 import pytest
 
 from libreevolve.problems.benchmarks.hadamard import MAX_ORDER, verify_hadamard
@@ -82,3 +83,16 @@ def test_order_one_and_nonpositive_order():
     assert result.hadamard and not result.skew
     assert not verify_hadamard([[1]], -1).valid
     assert not verify_hadamard([[1]], 1.0).valid
+
+
+@pytest.mark.parametrize("unit", ["ns", "D"])
+def test_numpy_durations_are_invalid(unit):
+    result = verify_hadamard([[np.timedelta64(1, unit)]], 1)
+    assert not result.valid and result.penalty is None
+    assert not result.orthogonal and not result.skew
+
+
+@pytest.mark.parametrize("entry", [np.int64(-1), np.int64(1), np.uint64(1)])
+def test_numpy_integer_signs_are_valid(entry):
+    result = verify_hadamard([[entry]], 1)
+    assert result.valid and result.hadamard and result.penalty == 0

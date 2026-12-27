@@ -8,6 +8,8 @@ penalty; skew reports the additional matrix condition even for a near miss.
 from dataclasses import dataclass
 from numbers import Integral
 
+import numpy as np
+
 MAX_ORDER = 256
 
 
@@ -45,7 +47,13 @@ def verify_hadamard(matrix: object, order: int) -> HadamardResult:
     for row in matrix:
         if not isinstance(row, (list, tuple)) or len(row) != order:
             return invalid
-        if any(isinstance(x, bool) or not isinstance(x, Integral) or x not in (-1, 1) for x in row):
+        if any(
+            isinstance(x, bool)
+            or not isinstance(x, Integral)
+            or (isinstance(x, np.generic) and x.dtype.kind not in ("i", "u"))
+            or x not in (-1, 1)
+            for x in row
+        ):
             return invalid
         rows.append([int(x) for x in row])
 

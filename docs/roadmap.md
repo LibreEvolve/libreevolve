@@ -171,6 +171,12 @@ offline tests and the "Available today" lists are updated.
 
 ### 6. Evaluation & Sandboxing
 
+- Available today: `core/proof_obligations.py` checks standalone declarative
+  linear integer obligations over bounded domains using exact interval bounds
+  and bounded deterministic enumeration. It reports counterexamples and
+  inconclusive results; it is not wired into the evaluator or loop. Optional
+  solver support remains planned.
+
 - Available today: a staged local evaluator cascade (`core/evaluator.py`) and
   fresh-subprocess candidate verification on named training and held-out cases
   (`alpha_verify_worker.py`). Local subprocess execution has host access and is

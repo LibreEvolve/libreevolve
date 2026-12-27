@@ -103,3 +103,23 @@ def test_incorrect_later_iteration_and_completion_failure_propagate():
         raise RuntimeError('completion failed')
     with pytest.raises(RuntimeError, match='completion failed'):
         measure_kernel(lambda x: x, lambda x: x, shapes=[(1,)], complete=fail)
+
+
+@pytest.mark.parametrize("actual_dtype, expected_dtype", [
+    (np.int64, np.int64),
+    (np.uint64, np.uint64),
+    (np.int64, np.uint64),
+    (np.int64, np.float64),
+])
+def test_zero_tolerance_distinguishes_adjacent_large_integers(actual_dtype, expected_dtype):
+    expected = np.array([2**53], dtype=expected_dtype)
+    actual = np.array([2**53], dtype=actual_dtype)
+
+    def measure():
+        return measure_kernel(lambda x: actual, lambda x: expected, shapes=[(1,)],
+                              warmups=0, repeats=1, rtol=0, atol=0)
+
+    assert len(measure()) == 1
+    actual[0] += 1
+    with pytest.raises(ValueError, match="result mismatch"):
+        measure()

@@ -28,6 +28,18 @@ class KernelTiming:
     p90_us: float
 
 
+def _results_match(
+    actual: NDArray[Any], expected: NDArray[Any], rtol: float, atol: float
+) -> bool:
+    if rtol or atol:
+        return np.allclose(actual, expected, rtol=rtol, atol=atol)
+    # Even equality can round large integers when NumPy promotes mixed
+    # dtypes to float64. Compare Python scalars in that case.
+    if actual.dtype != expected.dtype:
+        return np.array_equal(actual.astype(object), expected.astype(object))
+    return np.array_equal(actual, expected)
+
+
 def measure_kernel(
     kernel: Callable[[NDArray[Any]], Any],
     reference: Callable[[NDArray[Any]], Any],
@@ -85,8 +97,8 @@ def measure_kernel(
             actual = np.asarray(actual)
             if actual.shape != expected.shape:
                 raise ValueError(f"result shape mismatch for {shape}")
-            if not np.all(np.isfinite(actual)) or not np.allclose(
-                actual, expected, rtol=rtol, atol=atol
+            if not np.all(np.isfinite(actual)) or not _results_match(
+                actual, expected, rtol, atol
             ):
                 raise ValueError(f"result mismatch or non-finite result for {shape}")
         ordered = sorted(samples)

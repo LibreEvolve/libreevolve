@@ -1,0 +1,154 @@
+import ctypes
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from libreevolve.core.candidate_runner import ProcessOutcome
+from libreevolve.runners.ctypes_jit import NativeCompileError, compile_kernel
+
+
+def test_denial_precedes_launch_and_scratch(tmp_path):
+    def launch(*args):
+        pytest.fail("denied compiler launched")
+
+    with pytest.raises(NativeCompileError, match="blocked"):
+        with compile_kernel("int f(void) {return 1;}", "f", [], ctypes.c_int,
+                            compiler=sys.executable, policy={"mode": "deny"},
+                            scratch_parent=tmp_path, process_runner=launch):
+            pass
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("outcome, message", [
+    (ProcessOutcome(None, "", "secret /private/path", timed_out=True), "timed out"),
+    (ProcessOutcome(1, "", "secret /private/path" * 1000), "failed"),
+    (ProcessOutcome(None, "", "", spawn_error="secret /private/path"), "launch"),
+])
+def test_failures_redacted_and_cleaned(tmp_path, outcome, message):
+    seen = []
+    def launch(argv, cwd, timeout, env):
+        seen.append(cwd)
+        assert isinstance(argv, list) and timeout == 2
+        assert "SECRET" not in env
+        assert (cwd / "kernel.c").exists()
+        return outcome
+    with pytest.raises(NativeCompileError, match=message) as error:
+        with compile_kernel("source", "f", [], ctypes.c_int, compiler=sys.executable,
+                            timeout=2, scratch_parent=tmp_path, process_runner=launch):
+            pass
+    assert "secret" not in str(error.value) and "/private/path" not in str(error.value)
+    assert len(str(error.value)) < 200
+    assert seen and not seen[0].exists()
+
+
+def test_missing_symbol_and_success_cleanup(tmp_path, monkeypatch):
+    dirs = []
+    def launch(argv, cwd, timeout, env):
+        dirs.append(cwd)
+        return ProcessOutcome(0, "", "")
+    class Library:
+        def __init__(self, path):
+            self.f = lambda: 7
+    monkeypatch.setattr(ctypes, "CDLL", Library)
+    with pytest.raises(NativeCompileError, match="symbol"):
+        with compile_kernel("source", "missing", [], ctypes.c_int, compiler=sys.executable,
+                            scratch_parent=tmp_path, process_runner=launch):
+            pass
+    with compile_kernel("source", "f", [], ctypes.c_int, compiler=sys.executable,
+                        scratch_parent=tmp_path, process_runner=launch) as f:
+        assert f() == 7
+        assert f.argtypes == [] and f.restype is ctypes.c_int
+        assert dirs[-1].exists()
+    assert all(not path.exists() for path in dirs)
+
+
+def test_policy_allowlist_and_timeout_cap(tmp_path):
+    def launch(argv, cwd, timeout, env):
+        assert argv[0] == sys.executable
+        assert argv[1:] == ["-shared", "-fPIC", "kernel.c", "-o", "kernel.so"]
+        assert timeout == 1
+        assert set(env) <= {"PATH", "SystemRoot", "WINDIR", "TEMP", "TMP"}
+        return ProcessOutcome(1, "", "")
+    with pytest.raises(NativeCompileError, match="failed"):
+        with compile_kernel("x", "f", [], ctypes.c_int, compiler=sys.executable,
+                            policy={"command_allowlist": [Path(sys.executable).name],
+                                    "child_timeout_sec": 1}, timeout=5,
+                            scratch_parent=tmp_path, process_runner=launch):
+            pass
+
+
+@pytest.mark.skipif(os.name != "posix" or shutil.which("gcc") is None, reason="gcc required")
+def test_dot_product_in_disposable_worker(tmp_path):
+    code = '''
+import ctypes, sys
+from libreevolve.runners.ctypes_jit import compile_kernel
+src = "double dot(const double *a, const double *b, int n) { double s=0; for(int i=0;i<n;i++) s+=a[i]*b[i]; return s; }"
+p = ctypes.POINTER(ctypes.c_double)
+with compile_kernel(src, "dot", [p, p, ctypes.c_int], ctypes.c_double, scratch_parent=sys.argv[1]) as dot:
+    a = (ctypes.c_double * 3)(1, 2, 3)
+    b = (ctypes.c_double * 3)(4, 5, 6)
+    assert dot(a, b, 3) == 32
+'''
+    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=30)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_allowlist_denies_before_launch(tmp_path):
+    def launch(*args):
+        pytest.fail("denied compiler launched")
+    with pytest.raises(NativeCompileError, match="blocked"):
+        with compile_kernel("x", "f", [], ctypes.c_int, compiler=sys.executable,
+                            policy={"command_allowlist": ["never-this-compiler"]},
+                            scratch_parent=tmp_path, process_runner=launch):
+            pass
+    assert not list(tmp_path.iterdir())
+
+
+def test_cleanup_on_worker_error_and_load_failure(tmp_path, monkeypatch):
+    def launch(argv, cwd, timeout, env):
+        return ProcessOutcome(0, "", "")
+    def bad_load(path):
+        raise OSError("private compiler path")
+    monkeypatch.setattr(ctypes, "CDLL", bad_load)
+    with pytest.raises(NativeCompileError, match="could not be loaded") as error:
+        with compile_kernel("x", "f", [], ctypes.c_int, compiler=sys.executable,
+                            scratch_parent=tmp_path, process_runner=launch):
+            pass
+    assert "private" not in str(error.value)
+    assert not list(tmp_path.iterdir())
+    class Library:
+        def __init__(self, path):
+            self.f = lambda: 1
+    monkeypatch.setattr(ctypes, "CDLL", Library)
+    with pytest.raises(RuntimeError, match="worker error"):
+        with compile_kernel("x", "f", [], ctypes.c_int, compiler=sys.executable,
+                            scratch_parent=tmp_path, process_runner=launch):
+            raise RuntimeError("worker error")
+    assert not list(tmp_path.iterdir())
+
+
+def test_concurrent_invocations_have_distinct_scratch(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    barrier = threading.Barrier(2)
+    roots = []
+    def launch(argv, cwd, timeout, env):
+        roots.append(cwd)
+        barrier.wait(timeout=5)
+        assert (cwd / "kernel.c").exists()
+        return ProcessOutcome(0, "", "")
+    class Library:
+        def __init__(self, path):
+            self.f = lambda: 1
+    monkeypatch.setattr(ctypes, "CDLL", Library)
+    def run():
+        with compile_kernel("x", "f", [], ctypes.c_int, compiler=sys.executable,
+                            scratch_parent=tmp_path, process_runner=launch) as f:
+            assert f() == 1
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _: run(), range(2)))
+    assert len(set(roots)) == 2 and not list(tmp_path.iterdir())

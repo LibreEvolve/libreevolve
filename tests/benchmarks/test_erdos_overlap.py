@@ -1,9 +1,12 @@
 from fractions import Fraction
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
 from libreevolve.core.evaluator import CascadeEvaluator
+from libreevolve.core.path_utils import is_path_link
 from libreevolve.problems.benchmarks.erdos_overlap.validate import (
     evaluate,
     maximum_overlap,
@@ -82,7 +85,6 @@ def test_invalid_witness_through_cascade():
 def _stage_tracked_files(root, destination):
     import os
     import shutil
-    import subprocess
 
     tracked = subprocess.run(
         ["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True,
@@ -94,7 +96,7 @@ def _stage_tracked_files(root, destination):
         source = root
         for part in relative.parts:
             source = source / part
-            if source.is_symlink():
+            if is_path_link(source):
                 break
         else:
             if source.is_file():
@@ -103,30 +105,72 @@ def _stage_tracked_files(root, destination):
                 shutil.copyfile(source, target)
 
 
-def test_staging_uses_only_tracked_files_without_following_symlinks(tmp_path):
-    import subprocess
-
+@pytest.fixture
+def checkout(tmp_path):
     root = tmp_path / "checkout"
     root.mkdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     (root / "tracked.txt").write_text("build input")
-    (root / ".env").write_text("private")
-    (root / ".venv").mkdir()
-    (root / ".venv" / "local").write_text("local")
+    subprocess.run(["git", "add", "tracked.txt"], cwd=root, check=True)
+    return root
+
+
+def test_staging_uses_only_tracked_files(checkout):
+    (checkout / ".env").write_text("private")
+    (checkout / ".venv").mkdir()
+    (checkout / ".venv" / "local").write_text("local")
+    destination = checkout / "temporary" / "source"
+    _stage_tracked_files(checkout, destination)
+    assert (destination / "tracked.txt").read_text() == "build input"
+    assert list(destination.iterdir()) == [destination / "tracked.txt"]
+
+
+def test_staging_skips_tracked_file_replaced_by_symlink(checkout, tmp_path):
     outside = tmp_path / "outside"
     outside.write_text("outside")
-    (root / "link").symlink_to(outside)
-    subprocess.run(["git", "add", "tracked.txt", "link"], cwd=root, check=True)
-    destination = root / "temporary" / "source"
-    _stage_tracked_files(root, destination)
+    tracked = checkout / "tracked.txt"
+    tracked.unlink()
+    try:
+        tracked.symlink_to(outside)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlink creation is unavailable: {exc}")
+
+    destination = tmp_path / "source"
+    _stage_tracked_files(checkout, destination)
+    assert not (destination / tracked.name).exists()
+
+
+def test_staging_skips_tracked_file_under_junction(checkout, tmp_path, monkeypatch):
+    docs = checkout / "docs"
+    docs.mkdir()
+    roadmap = docs / "roadmap.md"
+    roadmap.write_text("original")
+    subprocess.run(["git", "add", "docs/roadmap.md"], cwd=checkout, check=True)
+    roadmap.unlink()
+    docs.rmdir()
+    if sys.platform == "win32":
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / roadmap.name).write_text("outside")
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(docs), str(outside)], capture_output=True,
+        )
+        if result.returncode:
+            pytest.skip(f"junction creation is unavailable: {result.stderr or result.stdout}")
+    else:
+        docs.mkdir()
+        roadmap.write_text("outside")
+        monkeypatch.setattr(Path, "is_junction", lambda path: path == docs, raising=False)
+
+    assert roadmap.read_text() == "outside"
+    destination = tmp_path / "source"
+    _stage_tracked_files(checkout, destination)
+    assert not (destination / "docs" / roadmap.name).exists()
     assert (destination / "tracked.txt").read_text() == "build input"
-    assert sorted(p.relative_to(destination).as_posix() for p in destination.rglob("*")) == ["tracked.txt"]
 
 
 def test_installed_distribution_loads_benchmark(tmp_path):
     import os
-    import subprocess
-    import sys
     import tarfile
 
     root = Path(__file__).resolve().parents[2]

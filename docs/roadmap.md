@@ -167,6 +167,9 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: `population/descriptors.py` provides a standalone, fixed
+  Python AST structural descriptor. It is not connected to archive selection
+  or configuration; its coordinates and normalization are documented in the module.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing

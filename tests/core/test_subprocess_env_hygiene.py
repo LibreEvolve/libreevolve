@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from libreevolve import alpha_report
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.config import Config, ConfigError
 from libreevolve.core import evaluator
@@ -14,12 +15,15 @@ from libreevolve.problems.loader import Problem
 
 HOOKS = (
     "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
-    "DYLD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+    "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_FALLBACK_FRAMEWORK_PATH",
+    "DYLD_VERSIONED_LIBRARY_PATH", "DYLD_VERSIONED_FRAMEWORK_PATH",
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
 )
 
 
 @pytest.mark.parametrize("name", HOOKS)
-@pytest.mark.parametrize("variant", [str.upper, str.lower, str.swapcase])
+@pytest.mark.parametrize("variant", [str.upper, str.lower, str.title])
 def test_validator_allowlist_rejects_hooks(name, variant):
     with pytest.raises(ConfigError, match="validator_env_allowlist") as exc:
         Config(validator_env_allowlist=[variant(name)])
@@ -28,11 +32,11 @@ def test_validator_allowlist_rejects_hooks(name, variant):
 
 def test_builder_scrubs_hooks_and_forces_flags(monkeypatch):
     for name in HOOKS:
-        monkeypatch.setenv(name.swapcase(), "sensitive-value")
+        monkeypatch.setenv(name.title(), "sensitive-value")
     for name in ("PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE"):
         monkeypatch.setenv(name.lower(), "0")
     monkeypatch.setenv("BENCHMARK_DATA_DIR", "sensitive-value")
-    env = evaluator._validator_env([*(name.swapcase() for name in HOOKS),
+    env = evaluator._validator_env([*(name.title() for name in HOOKS),
                                     "pythonnousersite", "pythondontwritebytecode",
                                     "BENCHMARK_DATA_DIR"])
     assert not {key.upper() for key in env} & set(HOOKS)
@@ -62,6 +66,17 @@ def test_real_validator_sees_hygiene_flags(tmp_path, monkeypatch):
     result = CascadeEvaluator(problem, validator_env_allowlist=["PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE", "BENCHMARK_DATA_DIR"]).evaluate("x=1", None)
     assert result == 1.0
     assert "private-value" not in json.dumps(result.metadata)
+
+
+def test_alpha_worker_suppresses_bytecode():
+    validator = (
+        b"import sys\n"
+        b"def evaluate(code):\n"
+        b"    return {'quality': 1.0, 'is_valid': sys.dont_write_bytecode}\n"
+    )
+    result = alpha_report._verify(b"x = 1", validator, "evaluate")
+    assert result["status"] == "completed"
+    assert result["correctness"] is True
 
 
 def test_reference_launch_uses_clean_environment(tmp_path, monkeypatch):

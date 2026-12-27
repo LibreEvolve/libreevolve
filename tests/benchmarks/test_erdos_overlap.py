@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.problems.benchmarks.erdos_overlap.validate import (
     evaluate,
     maximum_overlap,
@@ -18,7 +19,7 @@ def test_constant_and_seed():
     result = evaluate((PROBLEM / "initial_programs/seed.py").read_text())
     assert result["is_valid"] is True
     assert result["overlap"] == 0.5
-    assert result["shift"] == 0.0
+    assert result["outputs"]["shift"] == 0.0
 
 
 def test_shift_directions_and_subdivision():
@@ -51,3 +52,20 @@ def test_loader_smoke():
     problem = load_problem(PROBLEM)
     assert len(problem.initial_workspaces) == 1
     assert evaluate(problem.initial_workspaces[0].code)["is_valid"] is True
+
+
+def test_seed_through_cascade():
+    problem = load_problem(PROBLEM)
+    result = CascadeEvaluator(problem).evaluate(problem.initial_workspaces[0].code, None)
+    assert result.is_valid, (result.error, result.metadata, result.stderr)
+    assert result.metrics == {"is_valid": True, "overlap": 0.5}
+    assert result.metadata["program_outputs"]["value"] == {"shift": 0.0}
+
+
+def test_invalid_witness_through_cascade():
+    problem = load_problem(PROBLEM)
+    result = CascadeEvaluator(problem).evaluate("def construct(): return [(0, 1)]", None)
+    assert not result.is_valid
+    assert result.error == "domain_invalid"
+    assert result.metrics == {"is_valid": False, "overlap": 1.0}
+    assert result.metadata["program_outputs"]["value"] == {"shift": 0.0}

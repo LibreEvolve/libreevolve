@@ -58,6 +58,22 @@ archive are not always in `history.jsonl`, so their rejection reason is
 re-derived only when a snapshot exists. Replay cannot start from a database
 that was restored from an archive state snapshot.
 
+`libreevolve.tools.evoreplay.replay_run(run_dir, config, acceptance_rule=...)`
+first requires a completed run with both archive evidence records and verifies
+it with the archive replay engine. Supply the original performance bounds and
+metric order when applicable. The optional callable receives a disposable
+program snapshot and the alternative archive state before each archive-eligible
+proposal; it returns a boolean to allow or reject that proposal. The report
+contains the ordered admission and migration trace, the first changed decision,
+retention and best differences, and proposals with unavailable recorded parents.
+
+This is a fixed-proposal diagnostic: it still applies later recorded proposals
+when their parent is absent, and their scores are recorded scores, not new
+hypothetical evaluations. Pre-archive rejections stay rejected, and those without
+history snapshots cannot have their reasons or parents independently verified.
+It does not simulate new parent selection, prompts, mutations or evaluations.
+It reads the source run without changing it.
+
 ## Async evaluation window and plugin hooks
 
 With `async_candidate_evaluation: true` and `async_generation_window: 1`, each

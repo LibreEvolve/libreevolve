@@ -1,0 +1,144 @@
+"""Read-only illumination of a three-axis MAP-Elites state snapshot.
+
+Each occupied cell contributes its selection score normalized to [0, 1] by
+clamping to the declared performance bounds. Coverage is 100 * occupied /
+(bins ** 3); QD-score is the sum of those normalized scores. Maximum is the
+raw selection score, or None for an empty archive. Entropy is Shannon entropy
+in nats of normalized-score weights across occupied cells, with zero weights
+omitted; it is zero when their sum is zero. These measures describe cell
+representatives, not the separate elite, metric, or Pareto archives.
+
+The SVG displays axes 0 and 1 at a fixed index of axis 2, with y increasing
+upwards. Empty cells and occupied cells with zero score have distinct fills.
+All functions consume snapshots without modifying them.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import math
+from typing import Any
+
+
+def _number(value: object, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a finite number")
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{field} must be a finite number") from exc
+    if not math.isfinite(result):
+        raise ValueError(f"{field} must be a finite number")
+    return result
+
+
+def _valid_label(label: object) -> bool:
+    return isinstance(label, str) and bool(label) and all(
+        char in "\t\n\r" or 0x20 <= ord(char) <= 0xD7FF
+        or 0xE000 <= ord(char) <= 0xFFFD or 0x10000 <= ord(char) <= 0x10FFFF
+        for char in label
+    )
+
+
+def _read(snapshot: object) -> tuple[int, list[str], list[dict[str, Any]]]:
+    if not isinstance(snapshot, dict) or snapshot.get("schema") != "libreevolve.map_elites_state.v1":
+        raise ValueError("unsupported MAP-Elites snapshot")
+    bins = snapshot.get("bins")
+    if type(bins) is not int or bins <= 0:
+        raise ValueError("bins must be a positive integer")
+    axes = snapshot.get("descriptor_axes")
+    if (not isinstance(axes, list) or len(axes) != 3
+            or not all(_valid_label(axis) for axis in axes) or len(set(axes)) != 3):
+        raise ValueError("descriptor_axes must contain three distinct labels")
+    bounds = snapshot.get("perf_bounds")
+    if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
+        raise ValueError("perf_bounds must contain two finite numbers")
+    lo, hi = (_number(value, "perf_bounds") for value in bounds)
+    span = hi - lo
+    if not math.isfinite(span) or span <= 0:
+        raise ValueError("perf_bounds must have a positive finite span")
+    records = snapshot.get("cells")
+    if not isinstance(records, list):
+        raise ValueError("cells must be a list")
+    seen: set[tuple[int, ...]] = set()
+    cells = []
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("cell record must be an object")
+        coord = record.get("cell")
+        if (not isinstance(coord, (list, tuple)) or len(coord) != 3
+                or any(type(c) is not int or not 0 <= c < bins for c in coord)):
+            raise ValueError("cell coordinates must be three bin indices")
+        key = tuple(coord)
+        if key in seen:
+            raise ValueError("duplicate cell coordinates")
+        seen.add(key)
+        score = _number(record.get("selection_score"), "selection_score")
+        # Clamp before subtraction, avoiding overflow on out-of-bound scores.
+        normalized = (min(hi, max(lo, score)) - lo) / span
+        cells.append({"cell": list(key), "selection_score": score, "normalized_score": normalized})
+    cells.sort(key=lambda cell: cell["cell"])
+    return bins, list(axes), cells
+
+
+def illumination_report(snapshot: object) -> dict[str, Any]:
+    """Return a deterministic JSON-compatible report for the full 3D grid."""
+    bins, axes, cells = _read(snapshot)
+    total = bins ** 3
+    qd_score = math.fsum(cell["normalized_score"] for cell in cells)
+    entropy = -math.fsum(
+        (cell["normalized_score"] / qd_score) * math.log(cell["normalized_score"] / qd_score)
+        for cell in cells if cell["normalized_score"] > 0
+        and cell["normalized_score"] / qd_score > 0
+    ) if qd_score else 0.0
+    return {
+        "schema": "libreevolve.illumination.v1",
+        "bins": bins,
+        "descriptor_axes": axes,
+        "total_cells": total,
+        "occupied_cells": len(cells),
+        "coverage_percent": 100 * (len(cells) / total),
+        "qd_score": qd_score,
+        "max_selection_score": max((cell["selection_score"] for cell in cells), default=None),
+        "entropy": entropy,
+        "cells": cells,
+    }
+
+
+def report_json(snapshot: object) -> str:
+    """Serialize the report with stable ordering and a trailing newline."""
+    return json.dumps(illumination_report(snapshot), sort_keys=True, ensure_ascii=True,
+                      allow_nan=False, separators=(",", ":")) + "\n"
+
+
+def render_svg(snapshot: object, *, slice_index: int = 0) -> str:
+    """Render a deterministic SVG for the requested third-axis bin."""
+    bins, axes, cells = _read(snapshot)
+    if type(slice_index) is not int or not 0 <= slice_index < bins:
+        raise ValueError("slice_index must be a valid third-axis bin")
+    selected = {tuple(cell["cell"][:2]): cell for cell in cells if cell["cell"][2] == slice_index}
+    size, left, top = 40, 80, 40
+    width, height = left + bins * size + 30, top + bins * size + 70
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">']
+    # Rectangles are emitted bottom row first, with x increasing within each row.
+    for y in range(bins):
+        for x in range(bins):
+            cell = selected.get((x, y))
+            if cell is None:
+                fill, occupied, score = "#eeeeee", "false", ""
+            else:
+                score_value = cell["normalized_score"]
+                intensity = round(255 * (1 - score_value))
+                fill = f"#{intensity:02x}{intensity:02x}ff"
+                occupied, score = "true", format(score_value, ".17g")
+            out.append(f'<rect x="{left + x * size}" y="{top + (bins - 1 - y) * size}" width="{size}" height="{size}" fill="{fill}" stroke="#555" data-occupied="{occupied}" data-score="{score}"/>')
+    for i in range(bins):
+        out.append(f'<text x="{left + i * size + size // 2}" y="{top + bins * size + 16}" text-anchor="middle">{i}</text>')
+        out.append(f'<text x="{left - 8}" y="{top + (bins - 1 - i) * size + 25}" text-anchor="end">{i}</text>')
+    x_label, y_label, z_label = (html.escape(axis, quote=True) for axis in axes)
+    out.append(f'<text x="{left + bins * size // 2}" y="{height - 12}" text-anchor="middle">{x_label}</text>')
+    out.append(f'<text transform="translate(18 {top + bins * size // 2}) rotate(-90)" text-anchor="middle">{y_label}</text>')
+    out.append(f'<text x="{left}" y="22">{z_label} = {slice_index}</text>')
+    out.append('</svg>')
+    return "\n".join(out) + "\n"

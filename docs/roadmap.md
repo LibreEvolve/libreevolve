@@ -167,6 +167,10 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: `population/illumination.py` reads three-axis MAP-Elites
+  snapshots to produce coverage, normalized QD-score, maximum selection score,
+  score-weighted entropy and deterministic JSON or a labelled SVG slice. This
+  standalone API does not change the archive and is not wired into CLI or HTML.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing

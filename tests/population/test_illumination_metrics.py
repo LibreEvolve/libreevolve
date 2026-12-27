@@ -1,0 +1,117 @@
+"""Offline contracts for read-only MAP-Elites illumination reports."""
+
+import copy
+import json
+import math
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from libreevolve.population.illumination import illumination_report, report_json, render_svg
+from libreevolve.population.map_elites import MAPElites
+from libreevolve.population.program import Program
+
+
+def snapshot(cells=()):
+    state = MAPElites(bins=2, perf_bounds=(0, 10)).state_snapshot()
+    state["cells"] = [
+        {"cell": list(cell), "program_id": str(i), "descriptors": {}, "selection_score": score}
+        for i, (cell, score) in enumerate(cells)
+    ]
+    return state
+
+
+def test_empty_and_partial_grid():
+    empty = illumination_report(snapshot())
+    assert empty["occupied_cells"] == 0
+    assert empty["total_cells"] == 8
+    assert empty["coverage_percent"] == 0
+    assert empty["qd_score"] == 0
+    assert empty["max_selection_score"] is None
+    assert empty["entropy"] == 0
+    state = snapshot([((0, 0, 0), 0), ((1, 0, 0), 5), ((0, 1, 1), 10)])
+    original = copy.deepcopy(state)
+    report = illumination_report(state)
+    assert report["occupied_cells"] == 3
+    assert report["coverage_percent"] == 37.5
+    assert report["qd_score"] == 1.5
+    assert report["max_selection_score"] == 10
+    assert report["entropy"] == pytest.approx(-sum(p * math.log(p) for p in (1/3, 2/3)))
+    assert state == original
+    assert illumination_report(snapshot([((0, 0, 0), 0)]))["entropy"] == 0
+
+
+def test_real_archive_improvements_and_replacement():
+    archive = MAPElites(bins=1, perf_bounds=(0, 10))
+    def add(score):
+        return archive.add(Program(code=f'x={score}', fitness=score, evaluation={"is_valid": True}))
+    before = illumination_report(archive.state_snapshot())
+    add(2)
+    first = illumination_report(archive.state_snapshot())
+    add(1)
+    rejected = illumination_report(archive.state_snapshot())
+    add(8)
+    improved = illumination_report(archive.state_snapshot())
+    assert before["qd_score"] < first["qd_score"] < improved["qd_score"]
+    assert first == rejected
+    assert improved["occupied_cells"] == 1
+    assert improved["qd_score"] == 0.8
+
+
+def test_clamping_and_filling_more_cells():
+    one = illumination_report(snapshot([((0, 0, 0), -5)]))
+    two = illumination_report(snapshot([((0, 0, 0), -5), ((1, 0, 0), 20)]))
+    assert one["qd_score"] == 0
+    assert two["qd_score"] == 1
+    assert two["max_selection_score"] == 20
+    assert two["coverage_percent"] > one["coverage_percent"]
+
+
+def test_deterministic_json_svg_and_empty_vs_zero():
+    state = snapshot([((1, 0, 0), 5), ((0, 0, 0), 0), ((0, 1, 1), 10)])
+    state["descriptor_axes"] = ['x<&"', "y> &", "z <"]
+    reverse = copy.deepcopy(state)
+    reverse["cells"].reverse()
+    assert report_json(state) == report_json(reverse)
+    assert json.loads(report_json(state)) == illumination_report(state)
+    svg = render_svg(state, slice_index=0)
+    assert svg == render_svg(reverse, slice_index=0)
+    root = ET.fromstring(svg)
+    rects = root.findall('.//{http://www.w3.org/2000/svg}rect')
+    assert len(rects) == 4
+    assert rects[0].attrib['data-occupied'] == 'true'
+    assert rects[0].attrib['data-score'] == '0'
+    assert any(r.attrib['data-occupied'] == 'false' for r in rects)
+    assert 'x&lt;&amp;' in svg and 'z &lt;' in svg
+    assert render_svg(state, slice_index=1) != svg
+
+
+@pytest.mark.parametrize('field,value', [
+    ('bins', 0), ('bins', True), ('bins', 2.0),
+    ('perf_bounds', [0, 0]), ('perf_bounds', [0, float('inf')]),
+    ('perf_bounds', [-1e308, 1e308]), ('descriptor_axes', ['x', 'x', 'z']),
+    ('descriptor_axes', ['x', 'y']), ('schema', 'unknown'),
+])
+def test_invalid_header(field, value):
+    state = snapshot()
+    state[field] = value
+    with pytest.raises(ValueError):
+        illumination_report(state)
+
+
+@pytest.mark.parametrize('cells', [
+    [((0, 0), 1)], [((0, 0, 2), 1)], [((-1, 0, 0), 1)],
+    [((True, 0, 0), 1)], [((0.0, 0, 0), 1)],
+    [((0, 0, 0), float('nan'))], [((0, 0, 0), float('inf'))],
+    [((0, 0, 0), None)], [((0, 0, 0), True)],
+    [((0, 0, 0), 1), ((0, 0, 0), 2)],
+])
+def test_invalid_cells(cells):
+    with pytest.raises(ValueError):
+        illumination_report(snapshot(cells))
+
+
+@pytest.mark.parametrize('index', [-1, 2, 0.0, True])
+def test_invalid_slice(index):
+    with pytest.raises(ValueError):
+        render_svg(snapshot(), slice_index=index)

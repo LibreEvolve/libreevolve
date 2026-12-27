@@ -1,0 +1,134 @@
+import os
+import pytest
+
+from libreevolve.problems.benchmarks.matrix_artifact_identity import (
+    InventoryError,
+    inventory_artifacts,
+    recheck_inventory,
+)
+
+
+needs_safe_open = pytest.mark.skipif(
+    not all(hasattr(os, flag) for flag in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))
+    or os.open not in os.supports_dir_fd,
+    reason="descriptor-relative no-follow access unavailable",
+)
+
+
+def populate(root):
+    (root / "nested").mkdir()
+    (root / "nested" / "a.json").write_bytes(b"hello")
+    (root / "b.txt").write_bytes(b"world!")
+
+
+@needs_safe_open
+def test_deterministic_and_rechecks(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    populate(a)
+    populate(b)
+    first = inventory_artifacts(a, ["b.txt", "nested/a.json"])
+    second = inventory_artifacts(b, ["nested/a.json", "b.txt"])
+    assert first == second
+    assert [r["path"] for r in first["files"]] == ["b.txt", "nested/a.json"]
+    assert [r["size_bytes"] for r in first["files"]] == [6, 5]
+    assert recheck_inventory(b, first)
+    (b / "b.txt").write_bytes(b"WORLD!")
+    assert not recheck_inventory(b, first)
+    (b / "b.txt").unlink()
+    assert not recheck_inventory(b, first)
+
+
+@pytest.mark.parametrize("name", ["../secret", "/absolute", "C:/x", "NUL.txt", "x.", "x:stream", "a\\b", "a/./b"])
+def test_invalid_names_refused_without_path_leak(tmp_path, name):
+    with pytest.raises(InventoryError) as exc:
+        inventory_artifacts(tmp_path, [name])
+    assert str(tmp_path) not in str(exc.value)
+    assert name not in str(exc.value)
+
+
+@pytest.mark.parametrize("names", [["a", "a"], ["A", "a"], ["Dir/a", "dir/b"], ["é", "e\u0301"], ["a", "a/b"], ["a/b", "a"]])
+def test_conflicting_portable_names(tmp_path, names):
+    with pytest.raises(InventoryError):
+        inventory_artifacts(tmp_path, names)
+
+
+@needs_safe_open
+def test_limits_before_reading(tmp_path, monkeypatch):
+    populate(tmp_path)
+    def forbidden(*args):
+        pytest.fail("file contents read before bounds checked")
+    monkeypatch.setattr(os, "read", forbidden)
+    with pytest.raises(InventoryError):
+        inventory_artifacts(tmp_path, ["b.txt", "nested/a.json"], max_files=1)
+    with pytest.raises(InventoryError):
+        inventory_artifacts(tmp_path, ["b.txt", "nested/a.json"], max_bytes=10)
+
+
+@needs_safe_open
+def test_links_and_nonfiles_refused(tmp_path):
+    populate(tmp_path)
+    try:
+        (tmp_path / "link").symlink_to(tmp_path / "b.txt")
+        (tmp_path / "dirlink").symlink_to(tmp_path / "nested", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    for name in ("link", "dirlink/a.json", "nested"):
+        with pytest.raises(InventoryError):
+            inventory_artifacts(tmp_path, [name])
+
+
+@needs_safe_open
+def test_untrusted_records(tmp_path):
+    populate(tmp_path)
+    record = inventory_artifacts(tmp_path, ["b.txt"])
+    record["files"][0]["sha256"] = "0" * 64
+    assert not recheck_inventory(tmp_path, record)
+    for invalid in ({}, {"files": [{"path": "../secret"}]}, {"files": []}):
+        assert not recheck_inventory(tmp_path, invalid)
+
+
+@needs_safe_open
+def test_growth_during_read_is_refused(tmp_path, monkeypatch):
+    (tmp_path / "data").write_bytes(b"abc")
+    read = os.read
+    def grow(fd, size):
+        with (tmp_path / "data").open("ab") as handle:
+            handle.write(b"extra")
+        return read(fd, size)
+    monkeypatch.setattr(os, "read", grow)
+    with pytest.raises(InventoryError):
+        inventory_artifacts(tmp_path, ["data"])
+
+
+@needs_safe_open
+def test_read_failure_is_sanitized(tmp_path, monkeypatch):
+    (tmp_path / "data").write_bytes(b"abc")
+    def fail(fd, size):
+        raise OSError(str(tmp_path))
+    monkeypatch.setattr(os, "read", fail)
+    with pytest.raises(InventoryError) as exc:
+        inventory_artifacts(tmp_path, ["data"])
+    assert str(tmp_path) not in str(exc.value)
+
+
+def test_safe_access_unavailable_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "supports_dir_fd", set())
+    with pytest.raises(InventoryError, match="safe file access unavailable"):
+        inventory_artifacts(tmp_path, [])
+
+
+@needs_safe_open
+def test_symlink_escape(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "data").write_bytes(b"outside")
+    try:
+        (root / "escape").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(InventoryError):
+        inventory_artifacts(root, ["escape/data"])

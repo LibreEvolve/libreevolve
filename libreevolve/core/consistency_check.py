@@ -56,6 +56,7 @@ __all__ = [
     "MUTATION_CONSISTENCY_SCHEMA",
     "ConsistencyCheckPolicy",
     "ConsistencyDiagnostic",
+    "EntrypointSignatureSpec",
     "ConsistencyReport",
     "DiagnosticKind",
     "check_workspace_consistency",
@@ -72,6 +73,7 @@ CONSISTENCY_REJECTION_PENALTY = -0.2
 
 DiagnosticKind = Literal[
     "syntax_error",
+    "entrypoint_signature_mismatch",
     "missing_relative_import",
     "missing_workspace_module",
     "undefined_exported_symbol",
@@ -131,6 +133,80 @@ class ConsistencyCheckPolicy:
             "max_ast_nodes": self.max_ast_nodes,
             "time_budget_sec": float(self.time_budget_sec),
         }
+
+
+@dataclass(frozen=True)
+class EntrypointSignatureSpec:
+    """A positional range and required keyword-only names for a named entrypoint.
+
+    Dotted names identify methods called on an instance or class. Ordinary and
+    class methods have their receiver removed; static methods do not. This is
+    an AST-level contract, not a guarantee about decorators or keyword calls.
+    ``max_positional_args=None`` represents an unbounded range.
+    """
+
+    file_path: str
+    symbol_name: str
+    min_positional_args: int
+    max_positional_args: int | None
+    required_kwonly_args: frozenset[str]
+    async_required: bool
+
+    @classmethod
+    def from_seed(
+        cls, workspace: CandidateWorkspace, symbol_name: str, *, file_path: str | None = None
+    ) -> EntrypointSignatureSpec:
+        """Derive a contract from a seed's source without importing or running it."""
+        if not isinstance(workspace, CandidateWorkspace):
+            raise TypeError("workspace must be a CandidateWorkspace")
+        path = workspace.primary_file if file_path is None else file_path
+        source = workspace.files.get(path)
+        if not isinstance(source, str):
+            raise ValueError(f"seed source not found: {path}")
+        tree = _parse_source(source, path)
+        if isinstance(tree, SyntaxError):
+            raise tree
+        if isinstance(tree, str):
+            raise ValueError(tree)
+        node, method = _find_entrypoint(tree, symbol_name)
+        if node is None:
+            raise ValueError(f"seed entrypoint not found: {symbol_name}")
+        return _signature_spec(path, symbol_name, node, method)
+
+
+def _find_entrypoint(
+    tree: ast.Module, symbol_name: str
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef | None, bool]:
+    parts = symbol_name.split(".")
+    if not parts or any(not part.isidentifier() for part in parts):
+        return None, False
+    body = tree.body
+    for part in parts[:-1]:
+        classes = [node for node in body if isinstance(node, ast.ClassDef) and node.name == part]
+        if not classes:
+            return None, False
+        body = classes[-1].body
+    functions = [node for node in body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 and node.name == parts[-1]]
+    return (functions[-1], len(parts) > 1) if functions else (None, False)
+
+
+def _signature_spec(
+    path: str, symbol: str, node: ast.FunctionDef | ast.AsyncFunctionDef, method: bool
+) -> EntrypointSignatureSpec:
+    args = node.args
+    positional = len(args.posonlyargs) + len(args.args)
+    required = positional - len(args.defaults)
+    static = any(isinstance(d, ast.Name) and d.id == "staticmethod" for d in node.decorator_list)
+    if method and not static and positional:
+        positional -= 1
+        required = max(0, required - 1)
+    return EntrypointSignatureSpec(
+        path, symbol, required, None if args.vararg else positional,
+        frozenset(arg.arg for arg, default in zip(args.kwonlyargs, args.kw_defaults)
+                  if default is None),
+        isinstance(node, ast.AsyncFunctionDef),
+    )
 
 
 @dataclass(frozen=True)
@@ -818,17 +894,43 @@ def _names_dunder_all(target: ast.expr) -> bool:
     return isinstance(target, ast.Name) and target.id == "__all__"
 
 
+def _check_entrypoint(checker: _Checker, expected: EntrypointSignatureSpec) -> None:
+    info = checker.parsed.get(expected.file_path)
+    if info is None and expected.file_path in checker.checked:
+        # Syntax errors and unanalyzable files already have their own diagnostic.
+        return
+    node, method = _find_entrypoint(info.tree, expected.symbol_name) if info and info.tree else (None, False)
+    reason = "definition is missing"
+    if node is not None:
+        actual = _signature_spec(expected.file_path, expected.symbol_name, node, method)
+        compatible = (
+            actual.min_positional_args <= expected.min_positional_args
+            and (actual.max_positional_args is None or
+                 (expected.max_positional_args is not None and
+                  actual.max_positional_args >= expected.max_positional_args))
+            and actual.required_kwonly_args <= expected.required_kwonly_args
+            and actual.async_required == expected.async_required
+        )
+        if compatible:
+            return
+        reason = "definition has an incompatible positional range, keyword-only requirements, or async status"
+    checker._add("entrypoint_signature_mismatch", "error", expected.file_path,
+                 node.lineno if node else None, reason, symbol=expected.symbol_name)
+
+
 def check_workspace_consistency(
     workspace: CandidateWorkspace,
     *,
     parent: CandidateWorkspace | None = None,
     policy: ConsistencyCheckPolicy | None = None,
+    entrypoint: EntrypointSignatureSpec | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> ConsistencyReport:
     """Statically check ``workspace`` for syntax and cross-file import errors.
 
     ``parent`` (optional) is the workspace the candidate was mutated from; it
     lets the check recognise a top-level module that was renamed or removed.
+    ``entrypoint`` optionally checks a statically derived signature contract.
     Nothing in the workspace is imported or executed.
     """
     if not isinstance(workspace, CandidateWorkspace):
@@ -838,9 +940,14 @@ def check_workspace_consistency(
     policy = policy if policy is not None else ConsistencyCheckPolicy()
     if not isinstance(policy, ConsistencyCheckPolicy):
         raise TypeError("policy must be a ConsistencyCheckPolicy or None")
+    if entrypoint is not None and not isinstance(entrypoint, EntrypointSignatureSpec):
+        raise TypeError("entrypoint must be an EntrypointSignatureSpec or None")
     checker = _Checker(workspace, parent, policy, clock)
     try:
         checker.run()
+        if entrypoint is not None:
+            checker._check_deadline()
+            _check_entrypoint(checker, entrypoint)
     except _BoundExceeded as exc:
         report = ConsistencyReport(
             status="skipped",

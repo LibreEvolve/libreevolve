@@ -119,6 +119,11 @@ offline tests and the "Available today" lists are updated.
   type; Codex entries keep the `gpt-5.6-luna`/high lane, Ollama entries need
   an explicit loopback `host`, and `custom` entries still need the caller's
   allowlist, which config cannot supply.
+- Available today: `tools/feedback_calibration_runner.py` runs explicitly supplied
+  training controls through an injected feedback backend and builds validated
+  calibration reports with artifact inventory checks and separate error, rank
+  and discard statistics. It is tested offline with fake backends only; it is
+  not wired into the CLI.
 - Planned: a config-level custom-backend opt-in, and fast/strong model mixes
   in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.

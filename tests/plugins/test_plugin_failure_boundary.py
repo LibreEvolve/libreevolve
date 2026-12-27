@@ -1,6 +1,7 @@
 import asyncio
 import json
-from concurrent.futures import ThreadPoolExecutor
+import traceback
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 
 import pytest
 
@@ -60,7 +61,7 @@ def test_diagnostics_do_not_retain_error_text(tmp_path):
     assert rows(tmp_path / "plugin_failures.jsonl")[0]["error"] == "[REDACTED]"
 
 
-@pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(), asyncio.CancelledError()])
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(), asyncio.CancelledError(), CancelledError()])
 def test_interruption_propagates_without_state_or_log(tmp_path, error):
     boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
 
@@ -71,6 +72,7 @@ def test_interruption_propagates_without_state_or_log(tmp_path, error):
         boundary.invoke(0, "on_run_start", hook)
     assert caught.value is error
     assert boundary.active_slots == (0,)
+    assert boundary.quarantined_slots == ()
     assert not list(tmp_path.iterdir())
 
 
@@ -81,8 +83,10 @@ def test_log_failure_propagates_and_failure_still_counts(tmp_path, monkeypatch):
         raise OSError("disk full")
 
     monkeypatch.setattr("libreevolve.core.plugin_failures.append_strict_jsonl", bad_write)
-    with pytest.raises(OSError, match="disk full"):
-        boundary.invoke(0, "on_run_start", fail)
+    marker = "sensitive hook error marker"
+    with pytest.raises(OSError, match="disk full") as caught:
+        boundary.invoke(0, "on_run_start", lambda: fail(marker))
+    assert marker not in "".join(traceback.format_exception(caught.value))
     assert boundary.quarantined_slots == (0,)
     assert boundary.invoke(0, "on_run_start", fail).status == "skipped"
 

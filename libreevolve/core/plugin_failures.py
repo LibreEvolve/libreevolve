@@ -9,6 +9,7 @@ This helper does not wire itself into the run lifecycle or configuration.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
@@ -37,7 +38,7 @@ class HookOutcome(Generic[T]):
 class PluginFailureBoundary:
     """Track hook failures for one run; optionally append failure diagnostics.
 
-    Only ordinary exceptions are isolated. Diagnostic records deliberately omit
+    Cancellation and other interruptions propagate. Diagnostic records deliberately omit
     exception text, which can contain arbitrary secrets or unbounded content.
     A logging error propagates; the already observed hook failure still counts.
     The caller is responsible for creating a new boundary for every run.
@@ -84,17 +85,20 @@ class PluginFailureBoundary:
                 return HookOutcome("skipped")
             try:
                 value = call()
+            except CancelledError:
+                raise
             except Exception:
                 if self._policy == "fail_closed":
                     raise
                 self._counts[slot] += 1
-                if self._run_dir is not None:
-                    append_strict_jsonl(self._run_dir / "plugin_failures.jsonl", {
-                        "slot": slot,
-                        "hook": hook,
-                        "failure_count": self._counts[slot],
-                        "quarantined": self._counts[slot] >= self._max_failures,
-                        "error": "[REDACTED]",
-                    })
-                return HookOutcome("failed")
-            return HookOutcome("success", value)
+            else:
+                return HookOutcome("success", value)
+            if self._run_dir is not None:
+                append_strict_jsonl(self._run_dir / "plugin_failures.jsonl", {
+                    "slot": slot,
+                    "hook": hook,
+                    "failure_count": self._counts[slot],
+                    "quarantined": self._counts[slot] >= self._max_failures,
+                    "error": "[REDACTED]",
+                })
+            return HookOutcome("failed")

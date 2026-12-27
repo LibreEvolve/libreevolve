@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, fields
 from typing import Literal
 import unicodedata
 
+from libreevolve.core.candidate import candidate_path_collision_key
 from libreevolve.core.config import Config, ConfigError
 from libreevolve.core.path_utils import is_windows_reserved_name
 
@@ -43,7 +44,7 @@ class PreparedCurriculumPhase:
 def _directory_key(name: object) -> str:
     if not isinstance(name, str) or not name or name in {".", ".."}:
         raise ValueError("phase name must be a nonempty directory component")
-    if name[-1] in {" ", "."} or any(
+    if name != name.strip() or name.endswith(".") or any(
         char in '<>:"/\\|?*' or unicodedata.category(char).startswith("C")
         for char in name
     ):
@@ -55,7 +56,7 @@ def _directory_key(name: object) -> str:
     normalized = unicodedata.normalize("NFKC", name)
     if too_long or is_windows_reserved_name(normalized):
         raise ValueError(f"unsafe phase directory name: {name!r}")
-    return normalized.casefold()
+    return candidate_path_collision_key(normalized)
 
 
 def prepare_curriculum(

@@ -45,13 +45,13 @@ def test_invalid_later_phase_rejected_without_mutating_inputs(override):
     assert phases[0].config_overrides == {"explore_ratio": 0.7}
 
 
-@pytest.mark.parametrize("name", ["", ".", "..", "../outside", "/absolute", "a/b", "a\\b", "C:drive", "bad.", "bad ", "NUL.txt", "bad\x00name", "bad?name"])
+@pytest.mark.parametrize("name", ["", ".", "..", "../outside", "/absolute", "a/b", "a\\b", "C:drive", "bad.", "bad ", " train", "train\u00a0", "NUL.txt", "bad\x00name", "bad?name"])
 def test_reject_unsafe_directory_names(name):
     with pytest.raises(ValueError):
         prepare_curriculum(Config(), [CurriculumPhaseSpec(name)])
 
 
-@pytest.mark.parametrize("names", [("same", "same"), ("Phase", "phase"), ("é", "e\u0301")])
+@pytest.mark.parametrize("names", [("same", "same"), ("Phase", "phase"), ("é", "e\u0301"), ("ß\u0301", "sś")])
 def test_reject_portable_directory_collisions(names):
     with pytest.raises(ValueError):
         prepare_curriculum(Config(), [CurriculumPhaseSpec(name) for name in names])

@@ -1,6 +1,9 @@
 from fractions import Fraction
 from random import Random
+import subprocess
+import sys
 
+import numpy as np
 import pytest
 
 from libreevolve.problems.benchmarks.discrepancy import star_discrepancy
@@ -35,6 +38,19 @@ def test_known_values():
     assert star_discrepancy(grid) == Fraction(7, 16)
     assert star_discrepancy([(0, 0)]) == 1
     assert isinstance(star_discrepancy(grid), Fraction)
+
+
+def test_numpy_integer_fraction_parts():
+    # A fresh process avoids Fraction's hash cache masking a NumPy denominator.
+    subprocess.run(
+        [sys.executable, "-c", "from fractions import Fraction; import numpy as np; "
+         "from libreevolve.problems.benchmarks.discrepancy import star_discrepancy; "
+         "x = Fraction(1, np.int64(2)); "
+         "assert star_discrepancy([(x, x)]) == Fraction(3, 4)"],
+        check=True,
+    )
+    half = Fraction(1, np.int64(2))
+    assert star_discrepancy([(np.int64(0), half), (half, np.int64(0))]) == Fraction(3, 4)
 
 
 def test_ties_and_boundaries():

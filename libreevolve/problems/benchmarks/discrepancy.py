@@ -22,7 +22,7 @@ def star_discrepancy(points: Iterable[tuple[Rational, Rational]]) -> Fraction:
             raise ValueError("each point must have two coordinates") from exc
         if any(isinstance(v, bool) or not isinstance(v, Rational) for v in (x, y)):
             raise TypeError("coordinates must be rational numbers")
-        x, y = Fraction(x), Fraction(y)
+        x, y = (Fraction(int(v.numerator), int(v.denominator)) for v in (x, y))
         if not (0 <= x < 1 and 0 <= y < 1):
             raise ValueError("coordinates must lie in [0, 1)")
         normalized.append((x, y))

@@ -77,3 +77,31 @@ def test_normal_code_and_comments():
 def test_invalid_multiline_literals_remain_ambiguous(text):
     _, _, ambiguous = scan(text)
     assert ambiguous
+
+
+@pytest.mark.parametrize('separator', ['\u2028', '\u2029'])
+def test_unicode_line_terminator_after_line_comment(separator):
+    text = '// note' + separator + 'const t = `\n// START\n// END\n`; // `\n'
+    states, final, ambiguous = scan(text)
+    assert states[1:3] == ['string_literal', 'string_literal'] or ambiguous
+    assert final == 'code'
+
+
+@pytest.mark.parametrize('comment', ['<!-- `', '--> `'])
+def test_html_line_comments_cannot_expose_template_markers(comment):
+    text = comment + '\nconst t = `\n// START\n// END\n`; // `\n'
+    states, _, ambiguous = scan(text)
+    assert ambiguous or states[2:4] == ['string_literal', 'string_literal']
+
+
+@pytest.mark.parametrize('separator', ['\u2028', '\u2029'])
+@pytest.mark.parametrize('prefix', ['"a', '/a', '`a', '/* a'])
+def test_unicode_line_terminators_are_ambiguous_in_other_contexts(separator, prefix):
+    _, _, ambiguous = scan(prefix + separator + 'b\n// marker\n')
+    assert ambiguous
+
+
+def test_html_comment_tokens_inside_strings_and_comments_are_not_quarantined():
+    assert scan('const s = "<!-- -->"; /* <!-- --> */\n// marker\n') == (
+        ['code', 'code'], 'code', False
+    )

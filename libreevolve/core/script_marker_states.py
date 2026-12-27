@@ -2,7 +2,8 @@
 
 The scanner is intentionally independent of grammar registration. JSX and
 slash contexts that cannot be decided lexically are reported as ambiguous;
-consumers must reject markers when the ambiguity flag is set.
+consumers must reject markers when the ambiguity flag is set. Unicode line
+separators and HTML-like script comments are also treated conservatively.
 """
 
 import re
@@ -37,6 +38,11 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
     for line in lines:
         states.append(public_state())
         body = line.removesuffix("\n").removesuffix("\r")
+        # The caller's physical lines can contain JavaScript line terminators.
+        # They affect comments, literals and escapes in different ways, so do
+        # not trust any marker states in a file containing either separator.
+        if "\u2028" in body or "\u2029" in body:
+            ambiguous = True
         i = 0
         while i < len(body):
             frame = stack[-1]
@@ -81,6 +87,11 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
             elif body.startswith("/*", i):
                 stack.append({"kind": "comment"})
                 i += 2
+            elif body.startswith(("<!--", "-->"), i):
+                # Their interpretation depends on script and line context.
+                ambiguous = True
+                stack.append({"kind": "jsx"})
+                break
             elif char in "'\"`":
                 frame["expect"] = False
                 stack.append({"kind": "template"} if char == "`" else {"kind": "quote", "quote": char})

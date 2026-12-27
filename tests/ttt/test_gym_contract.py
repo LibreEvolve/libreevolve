@@ -96,6 +96,25 @@ def test_reset_invalidates_work_and_archive_is_immutable():
     assert view[0].code == "seed"
 
 
+def test_shared_records_have_no_writable_instance_dictionary():
+    g = gym()
+    training = task()
+    seed = g.reset(training, 1, "seed")
+    prompt = g.prepare_prompt(seed)
+    proposal = g.propose(seed, "bad")
+    result = g.verify(proposal)
+
+    for record in (training, seed, seed.evaluation, prompt, proposal,
+                   result, result.evaluation, g.archive[0]):
+        with pytest.raises(AttributeError):
+            record.__dict__
+
+    with pytest.raises(ValueError):
+        g.insert(result)
+    assert g.archive[0].code == "seed"
+    assert g.prepare_prompt(g.sample_parent()).parent.code == "seed"
+
+
 def test_inflight_verification_cannot_cross_reset():
     started, release = Event(), Event()
     def slow(task, code):

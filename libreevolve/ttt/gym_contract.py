@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Task:
     identity: str
     instructions: str
@@ -28,7 +28,7 @@ class Task:
             raise ValueError("task requires an identity and immutable training text")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Evaluation:
     valid: bool
     score: float
@@ -40,7 +40,7 @@ class Evaluation:
             raise ValueError("evaluation requires a boolean and a finite score")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Program:
     episode: int
     index: int
@@ -49,14 +49,14 @@ class Program:
     parent_index: int | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Prompt:
     instructions: str
     examples: tuple[str, ...]
     parent: Program
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Proposal:
     episode: int
     index: int
@@ -64,7 +64,7 @@ class Proposal:
     code: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Verification:
     proposal: Proposal
     verifier_identity: str

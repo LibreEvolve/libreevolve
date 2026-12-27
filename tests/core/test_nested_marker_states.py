@@ -230,3 +230,44 @@ def test_lean_interpolation_after_whitespace_and_comments(prefix, gap):
 def test_lean_only_immediately_preceding_token_enables_interpolation(expression):
     text = expression + '"{"\n-- EVOLVE-BLOCK-START'
     assert scan(text, "lean") == (["code", "code"], "code", False)
+
+
+@pytest.mark.parametrize("prefix", [
+    "throwError", "throwError /- why -/", "dbg_trace", "trace[Elab.step]",
+    "throwErrorAt ref", "throwErrorAt (mkRef stx)",
+    "throwNamedError lean.bad", "throwNamedErrorAt stx lean.bad",
+    "logNamedError lean.bad", "logNamedErrorAt stx lean.bad",
+    "logNamedWarning lean.bad", "logNamedWarningAt stx lean.bad",
+])
+def test_lean_interpolated_messages(prefix):
+    text = prefix + ' "bad {String.append "/-" "x"}"\n-- EVOLVE-BLOCK-START'
+    assert scan(text, "lean") == (["code", "code"], "code", False)
+
+
+@pytest.mark.parametrize("prefix", [
+    "IO.println", "logInfo", "Ns.throwError", "mythrowError", "throwError value",
+    "throwError (", "trace", "throwErrorAt ref value",
+])
+def test_lean_ordinary_arguments_keep_literal_braces(prefix):
+    assert scan(prefix + ' "{"\n-- EVOLVE-BLOCK-START', "lean") == (
+        ["code", "code"], "code", False
+    )
+
+
+@pytest.mark.parametrize("suffix", ["\u0302", "′", "₁", "²", "ᵃ", "₊", "₁\u0302′"])
+def test_julia_operator_suffix_before_character(suffix):
+    text = f"""y = x+{suffix}'"'\n# EVOLVE-BLOCK-START"""
+    assert scan(text, "julia") == (["code", "code"], "code", False)
+    assert scan(f"y = A{suffix}'\n# EVOLVE-BLOCK-START", "julia") == (
+        ["code", "code"], "code", False
+    )
+
+
+def test_julia_operator_suffix_does_not_create_string_macro():
+    text = 'y = x+ᵃ"$(f("#="))"\n# EVOLVE-BLOCK-START'
+    assert scan(text, "julia") == (["code", "code"], "code", False)
+
+
+def test_lean_escaped_message_reference():
+    text = 'throwErrorAt «ref» "bad {"/-"}"\n-- EVOLVE-BLOCK-START'
+    assert scan(text, "lean") == (["code", "code"], "code", False)

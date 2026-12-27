@@ -8,7 +8,23 @@ region parser when those language grammars are added.
 import re
 import unicodedata
 
+_CLOSING = {"(": ")", "{": "}", "[": "]"}
 _LEAN_RAW = re.compile(r'r(#+)"')
+
+# Number of arguments before Lean's interpolatedStr(term) parser runs.
+_LEAN_MESSAGES = {
+    "s!": 0, "m!": 0, "f!": 0, "throwError": 0, "dbg_trace": 0,
+    "throwErrorAt": 1, "throwNamedError": 1, "throwNamedErrorAt": 2,
+    "logNamedError": 1, "logNamedErrorAt": 2,
+    "logNamedWarning": 1, "logNamedWarningAt": 2,
+}
+
+# Julia's jl_op_suffix_char includes marks plus these primes and scripts.
+_JULIA_OPERATOR_SUFFIXES = (
+    "′″‴‵‶‷⁗₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎²³¹ʰʲʳʷʸˡˢˣ˱˲ᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁᵂ"
+    "ᵃᵅᵇᵈᵉᵋᵍᵏᵐᵒᵖᵗᵘᵛᵝᵞᵟᵠᵡᶲᵢᵣᵤᵥᵦᵧᵨᵩᵪᶜᶠᶥᶦᶫᶰᶸᶻᶿ⁰ⁱ⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ"
+    "ₐₑₒₓₔₕₖₗₘₙₚₛₜ₝₞₟ⱼⱽꜛꜜꜝ𝿐"
+)
 
 # Julia's jl_id_start_char admits selected symbols outside the usual
 # letter, currency and other-symbol categories, but excludes arrow operators.
@@ -43,9 +59,24 @@ def _identifier_continue(char: str, lexer: str) -> bool:
     )
 
 
+def _julia_operand_end(body: str, end: int) -> int:
+    # A suffix can belong to an operator (x+̂) or a name (Â). Some
+    # superscripts can also start names when there is no adjacent operator.
+    base = end
+    while base and (
+        body[base - 1] in _JULIA_OPERATOR_SUFFIXES
+        or unicodedata.category(body[base - 1]).startswith("M")
+    ):
+        base -= 1
+    if base and body[base - 1] not in "([{,;=" and not body[base - 1].isspace():
+        return base
+    return end
+
+
 def _julia_identifier_before(body: str, end: int) -> bool:
     # Stop at the first valid start so unary ! stays outside the name,
     # while trailing ! and other identifier suffixes remain attached.
+    end = _julia_operand_end(body, end)
     while end and _identifier_continue(body[end - 1], "julia"):
         end -= 1
         if _julia_identifier_start(body[end]):
@@ -122,10 +153,17 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
             elif body[i].isspace():
                 i += 1
             else:
-                # Only whitespace and comments may separate a prefix from its string.
-                pending = frame.pop("lean_prefix", False)
+                # Whitespace and comments leave pending message arguments intact.
+                pending = frame.pop("lean_args", None)
                 raw = _LEAN_RAW.match(body, i) if lexer == "lean" else None
-                if frame["depth"] and body[i] in (frame["delimiter"], ")" if frame["delimiter"] == "(" else "}"):
+                if pending and body[i] in _CLOSING:
+                    # Scan grouped references and trace categories independently.
+                    frame["lean_args"] = pending - 1
+                    stack.append({"kind": "code", "depth": 1, "delimiter": body[i]})
+                    i += 1
+                elif frame["depth"] and body[i] in (
+                    frame["delimiter"], _CLOSING[frame["delimiter"]]
+                ):
                     frame["depth"] += 1 if body[i] == frame["delimiter"] else -1
                     i += 1
                     if not frame["depth"]:
@@ -134,9 +172,11 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                     stack.append({"kind": "literal", "end": '"' + raw.group(1), "escape": False, "interpolate": False})
                     i = raw.end()
                 elif lexer == "lean" and body[i] == "«":
+                    if pending:
+                        frame["lean_args"] = pending - 1
                     stack.append({"kind": "literal", "end": "»", "escape": False, "interpolate": False})
                     i += 1
-                elif pending and body[i] == '"':
+                elif pending == 0 and body[i] == '"':
                     stack.append({"kind": "literal", "end": '"', "escape": True, "interpolate": "lean"})
                     i += 1
                 elif lexer == "lean" and (body[i] == "_" or body[i].isalpha()):
@@ -146,8 +186,19 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                     i += 1
                     while i < len(body) and _identifier_continue(body[i], lexer):
                         i += 1
-                    if body[start:i] in ("s!", "m!", "f!") and not (start and body[start - 1] == "."):
-                        frame["lean_prefix"] = True
+                    name = body[start:i]
+                    if pending:
+                        # A dotted message name or reference is one argument.
+                        while i < len(body) and body[i] == ".":
+                            i += 1
+                            while i < len(body) and _identifier_continue(body[i], lexer):
+                                i += 1
+                        frame["lean_args"] = pending - 1
+                    elif not start or body[start - 1] != ".":
+                        if name in _LEAN_MESSAGES:
+                            frame["lean_args"] = _LEAN_MESSAGES[name]
+                        elif name == "trace" and body.startswith("[", i):
+                            frame["lean_args"] = 1
                 elif body[i] == '"' or (lexer == "julia" and body[i] == "`"):
                     end = body[i]
                     if lexer == "julia" and body.startswith(end * 3, i):
@@ -161,7 +212,8 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                         stack[-1]["command_quote"] = ""
                     i += len(end)
                 elif body[i] == "'":
-                    previous = body[i - 1] if i else ""
+                    end = _julia_operand_end(body, i) if lexer == "julia" else i
+                    previous = body[end - 1] if end else ""
                     identifier = lexer == "julia" and _identifier_continue(previous, lexer)
                     if lexer == "julia" and previous == "!":
                         identifier = _julia_identifier_before(body, i)
@@ -172,5 +224,6 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                         i += 1
                 else:
                     i += 1
-    terminal = "string_literal" if stack[-1]["kind"] == "code" and len(stack) > 1 else state()
+    in_literal = any(frame["kind"] == "literal" for frame in stack)
+    terminal = "string_literal" if state() == "code" and in_literal else state()
     return states, terminal, False

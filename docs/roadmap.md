@@ -202,7 +202,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 8. Multi-Language Runners
 
-- Available today: Python seed programs with Python validators.
+- Available today: Python seed programs with Python validators. Optional
+  `abstraction.yaml` declarations are parsed into typed candidate abstractions
+  and checked statically against every loaded seed. Generated candidates,
+  prompts and manifest provenance are not yet wired to these declarations.
 - Planned: runners for other languages behind the same evaluator contract.
 
 ### 9. Optional Plugins/ThetaEvolve

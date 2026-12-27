@@ -1,0 +1,104 @@
+"""Offline tests for the strict integral kissing witness."""
+from fractions import Fraction
+from itertools import product
+from pathlib import Path
+
+import pytest
+import yaml
+
+from libreevolve.problems.benchmarks.geometry_validators import (
+    root_system_kissing,
+    verify_kissing_configuration,
+)
+from libreevolve.problems.benchmarks.kissing_numbers.validate import evaluate, verify
+
+
+def e8_roots():
+    roots = [[2 * x for x in p] for p in root_system_kissing(8)]
+    roots.extend(list(s) for s in product((-1, 1), repeat=8) if s.count(-1) % 2 == 0)
+    return roots
+
+
+@pytest.mark.parametrize("points,dimension,count,norm", [
+    (root_system_kissing(4), 4, 24, 2),
+    (e8_roots(), 8, 240, 8),
+])
+def test_root_systems(points, dimension, count, norm):
+    result = verify(points, dimension)
+    assert result['is_valid']
+    assert result['count'] == count
+    assert result['max_squared_norm'] == norm
+    assert result['min_squared_separation'] == norm
+    assert result['margin'] == 0
+    assert result['angle_valid'] is True
+
+
+def test_seed_is_runnable_and_scored():
+    base = Path(__file__).resolve().parents[2] / 'libreevolve/problems/benchmarks/kissing_numbers'
+    result = evaluate((base / 'initial_programs/seed.py').read_text())
+    assert result['is_valid'] and result['count'] == 22
+    assert result['outputs']['margin'] == 1
+    assert yaml.safe_load((base / 'metrics.yaml').read_text())['metrics'][0]['name'] == 'count'
+
+
+def test_long_orthogonal_vector_fails_stronger_bound():
+    points = [[100, 0, 0], [0, 1, 0], [0, 0, 1]]
+    assert verify_kissing_configuration(points, 3).valid
+    result = verify(points, 3)
+    assert not result['is_valid']
+    assert result['min_squared_separation'] == 2
+    assert result['max_squared_norm'] == 10000
+    assert result['margin'] == -9998
+
+
+def test_duplicate_and_near_kissing_fail():
+    points = root_system_kissing(4)
+    for invalid in (points + [points[0]], [[2, 0], [2, 1]]):
+        result = verify(invalid, len(invalid[0]))
+        assert not result['is_valid']
+        assert result['margin'] < 0
+
+
+@pytest.mark.parametrize('points,dimension', [
+    ([[1.0, 0], [0, 1]], 2), ([[True, 0], [0, 1]], 2),
+    ([[Fraction(1), 0], [0, 1]], 2), ([[0, 0], [0, 1]], 2),
+    ([[1, 0], [0, 1, 0]], 2), ([], 2), ([[1, 0]], 2),
+    ([[1, 0], [0, 1]], True), ([[1, 0], [0, 1]], 33),
+    ('invalid', 2),
+])
+def test_bad_inputs_are_rejected(points, dimension):
+    assert not verify(points, dimension)['is_valid']
+
+
+def test_arbitrary_precision_integer_arithmetic():
+    n = 10**100
+    result = verify([[n, 0], [0, n], [-n, 0]], 2)
+    assert result['is_valid'] and result['margin'] == n*n
+
+
+@pytest.mark.parametrize('code', [
+    'raise ValueError()', 'x = 1', 'def solve(d): raise RuntimeError()',
+    'def solve(d): return [[1.0] * d, [1] * d]',
+])
+def test_bad_candidate_is_invalid(code):
+    result = evaluate(code)
+    assert not result['is_valid'] and result['count'] == 0
+
+
+def test_independent_angle_check_is_required_after_integer_bound(monkeypatch):
+    from types import SimpleNamespace
+    from libreevolve.problems.benchmarks.kissing_numbers import validate
+
+    calls = []
+
+    def reject_angle(points, dimension):
+        calls.append((points, dimension))
+        return SimpleNamespace(valid=False, issues=('angle rejected',))
+
+    monkeypatch.setattr(validate, 'verify_kissing_configuration', reject_angle)
+    assert not validate.verify([[1, 0], [1, 0]], 2)['is_valid']
+    assert not calls
+    result = validate.verify([[1, 0], [0, 1]], 2)
+    assert not result['is_valid'] and result['angle_valid'] is False
+    assert 'angle rejected' in result['reason']
+    assert len(calls) == 1

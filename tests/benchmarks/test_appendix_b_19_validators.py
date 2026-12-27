@@ -66,6 +66,14 @@ def test_domain_and_malformed_construction_are_rejected():
     assert verify_witness("b9_n11_min_area", CircleWitness(grid_circle_packing(11))).status == "invalid_witness"
 
 
+def test_heilbronn_out_of_domain_numeric_overflow_is_rejected():
+    points = [(i * 1e160, i * i * 1e160) for i in range(11)]
+    result = verify_witness("b9_n11_min_area", HeilbronnWitness(points))
+    assert result.status == "invalid_witness"
+    assert result.value is None
+    assert result.issues and "overflow" in result.issues[0].lower()
+
+
 def test_circle_counts_and_strict_square():
     for n, other in ((26, 32), (32, 26)):
         row = f"b12_n{n}_sum_radii"

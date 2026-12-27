@@ -104,7 +104,10 @@ def verify_witness(row_id: str, witness: object = None) -> WitnessResult:
     params = dict(row.parameters)
     if kind == "heilbronn" and isinstance(witness, HeilbronnWitness):
         domain = "triangle" if row.family_id == "heilbronn_triangle" else "convex_hull"
-        checked = verify_heilbronn(witness.points, domain, n=params["n"])
+        try:
+            checked = verify_heilbronn(witness.points, domain, n=params["n"])
+        except OverflowError:
+            return WitnessResult(row_id, "invalid_witness", None, ("numeric overflow checking witness",))
         value = checked.exact_value
     elif kind == "kissing" and isinstance(witness, KissingWitness):
         checked = verify_kissing_configuration(witness.points, dimension=params["dimension"])

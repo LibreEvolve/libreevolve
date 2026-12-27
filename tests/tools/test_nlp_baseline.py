@@ -81,6 +81,35 @@ def test_late_solver_return_does_not_verify_or_score_improvement(monkeypatch):
     assert len(verified) == 1
 
 
+def test_seed_preparation_expiring_budget_does_not_verify(monkeypatch):
+    import scipy.optimize
+
+    now = [0.0]
+    original_solve = baseline.solve
+    original_verify = validate.verify
+    verified = []
+    solver_calls = []
+
+    def late_seed():
+        circles = original_solve()
+        now[0] = 2.0
+        return circles
+
+    def record_verify(circles):
+        verified.append(circles)
+        return original_verify(circles)
+
+    monkeypatch.setattr(baseline, 'solve', late_seed)
+    monkeypatch.setattr(validate, 'verify', record_verify)
+    monkeypatch.setattr(scipy.optimize, 'minimize', lambda *args, **kwargs: solver_calls.append(1))
+    row = baseline.run_circle_packing(seed=3, budget_seconds=1, max_starts=1,
+                                      clock=lambda: now[0])['runs'][0]
+    assert row['status'] == 'budget_exhausted'
+    assert row['best_public_score'] is None
+    assert verified == []
+    assert solver_calls == []
+
+
 def test_expired_before_first_start_and_absent_scip(monkeypatch):
     monkeypatch.setattr(baseline, '_scip_available', lambda: False)
     ticks = iter([0, 1, 1])

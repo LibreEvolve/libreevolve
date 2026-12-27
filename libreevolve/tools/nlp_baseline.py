@@ -59,6 +59,7 @@ def run_circle_packing(*, seed: int, budget_seconds: float, max_starts: int,
     def consider(vector):
         nonlocal best
         circles = [tuple(float(v) for v in triple) for triple in np.asarray(vector).reshape(-1, 3)]
+        check_deadline()
         verdict = validate.verify(circles)
         if verdict['is_valid']:
             score = verdict['sum_radii']

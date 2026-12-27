@@ -10,6 +10,7 @@ import zipfile
 
 import pytest
 from packaging.requirements import Requirement
+from packaging.version import Version
 
 
 def test_dev_dependencies_include_build_backend():
@@ -21,7 +22,11 @@ def test_dev_dependencies_include_build_backend():
     dev = next((Requirement(item) for item in config["project"]["optional-dependencies"]["dev"]
                 if Requirement(item).name == "setuptools"), None)
     assert dev is not None
-    assert set(build.specifier).issubset(set(dev.specifier))
+    # The SPDX license string needs a recent backend, including for --no-isolation.
+    (build_min,) = build.specifier
+    (dev_min,) = dev.specifier
+    assert build_min.operator == dev_min.operator == ">="
+    assert Version(dev_min.version) >= Version(build_min.version) >= Version("77.0.3")
 
 
 def _stage_source(root: Path, tmp_path: Path) -> Path:

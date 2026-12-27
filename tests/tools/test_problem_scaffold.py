@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import subprocess
 import sys
 
@@ -37,7 +38,10 @@ def test_refuses_existing_destination(tmp_path, kind):
     if kind == "file":
         target.write_text("keep")
     elif kind == "link":
-        target.symlink_to(tmp_path / "missing")
+        try:
+            target.symlink_to(tmp_path / "missing")
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlink creation is unavailable: {exc}")
     else:
         target.mkdir()
         if kind == "directory":
@@ -52,6 +56,40 @@ def test_refuses_existing_destination(tmp_path, kind):
         assert target.is_symlink()
     else:
         assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize("error", [OSError, NotImplementedError])
+def test_unavailable_symlink_skips_only_link_case(tmp_path, monkeypatch, error):
+    def fail(*args, **kwargs):
+        raise error("unavailable")
+
+    monkeypatch.setattr(Path, "symlink_to", fail)
+    with pytest.raises(pytest.skip.Exception, match="symlink creation is unavailable"):
+        test_refuses_existing_destination(tmp_path, "link")
+    test_refuses_existing_destination(tmp_path, "file")
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("failing_value", [-7, 9])
+def test_validator_scores_other_cases_after_exception(tmp_path, multi, failing_value):
+    root = problem_scaffold.create_problem(tmp_path / "problem", multi_objective=multi)
+    namespace = {}
+    exec((root / "validate.py").read_text(encoding="utf-8"), namespace)
+    candidate = f"def solve(value):\n    if value == {failing_value}:\n        raise ValueError()\n    return abs(value)\n"
+    result = namespace["evaluate"](candidate)
+    assert result["is_valid"] is False
+    assert result["accuracy"] == 0.8
+    if multi:
+        assert result["error_rate"] == 0.2
+
+
+def test_validator_scores_loading_failure(tmp_path):
+    root = problem_scaffold.create_problem(tmp_path / "problem", multi_objective=True)
+    namespace = {}
+    exec((root / "validate.py").read_text(encoding="utf-8"), namespace)
+    assert namespace["evaluate"]("raise ValueError()") == {
+        "is_valid": False, "accuracy": 0.0, "error_rate": 1.0
+    }
 
 
 def test_validation_failure_does_not_publish(tmp_path, monkeypatch):

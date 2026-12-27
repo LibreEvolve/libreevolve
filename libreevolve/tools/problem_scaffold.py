@@ -32,9 +32,15 @@ def evaluate(code):
     try:
         exec(compile(code, "candidate.py", "exec"), namespace)
         solve = namespace["solve"]
-        correct = sum(solve(value) == expected for value, expected in cases)
     except Exception:
-        correct = 0
+        solve = None
+    correct = 0
+    if solve is not None:
+        for value, expected in cases:
+            try:
+                correct += solve(value) == expected
+            except Exception:
+                pass
     errors = len(cases) - correct
     return {"is_valid": errors == 0, "accuracy": correct / len(cases) COST}
 '''

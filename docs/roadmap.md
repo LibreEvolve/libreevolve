@@ -99,6 +99,9 @@ offline tests and the "Available today" lists are updated.
   and continue a run from one in a new run directory, restoring the archive,
   evaluation cache, RNG, budget and LLM scheduler. Prompt-bandit, plugin and
   reward state start fresh, and lookahead and meta-prompt runs are refused.
+  `core/hardware_tiers.py` provides a standalone, in-process capability and
+  slot router with FIFO aging and routing telemetry, tested on synthetic fleets.
+  It does not discover hardware, execute work, or affect live scheduling.
 - Planned: an asynchronous pipeline in which proposal and evaluation overlap,
   and a controller with distributed evaluation workers, with archive and
   accounting mutations kept ordered.

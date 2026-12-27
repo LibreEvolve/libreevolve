@@ -1,0 +1,79 @@
+import pytest
+
+from libreevolve.core.script_marker_states import _scan_js_ts
+from libreevolve.core.text_edit_regions import split_text_lines
+
+
+def scan(text):
+    return _scan_js_ts(split_text_lines(text))
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_nested_templates_and_comments(newline):
+    text = newline.join([
+        'const x = `outer ${ {a: `inner ${"}"} \\` text`}.a',
+        '/* comment',
+        '// EVOLVE-BLOCK-START',
+        '*/ + /[}]/.test("}")',
+        '} tail`;',
+        '// EVOLVE-BLOCK-START',
+    ])
+    states, final, ambiguous = scan(text)
+    assert states == ["code", "string_literal", "comment", "comment", "string_literal", "code"]
+    assert final == "code"
+    assert not ambiguous
+
+
+def test_escaped_strings_and_backticks():
+    states, final, ambiguous = scan('const x = `a \\`\n// EVOLVE-BLOCK-START\nend`;\n"a\\\ncontinued";\n// ok\n')
+    assert states == ["code", "string_literal", "string_literal", "code", "string_literal", "code"]
+    assert final == "code"
+    assert not ambiguous
+
+
+@pytest.mark.parametrize("text,final", [
+    ('/* open\n// marker\n', 'comment'),
+    ('`open ${ {x: 1}\n// marker\n', 'string_literal'),
+    ('"open\n// marker\n', 'string_literal'),
+    ('const x = /unterminated[}\n// marker\n', 'string_literal'),
+])
+def test_unterminated_constructs_do_not_expose_lines(text, final):
+    states, end, _ = scan(text)
+    assert states[1] != 'code'
+    assert end == final
+
+
+def test_regular_expression_in_interpolation_cannot_close_it():
+    states, final, ambiguous = scan('`${ /[}]/.test("x") ? /\\}/ : /x/\n// marker\n}`\n// actual\n')
+    assert states == ['code', 'string_literal', 'string_literal', 'code']
+    assert final == 'code'
+    assert not ambiguous
+
+
+def test_jsx_text_fails_closed():
+    states, final, ambiguous = scan('const x = <div>\n// EVOLVE-BLOCK-START\n</div>;\n// marker\n')
+    assert ambiguous
+    assert all(state != 'code' for state in states[1:])
+    assert final != 'code'
+
+
+def test_division_is_conservatively_ambiguous():
+    states, final, ambiguous = scan('const x = a / b;\n// marker\n')
+    assert states == ['code', 'code']
+    assert final == 'code'
+    assert ambiguous
+
+
+def test_normal_code_and_comments():
+    assert scan('// comment\n/* inline */ const x = "ok";\n// marker\n') == (
+        ['code', 'code', 'code'], 'code', False
+    )
+
+
+@pytest.mark.parametrize('text', [
+    'const x = /unterminated\n/;\n// marker\n',
+    'const x = "unterminated\n";\n// marker\n',
+])
+def test_invalid_multiline_literals_remain_ambiguous(text):
+    _, _, ambiguous = scan(text)
+    assert ambiguous

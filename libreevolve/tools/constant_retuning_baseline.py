@@ -11,6 +11,7 @@ import ast
 from dataclasses import dataclass
 import math
 import random
+import sys
 from typing import Callable
 
 
@@ -55,12 +56,8 @@ def extract_constants(source: str) -> list[Constant]:
 
     def add(node: ast.AST, value: int | float, sign: int,
             operand: ast.Constant | None = None) -> None:
-        try:
-            number = value * sign
-            finite = math.isfinite(number)
-        except OverflowError:
-            return
-        if finite:
+        number = value * sign
+        if isinstance(number, int) or math.isfinite(number):
             assert node.end_lineno is not None and node.end_col_offset is not None
             found.append(Constant(offsets[node.lineno - 1] + node.col_offset,
                                   offsets[node.end_lineno - 1] + node.end_col_offset,
@@ -81,11 +78,33 @@ class RetuningResult:
 
 
 def _score(value: object) -> int | float | None:
-    if type(value) is int:
-        return value
-    if type(value) is float and math.isfinite(value):
-        return value
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        score = float(value)
+        return score if math.isfinite(score) else None
     return None
+
+
+def _sample(original: int | float, rng: random.Random) -> int | float:
+    if isinstance(original, int):
+        radius = 2 * max(1, abs(original))
+        limit = int(sys.float_info.max)
+        return rng.randint(max(-limit, original - radius), min(limit, original + radius))
+
+    radius = max(1.0, abs(original))
+    multiplier = rng.uniform(-2.0, 2.0)
+    # Combine before scaling so a large intermediate delta cannot
+    # overflow when the final sum is still representable.
+    factor = original / radius + multiplier
+    limit = sys.float_info.max
+    factor = max(-limit / radius, min(limit / radius, factor))
+    value = factor * radius
+    if not math.isfinite(value):
+        value = math.copysign(limit, factor)
+    return value
 
 
 def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
@@ -95,7 +114,7 @@ def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
 
     Each literal is sampled independently in a finite interval centered on its
     seed value, with radius twice max(1, abs(value)), clipped to finite floats.
-    Integer proposals are rounded and clamped to integer bounds. Numeric
+    Integer proposals are sampled uniformly from the clipped integer bounds. Numeric
     literals in match patterns are left unchanged.
     Evaluator exceptions and non-finite/non-numeric scores consume a call and
     cannot win. With no literals only the seed is evaluated. ``evolved_better``
@@ -103,8 +122,10 @@ def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
     """
     if type(budget) is not int or budget < 1 or type(maximize) is not bool:
         raise ValueError('budget must be a positive integer and maximize a bool')
-    if evolved_score is not None and _score(evolved_score) is None:
-        raise ValueError('evolved_score must be finite')
+    if evolved_score is not None:
+        evolved_score = _score(evolved_score)
+        if evolved_score is None:
+            raise ValueError('evolved_score must be finite')
     constants = extract_constants(source)
     rng = random.Random(seed)
     raw = source.encode('utf-8')
@@ -118,20 +139,7 @@ def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
             pieces = []
             previous = 0
             for item in constants:
-                radius = max(1.0, abs(item.value))
-                multiplier = rng.uniform(-2.0, 2.0)
-                # Combine before scaling so a large intermediate delta cannot
-                # overflow when the final sum is still representable.
-                factor = item.value / radius + multiplier
-                limit = float.fromhex('0x1.fffffffffffffp+1023')
-                factor = max(-limit / radius, min(limit / radius, factor))
-                value = factor * radius
-                if not math.isfinite(value):
-                    value = math.copysign(limit, factor)
-                if type(item.value) is int:
-                    integer_radius = max(1, abs(item.value))
-                    value = max(item.value - 2 * integer_radius,
-                                min(item.value + 2 * integer_radius, round(value)))
+                value = _sample(item.value, rng)
                 if item.number_start is None:
                     replacement = ('(' + repr(value) + ')').encode('ascii')
                 else:

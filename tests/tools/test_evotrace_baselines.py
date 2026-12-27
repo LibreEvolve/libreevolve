@@ -181,3 +181,47 @@ def test_pattern_literals_stay_parseable_and_other_literals_retune():
         assert 'case {1: value}' in code
         assert 'case -1:' in code
     assert proposals[1] != source
+
+
+@pytest.mark.parametrize('base, winner', [(float, 5.0), (int, 2**53 + 1)])
+def test_numeric_subclass_scores_are_normalized(base, winner):
+    class Score(base):
+        def __gt__(self, other):
+            raise AssertionError('comparison must use built-in scores')
+
+    scores = iter([Score(winner), winner - 1])
+    result = retune('x = 1', lambda _: next(scores), budget=2,
+                    evolved_score=winner - 1)
+    assert result.best_source == 'x = 1'
+    assert type(result.best_score) is base
+    assert result.best_score == winner
+    assert result.evolved_better is False
+
+    result = retune('x = 1', lambda _: winner - 1, budget=1,
+                    evolved_score=Score(winner))
+    assert result.evolved_better is True
+
+
+def test_bool_and_nonfinite_subclass_scores_are_invalid():
+    class Score(float):
+        pass
+
+    for invalid in (True, False, Score('nan'), Score('inf')):
+        assert retune('x = 1', lambda _: invalid, budget=1).best_score is None
+        with pytest.raises(ValueError):
+            retune('x = 1', lambda _: 0, budget=1, evolved_score=invalid)
+
+
+@pytest.mark.parametrize('sign', ['', '-'])
+def test_integer_literals_beyond_float_range_are_tuned(sign):
+    source = 'x = ' + sign + '0x1' + '0' * 256
+    original = -(2**1024) if sign else 2**1024
+    assert [item.value for item in extract_constants(source)] == [original]
+    seen = []
+    result = retune(source, lambda code: seen.append(code) or 0, budget=10)
+    assert result.evaluations == len(seen) == 10
+    assert seen[0] == source
+    limit = int(float.fromhex('0x1.fffffffffffffp+1023'))
+    values = [extract_constants(code)[0].value for code in seen[1:]]
+    assert all(type(value) is int and -limit <= value <= limit for value in values)
+    assert len(set(values)) > 1

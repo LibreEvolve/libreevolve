@@ -281,3 +281,11 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
         "libreevolve/core/evaluator.py"
     ).read_text(encoding="utf-8")
+
+
+def test_roadmap_keeps_both_standalone_benchmarks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+    assert "van der Waerden" in section
+    assert "job-shop simulator" in section

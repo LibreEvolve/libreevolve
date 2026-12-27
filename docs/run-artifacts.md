@@ -27,6 +27,24 @@ unfinished exports are not proof of success. Inspection rejects required-state
 errors. A forced termination or persistence failure can leave only partial
 state.
 
+## Offline run inventory
+
+For a completed run, write a receipt outside the run directory and verify it later:
+
+```bash
+python -m libreevolve.tools.release_artifact_provenance run-inventory RUN_DIR RECEIPT.json
+python -m libreevolve.tools.release_artifact_provenance run-verify RUN_DIR RECEIPT.json
+```
+
+The receipt records sorted relative file paths, byte sizes and SHA-256 hashes;
+its aggregate hashes the canonical JSON file list. File timestamps are not
+included, but all file contents are hashed exactly as stored. Links and
+non-regular files are rejected. Keep the run unchanged during inventory or
+verification, and keep the receipt in a trusted location: a hash detects changes
+against a trusted receipt but does not authenticate it. File paths in the receipt
+may themselves be sensitive; diagnostics do not print paths or file contents.
+Environment capture is separate from this receipt.
+
 ## Archive event replay
 
 `libreevolve.core.archive_event_replay` rebuilds archive state from

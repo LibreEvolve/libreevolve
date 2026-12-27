@@ -1,0 +1,152 @@
+import copy
+import json
+import os
+
+import pytest
+
+from libreevolve.tools import release_artifact_provenance as provenance
+
+
+@pytest.fixture
+def run(tmp_path):
+    root = tmp_path / 'run'
+    root.mkdir()
+    (root / 'best.py').write_bytes(b'best evidence\n')
+    (root / 'metrics.json').write_bytes(b'{"score": 1}\n')
+    (root / 'nested').mkdir()
+    (root / 'nested' / 'empty').write_bytes(b'')
+    return root
+
+
+def test_stable_inventory_and_receipt(run, tmp_path):
+    receipt = tmp_path / 'receipt.json'
+    original = provenance.write_run_output_attestation(run, receipt)
+    assert [entry['path'] for entry in original['files']] == [
+        'best.py', 'metrics.json', 'nested/empty'
+    ]
+    for path in run.rglob('*'):
+        os.utime(path, None)
+    assert provenance.collect_run_output_attestation(run) == original
+    assert provenance.verify_run_output_attestation(run, receipt) == []
+    assert json.loads(receipt.read_text()) == original
+
+
+@pytest.mark.parametrize('name', ['best.py', 'metrics.json'])
+def test_one_byte_tampering(run, tmp_path, name):
+    receipt = tmp_path / 'receipt.json'
+    provenance.write_run_output_attestation(run, receipt)
+    path = run / name
+    data = path.read_bytes()
+    path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+    issues = provenance.verify_run_output_attestation(run, receipt)
+    assert issues
+    assert str(tmp_path) not in str(issues)
+    assert 'best evidence' not in str(issues)
+
+
+@pytest.mark.parametrize('change', ['add', 'remove'])
+def test_changed_file_set(run, tmp_path, change):
+    receipt = tmp_path / 'receipt.json'
+    provenance.write_run_output_attestation(run, receipt)
+    if change == 'add':
+        (run / 'extra').write_text('extra')
+    else:
+        (run / 'best.py').unlink()
+    assert provenance.verify_run_output_attestation(run, receipt)
+
+
+def test_forged_aggregate(run, tmp_path):
+    receipt = tmp_path / 'receipt.json'
+    record = provenance.write_run_output_attestation(run, receipt)
+    record['aggregate_sha256'] = '0' * 64
+    receipt.write_text(json.dumps(record))
+    assert provenance.verify_run_output_attestation(run, receipt)
+
+
+@pytest.mark.parametrize('bad_path', ['/absolute', '../escape', 'a/../b', 'a//b', './a', 'C:/escape', 'a\\b'])
+def test_reject_bad_manifest_paths_before_scan(run, tmp_path, monkeypatch, bad_path):
+    receipt = tmp_path / 'receipt.json'
+    record = provenance.write_run_output_attestation(run, receipt)
+    record['files'][0]['path'] = bad_path
+    receipt.write_text(json.dumps(record))
+    monkeypatch.setattr(provenance, 'collect_run_output_attestation', lambda _: pytest.fail('scanned invalid receipt'))
+    assert provenance.verify_run_output_attestation(run, receipt)
+
+
+@pytest.mark.parametrize('mutation', ['duplicate', 'digest', 'size', 'schema', 'order', 'extra'])
+def test_reject_malformed_receipts_before_scan(run, tmp_path, monkeypatch, mutation):
+    receipt = tmp_path / 'receipt.json'
+    record = provenance.write_run_output_attestation(run, receipt)
+    if mutation == 'duplicate':
+        record['files'].append(copy.deepcopy(record['files'][0]))
+    elif mutation == 'digest':
+        record['files'][0]['sha256'] = 'z' * 64
+    elif mutation == 'size':
+        record['files'][0]['size_bytes'] = True
+    elif mutation == 'schema':
+        record['schema'] = 'invalid'
+    elif mutation == 'order':
+        record['files'].reverse()
+    else:
+        record['files'][0]['extra'] = 'invalid'
+    receipt.write_text(json.dumps(record))
+    monkeypatch.setattr(provenance, 'collect_run_output_attestation', lambda _: pytest.fail('scanned invalid receipt'))
+    assert provenance.verify_run_output_attestation(run, receipt)
+
+
+def test_duplicate_json_keys_rejected(run, tmp_path):
+    receipt = tmp_path / 'receipt.json'
+    receipt.write_text('{"schema":"one","schema":"two"}')
+    assert provenance.verify_run_output_attestation(run, receipt)
+
+
+@pytest.mark.parametrize('kind', ['file', 'directory'])
+def test_links_rejected(run, tmp_path, kind):
+    target = run / ('best.py' if kind == 'file' else 'nested')
+    (run / 'link').symlink_to(target, target_is_directory=kind == 'directory')
+    with pytest.raises(ValueError, match='link'):
+        provenance.collect_run_output_attestation(run)
+    assert not (tmp_path / 'receipt.json').exists()
+
+
+def test_receipt_must_stay_outside_run(run):
+    receipt = run / 'receipt.json'
+    with pytest.raises(ValueError):
+        provenance.write_run_output_attestation(run, receipt)
+    assert not receipt.exists()
+
+
+def test_cli_inventory_and_verification(run, tmp_path, capsys):
+    receipt = tmp_path / 'receipt.json'
+    assert provenance.main(['run-inventory', str(run), str(receipt)]) == 0
+    assert provenance.main(['run-verify', str(run), str(receipt)]) == 0
+    (run / 'best.py').write_bytes(b'changed')
+    assert provenance.main(['run-verify', str(run), str(receipt)]) == 1
+    captured = capsys.readouterr()
+    assert str(tmp_path) not in captured.out + captured.err
+    assert 'changed' not in captured.out + captured.err
+
+
+def test_hard_link_and_failed_write(run, tmp_path):
+    os.link(run / 'best.py', run / 'hardlink')
+    receipt = tmp_path / 'receipt.json'
+    with pytest.raises(ValueError, match='link'):
+        provenance.write_run_output_attestation(run, receipt)
+    assert not receipt.exists()
+
+
+def test_receipt_inside_run_rejected_by_verifier(run):
+    receipt = run / 'receipt.json'
+    receipt.write_text('{}')
+    assert provenance.verify_run_output_attestation(run, receipt)
+
+
+def test_io_failure_does_not_expose_path(run, tmp_path, monkeypatch):
+    receipt = tmp_path / 'receipt.json'
+    def fail(*args, **kwargs):
+        raise OSError('private host and contents')
+    monkeypatch.setattr(provenance.os, 'walk', fail)
+    with pytest.raises(ValueError) as error:
+        provenance.write_run_output_attestation(run, receipt)
+    assert 'private' not in str(error.value)
+    assert not receipt.exists()

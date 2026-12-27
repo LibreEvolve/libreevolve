@@ -17,7 +17,6 @@ provenance and for ensuring the declared baselines are genuinely matched.
 """
 
 import math
-import statistics
 from collections.abc import Mapping
 from fractions import Fraction
 from typing import Literal, NotRequired, TypedDict
@@ -172,12 +171,13 @@ def build_report(data: MatrixInput) -> AttributionReport:
         delta = score - baseline_values[agent][1]
         if not math.isfinite(delta):
             raise ValueError("nonfinite delta")
-        grid[evolver][agent] = delta
+        grid[evolver][agent] = Fraction(score) - Fraction(baseline_values[agent][1])
     if any(len(row) != len(agents) for row in grid.values()):
         raise ValueError("incomplete matrix")
     grid = {e: {a: grid[e][a] for a in agents} for e in evolvers}
-    updating = {e: statistics.mean(grid[e].values()) for e in evolvers}
-    benefit = {a: max(grid[e][a] for e in evolvers) for a in agents}
+    updating = {e: float(sum(grid[e].values()) / len(agents)) for e in evolvers}
+    benefit = {a: float(max(grid[e][a] for e in evolvers)) for a in agents}
+    float_grid = {e: {a: float(grid[e][a]) for a in agents} for e in evolvers}
     candidates = None if ceiling is None else [
         a for a in agents
         if Fraction(str(baseline_values[a][1])) >= Fraction(str(ceiling)) - Fraction(str(tolerance))
@@ -186,7 +186,7 @@ def build_report(data: MatrixInput) -> AttributionReport:
         "schema": SCHEMA,
         "anchor_evolvers": evolvers.copy(),
         "anchor_task_agents": agents.copy(),
-        "delta_grid": grid,
+        "delta_grid": float_grid,
         "harness_updating_mean": updating,
         "harness_benefit_max": benefit,
         "prompt_loaded_rate": _rate(cells, "prompt_loaded"),

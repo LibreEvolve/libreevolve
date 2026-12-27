@@ -95,6 +95,15 @@ def test_updating_mean_preserves_cancellation(matrix):
     report = build_report(matrix)
     assert report["harness_updating_mean"] == {"e1": 1 / 3, "e2": 1 / 3}
 
+    matrix["anchor_evolvers"] = ["e1"]
+    matrix["anchor_task_agents"] = ["a", "b"]
+    del matrix["baselines"]["c"]
+    matrix["baselines"]["a"]["score"] = -1
+    matrix["baselines"]["b"]["score"] = 2**53
+    matrix["cells"] = [cell for cell in matrix["cells"]
+                       if cell["evolver"] == "e1" and cell["task_agent"] != "c"]
+    assert build_report(matrix)["harness_updating_mean"] == {"e1": 0.5}
+
 
 def test_ceiling_cutoff_is_inclusive_in_decimal(matrix):
     matrix["ceiling_tolerance"] = 0.05

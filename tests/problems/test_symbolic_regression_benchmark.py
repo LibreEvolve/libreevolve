@@ -1,5 +1,6 @@
 """Offline contracts for bounded symbolic expression scoring."""
 import math
+import sys
 
 import pytest
 
@@ -75,6 +76,12 @@ def test_intermediate_nonfinite_and_stable_rmse():
         evaluate_expression("(x*x)*0", {"x": 1e308})
     result = score_expression("0", [({}, 1e200), ({}, -1e200)])
     assert result.neg_rmse == pytest.approx(-1e200)
+
+
+@pytest.mark.parametrize("target, size", [(5e-324, 9), (sys.float_info.max, 2)])
+def test_equal_error_magnitudes_preserve_extreme_rmse(target, size):
+    samples = [({}, target)] * size
+    assert score_expression("0", samples).neg_rmse == -target
 
 
 def test_mapping_and_sample_shape_validation():

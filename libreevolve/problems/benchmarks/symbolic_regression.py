@@ -140,6 +140,10 @@ def score_expression(
             raise ValueError("expected (variables, target) sample pairs")
         variables, target = sample
         errors.append(_number(_evaluate(root, variables) - _number(target)))
-    scale = math.sqrt(len(errors))
-    rmse = _number(math.hypot(*(error / scale for error in errors)))
+    # Normalize before squaring so even subnormal errors can contribute.
+    scale = max(map(abs, errors))
+    rmse = 0.0
+    if scale:
+        sum_squares = math.fsum((error / scale) ** 2 for error in errors)
+        rmse = scale * math.sqrt(sum_squares / len(errors))
     return ExpressionScore(neg_rmse=-rmse, simplicity=1.0 / count)

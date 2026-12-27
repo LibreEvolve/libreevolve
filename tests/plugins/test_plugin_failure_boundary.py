@@ -6,6 +6,7 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 import pytest
 
 from libreevolve.core.plugin_failures import PluginFailureBoundary
+from libreevolve.llm.live_cancellation import ProviderCallCancelled, ProviderCancelToken, ProviderFailureReason
 
 
 def fail(message="failure"):
@@ -71,6 +72,32 @@ def test_interruption_propagates_without_state_or_log(tmp_path, error):
     with pytest.raises(type(error)) as caught:
         boundary.invoke(0, "on_run_start", hook)
     assert caught.value is error
+    assert boundary.active_slots == (0,)
+    assert boundary.quarantined_slots == ()
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("reason", [None, ProviderFailureReason.CANCELLED_INTERRUPT, ProviderFailureReason.CANCELLED_DEADLINE])
+def test_provider_cancellation_propagates_without_state_or_log(tmp_path, reason):
+    boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
+    token = ProviderCancelToken()
+    if reason is None:
+        token.cancel()
+    else:
+        token.cancel(reason)
+    original = None
+
+    def hook():
+        nonlocal original
+        try:
+            token.raise_if_cancelled()
+        except ProviderCallCancelled as error:
+            original = error
+            raise
+
+    with pytest.raises(ProviderCallCancelled) as caught:
+        boundary.invoke(0, "on_run_start", hook)
+    assert caught.value is original
     assert boundary.active_slots == (0,)
     assert boundary.quarantined_slots == ()
     assert not list(tmp_path.iterdir())

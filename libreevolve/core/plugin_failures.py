@@ -16,6 +16,7 @@ from threading import RLock
 from typing import Generic, Literal, TypeVar
 
 from libreevolve.core.jsonl import append_strict_jsonl
+from libreevolve.llm.live_cancellation import ProviderCallCancelled
 
 T = TypeVar("T")
 Status = Literal["success", "failed", "skipped"]
@@ -85,7 +86,7 @@ class PluginFailureBoundary:
                 return HookOutcome("skipped")
             try:
                 value = call()
-            except CancelledError:
+            except (CancelledError, ProviderCallCancelled):
                 raise
             except Exception:
                 if self._policy == "fail_closed":

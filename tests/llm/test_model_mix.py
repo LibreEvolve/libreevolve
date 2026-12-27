@@ -1,0 +1,99 @@
+import pytest
+
+from libreevolve.llm.bandit_policies import FAST_LANE, STRONG_LANE
+from libreevolve.llm.model_mix import Budget, Schedule, allocate_calls, compare_schedules
+
+
+def test_allocation_is_exact_and_ties_are_deterministic():
+    assert allocate_calls(5, {FAST_LANE: 0.5, STRONG_LANE: 0.5}) == {
+        FAST_LANE: 3, STRONG_LANE: 2
+    }
+    assert allocate_calls(7, {FAST_LANE: 0.7, STRONG_LANE: 0.3}) == {
+        FAST_LANE: 5, STRONG_LANE: 2
+    }
+    with pytest.raises(ValueError):
+        allocate_calls(2, {FAST_LANE: 0.2, STRONG_LANE: 0.2})
+
+
+def test_comparison_tracks_failures_quality_and_partial_coverage():
+    budget = Budget(seeds=(1, 2, 3, 4, 5), compute_limits={"steps": 10})
+    fixtures = {
+        seed: {
+            FAST_LANE: {"status": "ok", "latency_sec": 1, "reward": 0.5,
+                        "usage": {"total_tokens": 0}, "cost_estimate": {"cost_microusd": 0}},
+            STRONG_LANE: {"status": "error" if seed == 1 else "ok", "latency_sec": 2,
+                          "reward": None if seed == 1 else 1.0},
+        }
+        for seed in budget.seeds
+    }
+    # One observed zero and one unknown must not become a known total.
+    del fixtures[2][FAST_LANE]["usage"]
+    schedules = [
+        Schedule("fast", budget, {FAST_LANE: 1, STRONG_LANE: 0}),
+        Schedule("strong", budget, {FAST_LANE: 0, STRONG_LANE: 1}),
+        Schedule("mixed", budget, {FAST_LANE: 0.6, STRONG_LANE: 0.4}),
+    ]
+    results = compare_schedules(schedules, fixtures)
+    fast = results["fast"]["lanes"][FAST_LANE]
+    assert fast["calls"] == fast["successes"] == 5
+    assert fast["mean_reward"] == 0.5
+    assert fast["wall_clock_seconds"] == 5
+    assert fast["coverage"]["total_tokens"] == {"reported": 4, "calls": 5, "total": None, "observed_total": 0}
+    assert fast["coverage"]["cost_microusd"]["total"] == 0
+    strong = results["strong"]["lanes"][STRONG_LANE]
+    assert strong["failures"] == 1 and strong["successes"] == 4
+    assert strong["rewarded_calls"] == 4 and strong["mean_reward"] == 1
+    assert strong["coverage"]["total_tokens"]["total"] is None
+    mixed = results["mixed"]["lanes"]
+    assert mixed[FAST_LANE]["calls"] == mixed[FAST_LANE]["target_calls"] == 3
+    assert mixed[STRONG_LANE]["calls"] == mixed[STRONG_LANE]["target_calls"] == 2
+
+
+def test_rejects_incomparable_or_missing_fixtures_before_observation():
+    budget = Budget((1, 2), {"steps": 4})
+    schedules = [Schedule("a", budget, {FAST_LANE: 1, STRONG_LANE: 0}),
+                 Schedule("b", Budget((1, 2), {"steps": 5}), {FAST_LANE: 1, STRONG_LANE: 0})]
+    with pytest.raises(ValueError, match="budget"):
+        compare_schedules(schedules, {})
+    with pytest.raises(ValueError, match="fixture"):
+        compare_schedules(schedules[:1], {1: {FAST_LANE: {"status": "ok"}}})
+    with pytest.raises(ValueError, match="lane"):
+        compare_schedules([Schedule("a", budget, {FAST_LANE: 0, STRONG_LANE: 1})],
+                          {1: {FAST_LANE: {}}, 2: {FAST_LANE: {}}})
+
+
+@pytest.mark.parametrize("shares", [
+    {FAST_LANE: -1, STRONG_LANE: 2}, {FAST_LANE: float('nan'), STRONG_LANE: 0},
+    {FAST_LANE: 1}, {FAST_LANE: True, STRONG_LANE: 0},
+])
+def test_invalid_shares_rejected(shares):
+    with pytest.raises(ValueError):
+        allocate_calls(3, shares)
+
+
+def test_missing_latency_and_invalid_usage_are_unknown():
+    budget = Budget((1, 2), {"steps": 1})
+    schedule = Schedule("fast", budget, {FAST_LANE: 1, STRONG_LANE: 0})
+    fixtures = {1: {FAST_LANE: {"status": "ok", "latency_sec": 0,
+                                "usage": {"total_tokens": 0}}},
+                2: {FAST_LANE: {"status": "error", "usage": {"total_tokens": -1}}}}
+    lane = compare_schedules([schedule], fixtures)["fast"]["lanes"][FAST_LANE]
+    assert lane["wall_clock_seconds"] is None
+    assert lane["latency_coverage"]["observed_total"] == 0
+    assert lane["throughput_successes_per_second"] is None
+    assert lane["total_tokens"] is None and lane["tokens_per_success"] is None
+
+
+def test_invalid_inputs_and_equal_budgets():
+    with pytest.raises(ValueError, match="seeds"):
+        Budget((1, 1), {"steps": 1})
+    with pytest.raises(ValueError, match="limits"):
+        Budget((1,), {"steps": float("inf")})
+    budget = Budget((1,), {"steps": 1})
+    s = Schedule("a", budget, {FAST_LANE: 1, STRONG_LANE: 0})
+    with pytest.raises(ValueError, match="unique"):
+        compare_schedules([s, s], {})
+    with pytest.raises(ValueError, match="status"):
+        compare_schedules([s], {1: {FAST_LANE: {}}})
+    with pytest.raises(ValueError, match="reward"):
+        compare_schedules([s], {1: {FAST_LANE: {"status": "ok", "reward": float("nan")}}})

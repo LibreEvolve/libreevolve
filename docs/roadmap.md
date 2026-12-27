@@ -119,8 +119,11 @@ offline tests and the "Available today" lists are updated.
   type; Codex entries keep the `gpt-5.6-luna`/high lane, Ollama entries need
   an explicit loopback `host`, and `custom` entries still need the caller's
   allowlist, which config cannot supply.
-- Planned: a config-level custom-backend opt-in, and fast/strong model mixes
-  in the spirit of the paper. Provider SDKs stay out of
+- Available today (offline only, not wired into the ensemble):
+  `llm/model_mix.py` compares fixed fast/strong call allocations over shared
+  fixture seeds and declared compute limits, reporting coverage of usage data.
+- Planned: a config-level custom-backend opt-in, and integrated fast/strong
+  model mixes in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.
 
 ### 3. Mutation Engines

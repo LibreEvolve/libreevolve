@@ -51,6 +51,10 @@ def _fmt(value: float) -> str:
     return format(value, '.17g') if value else '0'
 
 
+def _decimal(value: float) -> Fraction:
+    return Fraction(_fmt(value))
+
+
 def _title(value: str) -> str:
     if not isinstance(value, str) or any(
         not (ord(c) in (9, 10, 13) or 0x20 <= ord(c) <= 0xD7FF
@@ -61,29 +65,46 @@ def _title(value: str) -> str:
     return escape(value, quote=True)
 
 
-def _artifact(shapes: list[str], bounds: list[tuple[float, float]], title: str) -> SVGArtifact:
+def _artifact(shapes: list[str], bounds: list[tuple[Fraction, Fraction]], title: str) -> SVGArtifact:
     if not bounds:
         raise ValueError('construction must not be empty')
     xs, ys = zip(*bounds)
     xmin, xmax, ymin, ymax = min(xs), max(xs), min(ys), max(ys)
-    span = max(xmax - xmin, ymax - ymin)
-    if not math.isfinite(span):
-        raise ValueError('geometry is too large to render')
-    padding = span * 0.05 if span else 0.5
-    left, top = xmin - padding, ymin - padding
-    width, height = xmax - xmin + 2 * padding, ymax - ymin + 2 * padding
+    try:
+        span = float(max(xmax - xmin, ymax - ymin))
+        padding = span * 0.05 if span else 0.5
+        left, top = float(xmin) - padding, float(ymin) - padding
+        width = float(xmax - xmin) + 2 * padding
+        height = float(ymax - ymin) + 2 * padding
+    except OverflowError as exc:
+        raise ValueError('geometry is too large to render') from exc
     if not all(math.isfinite(v) for v in (left, top, width, height)) or width <= 0 or height <= 0:
         raise ValueError('geometry cannot be represented in a finite viewBox')
-    # Float addition can round the far edge inward even when the span is finite.
-    # Compare exact float values and enlarge the dimensions if needed.
-    if Fraction(left) + Fraction(width) < Fraction(xmax):
-        width = math.nextafter(width, math.inf)
-    if Fraction(top) + Fraction(height) < Fraction(ymax):
-        height = math.nextafter(height, math.inf)
-    if (not all(math.isfinite(v) for v in (width, height))
-            or Fraction(left) + Fraction(width) < Fraction(xmax)
-            or Fraction(top) + Fraction(height) < Fraction(ymax)):
-        raise ValueError('geometry cannot be represented in a finite viewBox')
+
+    # The SVG contains decimal tokens, which can differ from the exact floats.
+    # Compare those tokens with the emitted geometry and round outwards.
+    def lower(edge: float, minimum: Fraction) -> float:
+        if _decimal(edge) > minimum:
+            edge = math.nextafter(edge, -math.inf)
+        if not math.isfinite(edge) or _decimal(edge) > minimum:
+            raise ValueError('geometry cannot be represented in a finite viewBox')
+        return edge
+
+    def dimension(edge: float, size: float, maximum: Fraction) -> float:
+        required = maximum - _decimal(edge)
+        if _decimal(size) < required:
+            try:
+                size = max(size, float(required))
+            except OverflowError as exc:
+                raise ValueError('geometry cannot be represented in a finite viewBox') from exc
+            if math.isfinite(size) and _decimal(size) < required:
+                size = math.nextafter(size, math.inf)
+        if not math.isfinite(size) or _decimal(size) < required:
+            raise ValueError('geometry cannot be represented in a finite viewBox')
+        return size
+
+    left, top = lower(left, xmin), lower(top, ymin)
+    width, height = dimension(left, width, xmax), dimension(top, height, ymax)
     viewbox = ' '.join(_fmt(v) for v in (left, top, width, height))
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{viewbox}" '
            f'preserveAspectRatio="xMidYMid meet" role="img">\n'
@@ -93,19 +114,13 @@ def _artifact(shapes: list[str], bounds: list[tuple[float, float]], title: str) 
 
 def render_circle_packing_svg(circles: Iterable[Iterable[Real]], *, title: str = 'Circle packing') -> SVGArtifact:
     shapes: list[str] = []
-    bounds: list[tuple[float, float]] = []
+    bounds: list[tuple[Fraction, Fraction]] = []
     for circle in circles:
         x, y, radius = _row(circle, 3)
         if radius < 0:
             raise ValueError('radius must be nonnegative')
-        if radius:
-            corners = [(math.nextafter(x - radius, -math.inf), math.nextafter(y - radius, -math.inf)),
-                       (math.nextafter(x + radius, math.inf), math.nextafter(y + radius, math.inf))]
-        else:
-            corners = [(x, y)]
-        if not all(math.isfinite(v) for point in corners for v in point):
-            raise ValueError('circle bounds must be finite')
-        bounds.extend(corners)
+        dx, dy, dr = map(_decimal, (x, y, radius))
+        bounds.extend(((dx - dr, dy - dr), (dx + dr, dy + dr)))
         shapes.append(f'<circle cx="{_fmt(x)}" cy="{_fmt(y)}" r="{_fmt(radius)}" fill="none" stroke="black" vector-effect="non-scaling-stroke"/>')
     return _artifact(shapes, bounds, title)
 
@@ -123,17 +138,22 @@ def render_point_set_svg(points: Iterable[Iterable[Real]], *, title: str = 'Poin
         raise ValueError('point radius is too small to render')
     shapes = [f'<circle cx="{_fmt(x)}" cy="{_fmt(y)}" r="{_fmt(radius)}" fill="black"/>'
               for x, y in coords]
-    return _artifact(shapes, coords, title)
+    dr = _decimal(radius)
+    bounds = []
+    for x, y in coords:
+        dx, dy = _decimal(x), _decimal(y)
+        bounds.extend(((dx - dr, dy - dr), (dx + dr, dy + dr)))
+    return _artifact(shapes, bounds, title)
 
 
 def render_hexagon_packing_svg(hexagons: Iterable[Iterable[Iterable[Real]]], *, title: str = 'Hexagon packing') -> SVGArtifact:
     shapes: list[str] = []
-    bounds: list[tuple[float, float]] = []
+    bounds: list[tuple[Fraction, Fraction]] = []
     for hexagon in hexagons:
         vertices = [_row(point, 2) for point in hexagon]
         if len(vertices) != 6:
             raise ValueError('hexagons must have six vertices')
-        bounds.extend(vertices)
+        bounds.extend((_decimal(x), _decimal(y)) for x, y in vertices)
         points = ' '.join(f'{_fmt(x)},{_fmt(y)}' for x, y in vertices)
         shapes.append(f'<polygon points="{points}" fill="none" stroke="black" vector-effect="non-scaling-stroke"/>')
     return _artifact(shapes, bounds, title)
@@ -142,7 +162,7 @@ def render_hexagon_packing_svg(hexagons: Iterable[Iterable[Iterable[Real]]], *, 
 def render_step_function_svg(bins: Iterable[Iterable[Real]], *, title: str = 'Step function') -> SVGArtifact:
     steps = [_row(step, 3) for step in bins]
     shapes: list[str] = []
-    bounds: list[tuple[float, float]] = []
+    bounds: list[tuple[Fraction, Fraction]] = []
     for index, (start, end, height) in enumerate(steps):
         if end <= start or (index and start != steps[index - 1][1]):
             raise ValueError('step bins must be contiguous and increasing')
@@ -150,5 +170,5 @@ def render_step_function_svg(bins: Iterable[Iterable[Real]], *, title: str = 'St
         if index + 1 < len(steps):
             path += f' V {_fmt(steps[index + 1][2])}'
         shapes.append(f'<path d="{path}" fill="none" stroke="black" vector-effect="non-scaling-stroke"/>')
-        bounds.extend(((start, height), (end, height)))
+        bounds.extend(((_decimal(start), _decimal(height)), (_decimal(end), _decimal(height))))
     return _artifact(shapes, bounds, title)

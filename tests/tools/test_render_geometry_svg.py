@@ -76,6 +76,32 @@ def test_point_markers_retain_centers_and_have_positive_radii():
     assert all(float(c.get('r')) > 0 for c in markers)
 
 
+@pytest.mark.parametrize('points', [
+    [(1e16, 0), (1e16, 1)],
+    [(-1e16, 0), (-1e16, 1)],
+    [(0, 1e16), (1, 1e16)],
+    [(0, -1e16), (1, -1e16)],
+])
+def test_point_viewbox_encloses_emitted_marker_extents(points):
+    root = ET.fromstring(render_point_set_svg(points).svg)
+    left, top, width, height = map(Fraction, root.get('viewBox').split())
+    for marker in root.findall('s:circle', NS):
+        x, y, radius = map(Fraction, (marker.get('cx'), marker.get('cy'), marker.get('r')))
+        assert left <= x - radius and left + width >= x + radius
+        assert top <= y - radius and top + height >= y + radius
+
+
+@pytest.mark.parametrize('start,end', [(1e20, 1e20 + 16384), (-1e20 - 16384, -1e20)])
+def test_step_viewbox_encloses_emitted_path(start, end):
+    root = ET.fromstring(render_step_function_svg([(start, end, 0)]).svg)
+    left, top, width, height = map(Fraction, root.get('viewBox').split())
+    _, x, y, _, endpoint = root.find('s:path', NS).get('d').split()
+    x, y, endpoint = map(Fraction, (x, y, endpoint))
+    assert left <= x <= left + width
+    assert left <= endpoint <= left + width
+    assert top <= y <= top + height
+
+
 def test_point_markers_reject_underflowed_radius():
     with pytest.raises(ValueError, match='point radius'):
         render_point_set_svg([(0, 0), (1e-322, 0)])

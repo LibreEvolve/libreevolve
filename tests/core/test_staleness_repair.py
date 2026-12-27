@@ -1,6 +1,7 @@
 from dataclasses import FrozenInstanceError
 
 import pytest
+import numpy as np
 
 from libreevolve.core.staleness_policy import (
     ArchiveSnapshot,
@@ -41,6 +42,24 @@ def test_stale_dominance_and_policies(base, current, dominated):
     ]:
         result = decide_staleness(old, new, policy)
         assert (result.lag, result.dominated, result.action) == (3, dominated, expected)
+
+
+@pytest.mark.parametrize(
+    "base,current,dominated,action",
+    [
+        (1.0, np.float64(2.0), True, StalenessAction.REQUEST_FRESH),
+        (np.float64(2.0), 1.0, False, StalenessAction.ADMIT),
+        (1.0, np.float64(1.0), False, StalenessAction.ADMIT),
+        (None, np.float64(2.0), None, StalenessAction.ADMIT),
+    ],
+)
+def test_numpy_fitness_dominance_is_native_bool(base, current, dominated, action):
+    result = decide_staleness(
+        ArchiveSnapshot(1, base), ArchiveSnapshot(2, current),
+        StalenessPolicy.REBASE_IF_DOMINATED,
+    )
+    assert result.dominated is dominated
+    assert result.action is action
 
 
 def test_reverse_completions_are_deterministic_and_countable():

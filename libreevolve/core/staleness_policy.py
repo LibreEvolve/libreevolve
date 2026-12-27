@@ -69,7 +69,7 @@ def decide_staleness(
     dominated = (
         None
         if base.best_fitness is None or current.best_fitness is None
-        else current.best_fitness > base.best_fitness
+        else bool(current.best_fitness > base.best_fitness)
     )
     action = StalenessAction.ADMIT
     if lag and policy is StalenessPolicy.DROP_STALE:

@@ -1,0 +1,140 @@
+from hashlib import sha256
+import math
+
+import pytest
+
+from libreevolve.core.workload_runner import IncumbentWitness, prepare_workload
+
+
+class Clock:
+    now = 10.0
+
+    def __call__(self):
+        return self.now
+
+
+def witness(data, score):
+    return IncumbentWitness(len(data), sha256(data).hexdigest(), score)
+
+
+def verify(data):
+    return float(data.decode())
+
+
+@pytest.mark.parametrize('kind', ['inner_search', 'ml_training'])
+def test_completed_snapshot_survives_soft_expiry(tmp_path, kind):
+    clock = Clock()
+    run = prepare_workload(kind, 20, 15, tmp_path, clock=clock)
+    assert run.inner_time_budget_sec == 5
+    assert run.incumbent_artifact_path.is_relative_to(tmp_path)
+    run.incumbent_artifact_path.write_bytes(b'3.5')
+    assert run.capture(witness(b'3.5', 3.5), verify).status == 'verified'
+    clock.now = 16
+    run.incumbent_artifact_path.write_bytes(b'9.0')
+    result = run.recover()
+    assert (result.status, result.data, result.score) == ('verified', b'3.5', 3.5)
+
+
+def test_absent_partial_stale_and_score_mismatch(tmp_path):
+    clock = Clock()
+    run = prepare_workload('inner_search', 2, 20, tmp_path, clock=clock)
+    assert run.recover().status == 'absent'
+    path = run.incumbent_artifact_path
+    path.write_bytes(b'1')
+    assert run.capture(witness(b'123', 123), verify).status == 'partial'
+    path.write_bytes(b'456')
+    assert run.capture(witness(b'123', 123), verify).status == 'stale'
+    path.write_bytes(b'123')
+    assert run.capture(witness(b'123', 124), verify).status == 'score_mismatch'
+    clock.now = 12
+    assert run.recover().status == 'score_mismatch'
+    assert run.capture(witness(b'123', 123), verify).status == 'stale'
+
+
+def test_late_file_is_stale_and_verifier_failure_is_partial(tmp_path):
+    clock = Clock()
+    run = prepare_workload('ml_training', 1, 20, tmp_path, clock=clock)
+    run.incumbent_artifact_path.write_bytes(b'x')
+    assert run.capture(witness(b'x', 1), verify).status == 'partial'
+    clock.now = 11
+    assert run.recover().status == 'partial'
+    other = prepare_workload('ml_training', 1, 20, tmp_path, clock=clock)
+    other.incumbent_artifact_path.write_bytes(b'1')
+    clock.now = 12
+    assert other.recover().status == 'stale'
+
+
+def test_capture_expiring_during_verification_is_not_accepted(tmp_path):
+    clock = Clock()
+    run = prepare_workload('inner_search', 1, 20, tmp_path, clock=clock)
+    run.incumbent_artifact_path.write_bytes(b'1')
+    def slow(data):
+        clock.now = 11
+        return 1.0
+    assert run.capture(witness(b'1', 1), slow).status == 'stale'
+    assert run.recover().score is None
+
+
+@pytest.mark.parametrize('kind,budget,deadline', [
+    ('custom', 1, 20), ('inner_search', 0, 20), ('inner_search', -1, 20),
+    ('inner_search', math.inf, 20), ('inner_search', True, 20),
+    ('inner_search', 1, 10), ('inner_search', 1, math.nan),
+])
+def test_invalid_preparation_has_no_side_effects(tmp_path, kind, budget, deadline):
+    with pytest.raises(ValueError):
+        prepare_workload(kind, budget, deadline, tmp_path, clock=Clock())
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_bad_witness_and_verifier_scores_are_rejected(tmp_path):
+    clock = Clock()
+    run = prepare_workload('inner_search', 1, 20, tmp_path, clock=clock)
+    run.incumbent_artifact_path.write_bytes(b'1')
+    for item in [IncumbentWitness(-1, '0' * 64, 1),
+                 IncumbentWitness(1, 'bad', 1),
+                 IncumbentWitness(1, sha256(b'1').hexdigest(), math.nan)]:
+        with pytest.raises(ValueError):
+            run.capture(item, verify)
+    assert run.capture(witness(b'1', 1), lambda _: math.nan).status == 'score_mismatch'
+
+
+def test_failed_new_witness_preserves_last_verified_snapshot(tmp_path):
+    clock = Clock()
+    run = prepare_workload('inner_search', 3, 20, tmp_path, clock=clock)
+    run.incumbent_artifact_path.write_bytes(b'1')
+    run.capture(witness(b'1', 1), verify)
+    run.incumbent_artifact_path.write_bytes(b'2')
+    assert run.capture(witness(b'2', 3), verify).status == 'score_mismatch'
+    clock.now = 13
+    assert run.recover().data == b'1'
+
+
+def test_file_changed_between_selection_and_read_is_rejected(tmp_path, monkeypatch):
+    import libreevolve.core.workload_runner as runner
+
+    clock = Clock()
+    run = prepare_workload('inner_search', 3, 20, tmp_path, clock=clock)
+    run.incumbent_artifact_path.write_bytes(b'1')
+    read = runner.read_selected_artifact
+
+    def changed(selection, **kwargs):
+        run.incumbent_artifact_path.write_bytes(b'2')
+        return read(selection, **kwargs)
+
+    monkeypatch.setattr(runner, 'read_selected_artifact', changed)
+    assert run.capture(witness(b'1', 1), verify).status == 'partial'
+    assert run.recover().data is None
+
+
+def test_oversized_file_and_symlink_never_reach_verifier(tmp_path):
+    clock = Clock()
+    run = prepare_workload('inner_search', 3, 20, tmp_path, clock=clock, max_bytes=2)
+    run.incumbent_artifact_path.write_bytes(b'123')
+    def forbidden(_):
+        pytest.fail('untrusted bytes reached verifier')
+    assert run.capture(witness(b'12', 12), forbidden).status == 'partial'
+    run.incumbent_artifact_path.unlink()
+    target = tmp_path / 'target'
+    target.write_bytes(b'12')
+    run.incumbent_artifact_path.symlink_to(target)
+    assert run.capture(witness(b'12', 12), forbidden).status == 'partial'

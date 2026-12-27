@@ -175,6 +175,15 @@ offline tests and the "Available today" lists are updated.
   fresh-subprocess candidate verification on named training and held-out cases
   (`alpha_verify_worker.py`). Local subprocess execution has host access and is
   not a security sandbox.
+- Available today (offline utility, not wired into the evaluator):
+  `core/workload_runner.py` prepares a stage-bounded inner workload allowance
+  and a fresh run-local incumbent path. Before expiry, callers can capture a
+  complete length-and-SHA-256 witnessed snapshot and independently recompute
+  its score over the retained bytes. Recovery preserves the last verified
+  snapshot and reports absent, partial, stale, or mismatched records otherwise.
+  The caller must supply an independent verifier, serialize capture with its
+  completion records, and clean up the destination. Process launch, budget
+  charging, and archive admission remain with their existing owners.
 - Available today: optional `depends_on` stage graphs
   (`core/stage_scheduler.py`). Stages run one at a time in dependency order,
   and a failing stage prunes every stage that has not started yet. See

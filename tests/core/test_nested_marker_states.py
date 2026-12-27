@@ -121,10 +121,18 @@ def test_identifier_punctuation_before_apostrophe(lexer, text):
     assert scan(text, lexer) == (['code', 'code'], 'code', False)
 
 
+@pytest.mark.parametrize("operand", ["A", "A[1, :]", "f!", "(A + B)"])
+def test_julia_dotted_transpose_before_markers(operand):
+    text = f"B = {operand}.'\n# EVOLVE-BLOCK-START\n# EVOLVE-BLOCK-END"
+    assert scan(text, "julia") == (["code", "code", "code"], "code", False)
+
+
 @pytest.mark.parametrize('lexer,text', [
     ('lean', "def c := +'a'\n-- EVOLVE-BLOCK-START"),
     ('julia', "c = x↦'a'\n# EVOLVE-BLOCK-START"),
     ('julia', "c = x×'a'\n# EVOLVE-BLOCK-START"),
+    ('julia', "c = x..'#'\n# EVOLVE-BLOCK-START"),
+    ('julia', "c = x.+'#'\n# EVOLVE-BLOCK-START"),
     ('julia', "c = !'a'\n# EVOLVE-BLOCK-START"),
 ])
 def test_character_literal_after_operator(lexer, text):

@@ -84,6 +84,19 @@ def _julia_identifier_before(body: str, end: int) -> bool:
     return False
 
 
+def _julia_postfix_apostrophe(body: str, i: int) -> bool:
+    # Both ' and .' need an adjacent operand. After .. a character can start.
+    if i and body[i - 1] == ".":
+        i -= 1
+    end = _julia_operand_end(body, i)
+    if not end:
+        return False
+    previous = body[end - 1]
+    if previous == "!":
+        return _julia_identifier_before(body, i)
+    return _identifier_continue(previous, "julia") or previous in "`)]}'\""
+
+
 def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
     """Return line-start states, terminal state, and nesting ambiguity.
 
@@ -212,16 +225,9 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                         stack[-1]["command_quote"] = ""
                     i += len(end)
                 elif body[i] == "'":
-                    end = _julia_operand_end(body, i) if lexer == "julia" else i
-                    previous = body[end - 1] if end else ""
-                    identifier = lexer == "julia" and _identifier_continue(previous, lexer)
-                    if lexer == "julia" and previous == "!":
-                        identifier = _julia_identifier_before(body, i)
-                    if identifier or (lexer == "julia" and previous in "`)]}'\"" and previous):
-                        i += 1
-                    else:
+                    if lexer != "julia" or not _julia_postfix_apostrophe(body, i):
                         stack.append({"kind": "literal", "end": "'", "escape": True, "interpolate": False})
-                        i += 1
+                    i += 1
                 else:
                     i += 1
     in_literal = any(frame["kind"] == "literal" for frame in stack)

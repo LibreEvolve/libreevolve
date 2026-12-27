@@ -57,3 +57,31 @@ def test_julia_command_and_unfinished_character():
         ["code", "string_literal", "string_literal"], "code", False
     )
     assert scan("x = '", "julia") == (["code"], "string_literal", False)
+
+
+@pytest.mark.parametrize("hashes", ["#", "###"])
+def test_lean_raw_string_requires_matching_hashes(hashes):
+    text = f'def s := r{hashes}"a " b \\\n-- EVOLVE-BLOCK-START\nc"{hashes}\n-- EVOLVE-BLOCK-END'
+    assert scan(text, "lean") == (
+        ["code", "string_literal", "string_literal", "code"], "code", False
+    )
+
+
+def test_lean_unfinished_character_and_primed_identifier():
+    assert scan("def name' := 'a'\n-- EVOLVE-BLOCK-START", "lean") == (
+        ["code", "code"], "code", False
+    )
+    assert scan("def c : Char := 'a", "lean") == (["code"], "string_literal", False)
+
+
+def test_julia_interpolation_has_independent_nested_states():
+    text = 's = "$(join(xs, "#="))"\n# EVOLVE-BLOCK-START'
+    assert scan(text, "julia") == (["code", "code"], "code", False)
+    text = 's = "$(f( #= ) #= nested =# =#\n"$(g(\")\"))"))"\n# EVOLVE-BLOCK-START'
+    assert scan(text, "julia") == (["code", "code", "code"], "code", False)
+
+
+def test_julia_combining_mark_before_adjoint():
+    assert scan("B = A\u0302'\n# EVOLVE-BLOCK-START", "julia") == (
+        ["code", "code"], "code", False
+    )

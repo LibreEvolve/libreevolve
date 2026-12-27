@@ -6,8 +6,13 @@ region parser when those language grammars are added.
 """
 
 import re
+import unicodedata
 
-_LEAN_CHAR = re.compile(r"'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^\\'\r\n])'")
+_LEAN_RAW = re.compile(r'r(#+)"')
+
+
+def _identifier_continue(char: str) -> bool:
+    return bool(char) and (char.isalnum() or char in "_'" or unicodedata.category(char).startswith("M"))
 
 
 def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
@@ -21,59 +26,71 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
     opening, closing, line_comment = (
         ("#=", "=#", "#") if lexer == "julia" else ("/-", "-/", "--")
     )
+    # Each frame is code (optionally interpolation parentheses), a literal,
+    # or a nested block comment. Interpolation can itself contain all three.
+    stack = [{"kind": "code", "parens": 0}]
     states: list[str] = []
-    depth = 0
-    literal: str | None = None
+
+    def state():
+        kind = stack[-1]["kind"]
+        return {"code": "code", "literal": "string_literal", "comment": "comment"}[kind]
+
     for line in lines:
-        states.append("comment" if depth else "string_literal" if literal else "code")
+        states.append(state())
         body = line.removesuffix("\n").removesuffix("\r")
         i = 0
         while i < len(body):
-            if depth:
+            frame = stack[-1]
+            if frame["kind"] == "comment":
                 if body.startswith(opening, i):
-                    depth += 1
+                    frame["depth"] += 1
                     i += len(opening)
                 elif body.startswith(closing, i):
-                    depth -= 1
+                    frame["depth"] -= 1
                     i += len(closing)
+                    if not frame["depth"]:
+                        stack.pop()
                 else:
                     i += 1
-            elif literal:
-                if body[i] == "\\":
+            elif frame["kind"] == "literal":
+                if frame["escape"] and body[i] == "\\":
                     i += 2
-                elif body.startswith(literal, i):
-                    i += len(literal)
-                    literal = None
+                elif body.startswith(frame["end"], i):
+                    i += len(frame["end"])
+                    stack.pop()
+                elif frame["interpolate"] and body.startswith("$(", i):
+                    stack.append({"kind": "code", "parens": 1})
+                    i += 2
                 else:
                     i += 1
             elif body.startswith(opening, i):
-                depth = 1
+                stack.append({"kind": "comment", "depth": 1})
                 i += len(opening)
             elif body.startswith(line_comment, i):
                 break
-            elif lexer == "julia" and body.startswith('"""', i):
-                literal = '"""'
-                i += 3
-            elif body[i] == '"' or (lexer == "julia" and body[i] == "`"):
-                literal = body[i]
+            elif frame["parens"] and body[i] in "()":
+                frame["parens"] += 1 if body[i] == "(" else -1
                 i += 1
-            elif body[i] == "'":
-                if lexer == "lean":
-                    previous = body[i - 1] if i else ""
-                    match = (
-                        _LEAN_CHAR.match(body, i)
-                        if not previous or not (previous.isalnum() or previous in "_'")
-                        else None
-                    )
-                    i = match.end() if match else i + 1
-                else:
-                    previous = body[i - 1] if i else ""
-                    if previous and (previous.isalnum() or previous in "_)]}'\""):
-                        i += 1  # Julia postfix adjoint
-                    else:
-                        literal = "'"
-                        i += 1
+                if not frame["parens"]:
+                    stack.pop()
             else:
-                i += 1
-    final = "comment" if depth else "string_literal" if literal else "code"
-    return states, final, False
+                previous = body[i - 1] if i else ""
+                raw = (_LEAN_RAW.match(body, i) if lexer == "lean" and not _identifier_continue(previous) else None)
+                if raw:
+                    stack.append({"kind": "literal", "end": '"' + raw.group(1), "escape": False, "interpolate": False})
+                    i = raw.end()
+                elif lexer == "julia" and body.startswith('"""', i):
+                    stack.append({"kind": "literal", "end": '"""', "escape": True, "interpolate": True})
+                    i += 3
+                elif body[i] == '"' or (lexer == "julia" and body[i] == "`"):
+                    stack.append({"kind": "literal", "end": body[i], "escape": True, "interpolate": lexer == "julia"})
+                    i += 1
+                elif body[i] == "'":
+                    if _identifier_continue(previous) or (lexer == "julia" and previous in ")]}'\"" and previous):
+                        i += 1
+                    else:
+                        stack.append({"kind": "literal", "end": "'", "escape": True, "interpolate": False})
+                        i += 1
+                else:
+                    i += 1
+    return states, state(), False

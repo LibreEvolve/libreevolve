@@ -1,5 +1,6 @@
 """Offline checks for exact finite construction verifiers."""
 
+import sys
 from itertools import product
 
 import pytest
@@ -40,6 +41,23 @@ def test_sidon_integer_bit_length_limit(sign: int) -> None:
 def test_sidon_rejects_large_distinct_values_before_sum_enumeration() -> None:
     values = [(1 << 65536) + (1 << i) for i in range(MAX_SIDON_ELEMENTS)]
     assert verify_sidon(values).issue == "element bit length limit exceeded"
+
+
+def test_sidon_scaled_powers_with_identical_integer_hashes() -> None:
+    # Distinct binary sums stay distinct after scaling, but all hash to zero.
+    scale = sys.hash_info.modulus
+    assert verify_sidon([scale << i for i in range(960)]).valid
+    result = verify_sidon([-3 * scale, -2 * scale, -scale])
+    assert result.collision == ((0, 2), (1, 1), -4 * scale)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_kakeya_coordinate_bit_length_limit(sign: int) -> None:
+    limit = 1 << 1024
+    assert verify_kakeya([(0,), (sign * (limit - 1),)], 2, 1).valid
+    result = verify_kakeya([(0, sign * limit)], 2, 2)
+    assert not result.valid
+    assert result.issue == "coordinate bit length limit exceeded"
 
 
 def test_kakeya_full_plane_and_missing_direction() -> None:

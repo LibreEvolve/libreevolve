@@ -16,6 +16,11 @@ Every item in this section is implemented and covered by the offline test suite
 on `main`.
 
 - Source installation from the public checkout.
+- A standalone offline single-task gym contract (`ttt/gym_contract.py`) binds
+  an injected trusted verifier and run-local seed to each episode, verifies
+  the initial program and gates archive insertion on episode-bound results.
+  Prompts use caller-supplied training material; this is not a sandbox or a
+  training loop and is not connected to inference.
 - Bounded Python bin-packing initialization and local offline preflight.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
   access and explicit subscription authorization. Built-in backends: `codex`

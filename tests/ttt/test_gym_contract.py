@@ -1,0 +1,173 @@
+from dataclasses import FrozenInstanceError, replace
+from threading import Event, Thread
+
+import pytest
+
+from libreevolve.ttt.gym_contract import Evaluation, Gym, Task
+
+
+def verifier(task, program):
+    return Evaluation(valid=program != "bad", score=float(len(program)))
+
+
+def gym():
+    return Gym("verifier-v1", verifier)
+
+
+def task():
+    return Task("task", "training instructions", ("training example",))
+
+
+def transcript():
+    g = gym()
+    g.reset(task(), 17, "seed")
+    records = []
+    for code in ("one", "two", "three"):
+        parent = g.sample_parent()
+        prompt = g.prepare_prompt(parent)
+        proposal = g.propose(parent, code)
+        result = g.verify(proposal)
+        records.append((parent, prompt, proposal, result, g.insert(result)))
+    return records, g.archive
+
+
+def test_seeded_transcripts_and_training_prompt():
+    assert transcript() == transcript()
+    g = gym()
+    g.reset(task(), 1, "seed")
+    prompt = g.prepare_prompt(g.sample_parent())
+    assert prompt.instructions == "training instructions"
+    assert prompt.examples == ("training example",)
+    assert prompt.parent.code == "seed"
+
+
+def test_initial_program_and_verifier_binding():
+    g = gym()
+    with pytest.raises(ValueError):
+        g.reset(task(), 0, "bad")
+    assert g.archive == ()
+    with pytest.raises(RuntimeError):
+        g.sample_parent()
+    with pytest.raises(AttributeError):
+        g.verifier_identity = "replacement"
+    with pytest.raises(TypeError):
+        g.reset(task(), 1, "seed", verifier=verifier)
+    g.reset(task(), 0, "seed")
+    assert g.verifier_identity == "verifier-v1"
+    assert g.sample_parent().code == "seed"
+
+
+def test_results_must_match_and_be_used_once():
+    g = gym()
+    g.reset(task(), 1, "seed")
+    p = g.propose(g.sample_parent(), "child")
+    r = g.verify(p)
+    before = g.archive
+    with pytest.raises(ValueError):
+        g.insert(replace(r, evaluation=Evaluation(True, 100)))
+    assert g.archive == before
+    assert g.insert(r).code == "child"
+    with pytest.raises(ValueError):
+        g.insert(r)
+    invalid = g.verify(g.propose(g.sample_parent(), "bad"))
+    before = g.archive
+    with pytest.raises(ValueError):
+        g.insert(invalid)
+    assert g.archive == before
+    with pytest.raises(ValueError):
+        g.insert(invalid)
+
+
+def test_reset_invalidates_work_and_archive_is_immutable():
+    g = gym()
+    g.reset(task(), 1, "seed")
+    parent = g.sample_parent()
+    proposal = g.propose(parent, "child")
+    result = g.verify(proposal)
+    view = g.archive
+    with pytest.raises(FrozenInstanceError):
+        view[0].code = "changed"
+    g.reset(Task("second", "new", ()), 2, "new seed")
+    assert [p.code for p in g.archive] == ["new seed"]
+    for action in (lambda: g.insert(result), lambda: g.verify(proposal),
+                   lambda: g.prepare_prompt(parent), lambda: g.propose(parent, "other")):
+        with pytest.raises(ValueError):
+            action()
+    assert view[0].code == "seed"
+
+
+def test_inflight_verification_cannot_cross_reset():
+    started, release = Event(), Event()
+    def slow(task, code):
+        if code == "child":
+            started.set()
+            assert release.wait(5)
+        return verifier(task, code)
+    g = Gym("v1", slow)
+    g.reset(task(), 1, "seed")
+    p = g.propose(g.sample_parent(), "child")
+    failures = []
+    def run():
+        try:
+            g.verify(p)
+        except ValueError as exc:
+            failures.append(exc)
+    thread = Thread(target=run)
+    thread.start()
+    assert started.wait(5)
+    with pytest.raises(ValueError):
+        g.verify(p)
+    g.reset(task(), 2, "next")
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert len(failures) == 1
+    assert [entry.code for entry in g.archive] == ["next"]
+
+
+def test_verifier_failure_and_invalid_score_fail_closed():
+    def broken(task, code):
+        if code == "raise":
+            raise RuntimeError("failed")
+        if code == "nan":
+            return Evaluation(True, float("nan"))
+        return verifier(task, code)
+    g = Gym("v1", broken)
+    g.reset(task(), 1, "seed")
+    for code in ("raise", "nan"):
+        p = g.propose(g.sample_parent(), code)
+        with pytest.raises((RuntimeError, ValueError)):
+            g.verify(p)
+        with pytest.raises(ValueError):
+            g.verify(p)
+    assert len(g.archive) == 1
+
+
+def test_foreign_records_and_invalid_reset_do_not_change_episode():
+    left, right = gym(), gym()
+    left.reset(task(), 4, "seed")
+    right.reset(task(), 4, "seed")
+    foreign = right.sample_parent()
+    before = left.archive
+    with pytest.raises(ValueError):
+        left.propose(foreign, "child")
+    with pytest.raises(ValueError):
+        left.reset(task(), True, "seed")
+    assert left.archive == before
+    foreign_result = right.verify(right.propose(foreign, "child"))
+    with pytest.raises(ValueError):
+        left.insert(foreign_result)
+    assert left.archive == before
+
+
+def test_failed_new_seed_invalidates_old_episode():
+    g = gym()
+    g.reset(task(), 1, "seed")
+    result = g.verify(g.propose(g.sample_parent(), "child"))
+    with pytest.raises(ValueError):
+        g.reset(task(), 2, "bad")
+    assert g.archive == ()
+    with pytest.raises(ValueError):
+        g.insert(result)
+    g.reset(task(), 3, "new")
+    assert g.sample_parent().code == "new"

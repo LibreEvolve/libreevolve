@@ -164,6 +164,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: `ProgramDatabase` combines an island model with migration
   and MAP-Elites cell retention (`population/islands.py`,
   `population/map_elites.py`). Admission and sampling eligibility are distinct.
+- Available today: an internal, read-only archive merge input stage verifies
+  completed run evidence and groups workspaces with source provenance. Archive
+  creation and a merge command are planned.
 - Available today: the TF-IDF `diversity` descriptor is snapped onto a fixed
   1e-9 grid (exact half-to-even rounding; NaN maps to 0.5, infinities clamp)
   before binning, admission events and archive snapshots. Cells and snapshot

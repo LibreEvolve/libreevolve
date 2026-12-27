@@ -1,0 +1,106 @@
+"""Synthetic low-rank completion cases and missing-entry scoring.
+
+These are offline building blocks, not an evaluator or a solver. The train and
+lower-density test cases use independent random streams and different matrices;
+"disjoint" refers to cases, not necessarily to their mask coordinates.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
+
+def _real_matrix(value: ArrayLike, name: str) -> NDArray[np.float64]:
+    try:
+        array = np.asarray(value)
+        if array.ndim != 2 or array.dtype.kind not in "iuf":
+            raise ValueError(f"{name} must be a real numeric matrix")
+        array = np.array(array, dtype=np.float64, copy=True)
+    except (TypeError, OverflowError) as exc:
+        raise ValueError(f"{name} must be a real numeric matrix") from exc
+    if not np.isfinite(array).all():
+        raise ValueError(f"{name} must contain finite values")
+    return array
+
+
+class CompletionCase:
+    """Own a reference matrix and mask; provide copies for a candidate.
+
+    Observed values must match with absolute and relative tolerance 1e-8.
+    A zero missing-entry reference norm scores 0 for an exact reconstruction;
+    otherwise the relative error is undefined and raises ValueError.
+    """
+
+    def __init__(self, truth: ArrayLike, mask: ArrayLike):
+        self._truth = _real_matrix(truth, "truth")
+        mask_array = np.asarray(mask)
+        if (mask_array.dtype.kind != "b" or mask_array.shape != self._truth.shape
+                or not mask_array.any() or mask_array.all()):
+            raise ValueError("mask must match truth and contain observed and missing entries")
+        self._mask = mask_array.copy()
+
+    def inputs(self) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+        """Return independent zero-filled observed data and a Boolean mask."""
+        return np.where(self._mask, self._truth, 0.0), self._mask.copy()
+
+    def relative_error(self, recovered: ArrayLike) -> float:
+        """Validate a recovery and return its relative error on missing entries."""
+        result = _real_matrix(recovered, "recovered")
+        if result.shape != self._truth.shape:
+            raise ValueError("recovered shape does not match truth")
+        if not np.allclose(result[self._mask], self._truth[self._mask], rtol=1e-8, atol=1e-8):
+            raise ValueError("recovered values differ at observed entries")
+        # Scale both operands before subtracting and taking norms to avoid
+        # overflow in intermediate sums for large but finite float64 inputs.
+        truth = self._truth[~self._mask]
+        prediction = result[~self._mask]
+        scale = max(float(np.max(np.abs(truth))), float(np.max(np.abs(prediction))))
+        if scale == 0:
+            return 0.0
+        scaled_truth = truth / scale
+        denominator = np.linalg.norm(scaled_truth)
+        if denominator == 0:
+            raise ValueError("relative error is undefined for zero reference norm")
+        return float(np.linalg.norm(prediction / scale - scaled_truth) / denominator)
+
+
+def make_cases(
+    seed: int,
+    shape: tuple[int, int] = (12, 10),
+    rank: int = 2,
+    train_density: float = 0.6,
+    test_density: float = 0.3,
+) -> tuple[CompletionCase, CompletionCase]:
+    """Make independent training and lower-sampling-density test cases.
+
+    Sampling is uniform without replacement with floor(density * size)
+    observations. Densities must yield distinct, nonempty, nonfull counts.
+    """
+    if (not isinstance(shape, tuple) or len(shape) != 2
+            or any(type(n) is not int or n < 1 for n in shape)
+            or type(rank) is not int or rank < 1 or rank > min(shape)):
+        raise ValueError("shape and rank must describe a nonempty low-rank matrix")
+    try:
+        if not (math.isfinite(train_density) and math.isfinite(test_density)
+                and 0 < test_density < train_density < 1):
+            raise ValueError("densities must satisfy 0 < test < train < 1")
+    except TypeError as exc:
+        raise ValueError("densities must be finite numbers") from exc
+    size = shape[0] * shape[1]
+    train_count, test_count = int(train_density * size), int(test_density * size)
+    if not 0 < test_count < train_count < size:
+        raise ValueError("densities must produce distinct nonempty sample counts")
+
+    streams = np.random.SeedSequence(seed).spawn(2)
+
+    def create(stream: np.random.SeedSequence, count: int) -> CompletionCase:
+        rng = np.random.default_rng(stream)
+        truth = rng.standard_normal((shape[0], rank)) @ rng.standard_normal((rank, shape[1]))
+        mask = np.zeros(size, dtype=bool)
+        mask[rng.choice(size, size=count, replace=False)] = True
+        return CompletionCase(truth, mask.reshape(shape))
+
+    return create(streams[0], train_count), create(streams[1], test_count)

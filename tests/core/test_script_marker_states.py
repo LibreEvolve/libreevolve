@@ -175,3 +175,23 @@ def test_division_after_type_arguments_preserves_tagged_template(operand, gap):
 @pytest.mark.parametrize('prefix', ['export default', 'const f = () =>'])
 def test_regex_after_expression_prefix(prefix):
     assert scan(f'{prefix} /[`]/;\n// marker') == (['code', 'code'], 'code', False)
+
+
+@pytest.mark.parametrize('newline', ['\n', '\r\n', '\r'])
+@pytest.mark.parametrize('prefix', [
+    'let x\n', 'debugger\n', 'let x // note\n  /* more */ ',
+    'debugger /* note\n */ ', 'let x\n\n// note\n',
+])
+def test_spaced_jsx_after_automatic_semicolon_insertion(prefix, newline):
+    text = f'{prefix}< Box>\n// EVOLVE-BLOCK-START\n// EVOLVE-BLOCK-END\n// </Box>;'
+    states, final, ambiguous = scan(text.replace('\n', newline))
+    assert ambiguous
+    assert states[-3:-1] == ['string_literal', 'string_literal']
+    assert final != 'code'
+
+
+@pytest.mark.parametrize('operand', ['value /* note */', '`a\nb`', '"a\\\nb"'])
+def test_spaced_comparison_after_operand_on_same_line(operand):
+    states, final, ambiguous = scan(f'const ok =\n{operand} < limit;\n// marker')
+    assert states[-1] == final == 'code'
+    assert not ambiguous

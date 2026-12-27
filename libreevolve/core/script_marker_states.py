@@ -36,6 +36,7 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
     stack: list[dict] = [{"kind": "code", "depth": 0, "expect": True}]
     states: list[str] = []
     ambiguous = False
+    last_token_line = -1
 
     def public_state() -> str:
         if stack[-1]["kind"] == "comment":
@@ -85,6 +86,7 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
                 ) or (kind == "regex" and char == "/" and not frame["class"]):
                     stack.pop()
                     i += 1
+                    last_token_line = index
                     if kind == "regex":
                         stack[-1]["expect"] = False
                         while i < len(body) and body[i].isalpha():
@@ -101,6 +103,11 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
                 stack.append({"kind": "comment"})
                 i += 2
                 continue
+
+            # A line break, even inside a comment, may insert a semicolon
+            # before JSX. Keep the slash context independent of this guess.
+            after_break = last_token_line != index
+            last_token_line = index
 
             # Whitespace and comments may separate a dot from its property.
             property_name = frame.pop("property", False)
@@ -134,7 +141,10 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
                 i += 1
             elif char == "<" and (
                 _JSX_OPEN.match(body, i)
-                or (frame["expect"] is not False and (i + 1 == len(body) or body[i + 1].isspace()))
+                or (
+                    (after_break or frame["expect"] is not False)
+                    and (i + 1 == len(body) or body[i + 1].isspace())
+                )
             ):
                 ambiguous = True
                 stack.append({"kind": "jsx"})

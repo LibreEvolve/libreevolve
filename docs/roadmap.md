@@ -227,7 +227,10 @@ offline tests and the "Available today" lists are updated.
 - Available today: run artifacts (`manifest.json`, history, failure and
   quarantine streams, `archive_events.jsonl`, `llm_calls.jsonl`,
   `best_workspace/`), git and runtime provenance, the HTML report, verified
-  export, sanitized share export and release-artifact provenance checks. See
+  export, sanitized share export and release-artifact provenance checks. The
+  offline `tools.privacy_audit.scan_run` API scans run files for redaction
+  patterns, home paths and supplied held-out labels; incomplete coverage is
+  reported explicitly. The audit-privacy CLI is planned. See
   the [artifact contract](run-artifacts.md).
 - Planned: lineage views, dashboards and cross-run comparison that read the
   same artifacts.

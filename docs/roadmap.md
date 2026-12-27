@@ -175,6 +175,9 @@ offline tests and the "Available today" lists are updated.
   fresh-subprocess candidate verification on named training and held-out cases
   (`alpha_verify_worker.py`). Local subprocess execution has host access and is
   not a security sandbox.
+- Available today: read-only suggestion-audit sampling of saved admitted and
+  evaluator-rejected workspaces (`tools/suggestion_audit.py`), with exclusion
+  counts and digest checks. Independent rejudging and rates remain planned.
 - Available today: optional `depends_on` stage graphs
   (`core/stage_scheduler.py`). Stages run one at a time in dependency order,
   and a failing stage prunes every stage that has not started yet. See

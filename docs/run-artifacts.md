@@ -27,6 +27,19 @@ unfinished exports are not proof of success. Inspection rejects required-state
 errors. A forced termination or persistence failure can leave only partial
 state.
 
+## Suggestion audit sampling
+
+`libreevolve.tools.suggestion_audit.sample_run(run_dir, k=..., seed=...)`
+selects up to `k` saved workspaces from each of the recorded admitted and
+pre-archive evaluator-rejected groups. It uses private seeded randomness and
+returns in-memory workspaces for later rejudging. It does not execute them or
+write a report. The coverage counts distinguish archive competition, failed
+generation, missing workspaces and unclassified history; overlap is counted
+once by program identity. Contradictory records and digest mismatches stop the
+read. Failure diagnostics and seed snippets are not replayable workspaces.
+Recorded decisions and scores are not proof of correctness. Independent
+rejudging and false-acceptance and false-rejection rates are not yet built.
+
 ## Archive event replay
 
 `libreevolve.core.archive_event_replay` rebuilds archive state from

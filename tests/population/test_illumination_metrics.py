@@ -67,6 +67,33 @@ def test_clamping_and_filling_more_cells():
     assert two["coverage_percent"] > one["coverage_percent"]
 
 
+@pytest.mark.parametrize('bounds,score,expected', [
+    ((-1e308, 1e308), -1.7e308, 0),
+    ((-1e308, 1e308), -1e308, 0),
+    ((-1e308, 1e308), 0, 0.5),
+    ((-1e308, 1e308), 1e308, 1),
+    ((-1e308, 1e308), 1.7e308, 1),
+    ((-1.7e308, 1e308), 0, 1.7 / 2.7),
+])
+def test_wide_archive_bounds(bounds, score, expected):
+    archive = MAPElites(bins=1, perf_bounds=bounds)
+    empty = archive.state_snapshot()
+    assert illumination_report(empty)['qd_score'] == 0
+    assert json.loads(report_json(empty))['occupied_cells'] == 0
+    assert ET.fromstring(render_svg(empty)) is not None
+
+    archive.add(Program(code='x=0', fitness=0, evaluation={'is_valid': True}))
+    state = archive.state_snapshot()
+    assert len(state['cells']) == 1
+    state['cells'][0]['selection_score'] = score
+    report = illumination_report(state)
+    assert report['qd_score'] == pytest.approx(expected)
+    assert report['cells'][0]['normalized_score'] == pytest.approx(expected)
+    assert json.loads(report_json(state)) == report
+    rect = ET.fromstring(render_svg(state)).find('{http://www.w3.org/2000/svg}rect')
+    assert float(rect.attrib['data-score']) == pytest.approx(expected)
+
+
 def test_deterministic_json_svg_and_empty_vs_zero():
     state = snapshot([((1, 0, 0), 5), ((0, 0, 0), 0), ((0, 1, 1), 10)])
     state["descriptor_axes"] = ['x<&"', "y> &", "z <"]
@@ -117,7 +144,7 @@ def test_svg_long_labels_fit_viewport(index):
 @pytest.mark.parametrize('field,value', [
     ('bins', 0), ('bins', True), ('bins', 2.0),
     ('perf_bounds', [0, 0]), ('perf_bounds', [0, float('inf')]),
-    ('perf_bounds', [-1e308, 1e308]), ('descriptor_axes', ['x', 'x', 'z']),
+    ('perf_bounds', [1, -1]), ('descriptor_axes', ['x', 'x', 'z']),
     ('descriptor_axes', ['x', 'y']), ('schema', 'unknown'),
 ])
 def test_invalid_header(field, value):

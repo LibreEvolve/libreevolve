@@ -56,9 +56,9 @@ def _read(snapshot: object) -> tuple[int, list[str], list[dict[str, Any]]]:
     if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
         raise ValueError("perf_bounds must contain two finite numbers")
     lo, hi = (_number(value, "perf_bounds") for value in bounds)
+    if lo >= hi:
+        raise ValueError("perf_bounds must be ordered")
     span = hi - lo
-    if not math.isfinite(span) or span <= 0:
-        raise ValueError("perf_bounds must have a positive finite span")
     records = snapshot.get("cells")
     if not isinstance(records, list):
         raise ValueError("cells must be a list")
@@ -77,7 +77,11 @@ def _read(snapshot: object) -> tuple[int, list[str], list[dict[str, Any]]]:
         seen.add(key)
         score = _number(record.get("selection_score"), "selection_score")
         # Clamp before subtraction, avoiding overflow on out-of-bound scores.
-        normalized = (min(hi, max(lo, score)) - lo) / span
+        clamped = min(hi, max(lo, score))
+        if math.isfinite(span):
+            normalized = (clamped - lo) / span
+        else:
+            normalized = (clamped / 2 - lo / 2) / (hi / 2 - lo / 2)
         cells.append({"cell": list(key), "selection_score": score, "normalized_score": normalized})
     cells.sort(key=lambda cell: cell["cell"])
     return bins, list(axes), cells

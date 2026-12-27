@@ -1,0 +1,12 @@
+Construct a rational step function h on [0, 2] by defining construct(), which
+returns a list or tuple of 1 to 256 height pairs (numerator, denominator). Each
+pair contains plain integers with 1 <= denominator <= 1000000 and
+0 <= numerator <= denominator. The bins have equal width 2/n in list order.
+The integral of h must equal 1 exactly. The verifier forms g = 1 - h on [0, 2]
+and extends both h and g by zero outside that interval.
+
+Minimize the maximum over all real shifts t of the integral of h(x)g(x+t).
+The independent verifier computes this maximum exactly at the differences of
+bin boundaries; it returns the smallest maximizing shift in case of a tie.
+The evaluator reports floating-point overlap and shift for the engine, while
+maximum_overlap returns exact fractions for independent inspection.

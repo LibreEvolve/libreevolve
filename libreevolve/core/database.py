@@ -82,6 +82,8 @@ from libreevolve.population.sampling import (
 from libreevolve.population import objective_history as _objective_history
 from libreevolve.core.proposal_lineage import attach_proposal_lineage
 from libreevolve.population import resurfacing as _resurfacing
+from libreevolve.core import archive_queries as _archive_queries
+from libreevolve.core.archive_queries import _program_snapshot
 from libreevolve.population.lineage import PhylogenyGraph
 from libreevolve.population.stepping_stones import SteppingStoneResurfacer
 from libreevolve.problems.loader import _normalize_metric_schema
@@ -1630,75 +1632,46 @@ class ProgramDatabase:
         self, metric: str, k: int, exclude_ids: set[str] | None = None
     ) -> list[Program]:
         """Top eligible programs for one declared normalized metric."""
-        return self._resurfaced(
-            _resurfacing.resurface_by_metric(
-                self._all,
-                metric,
-                metric_order=self._objective_metric_order,
-                k=k,
-                exclude_ids=exclude_ids,
-                failed_program_ids=self._failed_program_ids,
-            )
+        return _archive_queries.resurface_by_metric(
+            self._all, metric, k, metric_order=self._objective_metric_order,
+            exclude_ids=exclude_ids, failed_program_ids=self._failed_program_ids,
         )
 
     def resurface_by_lineage(
         self, lineage_root_id: str, k: int, exclude_ids: set[str] | None = None
     ) -> list[Program]:
         """Best eligible programs whose lineage starts at ``lineage_root_id``."""
-        return self._resurfaced(
-            _resurfacing.resurface_by_lineage(
-                self._all,
-                lineage_root_id,
-                k=k,
-                exclude_ids=exclude_ids,
-                failed_program_ids=self._failed_program_ids,
-            )
+        return _archive_queries.resurface_by_lineage(
+            self._all, lineage_root_id, k, exclude_ids=exclude_ids,
+            failed_program_ids=self._failed_program_ids,
         )
 
     def resurface_by_descriptor(
         self, descriptor: str, k: int, exclude_ids: set[str] | None = None
     ) -> list[Program]:
         """Eligible programs highest on one archive admission descriptor."""
-        return self._resurfaced(
-            _resurfacing.resurface_by_descriptor(
-                self._all,
-                descriptor,
-                k=k,
-                exclude_ids=exclude_ids,
-                failed_program_ids=self._failed_program_ids,
-            )
+        return _archive_queries.resurface_by_descriptor(
+            self._all, descriptor, k, exclude_ids=exclude_ids,
+            failed_program_ids=self._failed_program_ids,
         )
 
     def resurface_by_novelty(
-        self,
-        k: int,
-        exclude_ids: set[str] | None = None,
-        *,
+        self, k: int, exclude_ids: set[str] | None = None, *,
         descriptor: str = _resurfacing.DEFAULT_NOVELTY_DESCRIPTOR,
     ) -> list[Program]:
         """Eligible programs ranked by a novelty descriptor (default ``diversity``)."""
-        return self._resurfaced(
-            _resurfacing.resurface_by_novelty(
-                self._all,
-                k=k,
-                exclude_ids=exclude_ids,
-                descriptor=descriptor,
-                failed_program_ids=self._failed_program_ids,
-            )
+        return _archive_queries.resurface_by_novelty(
+            self._all, k, descriptor=descriptor, exclude_ids=exclude_ids,
+            failed_program_ids=self._failed_program_ids,
         )
 
     def resurface_by_feedback(
         self, feedback_name: str, k: int, exclude_ids: set[str] | None = None
     ) -> list[Program]:
         """Eligible programs the named LLM feedback grader scored highest."""
-        return self._resurfaced(
-            _resurfacing.resurface_by_feedback(
-                self._all,
-                feedback_name,
-                k=k,
-                exclude_ids=exclude_ids,
-                failed_program_ids=self._failed_program_ids,
-            )
+        return _archive_queries.resurface_by_feedback(
+            self._all, feedback_name, k, exclude_ids=exclude_ids,
+            failed_program_ids=self._failed_program_ids,
         )
 
     def phylogeny_graph(self) -> PhylogenyGraph:
@@ -1707,8 +1680,8 @@ class ProgramDatabase:
         Programs logged without a stored lineage record get one derived from
         their fields, so diagnostic copies and restored history still link.
         """
-        return PhylogenyGraph.from_programs(
-            self._all, failed_program_ids=self._failed_program_ids, strict=False
+        return _archive_queries.phylogeny_graph(
+            self._all, failed_program_ids=self._failed_program_ids
         )
 
     def resurface_stepping_stones(
@@ -1760,10 +1733,6 @@ class ProgramDatabase:
         if limit == 0:
             return []
         return copy.deepcopy(self._failure_records[-limit:])
-
-    @staticmethod
-    def _resurfaced(programs: list[Program]) -> list[Program]:
-        return [_program_snapshot(program) for program in programs]
 
     def failure_index_snapshot(self) -> dict:
         return _failure_index_snapshot(
@@ -3070,24 +3039,6 @@ def _program_history_record(
     if program.static_files:
         record["static_files"] = [dict(item) for item in program.static_files]
     return versioned_record(HISTORY_RECORD_SCHEMA, record)
-
-
-def _program_snapshot(program: Program) -> Program:
-    return Program(
-        id=program.id,
-        code=program.code,
-        fitness=program.fitness,
-        generation=program.generation,
-        parent_id=program.parent_id,
-        lineage=list(program.lineage),
-        metadata=copy.deepcopy(validate_program_metadata(program.metadata)),
-        metrics=validate_program_metrics(program.metrics),
-        evaluation=copy.deepcopy(validate_program_evaluation(program.evaluation)),
-        files=dict(program.files),
-        primary_file=program.primary_file,
-        allowed_reserved_paths=program.allowed_reserved_paths,
-        static_files=program.static_files,
-    )
 
 
 def _diagnostic_programs_from_restore(

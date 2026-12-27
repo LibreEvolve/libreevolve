@@ -115,8 +115,13 @@ def run_matrix(candidate: Callable, *, max_failures: int = 8) -> dict:
                 for i in range(c.m):
                     for j in range(c.n):
                         value = output[i][j]
-                        if (isinstance(value, bool) or not isinstance(value, (int, float))
-                                or not math.isfinite(value)):
+                        try:
+                            finite = (not isinstance(value, bool)
+                                      and isinstance(value, (int, float))
+                                      and math.isfinite(value))
+                        except OverflowError:
+                            finite = False
+                        if not finite:
                             fail('nonfinite', row=i, column=j)
                             continue
                         expected = math.fsum(c.a[i][p] * c.b[p][j] for p in range(c.k))

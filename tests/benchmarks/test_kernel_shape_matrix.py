@@ -43,9 +43,10 @@ def test_wrong_shapes_and_nonfinite_fail_closed(output):
     json.dumps(report, allow_nan=False)
 
 
-def test_nonfinite_and_mismatch_and_failure_details_are_bounded():
+@pytest.mark.parametrize('invalid', [float('nan'), 10**400, -(10**400)])
+def test_nonfinite_and_mismatch_and_failure_details_are_bounded(invalid):
     def broken(case):
-        return [[float('nan') if i == 0 and j == 0 else 999.0 for j in range(case.n)] for i in range(case.m)]
+        return [[invalid if i == 0 and j == 0 else 999.0 for j in range(case.n)] for i in range(case.m)]
 
     report = run_matrix(broken, max_failures=2)
     for c in report['cases']:
@@ -53,6 +54,7 @@ def test_nonfinite_and_mismatch_and_failure_details_are_bounded():
         assert c['failure_count'] == c['shape'][0] * c['shape'][1]
         assert len(c['failures']) == 2
         assert [failure['reason'] for failure in c['failures']] == ['nonfinite', 'mismatch']
+        assert c['failures'][0] == {'reason': 'nonfinite', 'row': 0, 'column': 0}
     json.dumps(report, allow_nan=False)
 
 

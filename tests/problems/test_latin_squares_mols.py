@@ -1,0 +1,95 @@
+from itertools import permutations
+
+import numpy as np
+import pytest
+
+from libreevolve.problems.benchmarks.combinatorial_designs import verify_mols
+
+
+def affine_five():
+    return [
+        [[(row + slope * column) % 5 for column in range(5)] for row in range(5)]
+        for slope in range(1, 5)
+    ]
+
+
+def order_four():
+    # Addition and multiplication in GF(4), represented by two-bit integers.
+    def multiply(a, b):
+        result = 0
+        for _ in range(2):
+            if b & 1:
+                result ^= a
+            b >>= 1
+            a <<= 1
+            if a & 4:
+                a ^= 7
+        return result
+
+    return [
+        [[row ^ multiply(slope, column) for column in range(4)] for row in range(4)]
+        for slope in range(1, 4)
+    ]
+
+
+@pytest.mark.parametrize('squares, order, pair_count', [(affine_five(), 5, 6), (order_four(), 4, 3)])
+def test_known_complete_sets(squares, order, pair_count):
+    result = verify_mols(squares, order)
+    assert result.valid
+    assert result.pair_coverage == 1
+    assert len(result.pair_counts) == pair_count
+    assert all(count == order * order for _, _, count in result.pair_counts)
+    assert result.issues == ()
+
+
+def test_one_bad_pair_invalidates_all_and_score_is_order_independent():
+    a, b, c, _ = affine_five()
+    squares = [a, b, c, a]
+    for ordering in permutations(squares):
+        result = verify_mols(ordering, 5)
+        assert not result.valid
+        assert result.pair_coverage == pytest.approx(130 / 150)
+        assert sorted(count for _, _, count in result.pair_counts) == [5, 25, 25, 25, 25, 25]
+
+
+def test_duplicate_pair():
+    a = affine_five()[0]
+    result = verify_mols([a, a], 5)
+    assert not result.valid
+    assert result.pair_counts == ((0, 1, 5),)
+    assert result.pair_coverage == pytest.approx(0.2)
+
+
+def test_single_latin_square_is_vacuously_valid_without_pair_score():
+    result = verify_mols([affine_five()[0]], 5)
+    assert result.valid
+    assert result.pair_counts == ()
+    assert result.pair_coverage is None
+
+
+def test_numpy_integer_arrays_are_supported():
+    assert verify_mols(np.array(order_four(), dtype=np.int64), np.int64(4)).valid
+
+
+@pytest.mark.parametrize('squares, order', [
+    ([], 5),
+    ([affine_five()[0][:-1]], 5),
+    ([[[0, 1], [1]]], 2),
+    ([[[0, 1], [0, 1]]], 2),  # Rows are permutations; columns are not.
+    ([[[0, 2], [1, 0]]], 2),
+    ([[[0, -1], [1, 0]]], 2),
+    ([[[0, True], [1, 0]]], 2),
+    ([[[0, 1.0], [1, 0]]], 2),
+    ([[[0, '1'], [1, 0]]], 2),
+    ([[[0]]], 0),
+    ([[[0]]], True),
+    ([[[0]]], 1.0),
+    (None, 2),
+    ([None], 2),
+])
+def test_malformed_or_non_latin_inputs_do_not_receive_coverage(squares, order):
+    result = verify_mols(squares, order)
+    assert not result.valid
+    assert result.issues
+    assert result.pair_coverage is None
+    assert result.pair_counts == ()

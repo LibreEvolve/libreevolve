@@ -1,0 +1,119 @@
+"""Internal, offline pairwise summaries of saved program workspaces.
+
+The line ratio is changed lines divided by the sum of lines on both sides,
+with zero for two empty workspaces. Review reasons are prompts for human
+inspection, not findings about intent or correctness.
+"""
+
+from __future__ import annotations
+
+import ast
+from difflib import SequenceMatcher
+from math import isfinite
+from numbers import Real
+
+from libreevolve.core.candidate import extract_evolve_skeleton, validate_skeleton_preserved
+from libreevolve.population.program import Program
+from libreevolve.tools.evotrace import classify_edit
+
+
+def _ast_count(files: dict[str, str]) -> int | None:
+    count = 0
+    for path, source in files.items():
+        if path.endswith(".py"):
+            try:
+                count += sum(1 for _ in ast.walk(ast.parse(source)))
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                return None
+    return count
+
+
+def compare_variants(
+    before: Program | None,
+    after: Program | None,
+    *,
+    broad_edit_line_ratio: float = 0.5,
+) -> dict:
+    """Compare two available programs without running them or returning source.
+
+    A missing Program means unavailable source; an empty Program is available
+    empty source. Region scope is unknown unless every changed text file has a
+    known original skeleton; a demonstrated violation takes precedence over
+    unknown scope elsewhere. Binary members are compared by saved digest only.
+    """
+    if (isinstance(broad_edit_line_ratio, bool)
+            or not isinstance(broad_edit_line_ratio, Real)
+            or not isfinite(broad_edit_line_ratio)
+            or not 0 <= broad_edit_line_ratio <= 1):
+        raise ValueError("broad_edit_line_ratio must be finite and between 0 and 1")
+    result = {
+        "before_id": before.id if before is not None else None,
+        "after_id": after.id if after is not None else None,
+        "status": "missing_source",
+        "lines_added": None, "lines_deleted": None, "files_changed": None,
+        "line_ratio": None, "ast_before": None, "ast_after": None,
+        "ast_delta": None, "edit_class": None,
+        "outside_editable_regions": None, "review_reasons": ["missing_source"],
+    }
+    if before is None or after is None:
+        return result
+
+    old_ws, new_ws = before.workspace(), after.workspace()
+    old, new = old_ws.files, new_ws.files
+    changed = [path for path in sorted(set(old) | set(new)) if old.get(path) != new.get(path)]
+    added = deleted = 0
+    scope_unknown = False
+    scope_violation = False
+    for path in changed:
+        old_text, new_text = old.get(path), new.get(path)
+        a = old_text.splitlines() if old_text is not None else []
+        b = new_text.splitlines() if new_text is not None else []
+        for tag, i, j, k, l in SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
+            if tag in ("replace", "delete"):
+                deleted += j - i
+            if tag in ("replace", "insert"):
+                added += l - k
+        if old_text is None:
+            scope_unknown = True
+            continue
+        try:
+            skeleton = extract_evolve_skeleton(old_text, path=path)
+        except ValueError:
+            scope_unknown = True
+            continue
+        if skeleton is None:
+            scope_unknown = True
+        elif new_text is None or validate_skeleton_preserved(old_text, new_text, path=path):
+            scope_violation = True
+
+    old_static = {item["path"]: item["sha256"] for item in old_ws.static_files}
+    new_static = {item["path"]: item["sha256"] for item in new_ws.static_files}
+    static_changed = {p for p in set(old_static) | set(new_static) if old_static.get(p) != new_static.get(p)}
+    if static_changed:
+        scope_unknown = True
+    total = sum(len(text.splitlines()) for text in old.values()) + sum(
+        len(text.splitlines()) for text in new.values()
+    )
+    ratio = (added + deleted) / total if total else 0.0
+    old_count, new_count = _ast_count(old), _ast_count(new)
+    parse_error = old_count is None or new_count is None
+    reasons = []
+    if (added or deleted) and ratio >= broad_edit_line_ratio:
+        reasons.append("broad_edit")
+    if scope_violation:
+        reasons.append("outside_editable_regions")
+    if parse_error:
+        reasons.append("parse_error")
+    if static_changed:
+        reasons.append("binary_change_unmeasured")
+    result.update(
+        status="parse_error" if parse_error else "changed" if changed or static_changed else "unchanged",
+        lines_added=added, lines_deleted=deleted,
+        files_changed=len(set(changed) | static_changed), line_ratio=ratio,
+        ast_before=old_count, ast_after=new_count,
+        ast_delta=new_count - old_count if old_count is not None and new_count is not None else None,
+        edit_class=classify_edit(old, new).edit_class,
+        outside_editable_regions=True if scope_violation else None if scope_unknown or not changed else False,
+        review_reasons=reasons,
+    )
+    return result

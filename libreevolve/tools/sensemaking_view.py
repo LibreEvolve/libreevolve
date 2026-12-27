@@ -53,7 +53,8 @@ def compare_variants(
     unknown scope elsewhere. Binary members are compared by saved digest only.
     Entry point switches are reported separately without changing file counts;
     the flag is None when either program is unavailable. Classification is
-    unclassifiable if the classifier exceeds the recursion limit.
+    unclassifiable if the classifier exceeds Python's recursion or integer
+    conversion limit.
     """
     if (isinstance(broad_edit_line_ratio, bool)
             or not isinstance(broad_edit_line_ratio, Real)
@@ -123,7 +124,7 @@ def compare_variants(
         reasons.append("binary_change_unmeasured")
     try:
         edit_class = classify_edit(old, new).edit_class
-    except RecursionError:
+    except (RecursionError, ValueError):
         edit_class = "unclassifiable"
     result.update(
         status="parse_error" if parse_error else "changed" if changed or static_changed or entry_point_changed else "unchanged",

@@ -1,4 +1,5 @@
 import json
+import sys
 
 import pytest
 
@@ -127,3 +128,21 @@ def test_deep_expression_classifier_failure_keeps_counts():
     assert result["edit_class"] == "unclassifiable"
     assert result["ast_before"] == result["ast_after"] > 0
     assert (result["lines_added"], result["lines_deleted"], result["files_changed"]) == (1, 1, 1)
+
+
+def test_large_hex_literal_classifier_failure_keeps_counts():
+    before = program("a", "x = 1\n")
+    after = program("b", "x = 0x" + "F" * 4000 + "\n")
+    previous_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(sys.int_info.default_max_str_digits)
+        result = compare_variants(before, after)
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
+
+    assert result["status"] == "changed"
+    assert result["edit_class"] == "unclassifiable"
+    assert result["ast_before"] == result["ast_after"] == 5
+    assert result["ast_delta"] == 0
+    assert (result["lines_added"], result["lines_deleted"], result["files_changed"]) == (1, 1, 1)
+    assert result["review_reasons"] == ["broad_edit"]

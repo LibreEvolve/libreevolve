@@ -57,12 +57,14 @@ def test_loader_smoke():
     assert evaluate(problem.initial_workspaces[0].code)["is_valid"] is True
 
 
-def test_roadmap_lists_overlap_as_available_by_path():
+def test_roadmap_lists_available_math_verifiers():
     roadmap = (PROBLEM.parents[3] / "docs/roadmap.md").read_text()
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
-    assert "Available today" in section
-    assert "libreevolve/problems/benchmarks/erdos_overlap" in section
-    assert "exact verifier" in section
+    available = section.split("Available today", 1)[1].split("- Planned:", 1)[0]
+    assert "libreevolve/problems/benchmarks/erdos_overlap" in available
+    assert "exact verifier" in available
+    assert "van der Waerden coloring verifier" in available
+    assert not any(line.startswith(("<<<<<<<", "=======", ">>>>>>>")) for line in section.splitlines())
 
 
 def test_seed_through_cascade():

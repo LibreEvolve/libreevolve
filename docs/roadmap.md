@@ -105,6 +105,9 @@ offline tests and the "Available today" lists are updated.
 
 ### 2. LLM Ensemble
 
+- Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
+  in `llm/bandit_policies.py` are tested offline; ensemble integration and
+  role-specific exploration settings remain planned.
 - Available today: `llm/ensemble.py` schedules calls across configured backends
   (UCB1 or throughput/depth strategies) with per-role limits and an
   `llm_calls.jsonl` ledger. `llm/backend_registry.py` builds Codex OAuth
@@ -199,8 +202,11 @@ offline tests and the "Available today" lists are updated.
   The Erdős overlap task includes a half-height seed and an exact verifier for
   bounded equal-width rational steps; load it by path at
   `libreevolve/problems/benchmarks/erdos_overlap`. It does not reproduce a
-  reported bound. Research dossiers under [docs](README.md#research) are
-  documentation only.
+  reported bound.
+  A standalone integer van der Waerden coloring verifier checks supplied
+  two-color length-four and length-five and three-color length-three instances;
+  it does not provide a registered benchmark or search. Research dossiers under
+  [docs](README.md#research) are documentation only.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

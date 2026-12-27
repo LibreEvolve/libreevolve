@@ -197,6 +197,10 @@ offline tests and the "Available today" lists are updated.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   Research dossiers under [docs](README.md#research) are documentation only.
+- Available today: the offline register-allocation scoring kernel validates explicit
+  synthetic interference graphs and allocations, and reports weighted spill costs
+  and move savings with a deterministic greedy baseline. CFG extraction, packaged
+  tasks, and held-out generation are still planned.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

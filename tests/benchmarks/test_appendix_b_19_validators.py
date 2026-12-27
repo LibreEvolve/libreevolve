@@ -1,0 +1,85 @@
+"""Offline checks for row-bound Appendix B construction dispatch."""
+
+import pytest
+
+from libreevolve.problems.benchmarks.appendix_b_registry import load_appendix_b_registry
+from libreevolve.problems.benchmarks.appendix_b_validators import (
+    CircleWitness,
+    HeilbronnWitness,
+    KissingWitness,
+    coverage,
+    verify_witness,
+)
+from libreevolve.problems.benchmarks.combinatorial_geometry import baseline_heilbronn
+from libreevolve.problems.benchmarks.geometry_validators import (
+    cross_polytope_kissing,
+    grid_circle_packing,
+)
+
+
+def test_exhaustive_coverage_and_shortfall():
+    registry = load_appendix_b_registry()
+    report = coverage()
+    assert (report.requested, report.rows, report.families, report.shortfall) == (19, 17, 13, 2)
+    assert report.registry_digest == registry.digest
+    assert set(report.supported_ids) == {
+        "b9_n11_min_area", "b10_n13_min_area", "b10_n14_min_area",
+        "b11_d11_lower", "b12_n26_sum_radii", "b12_n32_sum_radii",
+    }
+    assert set(report.supported_ids).isdisjoint(report.pending_ids)
+    assert set(report.supported_ids) | set(report.pending_ids) == {r.row_id for r in registry.rows()}
+    for row in registry.rows():
+        result = verify_witness(row.row_id, None)
+        assert result.status == "pending_evidence"
+        assert result.value is None
+
+
+@pytest.mark.parametrize("row_id", coverage().pending_ids)
+def test_unsupported_witness_and_paper_values_are_pending(row_id):
+    row = load_appendix_b_registry().row(row_id)
+    result = verify_witness(row_id, row.reported.value)
+    assert result.status == "pending_evidence" and result.value is None
+
+
+def test_unknown_id_and_paper_value_are_not_verified():
+    assert verify_witness("missing", None).status == "unknown_row"
+    assert verify_witness("b12_n26_sum_radii", "2.635").status == "invalid_witness"
+    assert verify_witness("b11_d11_lower", 593).status == "invalid_witness"
+
+
+@pytest.mark.parametrize("row_id,n,domain", [
+    ("b9_n11_min_area", 11, "triangle"),
+    ("b10_n13_min_area", 13, "convex_hull"),
+    ("b10_n14_min_area", 14, "convex_hull"),
+])
+def test_heilbronn_baselines_and_wrong_count(row_id, n, domain):
+    result = verify_witness(row_id, HeilbronnWitness(baseline_heilbronn(n, domain)))
+    assert result.status == "valid_witness" and result.value > 0
+    assert verify_witness(row_id, HeilbronnWitness(baseline_heilbronn(n + 1, domain))).status == "invalid_witness"
+
+
+def test_domain_and_malformed_construction_are_rejected():
+    points = baseline_heilbronn(11, "triangle")
+    points[0] = (2, 2)
+    assert verify_witness("b9_n11_min_area", HeilbronnWitness(points)).status == "invalid_witness"
+    assert verify_witness("b9_n11_min_area", HeilbronnWitness([[0]])).status == "invalid_witness"
+    assert verify_witness("b9_n11_min_area", CircleWitness(grid_circle_packing(11))).status == "invalid_witness"
+
+
+def test_circle_counts_and_strict_square():
+    for n, other in ((26, 32), (32, 26)):
+        row = f"b12_n{n}_sum_radii"
+        result = verify_witness(row, CircleWitness(grid_circle_packing(n)))
+        assert result.status == "valid_witness" and result.value > 0
+        assert verify_witness(row, CircleWitness(grid_circle_packing(other))).status == "invalid_witness"
+        assert verify_witness(row, CircleWitness(grid_circle_packing(n, width=2))).status == "invalid_witness"
+
+
+def test_kissing_dimension_and_count_is_computed():
+    row = "b11_d11_lower"
+    result = verify_witness(row, KissingWitness(cross_polytope_kissing(11)))
+    assert result.status == "valid_witness" and result.value == 22
+    assert verify_witness(row, KissingWitness(cross_polytope_kissing(10))).status == "invalid_witness"
+    duplicate = cross_polytope_kissing(11)
+    duplicate[1] = duplicate[0]
+    assert verify_witness(row, KissingWitness(duplicate)).status == "invalid_witness"

@@ -9,7 +9,9 @@ backend calls cannot be interrupted; cancellation waits for them to return.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine, Iterable, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping
+from concurrent.futures import Future
+from contextlib import contextmanager
 from dataclasses import dataclass
 import threading
 from typing import Any, TypeVar
@@ -56,16 +58,24 @@ class ControllerSamplerDispatcher:
         )
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
+        self._start_lock = threading.Lock()
+        self._batch_lock = threading.Lock()
         self._entered = False
         self._closed = False
         self._final_report: dict[str, Any] | None = None
 
     @staticmethod
-    def _run_loop(loop: asyncio.AbstractEventLoop, ready: threading.Event) -> None:
-        asyncio.set_event_loop(loop)
-        ready.set()
+    def _run_loop(loop: asyncio.AbstractEventLoop, ready: Future[None]) -> None:
         try:
+            asyncio.set_event_loop(loop)
+            loop.call_soon(ready.set_result, None)
             loop.run_forever()
+            if not ready.done():
+                raise RuntimeError("sampler loop stopped during startup")
+        except BaseException as exc:
+            if ready.done():
+                raise
+            ready.set_exception(exc)
         finally:
             loop.close()
 
@@ -89,23 +99,29 @@ class ControllerSamplerDispatcher:
         return result
 
     def start(self) -> None:
+        with self._start_lock:
+            self._start()
+
+    def _start(self) -> None:
         if self._closed:
             raise RuntimeError("sampler dispatcher is closed")
         if self._entered:
             return
         loop = asyncio.new_event_loop()
-        ready = threading.Event()
+        ready: Future[None] = Future()
+        running = False
         thread = threading.Thread(target=self._run_loop, args=(loop, ready),
                                   name="libreevolve-async-sampler-dispatch", daemon=True)
         self._loop, self._thread = loop, thread
         try:
             thread.start()
-            ready.wait()
+            ready.result()
+            running = True
             self._call(self._controller.__aenter__)
             self._entered = True
         except BaseException:
             self._closed = True
-            if thread.is_alive():
+            if running:
                 try:
                     self._call(lambda: self._controller.aclose(cancel_pending=True))
                 except BaseException:  # noqa: BLE001 - preserve startup error
@@ -114,14 +130,23 @@ class ControllerSamplerDispatcher:
                     self._stop_loop()
                 except BaseException:  # noqa: BLE001 - preserve startup error
                     pass
-            else:
+            elif thread.ident is None:
                 loop.close()
+            else:
+                # A caller interrupt may also have ended the wait early.
+                if not ready.done() or ready.exception() is None:
+                    try:
+                        loop.call_soon_threadsafe(loop.stop)
+                    except RuntimeError:
+                        pass  # already closed
+                thread.join()
             raise
 
-    def _invoke(self, factory: Callable[[], Coroutine[Any, Any, _T]]) -> _T:
+    @contextmanager
+    def _operation(self) -> Iterator[None]:
         self.start()
         try:
-            return self._call(factory)
+            yield
         except BaseException:
             try:
                 self.close(cancel_pending=True)
@@ -130,12 +155,21 @@ class ControllerSamplerDispatcher:
             raise
 
     def sample_all(self, requests: Iterable[SamplerRequest]) -> list[SamplerOutcome]:
-        """Submit a batch and collect all outcomes in submission order."""
-        return self._invoke(lambda: self._controller.sample_all(requests))
+        """Collect outcomes in order. Reject overlapping batches on this dispatcher."""
+        # The controller has one ordered result stream shared by all collectors.
+        if not self._batch_lock.acquire(blocking=False):
+            raise RuntimeError("a sampler batch is already active")
+        try:
+            with self._operation():
+                batch = list(requests)
+                return self._call(lambda: self._controller.sample_all(batch))
+        finally:
+            self._batch_lock.release()
 
     def record_reward(self, task_id: str, reward: float) -> dict | None:
         """Route a reward to the worker that produced a merged task."""
-        return self._invoke(lambda: self._controller.record_reward(task_id, reward))
+        with self._operation():
+            return self._call(lambda: self._controller.record_reward(task_id, reward))
 
     def close(self, *, cancel_pending: bool = False) -> dict[str, Any]:
         """Drain or cancel queued work, then stop and join the private loop."""

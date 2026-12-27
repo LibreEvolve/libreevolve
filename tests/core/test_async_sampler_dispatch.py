@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 import threading
 
 import pytest
@@ -168,3 +169,118 @@ def test_backend_interrupt_propagates_and_stops_loop():
     assert dispatch._loop.is_closed()
     assert not dispatch._thread.is_alive()
     assert dispatch.controller_report()["validation"]["ok"]
+
+
+
+def _in_thread(call):
+    """Bound waits even if a regression strands a synchronous caller."""
+    result = Future()
+
+    def run():
+        try:
+            result.set_result(call())
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    threading.Thread(target=run, daemon=True).start()
+    return result
+
+
+def test_generator_can_read_live_report_on_calling_thread():
+    with ControllerSamplerDispatcher(
+        lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1
+    ) as dispatch:
+        caller = threading.current_thread()
+
+        def requests():
+            assert threading.current_thread() is caller
+            count = dispatch.controller_report()["submitted_count"]
+            yield SamplerRequest(str(count), "one")
+
+        (outcome,) = dispatch.sample_all(requests())
+        assert outcome.request.request_id == "0"
+
+
+def test_iteration_failure_closes_dispatcher_before_submission():
+    dispatch = ControllerSamplerDispatcher(
+        lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1
+    )
+
+    def requests():
+        assert threading.current_thread() is not dispatch._thread
+        yield SamplerRequest("a", "one")
+        raise ValueError("iteration failed")
+
+    with pytest.raises(ValueError, match="iteration failed"):
+        dispatch.sample_all(requests())
+    assert dispatch.controller_report()["submitted_count"] == 0
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+@pytest.mark.parametrize("during_start", [True, False])
+def test_overlapping_batch_rejected_without_disturbing_owner(monkeypatch, during_start):
+    import asyncio
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            if not during_start and prompt == "one":
+                entered.set()
+                assert release.wait(timeout=5)
+            return prompt, 0
+
+    dispatch = ControllerSamplerDispatcher(Sampler, worker_count=2, queue_capacity=1)
+    if during_start:
+        original_enter = dispatch._controller.__aenter__
+
+        async def delayed_enter():
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 5)
+            return await original_enter()
+
+        monkeypatch.setattr(dispatch._controller, "__aenter__", delayed_enter)
+    else:
+        dispatch.start()
+
+    first = _in_thread(lambda: dispatch.sample_all([SamplerRequest("a", "one")]))
+    try:
+        assert entered.wait(timeout=5)
+        second = _in_thread(lambda: dispatch.sample_all([SamplerRequest("b", "two")]))
+        with pytest.raises(RuntimeError, match="already active"):
+            second.result(timeout=2)
+        assert not first.done()
+    finally:
+        release.set()
+
+    assert [item.request.request_id for item in first.result(timeout=5)] == ["a"]
+    with dispatch:
+        assert dispatch.sample_all([SamplerRequest("b", "two")])[0].sequence == 1
+    assert dispatch.controller_report()["validation"]["ok"]
+
+
+@pytest.mark.parametrize("failure", ["set_event_loop", "run_forever"])
+def test_loop_failure_before_first_callback_wakes_caller(monkeypatch, failure):
+    import asyncio
+
+    dispatch = ControllerSamplerDispatcher(
+        lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1
+    )
+    loop = asyncio.new_event_loop()
+    monkeypatch.setattr(asyncio, "new_event_loop", lambda: loop)
+
+    def fail(*args):
+        raise RuntimeError("loop startup failed")
+
+    if failure == "set_event_loop":
+        monkeypatch.setattr(asyncio, failure, fail)
+    else:
+        monkeypatch.setattr(loop, failure, fail)
+    with pytest.raises(RuntimeError, match="loop startup failed"):
+        _in_thread(dispatch.start).result(timeout=5)
+    assert loop.is_closed()
+    assert not dispatch._thread.is_alive()
+    with pytest.raises(RuntimeError, match="closed"):
+        dispatch.start()

@@ -52,7 +52,7 @@ def _features(source: str | None, exception: str | None) -> Counter[str]:
     if exception and exception.strip():
         signature = exception_signature({"error": exception})
         if signature != "unspecified failure":
-            digest = hashlib.sha256(signature.casefold().encode("utf-8")).hexdigest()
+            digest = hashlib.sha256(signature.casefold().encode("utf-8", errors="surrogatepass")).hexdigest()
             features[f"exception:{digest}"] += 1
     return features
 

@@ -1,4 +1,5 @@
 from dataclasses import asdict
+import json
 
 import pytest
 
@@ -27,6 +28,14 @@ def test_absent_malformed_and_empty():
     assert index.search("def (", "") == []
     assert SemanticFailureRetrieval([], {}).search("x = 1", "") == []
     assert index.search(None, None) == []
+
+
+def test_json_surrogate_exception_is_indexed_and_searchable():
+    exception = json.loads('"ValueError: bad byte \\udcff"')
+    index = SemanticFailureRetrieval([attempt("surrogate", exception)], {"surrogate": "x = 1"})
+    results = index.search(None, exception)
+    assert [result.identifier for result in results] == ["surrogate"]
+    assert results[0].score > 0
 
 
 def test_holdout_excluded_before_weights_and_queries():

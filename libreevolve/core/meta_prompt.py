@@ -3,13 +3,15 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 import hashlib
+from functools import wraps
 import json
 import math
 import re
+from threading import RLock
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Concatenate, ParamSpec, TypeVar
 from uuid import uuid4
 
 from libreevolve.core.artifact_schema import (
@@ -113,13 +115,32 @@ class PromptProgram:
         }
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _serialized(
+    method: Callable[Concatenate["PromptDatabase", _P], _R],
+) -> Callable[Concatenate["PromptDatabase", _P], _R]:
+    """Serialize a complete database operation, including its history append."""
+
+    @wraps(method)
+    def wrapped(self: PromptDatabase, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapped
+
+
 class PromptDatabase:
     """Small evolutionary database for prompt templates.
 
     This is intentionally local and deterministic. It gives prompt instructions
     identity, lineage, selection, scoring, and append-only logs so future
     mutation strategies can evolve prompts without changing the rest of the
-    loop.
+    loop. Concurrent workers must share this instance; independent instances
+    pointing at the same history are not coordinated. Readers use detached
+    snapshots published after each successful update.
     """
 
     def __init__(
@@ -132,7 +153,9 @@ class PromptDatabase:
         seed_semantic_policy: str = "compatibility",
         quarantine_snapshot_retention_mode: str = "redacted",
     ):
+        self._lock = RLock()
         self._programs: dict[str, PromptProgram] = {}
+        self._snapshot: tuple[PromptProgram, ...] = ()
         self._log_path = Path(log_dir) / "prompt_history.jsonl"
         self._quarantine_path = Path(log_dir) / "prompt_history_invalid.jsonl"
         self._reward_bounds = _validate_reward_bounds(reward_bounds)
@@ -169,6 +192,7 @@ class PromptDatabase:
     def seed_semantic_policy(self) -> str:
         return self._seed_semantic_policy
 
+    @_serialized
     def add(self, program: PromptProgram) -> PromptProgram:
         validate_prompt_program(program)
         validate_prompt_template(program.template)
@@ -206,19 +230,22 @@ class PromptDatabase:
         snapshot.metadata = _validate_prompt_metadata(program.metadata, "prompt program metadata")
         self._write("add", snapshot)
         self._programs[snapshot.id] = snapshot
+        self._publish_snapshot()
         return _copy_prompt_program(snapshot)
 
     def select(self) -> PromptProgram:
-        untried = [p for p in self._programs.values() if p.uses == 0]
+        snapshot = self._snapshot
+        untried = [p for p in snapshot if p.uses == 0]
         if untried:
             return _copy_prompt_program(untried[0])
-        total = sum(p.uses for p in self._programs.values())
+        total = sum(p.uses for p in snapshot)
         return _copy_prompt_program(max(
-            self._programs.values(),
+            snapshot,
             key=lambda p: p.mean_reward
             + self._explore_coeff * math.sqrt(math.log(total + 1) / p.uses),
         ))
 
+    @_serialized
     def record_result(self, prompt_id: str, reward: float, metadata: dict | None = None) -> None:
         program = self._get_program(
             prompt_id,
@@ -283,8 +310,10 @@ class PromptDatabase:
             program.reward_sum = previous_reward_sum
             program.metadata = previous_metadata
             raise
+        self._publish_snapshot()
 
 
+    @_serialized
     def mutate(
         self,
         parent_id: str,
@@ -352,6 +381,7 @@ class PromptDatabase:
         )
         return self.add(child)
 
+    @_serialized
     def reject_mutation(
         self,
         parent_id: str,
@@ -378,7 +408,11 @@ class PromptDatabase:
         self._reject_mutation(parent, template, generation, error, metadata)
 
     def all(self) -> list[PromptProgram]:
-        return [_copy_prompt_program(program) for program in self._programs.values()]
+        return [_copy_prompt_program(program) for program in self._snapshot]
+
+    def _publish_snapshot(self) -> None:
+        # Published programs are never mutated; readers copy from this tuple.
+        self._snapshot = tuple(_copy_prompt_program(p) for p in self._programs.values())
 
     def _restore_from_history(self) -> None:
         restored: dict[str, PromptProgram] = {}
@@ -421,6 +455,7 @@ class PromptDatabase:
             _validate_prompt_history_update(previous, program, line_number, event)
             restored[program.id] = program
         self._programs = restored
+        self._publish_snapshot()
 
     def _get_program(
         self,
@@ -537,6 +572,7 @@ class PromptDatabase:
             parent.reward_sum = previous_reward_sum
             parent.metadata = previous_metadata
             raise
+        self._publish_snapshot()
 
     def _write_reference_error(
         self,

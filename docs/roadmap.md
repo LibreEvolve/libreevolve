@@ -105,6 +105,9 @@ offline tests and the "Available today" lists are updated.
 
 ### 2. LLM Ensemble
 
+- Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
+  in `llm/bandit_policies.py` are tested offline; ensemble integration and
+  role-specific exploration settings remain planned.
 - Available today: `llm/ensemble.py` schedules calls across configured backends
   (UCB1 or throughput/depth strategies) with per-role limits and an
   `llm_calls.jsonl` ledger. `llm/backend_registry.py` builds Codex OAuth
@@ -202,7 +205,10 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
-  Research dossiers under [docs](README.md#research) are documentation only.
+  A standalone integer van der Waerden coloring verifier checks supplied
+  two-color length-four and length-five and three-color length-three instances;
+  it does not provide a registered benchmark or search. Research dossiers under
+  [docs](README.md#research) are documentation only.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

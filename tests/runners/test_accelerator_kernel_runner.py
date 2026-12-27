@@ -1,0 +1,105 @@
+import numpy as np
+import pytest
+
+from libreevolve.runners.accelerator_kernel import measure_kernel
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0
+
+    def __call__(self):
+        return self.now
+
+
+def test_completion_is_timed_and_warmups_excluded():
+    clock = Clock()
+    calls = []
+    durations = iter([100_000, 200_000, 1_000, 4_000, 2_000, 3_000])
+
+    def kernel(x):
+        calls.append(x.copy())
+        return x * 2
+
+    def complete(result):
+        clock.now += next(durations)
+        return result
+
+    result = measure_kernel(kernel, lambda x: x * 2, shapes=[(2, 3)], warmups=2,
+                            repeats=4, complete=complete, clock_ns=clock)
+    assert len(calls) == 6
+    assert result[0].samples_us == (1, 4, 2, 3)
+    assert result[0].median_us == 2.5
+    assert result[0].p90_us == 4  # nearest rank
+
+
+def test_seeded_shapes_and_mutation_isolation():
+    seen = []
+
+    def mutating(x):
+        seen.append(x.copy())
+        x *= 2
+        return x
+
+    a = measure_kernel(mutating, lambda x: x * 2, warmups=0, repeats=1, seed=7)
+    first = [x.copy() for x in seen]
+    seen.clear()
+    b = measure_kernel(mutating, lambda x: x * 2, warmups=0, repeats=1, seed=7)
+    assert [r.shape for r in a] == [r.shape for r in b]
+    assert any(np.prod(x.shape) == 1 for x in first)
+    assert any(x.ndim == 2 and x.shape[0] != x.shape[1] for x in first)
+    assert all(np.array_equal(x, y) for x, y in zip(first, seen))
+
+
+@pytest.mark.parametrize('kernel', [
+    lambda x: np.zeros((1, x.shape[1])),
+    lambda x: np.full_like(x, np.nan),
+    lambda x: np.pad(x[:-1], ((0, 1), (0, 0))),
+])
+def test_bad_output_rejected(kernel):
+    with pytest.raises(ValueError):
+        measure_kernel(kernel, lambda x: x, shapes=[(3, 5)], warmups=0, repeats=1)
+
+
+def test_reference_mutation_cannot_change_kernel_input():
+    def reference(x):
+        x *= 2
+        return x
+    measure_kernel(lambda x: x * 2, reference, shapes=[(3, 5)], warmups=0, repeats=1)
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'atol': -1}, {'rtol': float('nan')}, {'rtol': float('inf')},
+    {'atol': True}, {'repeats': 0}, {'warmups': -1}, {'shapes': []},
+    {'shapes': [(0, 2)]},
+])
+def test_invalid_options_rejected_before_call(kwargs):
+    calls = []
+    with pytest.raises(ValueError):
+        measure_kernel(lambda x: calls.append(x), lambda x: x, **kwargs)
+    assert not calls
+
+
+def test_tolerances_and_reference_finiteness():
+    measure_kernel(lambda x: x + 0.01, lambda x: x, shapes=[(1,)],
+                   atol=0.02, rtol=0, warmups=0, repeats=1)
+    with pytest.raises(ValueError):
+        measure_kernel(lambda x: x + 0.01, lambda x: x, shapes=[(1,)],
+                       atol=0, rtol=0, warmups=0, repeats=1)
+    with pytest.raises(ValueError):
+        measure_kernel(lambda x: x, lambda x: x * np.nan, shapes=[(1,)],
+                       warmups=0, repeats=1)
+
+
+def test_incorrect_later_iteration_and_completion_failure_propagate():
+    count = 0
+    def kernel(x):
+        nonlocal count
+        count += 1
+        return x if count == 1 else x + 1
+    with pytest.raises(ValueError):
+        measure_kernel(kernel, lambda x: x, shapes=[(1,)], warmups=1, repeats=1)
+    def fail(_):
+        raise RuntimeError('completion failed')
+    with pytest.raises(RuntimeError, match='completion failed'):
+        measure_kernel(lambda x: x, lambda x: x, shapes=[(1,)], complete=fail)

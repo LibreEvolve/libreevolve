@@ -30,7 +30,9 @@ def analyze_bidirectional_lineage(
     the winning program and all its parent ancestors. Ties use the graph's
     rounded score convention then the smallest program id. Yield groups count
     programs and final unique elites by the program's recorded mutation mode
-    or producing backend; missing labels are represented by null. Descendant
+    or producing backend. Backend yields group by the producing call's index
+    and name, or by name alone when the index is missing. The backend_idx and
+    label fields are null when unavailable. Descendant
     counts are summed per program and may overlap across ancestors; maximum
     gain is the largest available individual gain in the group. A program
     is counted once per group, not once per island or inspiration reference.
@@ -89,19 +91,24 @@ def analyze_bidirectional_lineage(
         mode = mode if isinstance(mode, str) and mode else None
         # Match RunLineage.check: legacy calls may omit the mutation role.
         producing = [call for call in lineage.calls if call.role in (None, "mutation")]
-        backend = producing[-1].backend_name if producing else None
+        call = producing[-1] if producing else None
+        backend = (call.backend_idx, call.backend_name) if call else (None, None)
         for name, label in (("mutation_mode_yield", mode), ("backend_yield", backend)):
             groups[name][label].append(lineage.program_id)
     yields = {
         name: [{
-            "label": label,
+            "label": label[1] if name == "backend_yield" else label,
+            **({"backend_idx": label[0]} if name == "backend_yield" else {}),
             "program_count": len(ids),
             "elite_count": len(set(ids) & elite_ids),
             "descendant_count": sum(by_id[pid]["descendant_count"] for pid in ids),
             "elite_descendant_count": sum(by_id[pid]["elite_descendant_count"] for pid in ids),
             "max_progeny_gain": max((by_id[pid]["max_progeny_gain"] for pid in ids
                                      if by_id[pid]["max_progeny_gain"] is not None), default=None),
-        } for label, ids in sorted(values.items(), key=lambda item: (item[0] is not None, item[0] or ""))]
+        } for label, ids in sorted(values.items(), key=lambda item: (
+            (item[0][0] is not None, item[0][0] if item[0][0] is not None else 0,
+             item[0][1] is not None, item[0][1] or "")
+            if name == "backend_yield" else (item[0] is not None, item[0] or "")))]
         for name, values in groups.items()
     }
     return {"schema": "libreevolve.bidirectional_lineage.v1", "winner_id": winner,

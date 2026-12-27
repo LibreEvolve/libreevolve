@@ -151,3 +151,30 @@ def test_gain_overflow_is_rejected():
     replay["archive_state"]["archive_contents"]["islands"] = []
     with pytest.raises(ValueError, match="finite float range"):
         analyze_bidirectional_lineage([row("a", None, -1e308), row("b", "a", 1e308)], replay)
+
+
+def test_backend_yields_keep_slots_and_legacy_names_distinct():
+    history = [row("root", None, 0.1)]
+    for pid, idx, name in [("first", 0, "model"), ("second", 1, "model"),
+                           ("legacy1", None, "model"), ("legacy2", None, "model"),
+                           ("unnamed", 2, None)]:
+        child = row(pid, "root", 0.5)
+        child["metadata"]["llm_calls"] = [
+            {"role": "mutation", "backend_idx": idx, "backend_name": name},
+            {"role": "review", "backend_idx": 9, "backend_name": "reviewer"},
+        ]
+        history.append(child)
+    _, replay = evidence()
+    replay["archive_state"]["archive_contents"]["islands"] = [
+        {"archive": {"elite_program_ids": ["second"]}}
+    ]
+    result = analyze_bidirectional_lineage(history, replay)
+    groups = {(group["backend_idx"], group["label"]): group
+              for group in result["backend_yield"]}
+    assert list(groups) == [(None, None), (None, "model"), (0, "model"),
+                            (1, "model"), (2, None)]
+    assert (groups[(0, "model")]["program_count"], groups[(0, "model")]["elite_count"]) == (1, 0)
+    assert (groups[(1, "model")]["program_count"], groups[(1, "model")]["elite_count"]) == (1, 1)
+    assert groups[(None, "model")]["program_count"] == 2
+    assert groups[(2, None)]["program_count"] == 1
+    assert all("backend_idx" not in group for group in result["mutation_mode_yield"])

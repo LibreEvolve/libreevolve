@@ -94,6 +94,44 @@ def test_wide_archive_bounds(bounds, score, expected):
     assert float(rect.attrib['data-score']) == pytest.approx(expected)
 
 
+def test_equal_weights_survive_normalization_underflow():
+    archive = MAPElites(bins=2, perf_bounds=(0, 1e308), complexity_max_chars=20)
+    for code in ("x=0", "x=12345678901234567890"):
+        archive.add(Program(code=code, fitness=2e-16, evaluation={"is_valid": True}))
+    report = json.loads(report_json(archive.state_snapshot()))
+    assert [cell["normalized_score"] for cell in report["cells"]] == [0.0, 0.0]
+    assert report["entropy"] == pytest.approx(math.log(2))
+    assert report["qd_score"] == math.ulp(0.0)
+
+
+def test_entropy_uses_clamped_distances_before_rounding():
+    state = snapshot([((0, 0, 0), -1), ((0, 1, 0), 3e-16), ((1, 0, 0), 5e-16)])
+    state["perf_bounds"] = [1e-16, 1e308]
+    report = illumination_report(state)
+    assert report["entropy"] == pytest.approx(-sum(p * math.log(p) for p in (1/3, 2/3)))
+
+
+def test_entropy_term_survives_probability_underflow():
+    state = snapshot([((0, 0, 0), 2e-16), ((0, 1, 0), 1e308)])
+    state["perf_bounds"] = [0, 1e308]
+    # The probability rounds to zero, but -p log(p) is representable.
+    assert illumination_report(state)["entropy"] == 1.49e-321
+
+
+def test_entropy_accumulates_terms_below_float_range():
+    state = snapshot([((0, 0, 0), 2e-19), ((0, 1, 0), 2e-19), ((1, 0, 0), 1e308)])
+    state["perf_bounds"] = [0, 1e308]
+    # Each small term is about 1.5e-324, together they round up.
+    assert illumination_report(state)["entropy"] == math.ulp(0.0)
+
+
+def test_entropy_preserves_dominant_weight_contribution():
+    state = snapshot([((0, 0, 0), 1e-19), ((0, 1, 0), 10)])
+    # The larger probability rounds to one, but contributes about 1e-20.
+    expected = 1e-20 * (1 - math.log(1e-20))
+    assert illumination_report(state)["entropy"] == pytest.approx(expected, rel=1e-12, abs=0)
+
+
 def test_deterministic_json_svg_and_empty_vs_zero():
     state = snapshot([((1, 0, 0), 5), ((0, 0, 0), 0), ((0, 1, 1), 10)])
     state["descriptor_axes"] = ['x<&"', "y> &", "z <"]

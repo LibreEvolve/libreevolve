@@ -19,6 +19,8 @@ from __future__ import annotations
 import html
 import json
 import math
+import sys
+from fractions import Fraction
 from typing import Any
 
 
@@ -58,7 +60,9 @@ def _read(snapshot: object) -> tuple[int, list[str], list[dict[str, Any]]]:
     lo, hi = (_number(value, "perf_bounds") for value in bounds)
     if lo >= hi:
         raise ValueError("perf_bounds must be ordered")
-    span = hi - lo
+    # Keep ratios exact until output. Even the span can exceed float range.
+    lower = Fraction(lo)
+    span = Fraction(hi) - lower
     records = snapshot.get("cells")
     if not isinstance(records, list):
         raise ValueError("cells must be a list")
@@ -78,25 +82,34 @@ def _read(snapshot: object) -> tuple[int, list[str], list[dict[str, Any]]]:
         score = _number(record.get("selection_score"), "selection_score")
         # Clamp before subtraction, avoiding overflow on out-of-bound scores.
         clamped = min(hi, max(lo, score))
-        if math.isfinite(span):
-            normalized = (clamped - lo) / span
-        else:
-            normalized = (clamped / 2 - lo / 2) / (hi / 2 - lo / 2)
+        normalized = (Fraction(clamped) - lower) / span
         cells.append({"cell": list(key), "selection_score": score, "normalized_score": normalized})
     cells.sort(key=lambda cell: cell["cell"])
     return bins, list(axes), cells
+
+
+def _entropy_term(probability: Fraction) -> Fraction:
+    p = float(probability)
+    if p < sys.float_info.min:
+        # The product can still be representable when p rounds to zero.
+        log_inverse = math.log(probability.denominator) - math.log(probability.numerator)
+    elif p > 0.5:
+        # Compute the difference before rounding a dominant weight to one.
+        log_inverse = -math.log1p(float(probability - 1))
+    else:
+        log_inverse = -math.log(p)
+    return probability * Fraction(log_inverse)
 
 
 def illumination_report(snapshot: object) -> dict[str, Any]:
     """Return a deterministic JSON-compatible report for the full 3D grid."""
     bins, axes, cells = _read(snapshot)
     total = bins ** 3
-    qd_score = math.fsum(cell["normalized_score"] for cell in cells)
-    entropy = -math.fsum(
-        (cell["normalized_score"] / qd_score) * math.log(cell["normalized_score"] / qd_score)
-        for cell in cells if cell["normalized_score"] > 0
-        and cell["normalized_score"] / qd_score > 0
-    ) if qd_score else 0.0
+    weights = [cell["normalized_score"] for cell in cells if cell["normalized_score"]]
+    qd_score = sum(weights, Fraction())
+    entropy = sum(_entropy_term(weight / qd_score) for weight in weights)
+    for cell in cells:
+        cell["normalized_score"] = float(cell["normalized_score"])
     return {
         "schema": "libreevolve.illumination.v1",
         "bins": bins,
@@ -104,9 +117,9 @@ def illumination_report(snapshot: object) -> dict[str, Any]:
         "total_cells": total,
         "occupied_cells": len(cells),
         "coverage_percent": 100 * (len(cells) / total),
-        "qd_score": qd_score,
+        "qd_score": float(qd_score),
         "max_selection_score": max((cell["selection_score"] for cell in cells), default=None),
-        "entropy": entropy,
+        "entropy": float(entropy),
         "cells": cells,
     }
 
@@ -135,7 +148,7 @@ def render_svg(snapshot: object, *, slice_index: int = 0) -> str:
             if cell is None:
                 fill, occupied, score = "#eeeeee", "false", ""
             else:
-                score_value = cell["normalized_score"]
+                score_value = float(cell["normalized_score"])
                 intensity = round(255 * (1 - score_value))
                 fill = f"#{intensity:02x}{intensity:02x}ff"
                 occupied, score = "true", format(score_value, ".17g")

@@ -1,0 +1,142 @@
+"""Standalone, immutable content-addressed candidate workspace snapshots.
+
+``save`` returns the SHA-256 key of a versioned JSON index. ``load`` accepts
+that key and verifies both the index and every referenced object. The store
+never changes the existing workspace persistence or garbage collection policy.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+from libreevolve.core.candidate import CandidateWorkspace
+
+_KEY = re.compile(r"[0-9a-f]{64}\Z")
+_SCHEMA = "libreevolve.cas_workspace.v1"
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _key(value: object) -> str:
+    if not isinstance(value, str) or _KEY.fullmatch(value) is None:
+        raise ValueError("Invalid SHA-256 key")
+    return value
+
+
+class CASWorkspaceStore:
+    """Store workspace snapshots under a caller-supplied run directory."""
+
+    def __init__(self, run_dir: str | Path):
+        self.run_dir = Path(run_dir)
+
+    def _read(self, directory: str, key: object, size: int | None = None) -> bytes:
+        digest = _key(key)
+        data = (self.run_dir / directory / digest).read_bytes()
+        if _digest(data) != digest or (size is not None and len(data) != size):
+            raise ValueError(f"Corrupt {directory} entry: {digest}")
+        return data
+
+    def _put(self, directory: str, data: bytes) -> str:
+        digest = _digest(data)
+        folder = self.run_dir / directory
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / digest
+        if target.exists():
+            self._read(directory, digest, len(data))
+            return digest
+        fd, temp = tempfile.mkstemp(prefix=".tmp-", dir=folder)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            try:
+                os.link(temp, target)
+            except FileExistsError:
+                pass
+            self._read(directory, digest, len(data))
+        finally:
+            os.unlink(temp)
+        return digest
+
+    def save(self, workspace: CandidateWorkspace) -> str:
+        """Validate and save a workspace, returning its immutable index key."""
+        record = workspace.to_dict()
+        static = record.get("static_files", [])
+        # Check every asset before writing anything, including otherwise valid text.
+        if any("content_b64" not in item or "source_copy_path" in item for item in static):
+            raise ValueError("CAS requires embedded static file content, not external references")
+        blobs: dict[str, bytes] = {}
+        files = {}
+        for path, content in record["files"].items():
+            data = content.encode("utf-8")
+            digest = _digest(data)
+            blobs[digest] = data
+            files[path] = {"sha256": digest, "bytes": len(data)}
+        static_index = []
+        for item in static:
+            entry = dict(item)
+            data = base64.b64decode(entry.pop("content_b64"), validate=True)
+            blobs[_digest(data)] = data
+            static_index.append(entry)
+        index = {
+            "schema": _SCHEMA,
+            "primary_file": record["primary_file"],
+            "allowed_reserved_paths": record.get("allowed_reserved_paths", []),
+            "files": files,
+            "static_files": static_index,
+        }
+        encoded = json.dumps(index, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        for data in blobs.values():
+            self._put("objects", data)
+        return self._put("indexes", encoded)
+
+    def load(self, key: str) -> CandidateWorkspace:
+        """Restore a snapshot after checking the index, bytes and workspace rules."""
+        raw = self._read("indexes", key)
+        try:
+            index = json.loads(raw)
+            if not isinstance(index, dict) or set(index) != {
+                "schema", "primary_file", "allowed_reserved_paths", "files", "static_files"
+            } or index["schema"] != _SCHEMA:
+                raise ValueError("Unsupported CAS workspace index")
+            if not isinstance(index["files"], dict) or not index["files"]:
+                raise ValueError("Invalid CAS files")
+            if not isinstance(index["static_files"], list):
+                raise ValueError("Invalid CAS static files")
+            files = {}
+            for path, entry in index["files"].items():
+                if not isinstance(entry, dict) or set(entry) != {"sha256", "bytes"}:
+                    raise ValueError("Invalid CAS file entry")
+                size = self._size(entry["bytes"])
+                files[path] = self._read("objects", entry["sha256"], size).decode("utf-8")
+            static = []
+            for item in index["static_files"]:
+                if not isinstance(item, dict) or "content_b64" in item or "source_copy_path" in item:
+                    raise ValueError("Invalid CAS static entry")
+                entry = dict(item)
+                data = self._read("objects", entry["sha256"], self._size(entry["bytes"]))
+                entry["content_b64"] = base64.b64encode(data).decode("ascii")
+                static.append(entry)
+            return CandidateWorkspace.from_dict({
+                "files": files,
+                "primary_file": index["primary_file"],
+                "allowed_reserved_paths": index["allowed_reserved_paths"],
+                "static_files": static,
+            })
+        except (KeyError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Invalid CAS workspace index") from exc
+
+    @staticmethod
+    def _size(value: object) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("Invalid CAS object length")
+        return value

@@ -1,0 +1,124 @@
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+
+import pytest
+
+from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.cas_store import CASWorkspaceStore
+
+
+def test_round_trip_and_legacy_workspace(tmp_path):
+    workspace = CandidateWorkspace(
+        {"src/é.py": "print('雪')\r\n", "copy.txt": "print('雪')\r\n", "asset.bin": b"\x00\xff"},
+        primary_file="src/é.py",
+    )
+    # Existing JSON records and direct materialization remain usable.
+    legacy = CandidateWorkspace.from_dict(json.loads(json.dumps(workspace.to_dict())))
+    legacy.materialize(tmp_path / "legacy")
+    store = CASWorkspaceStore(tmp_path / "run")
+    key = store.save(legacy)
+    restored = store.load(key)
+    assert restored.to_dict() == workspace.to_dict()
+    restored.materialize(tmp_path / "restored")
+    assert (tmp_path / "restored/asset.bin").read_bytes() == b"\x00\xff"
+    assert len(list((tmp_path / "run/objects").iterdir())) == 2
+
+
+def test_reject_external_static_without_writes(tmp_path):
+    record = {"path": "asset", "kind": "static", "sha256": "0" * 64, "bytes": 0}
+    workspace = CandidateWorkspace({"main.py": "x"}, static_files=(record,))
+    store = CASWorkspaceStore(tmp_path / "run")
+    with pytest.raises(ValueError, match="embedded"):
+        store.save(workspace)
+    assert not (tmp_path / "run").exists()
+
+
+@pytest.mark.parametrize("key", ["../escape", "A" * 64, "f" * 63, "f" * 65, "", 5])
+def test_invalid_keys(tmp_path, key):
+    with pytest.raises(ValueError):
+        CASWorkspaceStore(tmp_path).load(key)
+
+
+def test_corrupt_and_missing_objects_and_index(tmp_path):
+    store = CASWorkspaceStore(tmp_path)
+    workspace = CandidateWorkspace.from_code("value")
+    key = store.save(workspace)
+    obj = tmp_path / "objects" / hashlib.sha256(b"value").hexdigest()
+    obj.write_bytes(b"wrong")
+    with pytest.raises(ValueError):
+        store.load(key)
+    with pytest.raises(ValueError):
+        store.save(workspace)
+    obj.unlink()
+    with pytest.raises(FileNotFoundError):
+        store.load(key)
+    index = tmp_path / "indexes" / key
+    index.write_bytes(b"{}")
+    with pytest.raises(ValueError):
+        store.load(key)
+
+
+def test_concurrent_saves(tmp_path):
+    store = CASWorkspaceStore(tmp_path)
+    workspace = CandidateWorkspace({"main.py": "abc", "x": b"\x00\xff"})
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        keys = list(pool.map(lambda _: store.save(workspace), range(30)))
+    assert len(set(keys)) == 1
+    assert store.load(keys[0]).to_dict() == workspace.to_dict()
+    assert len(list((tmp_path / "objects").iterdir())) == 2
+
+
+def test_storage_reduction_for_hundred_snapshots(tmp_path):
+    store = CASWorkspaceStore(tmp_path)
+    original = 0
+    keys = []
+    for i in range(100):
+        workspace = CandidateWorkspace({
+            "main.py": "shared text\n" * 10 + f"# {i}\n",
+            "lib.py": "helper text\n" * 3000,
+            "asset.bin": b"data\x00" * 6000,
+        })
+        original += sum(len(x.encode()) for x in workspace.files.values())
+        original += sum(int(x["bytes"]) for x in workspace.static_files)
+        keys.append(store.save(workspace))
+    stored = sum(p.stat().st_size for d in ("objects", "indexes") for p in (tmp_path / d).iterdir())
+    assert stored * 10 < original
+    assert all(store.load(key).code.endswith(f"# {i}\n") for i, key in enumerate(keys))
+
+
+def test_index_entries_are_validated_even_when_index_digest_matches(tmp_path):
+    store = CASWorkspaceStore(tmp_path)
+    key = store.save(CandidateWorkspace.from_code("hello"))
+    index = json.loads((tmp_path / "indexes" / key).read_bytes())
+
+    def put_index(value):
+        data = json.dumps(value).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        (tmp_path / "indexes" / digest).write_bytes(data)
+        return digest
+
+    index["files"]["main.py"]["bytes"] = 9
+    with pytest.raises(ValueError):
+        store.load(put_index(index))
+    index["files"]["main.py"]["bytes"] = 5
+    index["files"]["../bad"] = index["files"].pop("main.py")
+    index["primary_file"] = "../bad"
+    with pytest.raises(ValueError):
+        store.load(put_index(index))
+    index["schema"] = "future"
+    with pytest.raises(ValueError):
+        store.load(put_index(index))
+
+
+def test_failed_atomic_creation_cleans_temporary_file(tmp_path, monkeypatch):
+    store = CASWorkspaceStore(tmp_path)
+
+    def fail_link(*args):
+        raise OSError("injected failure")
+
+    monkeypatch.setattr("libreevolve.core.cas_store.os.link", fail_link)
+    with pytest.raises(OSError, match="injected"):
+        store.save(CandidateWorkspace.from_code("hello"))
+    assert not list((tmp_path / "objects").iterdir())
+    assert not (tmp_path / "indexes").exists()

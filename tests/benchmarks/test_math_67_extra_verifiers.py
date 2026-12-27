@@ -7,6 +7,7 @@ import pytest
 from libreevolve.problems.benchmarks.math_67_extra_verifiers import (
     MAX_DIMENSION,
     MAX_PRIME,
+    MAX_SIDON_BITS,
     MAX_SIDON_ELEMENTS,
     verify_kakeya,
     verify_sidon,
@@ -26,6 +27,19 @@ def test_sidon_duplicates_and_invalid_values() -> None:
     assert result.duplicate == (0, 1)
     for values in ([1, True], [1, 2.0], list(range(MAX_SIDON_ELEMENTS + 1))):
         assert not verify_sidon(values).valid
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_sidon_integer_bit_length_limit(sign: int) -> None:
+    assert verify_sidon([0, sign * ((1 << MAX_SIDON_BITS) - 1)]).valid
+    result = verify_sidon([0, sign * (1 << MAX_SIDON_BITS)])
+    assert not result.valid
+    assert result.issue == "element bit length limit exceeded"
+
+
+def test_sidon_rejects_large_distinct_values_before_sum_enumeration() -> None:
+    values = [(1 << 65536) + (1 << i) for i in range(MAX_SIDON_ELEMENTS)]
+    assert verify_sidon(values).issue == "element bit length limit exceeded"
 
 
 def test_kakeya_full_plane_and_missing_direction() -> None:

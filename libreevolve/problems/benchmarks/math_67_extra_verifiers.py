@@ -12,6 +12,7 @@ from itertools import product
 from typing import Sequence
 
 MAX_SIDON_ELEMENTS = 1024
+MAX_SIDON_BITS = 1024
 MAX_DIMENSION = 4
 MAX_PRIME = 31
 MAX_FIELD_POINTS = 100_000
@@ -35,13 +36,19 @@ class KakeyaVerification:
 
 
 def verify_sidon(elements: Sequence[int]) -> SidonVerification:
-    """Check distinct integer elements and all unordered sums, diagonals included."""
+    """Check distinct integers and unordered sums, diagonals included.
+
+    Each integer's magnitude is limited to 1024 bits, so even at the element
+    limit the stored sums have at most 1025 bits each.
+    """
     if not isinstance(elements, (list, tuple)) or len(elements) > MAX_SIDON_ELEMENTS:
         return SidonVerification(False, "elements must be a bounded list or tuple")
     seen: dict[int, int] = {}
     for i, value in enumerate(elements):
         if type(value) is not int:
             return SidonVerification(False, "elements must be integers")
+        if value.bit_length() > MAX_SIDON_BITS:
+            return SidonVerification(False, "element bit length limit exceeded")
         if value in seen:
             return SidonVerification(False, "duplicate element", duplicate=(seen[value], i))
         seen[value] = i

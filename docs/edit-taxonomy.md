@@ -60,3 +60,32 @@ then deleted again.
   paper's multi-label LLM-judge labels (arXiv:2605.20086), and nothing here
   is comparable with that paper's reported numbers.
 - A `libreevolve show` integration and a CLI subcommand are follow-ups.
+
+## Private winning-lineage diff exhibit
+
+A separate offline exporter reconstructs the recorded winner's primary-parent
+chain and writes source-bearing JSON and Markdown to a new private directory:
+
+```bash
+python -m libreevolve.tools.lineage_diff_export RUN --out-dir PRIVATE_EXHIBIT
+```
+
+It uses `runtime.best_artifact_export.validator_boundary_binding.best_program_id`
+from a completed best-artifact export, not a score-based tie break. Runs without
+that binding cannot identify the winner and are rejected. It follows history
+`parent_id` links to a generation-zero seed, excluding sibling branches and
+inspiration links. Duplicate IDs, cycles, missing ancestors, inconsistent
+lineage and missing saved source stop the export. It never reads the current
+workspace as a replacement and does not execute candidate code.
+
+Each chronological step contains unified file diffs, the existing rule-based
+edit classification, a fitness delta, and deltas for finite numeric metrics
+present on both sides. Deltas are child minus parent, rounded to nine decimal
+places; matching names alone do not establish matching units, evaluator
+versions, or optimization direction. Missing or nonnumeric values are omitted.
+The exhibit is observational and does not independently verify acceptance,
+fitness, or source provenance.
+
+Both outputs contain candidate source. Keep the destination private and outside
+public share bundles; the exporter does not publish, sanitize, or add content
+to public records. Protect the destination according to local access rules.

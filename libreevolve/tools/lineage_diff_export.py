@@ -1,0 +1,241 @@
+"""Private, offline source-diff exhibit for a recorded best candidate.
+
+Run ``python -m libreevolve.tools.lineage_diff_export RUN --out-dir PRIVATE``.
+The destination must be new and outside the run. Both files contain source;
+keep them private and separate from public share records. The winner must be
+identified by a completed best-artifact validator boundary binding. No source
+is read from the current workspace or executed.
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import math
+from pathlib import Path
+import re
+import shutil
+import sys
+
+from libreevolve.core.jsonl import iter_strict_jsonl_objects, load_strict_json_object
+from libreevolve.core.proposal_lineage import lineage_from_history_record
+from libreevolve.tools.evotrace import EDIT_TAXONOMY_VERSION, classify_edit
+
+SCHEMA = "libreevolve.lineage_diff_export.v1"
+
+
+class LineageExportError(ValueError):
+    """The recorded winner or its history cannot be reconstructed."""
+
+
+def _object(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _sources(row: dict) -> dict[str, str]:
+    files = row.get("files")
+    if files:
+        if not isinstance(files, dict) or not all(
+            isinstance(k, str) and k and isinstance(v, str) for k, v in files.items()
+        ):
+            raise LineageExportError(f"unavailable source for {row['id']!r}")
+        primary = row.get("primary_file")
+        if primary is not None and (not isinstance(primary, str) or primary not in files):
+            raise LineageExportError(f"unavailable source for {row['id']!r}")
+        return dict(files)
+    if files not in (None, {}):
+        raise LineageExportError(f"unavailable source for {row['id']!r}")
+    code = row.get("code")
+    if isinstance(code, str):
+        primary = row.get("primary_file") or "main.py"
+        if isinstance(primary, str):
+            return {primary: code}
+    raise LineageExportError(f"unavailable source for {row['id']!r}")
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _delta(a: object, b: object) -> float | None:
+    left, right = _number(a), _number(b)
+    if left is None or right is None:
+        return None
+    value = right - left
+    return round(value, 9) if math.isfinite(value) else None
+
+
+def _metric_deltas(parent: dict, child: dict) -> dict:
+    a, b = _object(parent.get("metrics")), _object(child.get("metrics"))
+    result = {}
+    for key in sorted(a.keys() & b.keys()):
+        delta = _delta(a[key], b[key])
+        if delta is not None:
+            result[key] = delta
+    return result
+
+
+def _diff(path: str, old: str | None, new: str | None) -> str:
+    # splitlines keeps exact source line endings, including a missing final LF.
+    lines = difflib.unified_diff(
+        [] if old is None else old.splitlines(keepends=True),
+        [] if new is None else new.splitlines(keepends=True),
+        fromfile="/dev/null" if old is None else "a/" + path,
+        tofile="/dev/null" if new is None else "b/" + path,
+        lineterm="\n",
+    )
+    output = []
+    for line in lines:
+        output.append(line)
+        if not line.endswith("\n"):
+            output.append("\n\\ No newline at end of file\n")
+    # Empty added/deleted files still need an explicit file header.
+    if not output and (old is None or new is None):
+        output = [f"--- {'/dev/null' if old is None else 'a/' + path}\n",
+                  f"+++ {'/dev/null' if new is None else 'b/' + path}\n"]
+    return "".join(output)
+
+
+def build_export(run_dir: str | Path) -> dict:
+    """Read a saved run and return the chronological source-bearing exhibit."""
+    root = Path(run_dir)
+    try:
+        manifest = load_strict_json_object(root / "manifest.json", source="manifest.json")
+        rows = list(iter_strict_jsonl_objects(root / "history.jsonl", stream_name="history.jsonl"))
+    except (OSError, ValueError) as exc:
+        raise LineageExportError(f"unreadable run records: {exc}") from exc
+    export = _object(_object(manifest.get("runtime")).get("best_artifact_export"))
+    binding = _object(export.get("validator_boundary_binding"))
+    winner = binding.get("best_program_id")
+    if export.get("status") != "completed" or not isinstance(winner, str) or not winner:
+        raise LineageExportError("recorded winner unavailable in completed best-artifact binding")
+    indexed = {}
+    for row in rows:
+        pid = row.get("id")
+        if not isinstance(pid, str) or not pid:
+            raise LineageExportError("history contains a malformed program id")
+        if pid in indexed:
+            raise LineageExportError(f"duplicate program id {pid!r}")
+        indexed[pid] = row
+    chain = []
+    seen = set()
+    current = winner
+    while current is not None:
+        if current in seen:
+            raise LineageExportError(f"cycle in ancestry at {current!r}")
+        if current not in indexed:
+            raise LineageExportError(f"missing ancestor {current!r}")
+        seen.add(current)
+        row = indexed[current]
+        parent = row.get("parent_id")
+        if parent is not None and (not isinstance(parent, str) or not parent):
+            raise LineageExportError(f"malformed parent_id for {current!r}")
+        generation = row.get("generation")
+        if isinstance(generation, bool) or not isinstance(generation, int) or generation < 0:
+            raise LineageExportError(f"malformed generation for {current!r}")
+        stored = _object(_object(row.get("metadata")).get("proposal_lineage"))
+        if stored and stored.get("program_id") != current:
+            raise LineageExportError(f"ambiguous program id for {current!r}")
+        try:
+            lineage = lineage_from_history_record(row)
+        except ValueError as exc:
+            raise LineageExportError(f"unreadable lineage for {current!r}: {exc}") from exc
+        if lineage.parent_id != parent or lineage.generation != generation:
+            raise LineageExportError(f"ambiguous parent_id for {current!r}")
+        chain.append(row)
+        current = parent
+    chain.reverse()
+    if chain[0].get("generation") != 0:
+        raise LineageExportError("ancestry does not reach a generation-0 seed")
+    if any(a["generation"] > b["generation"] for a, b in zip(chain, chain[1:])):
+        raise LineageExportError("ancestor generation is later than child generation")
+    sources = [_sources(row) for row in chain]
+    steps = []
+    for i in range(1, len(chain)):
+        parent, child = chain[i - 1], chain[i]
+        old, new = sources[i - 1], sources[i]
+        files = []
+        for path in sorted(old.keys() | new.keys()):
+            if path in old and path in new and old[path] == new[path]:
+                continue
+            change = "added" if path not in old else "deleted" if path not in new else "modified"
+            files.append({"path": path, "change": change,
+                          "diff": _diff(path, old.get(path), new.get(path))})
+        evaluation_a = _object(parent.get("evaluation")).get("is_valid")
+        evaluation_b = _object(child.get("evaluation")).get("is_valid")
+        classification = classify_edit(old, new, ancestors=sources[:i - 1],
+                                       parent_valid=evaluation_a if isinstance(evaluation_a, bool) else None,
+                                       child_valid=evaluation_b if isinstance(evaluation_b, bool) else None)
+        steps.append({"parent_id": parent["id"], "child_id": child["id"],
+                      "generation": child.get("generation"),
+                      "fitness_delta": _delta(parent.get("fitness"), child.get("fitness")),
+                      "metric_deltas": _metric_deltas(parent, child),
+                      "classification": classification.to_record(), "files": files})
+    return {"schema": SCHEMA, "taxonomy": EDIT_TAXONOMY_VERSION,
+            "winner_id": winner, "lineage": [r["id"] for r in chain], "steps": steps}
+
+
+def render_json(report: dict) -> str:
+    return json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n"
+
+
+def render_markdown(report: dict) -> str:
+    lines = ["# Private lineage diff chain", "", "Contains source code; keep this exhibit private.", ""]
+    for index, step in enumerate(report["steps"], 1):
+        # JSON strings make arbitrary identifiers and paths unambiguous.
+        lines.extend([f"## Step {index}", "", f"Parent: {json.dumps(step['parent_id'])}",
+                      f"Child: {json.dumps(step['child_id'])}",
+                      f"Fitness delta: {json.dumps(step['fitness_delta'])}",
+                      f"Metric deltas: {json.dumps(step['metric_deltas'], sort_keys=True)}",
+                      f"Edit label: {step['classification']['edit_class']}", ""])
+        for item in step["files"]:
+            diff = item["diff"]
+            longest = max((len(m.group()) for m in re.finditer(r"`+", diff)), default=0)
+            fence = "`" * max(3, longest + 1)
+            lines.extend([f"File: {json.dumps(item['path'])} ({item['change']})", "",
+                          fence + "diff", diff.rstrip("\n"), fence, ""])
+    return "\n".join(lines) + "\n"
+
+
+def write_export(run_dir: str | Path, out_dir: str | Path) -> None:
+    """Write a new private directory only after the whole chain is validated."""
+    root, out = Path(run_dir).resolve(), Path(out_dir).resolve()
+    if out == root or root in out.parents:
+        raise LineageExportError("destination must be outside the run directory")
+    if out.exists() or Path(out_dir).is_symlink():
+        raise LineageExportError("destination already exists")
+    report = build_export(root)
+    json_text, markdown = render_json(report), render_markdown(report)
+    try:
+        out.mkdir(mode=0o700)
+    except FileExistsError as exc:
+        raise LineageExportError("destination already exists") from exc
+    try:
+        (out / "lineage_diff.json").write_text(json_text, encoding="utf-8", newline="\n")
+        (out / "lineage_diff.md").write_text(markdown, encoding="utf-8", newline="\n")
+    except BaseException:
+        shutil.rmtree(out)
+        raise
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_dir")
+    parser.add_argument("--out-dir", required=True, help="new private output directory")
+    args = parser.parse_args(argv)
+    try:
+        write_export(args.run_dir, args.out_dir)
+    except (LineageExportError, OSError) as exc:
+        print(f"lineage export: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -221,9 +221,10 @@ offline tests and the "Available today" lists are updated.
 - Available today: run artifacts (`manifest.json`, history, failure and
   quarantine streams, `archive_events.jsonl`, `llm_calls.jsonl`,
   `best_workspace/`), git and runtime provenance, the HTML report, verified
-  export, sanitized share export and release-artifact provenance checks. See
-  the [artifact contract](run-artifacts.md).
-- Planned: lineage views, dashboards and cross-run comparison that read the
+  export, sanitized share export, private winning-lineage diff exhibits and
+  release-artifact provenance checks. See
+  the [artifact contract](run-artifacts.md) and [edit analysis](edit-taxonomy.md).
+- Planned: broader lineage views, dashboards and cross-run comparison that read the
   same artifacts.
 
 ## Intentionally outside the public lane

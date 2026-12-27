@@ -1,0 +1,126 @@
+"""Offline tests for exact single-component quantum recovery checking."""
+
+from itertools import combinations
+
+import pytest
+
+from libreevolve.problems.benchmarks.quantum_decoder import (
+    make_code,
+    sample_pauli_errors,
+    syndrome,
+    verify_recovery,
+)
+
+
+@pytest.mark.parametrize("family,distance", [("repetition", 3), ("repetition", 5),
+                                               ("repetition", 7), ("surface", 3),
+                                               ("surface", 5)])
+def test_zero_single_flips_and_logical_flip(family, distance):
+    code = make_code(family, distance)
+    n = distance if family == "repetition" else distance**2
+    zero = [0] * n
+    assert syndrome(code, zero) == (0,) * len(code.parity_matrix)
+    assert verify_recovery(code, zero, zero).valid
+    assert not verify_recovery(code, zero, zero).logical_failure
+    for index in range(n):
+        error = zero.copy()
+        error[index] = 1
+        result = verify_recovery(code, error, error)
+        assert result.valid and not result.logical_failure
+        assert any(syndrome(code, error))
+    logical_x = [1] * n if family == "repetition" else [1] * distance + [0] * (n - distance)
+    assert not any(syndrome(code, logical_x))
+    result = verify_recovery(code, zero, logical_x)
+    assert result.valid and result.logical_failure
+
+
+def test_surface_geometry_and_equivalent_recovery():
+    code = make_code("surface", 3)
+    assert code.parity_matrix == (
+        (1, 1, 0, 1, 1, 0, 0, 0, 0),
+        (0, 0, 0, 0, 1, 1, 0, 1, 1),
+        (0, 1, 1, 0, 0, 0, 0, 0, 0),
+        (0, 0, 0, 0, 0, 0, 1, 1, 0),
+    )
+    assert code.logical_observable == (1, 0, 0, 1, 0, 0, 1, 0, 0)
+    # An X stabilizer at the left edge changes the physical recovery, not its class.
+    stabilizer = [1, 0, 0, 1, 0, 0, 0, 0, 0]
+    error = [0] * 9
+    assert verify_recovery(code, error, stabilizer).valid
+    assert not verify_recovery(code, error, stabilizer).logical_failure
+
+
+@pytest.mark.parametrize("distance", [3, 5])
+def test_surface_distance_and_x_stabilizer_commutation(distance):
+    code = make_code("surface", distance)
+    n = distance * distance
+    # All smaller X errors with zero syndrome have trivial logical parity.
+    for weight in range(1, distance):
+        for indices in combinations(range(n), weight):
+            error = [int(i in indices) for i in range(n)]
+            if not any(syndrome(code, error)):
+                assert not verify_recovery(code, [0] * n, error).logical_failure
+    # Every interior X plaquette and its left/right boundary checks commutes with Z checks.
+    supports = []
+    for r in range(distance - 1):
+        for c in range(distance - 1):
+            if (r + c) % 2:
+                supports.append([r*distance+c, r*distance+c+1,
+                                 (r+1)*distance+c, (r+1)*distance+c+1])
+    for r in range(distance - 1):
+        if r % 2 == 0:
+            supports.append([r*distance, (r+1)*distance])
+        else:
+            supports.append([r*distance+distance-1, (r+1)*distance+distance-1])
+    for support in supports:
+        x = [int(i in support) for i in range(n)]
+        result = verify_recovery(code, [0] * n, x)
+        assert result.valid and not result.logical_failure
+
+
+def test_syndrome_validity_and_logical_failure_are_independent():
+    code = make_code("repetition", 3)
+    result = verify_recovery(code, [1, 0, 0], [0, 0, 0])
+    assert not result.valid and result.logical_failure
+    result = verify_recovery(code, [0, 1, 0], [0, 0, 0])
+    assert not result.valid and not result.logical_failure
+
+
+@pytest.mark.parametrize("bad", [None, "000", [0, 0], [0, 0, 0, 0],
+                                 [False, 0, 0], [0., 0, 0], [2, 0, 0], [-1, 0, 0]])
+def test_strict_recovery_and_error_validation(bad):
+    code = make_code("repetition", 3)
+    result = verify_recovery(code, [0, 0, 0], bad)
+    assert not result.valid and result.logical_failure is None
+    with pytest.raises(ValueError):
+        syndrome(code, bad)
+    with pytest.raises(ValueError):
+        verify_recovery(code, bad, [0, 0, 0])
+
+
+def test_seeded_depolarizing_noise():
+    code = make_code("surface", 3)
+    shots = sample_pauli_errors(code, 1.0, 100, seed=19)
+    assert shots == sample_pauli_errors(code, 1.0, 100, seed=19)
+    assert shots != sample_pauli_errors(code, 1.0, 100, seed=20)
+    assert set(p for shot in shots for p in shot) == {"X", "Y", "Z"}
+    assert sample_pauli_errors(code, 0.0, 2, seed=19) == (("I",) * 9,) * 2
+    for shot in shots:
+        detectable = [int(p in ("X", "Y")) for p in shot]
+        assert len(syndrome(code, detectable)) == 4
+
+
+@pytest.mark.parametrize("family,distance", [("surface", 7), ("surface", 4),
+                                               ("repetition", 1), ("repetition", True),
+                                               ("unknown", 3)])
+def test_invalid_code(family, distance):
+    with pytest.raises(ValueError):
+        make_code(family, distance)
+
+
+@pytest.mark.parametrize("probability,shots,seed", [(-0.1, 1, 0), (1.1, 1, 0),
+    (float("nan"), 1, 0), (True, 1, 0), (0.2, -1, 0), (0.2, True, 0),
+    (0.2, 1, True)])
+def test_invalid_noise_arguments(probability, shots, seed):
+    with pytest.raises(ValueError):
+        sample_pauli_errors(make_code("repetition", 3), probability, shots, seed=seed)

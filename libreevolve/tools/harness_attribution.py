@@ -17,6 +17,7 @@ provenance and for ensuring the declared baselines are genuinely matched.
 """
 
 import math
+import statistics
 from collections.abc import Mapping
 from fractions import Fraction
 from typing import Literal, NotRequired, TypedDict
@@ -175,7 +176,7 @@ def build_report(data: MatrixInput) -> AttributionReport:
     if any(len(row) != len(agents) for row in grid.values()):
         raise ValueError("incomplete matrix")
     grid = {e: {a: grid[e][a] for a in agents} for e in evolvers}
-    updating = {e: math.fsum(grid[e][a] / len(agents) for a in agents) for e in evolvers}
+    updating = {e: statistics.mean(grid[e].values()) for e in evolvers}
     benefit = {a: max(grid[e][a] for e in evolvers) for a in agents}
     candidates = None if ceiling is None else [
         a for a in agents

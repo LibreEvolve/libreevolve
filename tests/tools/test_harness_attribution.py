@@ -84,6 +84,18 @@ def test_nonfinite_delta_rejected(matrix):
         build_report(matrix)
 
 
+def test_updating_mean_preserves_cancellation(matrix):
+    del matrix["score_ceiling"]
+    del matrix["ceiling_tolerance"]
+    matrix["baselines"]["a"]["score"] = 0
+    matrix["baselines"]["b"]["score"] = 2**53 - 1
+    matrix["baselines"]["c"]["score"] = 0
+    for cell in matrix["cells"]:
+        cell["score"] = {"a": 2**53, "b": 0, "c": 0}[cell["task_agent"]]
+    report = build_report(matrix)
+    assert report["harness_updating_mean"] == {"e1": 1 / 3, "e2": 1 / 3}
+
+
 def test_ceiling_cutoff_is_inclusive_in_decimal(matrix):
     matrix["ceiling_tolerance"] = 0.05
     matrix["baselines"]["b"]["score"] = 0.9499999999999998

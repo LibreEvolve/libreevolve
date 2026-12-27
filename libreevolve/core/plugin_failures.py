@@ -16,10 +16,18 @@ from threading import RLock
 from typing import Generic, Literal, TypeVar
 
 from libreevolve.core.jsonl import append_strict_jsonl
+from libreevolve.llm.anthropic import AnthropicCancelledError
 from libreevolve.llm.live_cancellation import ProviderCallCancelled
+from libreevolve.llm.ollama import OllamaCallCancelledError
 
 T = TypeVar("T")
 Status = Literal["success", "failed", "skipped"]
+_CANCELLATIONS = (
+    CancelledError,
+    ProviderCallCancelled,
+    AnthropicCancelledError,
+    OllamaCallCancelledError,
+)
 _HOOKS = frozenset({
     "on_run_start", "on_generation_start", "on_prompt_build",
     "build_extra_context", "on_candidate_evaluated", "on_evaluated",
@@ -86,10 +94,12 @@ class PluginFailureBoundary:
                 return HookOutcome("skipped")
             try:
                 value = call()
-            except (CancelledError, ProviderCallCancelled):
+            except _CANCELLATIONS:
                 raise
-            except Exception:
+            except Exception as error:
                 if self._policy == "fail_closed":
+                    raise
+                if isinstance(error, ExceptionGroup) and error.subgroup(_CANCELLATIONS) is not None:
                     raise
                 self._counts[slot] += 1
             else:

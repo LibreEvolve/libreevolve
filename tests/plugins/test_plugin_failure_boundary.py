@@ -6,7 +6,9 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 import pytest
 
 from libreevolve.core.plugin_failures import PluginFailureBoundary
+from libreevolve.llm.anthropic import AnthropicCancelledError
 from libreevolve.llm.live_cancellation import ProviderCallCancelled, ProviderCancelToken, ProviderFailureReason
+from libreevolve.llm.ollama import OllamaCallCancelledError
 
 
 def fail(message="failure"):
@@ -62,7 +64,18 @@ def test_diagnostics_do_not_retain_error_text(tmp_path):
     assert rows(tmp_path / "plugin_failures.jsonl")[0]["error"] == "[REDACTED]"
 
 
-@pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(), asyncio.CancelledError(), CancelledError()])
+@pytest.mark.parametrize("error", [
+    KeyboardInterrupt(),
+    SystemExit(),
+    asyncio.CancelledError(),
+    CancelledError(),
+    AnthropicCancelledError("cancelled"),
+    OllamaCallCancelledError("cancelled"),
+    ExceptionGroup("hook", [RuntimeError(), ExceptionGroup("child", [CancelledError()])]),
+    ExceptionGroup("hook", [ExceptionGroup("child", [
+        ProviderCallCancelled("cancelled", reason=ProviderFailureReason.CANCELLED_INTERRUPT),
+    ])]),
+])
 def test_interruption_propagates_without_state_or_log(tmp_path, error):
     boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
 
@@ -101,6 +114,17 @@ def test_provider_cancellation_propagates_without_state_or_log(tmp_path, reason)
     assert boundary.active_slots == (0,)
     assert boundary.quarantined_slots == ()
     assert not list(tmp_path.iterdir())
+
+
+def test_ordinary_exception_group_counts_as_one_failure(tmp_path):
+    boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=2, run_dir=tmp_path)
+
+    def hook():
+        raise ExceptionGroup("hook", [ValueError(), ExceptionGroup("child", [RuntimeError()])])
+
+    assert boundary.invoke(0, "on_run_start", hook).status == "failed"
+    assert boundary.active_slots == (0,)
+    assert [row["failure_count"] for row in rows(tmp_path / "plugin_failures.jsonl")] == [1]
 
 
 def test_log_failure_propagates_and_failure_still_counts(tmp_path, monkeypatch):

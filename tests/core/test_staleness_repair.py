@@ -69,6 +69,7 @@ def test_numpy_fitness_dominance_is_native_bool(base, current, dominated, action
         (2**53, 2**53 + 1, True),
         (2**53 + 1, 2**53, False),
         (-(2**53 + 1), -(2**53), True),
+        (-(2**53), -(2**53 + 1), False),
         (2**53, 2**53, False),
     ],
 )

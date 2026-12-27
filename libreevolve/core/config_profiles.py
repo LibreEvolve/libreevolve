@@ -88,7 +88,7 @@ _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
 _SHORTHAND_TYPE_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The validated engineering-preview lane; ``--backend codex`` selects it.
 _CODEX_PREVIEW_BACKEND = {"type": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "high"}
-_API_KEY_ENV_BACKEND_TYPES = frozenset({"openai", "anthropic"})
+_API_KEY_ENV_BACKEND_TYPES = frozenset({"openai", "anthropic", "gemini"})
 
 
 class ConfigProfileError(ConfigError):

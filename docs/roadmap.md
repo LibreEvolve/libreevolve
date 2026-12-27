@@ -118,7 +118,10 @@ offline tests and the "Available today" lists are updated.
   claimed. `Config.backends` accepts one or more entries of any registered
   type; Codex entries keep the `gpt-5.6-luna`/high lane, Ollama entries need
   an explicit loopback `host`, and `custom` entries still need the caller's
-  allowlist, which config cannot supply.
+  allowlist, which config cannot supply. The shorthand parser accepts
+  `gemini:gemini-2.5-flash` with an optional `api_key_env` variable name,
+  but Config currently rejects that field for Gemini, so the optional CLI
+  `--api-key-env` cannot yet be used with it. Literal credentials are rejected.
 - Planned: a config-level custom-backend opt-in, and fast/strong model mixes
   in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.

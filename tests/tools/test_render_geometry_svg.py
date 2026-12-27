@@ -2,6 +2,7 @@
 import hashlib
 import math
 import xml.etree.ElementTree as ET
+from fractions import Fraction
 
 import pytest
 
@@ -56,6 +57,28 @@ def test_geometry_coordinates_and_viewbox_preserve_scale():
         (2, 3, 1), (7, 5, 2)]
     x, y, w, h = map(float, root.get('viewBox').split())
     assert x <= 1 and y <= 2 and x + w >= 9 and y + h >= 7
+
+
+@pytest.mark.parametrize('x,y,radius', [(1e20, 1e20, 10), (-1e20, 1e20, 10)])
+def test_circle_viewbox_encloses_extents_at_large_offsets(x, y, radius):
+    root = ET.fromstring(render_circle_packing_svg([(x, y, radius)]).svg)
+    left, top, width, height = map(Fraction, root.get('viewBox').split())
+    x, y, radius = map(Fraction, (x, y, radius))
+    assert left <= x - radius and left + width >= x + radius
+    assert top <= y - radius and top + height >= y + radius
+
+
+def test_point_markers_retain_centers_and_have_positive_radii():
+    points = fixtures()[1][1]
+    root = ET.fromstring(render_point_set_svg(points).svg)
+    markers = root.findall('s:circle', NS)
+    assert [(float(c.get('cx')), float(c.get('cy'))) for c in markers] == points
+    assert all(float(c.get('r')) > 0 for c in markers)
+
+
+def test_point_markers_reject_underflowed_radius():
+    with pytest.raises(ValueError, match='point radius'):
+        render_point_set_svg([(0, 0), (1e-322, 0)])
 
 
 def test_steps_and_hexagons_retain_explicit_coordinates():

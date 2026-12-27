@@ -11,6 +11,7 @@ reports, verification, or sharing.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from hashlib import sha256
 from html import escape
 import math
@@ -73,6 +74,16 @@ def _artifact(shapes: list[str], bounds: list[tuple[float, float]], title: str) 
     width, height = xmax - xmin + 2 * padding, ymax - ymin + 2 * padding
     if not all(math.isfinite(v) for v in (left, top, width, height)) or width <= 0 or height <= 0:
         raise ValueError('geometry cannot be represented in a finite viewBox')
+    # Float addition can round the far edge inward even when the span is finite.
+    # Compare exact float values and enlarge the dimensions if needed.
+    if Fraction(left) + Fraction(width) < Fraction(xmax):
+        width = math.nextafter(width, math.inf)
+    if Fraction(top) + Fraction(height) < Fraction(ymax):
+        height = math.nextafter(height, math.inf)
+    if (not all(math.isfinite(v) for v in (width, height))
+            or Fraction(left) + Fraction(width) < Fraction(xmax)
+            or Fraction(top) + Fraction(height) < Fraction(ymax)):
+        raise ValueError('geometry cannot be represented in a finite viewBox')
     viewbox = ' '.join(_fmt(v) for v in (left, top, width, height))
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{viewbox}" '
            f'preserveAspectRatio="xMidYMid meet" role="img">\n'
@@ -87,7 +98,11 @@ def render_circle_packing_svg(circles: Iterable[Iterable[Real]], *, title: str =
         x, y, radius = _row(circle, 3)
         if radius < 0:
             raise ValueError('radius must be nonnegative')
-        corners = [(x - radius, y - radius), (x + radius, y + radius)]
+        if radius:
+            corners = [(math.nextafter(x - radius, -math.inf), math.nextafter(y - radius, -math.inf)),
+                       (math.nextafter(x + radius, math.inf), math.nextafter(y + radius, math.inf))]
+        else:
+            corners = [(x, y)]
         if not all(math.isfinite(v) for point in corners for v in point):
             raise ValueError('circle bounds must be finite')
         bounds.extend(corners)
@@ -104,6 +119,8 @@ def render_point_set_svg(points: Iterable[Iterable[Real]], *, title: str = 'Poin
     if not math.isfinite(span):
         raise ValueError('geometry is too large to render')
     radius = span * 0.01 if span else 0.01
+    if radius == 0:
+        raise ValueError('point radius is too small to render')
     shapes = [f'<circle cx="{_fmt(x)}" cy="{_fmt(y)}" r="{_fmt(radius)}" fill="black"/>'
               for x, y in coords]
     return _artifact(shapes, coords, title)

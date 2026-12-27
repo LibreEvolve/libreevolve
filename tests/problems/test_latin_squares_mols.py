@@ -69,6 +69,40 @@ def test_single_latin_square_is_vacuously_valid_without_pair_score():
 
 def test_numpy_integer_arrays_are_supported():
     assert verify_mols(np.array(order_four(), dtype=np.int64), np.int64(4)).valid
+    assert verify_mols(np.array([[[0]]], dtype=np.uint64), np.uint64(1)).valid
+
+
+@pytest.mark.parametrize('squares, order', [
+    ({((0, 1), (1, 0)): 'ignored'}, 2),
+    ({((0, 1), (1, 0))}, 2),
+    (frozenset({((0, 1), (1, 0))}), 2),
+    ([{(0, 1): 'ignored', (1, 0): 'ignored'}], 2),
+    ([{(0, 1), (1, 0)}], 2),
+    ([frozenset({(0, 1), (1, 0)})], 2),
+    ([[{0: 9, 1: 9}, {1: 9, 0: 9}]], 2),
+    ([[{0}]], 1),
+    ([[frozenset({0})]], 1),
+])
+def test_unordered_containers_are_rejected_at_every_level(squares, order):
+    result = verify_mols(squares, order)
+    assert not result.valid
+    assert result.issues
+    assert result.pair_counts == ()
+    assert result.pair_coverage is None
+
+
+@pytest.mark.parametrize('squares, order', [
+    ([[[np.timedelta64(0, 'D')]]], 1),
+    ([[[np.timedelta64(0, 'ns')]]], 1),
+    ([[[0]]], np.timedelta64(1, 'D')),
+    ([[[0]]], np.timedelta64(1, 'ns')),
+])
+def test_numpy_durations_are_not_integers(squares, order):
+    result = verify_mols(squares, order)
+    assert not result.valid
+    assert result.issues
+    assert result.pair_counts == ()
+    assert result.pair_coverage is None
 
 
 @pytest.mark.parametrize('squares, order', [

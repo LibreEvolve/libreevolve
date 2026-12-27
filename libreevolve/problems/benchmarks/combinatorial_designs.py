@@ -4,10 +4,22 @@ This verifier checks supplied constructions; it does not search for them.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from itertools import combinations
 from numbers import Integral
 from typing import Any
+
+import numpy as np
+
+
+def _is_integer(value: Any) -> bool:
+    return (not isinstance(value, bool) and isinstance(value, Integral)
+            and (not isinstance(value, np.generic) or value.dtype.kind in "iu"))
+
+
+def _is_unordered(value: Any) -> bool:
+    return isinstance(value, (Mapping, Set))
 
 
 @dataclass(frozen=True)
@@ -36,11 +48,13 @@ def verify_mols(squares: Any, order: int) -> MOLSVerification:
     def reject(message: str) -> MOLSVerification:
         return MOLSVerification(False, (), None, (message,))
 
-    if isinstance(order, bool) or not isinstance(order, Integral) or order <= 0:
+    if not _is_integer(order) or order <= 0:
         return reject("order must be a positive integer")
     order = int(order)
+    if _is_unordered(squares):
+        return reject("squares must be an ordered collection of square arrays")
     try:
-        matrices = [list(square) for square in squares]
+        matrices = list(squares)
     except TypeError:
         return reject("squares must be a collection of square arrays")
     if not matrices:
@@ -48,17 +62,25 @@ def verify_mols(squares: Any, order: int) -> MOLSVerification:
 
     normalized: list[list[list[int]]] = []
     for index, square in enumerate(matrices):
+        if _is_unordered(square):
+            return reject(f"square {index} must be an ordered collection of rows")
+        try:
+            square = list(square)
+        except TypeError:
+            return reject(f"square {index} must be a collection of rows")
         if len(square) != order:
             return reject(f"square {index} must have {order} rows")
         rows: list[list[int]] = []
         for row in square:
+            if _is_unordered(row):
+                return reject(f"square {index} has an unordered row")
             try:
                 values = list(row)
             except TypeError:
                 return reject(f"square {index} has a non-row value")
             if len(values) != order:
                 return reject(f"square {index} must have {order} columns")
-            if any(isinstance(x, bool) or not isinstance(x, Integral) or not 0 <= x < order for x in values):
+            if any(not _is_integer(x) or not 0 <= x < order for x in values):
                 return reject(f"square {index} has a non-integer or out-of-range symbol")
             rows.append([int(x) for x in values])
         if any(len(set(row)) != order for row in rows):

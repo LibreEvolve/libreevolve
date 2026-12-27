@@ -1,0 +1,55 @@
+"""Independent finite U-set verifier; candidates provide only a witness."""
+
+import math
+
+MAX_WITNESS_SIZE = 512
+
+
+def _invalid(reason):
+    return {"is_valid": False, "reason": reason, "sum_count": None,
+            "difference_count": None, "maximum": None, "theta": None}
+
+
+def verify(raw):
+    """Check a list or tuple of distinct built-in integers and score it."""
+    if type(raw) not in (list, tuple):
+        return _invalid("malformed_output")
+    if not 2 <= len(raw) <= MAX_WITNESS_SIZE:
+        return _invalid("wrong_size")
+    witness = tuple(raw)
+    if any(type(value) is not int for value in witness):
+        return _invalid("non_integer")
+    if any(value < 0 for value in witness) or 0 not in witness:
+        return _invalid("not_nonnegative_with_zero")
+    if len(set(witness)) != len(witness):
+        return _invalid("duplicate")
+    maximum = max(witness)
+    if maximum <= 0:
+        return _invalid("nonpositive_maximum")
+    sums = {a + b for a in witness for b in witness}
+    differences = {a - b for a in witness for b in witness}
+    sum_count, difference_count = len(sums), len(differences)
+    # math.log accepts arbitrarily large Python integers without float conversion.
+    theta = 1.0 + (math.log(difference_count) - math.log(sum_count)) / math.log(2 * maximum + 1)
+    return {"is_valid": True, "reason": None, "sum_count": sum_count,
+            "difference_count": difference_count, "maximum": maximum, "theta": theta}
+
+
+def evaluate(code):
+    """Run candidate solve() and independently compute all scores from its output."""
+    namespace = {"__name__": "_libreevolve_candidate"}
+    try:
+        exec(compile(code, "<candidate>", "exec"), namespace)  # noqa: S102
+    except BaseException:
+        verdict = _invalid("candidate_load_failed")
+    else:
+        solve = namespace.get("solve")
+        if not callable(solve):
+            verdict = _invalid("missing_solve")
+        else:
+            try:
+                verdict = verify(solve())
+            except BaseException:
+                verdict = _invalid("candidate_failed")
+    return {"theta": verdict["theta"] if verdict["is_valid"] else 0.0,
+            "is_valid": verdict["is_valid"], "outputs": verdict}

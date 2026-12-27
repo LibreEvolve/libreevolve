@@ -76,7 +76,11 @@ def validate_allocation(
             raise ValueError(f"{name} must have length {n_assets}")
         if np.any(arr < 0):
             raise ValueError(f"{name} must be nonnegative")
-        if abs(float(np.sum(arr)) - 1.0) > SIMPLEX_TOLERANCE:
+        try:
+            residual = math.fsum([*arr, -1.0])
+        except OverflowError:
+            raise ValueError(f"{name} must sum to one") from None
+        if abs(residual) > SIMPLEX_TOLERANCE:
             raise ValueError(f"{name} must sum to one")
         return arr
 
@@ -102,10 +106,16 @@ def empirical_cvar(portfolio_returns: object) -> float:
     tail_size = returns.size / 20.0
     whole = int(tail_size)
     fraction = tail_size - whole
-    tail_sum = float(np.sum(losses[:whole]))
+    tail = losses[:whole + bool(fraction)]
+    scale = float(np.max(np.abs(tail)))
+    if scale == 0:
+        return 0.0
+    terms = [float(loss) / scale for loss in losses[:whole]]
     if fraction:
-        tail_sum += fraction * float(losses[whole])
-    return tail_sum / tail_size
+        terms.append(fraction * (float(losses[whole]) / scale))
+    mean = math.fsum(terms) / tail_size
+    # Rounding can put the normalized mean just outside its mathematical range.
+    return max(-1.0, min(1.0, mean)) * scale
 
 
 def score_allocation(

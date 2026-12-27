@@ -55,6 +55,33 @@ def test_turnover_and_simplex_boundaries():
         validate_allocation([1.0, 0.000000101], 2, [1, 0], 1)
 
 
+@pytest.mark.parametrize("previous", [False, True])
+def test_simplex_tolerance_is_inclusive(previous):
+    for excess, valid in [(1e-7, True), (np.nextafter(1e-7, np.inf), False)]:
+        allocation = [1.0, excess]
+        current, prior = ([1, 0], allocation) if previous else (allocation, [1, 0])
+        if valid:
+            validate_allocation(current, 2, prior, 1)
+        else:
+            with pytest.raises(ValueError, match="sum"):
+                validate_allocation(current, 2, prior, 1)
+
+
+@pytest.mark.parametrize("count", [30, 40, 60])
+@pytest.mark.parametrize("value", [1e308, -1e308])
+def test_large_finite_cvar_and_score(count, value):
+    returns = np.full(count, value)
+    assert empirical_cvar(returns) == pytest.approx(-value)
+    assert score_allocation([1], [0], returns.reshape(-1, 1), [1], 0) == pytest.approx(value)
+
+
+def test_large_mixed_fractional_tail_and_invalid_allocation():
+    # Worst 1.5 losses are 1e308 and half of -1e308.
+    assert empirical_cvar([-1e308] + [1e308] * 29) == pytest.approx(1e308 / 3)
+    with pytest.raises(ValueError, match="sum"):
+        validate_allocation([1e308, 1e308], 2, [1, 0], 1)
+
+
 @pytest.mark.parametrize("weights", [
     [1], [0.5, 0.5, 0], [-0.1, 1.1], [float('nan'), 0.5],
     [float('inf'), 0], [0.5 + 0j, 0.5], [True, 0], ['0.5', 0.5],

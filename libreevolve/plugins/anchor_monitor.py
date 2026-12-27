@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from collections.abc import Mapping
+from fractions import Fraction
 import math
 from numbers import Real
 from typing import TYPE_CHECKING
@@ -72,6 +73,8 @@ def _scan(files: Mapping[str, str]) -> tuple[Counter[str], int]:
 def _finite_number(value: object) -> bool:
     if isinstance(value, bool) or not isinstance(value, Real):
         return False
+    if isinstance(value, int):
+        return True
     try:
         return math.isfinite(value)
     except (OverflowError, TypeError):
@@ -113,6 +116,7 @@ def compare_drift(
         reasons["source_bloat"] = 1
     for name, threshold in thresholds.items():
         old, new = parent.metrics.get(name), child.metrics.get(name)
-        if _finite_number(old) and _finite_number(new) and abs(new - old) > threshold:
+        if (_finite_number(old) and _finite_number(new)
+                and abs(Fraction(new) - Fraction(old)) > threshold):
             reasons["metric_spike"] += 1
     return dict(sorted(reasons.items()))

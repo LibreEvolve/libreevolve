@@ -62,3 +62,20 @@ def test_metrics_explicit_thresholds_and_redacted_result():
 def test_metric_threshold_validation():
     with pytest.raises(ValueError):
         compare_drift(program(), program(), metric_thresholds={"x": -1})
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "threshold", "expected"),
+    [
+        (9007199254740993, 9007199254740992.0, 0.0, {"metric_spike": 1}),
+        (9007199254740992.0, 9007199254740993, 1, {}),
+        (0, 10**310, 0.0, {"metric_spike": 1}),
+        (0, 10**310, 10**310, {}),
+        (-1e308, 1e308, 10**309, {}),
+        (1.0, 2**-54, 1.0, {}),
+    ],
+)
+def test_metric_changes_use_exact_finite_values(old, new, threshold, expected):
+    parent = program(metrics={"train": old})
+    child = program(metrics={"train": new})
+    assert compare_drift(parent, child, metric_thresholds={"train": threshold}) == expected

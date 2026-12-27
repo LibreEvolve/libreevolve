@@ -15,6 +15,18 @@ def test_exact_and_hand_computed_missing_error():
     assert case.relative_error(recovered) == pytest.approx(5 / np.sqrt(160))
 
 
+@pytest.mark.parametrize("truth, recovered, expected", [
+    ([[0., 1.]], [[0., 1e200]], 1e200),
+    ([[0., 1., 0.]], [[0., 1., 1e-200]], 1e-200),
+    ([[0., 1e-200]], [[0., 1e200]], np.inf),
+    ([[0., 1e308]], [[0., -1e308]], 2.0),
+])
+def test_missing_error_at_extreme_scales(truth, recovered, expected):
+    mask = [[True] + [False] * (len(truth[0]) - 1)]
+    case = CompletionCase(truth, mask)
+    assert case.relative_error(recovered) == pytest.approx(expected, rel=1e-12, abs=0)
+
+
 def test_zero_reference_norm():
     case = CompletionCase(np.zeros((2, 2)), np.array([[True, False], [True, False]]))
     assert case.relative_error(np.zeros((2, 2))) == 0.0

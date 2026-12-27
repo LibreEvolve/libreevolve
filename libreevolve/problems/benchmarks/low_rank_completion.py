@@ -32,6 +32,7 @@ class CompletionCase:
     Observed values must match with absolute and relative tolerance 1e-8.
     A zero missing-entry reference norm scores 0 for an exact reconstruction;
     otherwise the relative error is undefined and raises ValueError.
+    Errors too large for float64 return positive infinity.
     """
 
     def __init__(self, truth: ArrayLike, mask: ArrayLike):
@@ -53,18 +54,25 @@ class CompletionCase:
             raise ValueError("recovered shape does not match truth")
         if not np.allclose(result[self._mask], self._truth[self._mask], rtol=1e-8, atol=1e-8):
             raise ValueError("recovered values differ at observed entries")
-        # Scale both operands before subtracting and taking norms to avoid
-        # overflow in intermediate sums for large but finite float64 inputs.
         truth = self._truth[~self._mask]
         prediction = result[~self._mask]
-        scale = max(float(np.max(np.abs(truth))), float(np.max(np.abs(prediction))))
-        if scale == 0:
-            return 0.0
-        scaled_truth = truth / scale
-        denominator = np.linalg.norm(scaled_truth)
-        if denominator == 0:
+        if not truth.any():
+            if not prediction.any():
+                return 0.0
             raise ValueError("relative error is undefined for zero reference norm")
-        return float(np.linalg.norm(prediction / scale - scaled_truth) / denominator)
+
+        # Scale by a power of two so subtraction cannot overflow and nearby
+        # values retain their precision. hypot avoids squaring tiny entries.
+        largest = max(np.max(np.abs(truth)), np.max(np.abs(prediction)))
+        shift = 1 - math.frexp(largest)[1]
+        with np.errstate(under="ignore"):
+            scaled_truth = np.ldexp(truth, shift)
+            residual = np.ldexp(prediction, shift) - scaled_truth
+        denominator = math.hypot(*scaled_truth)
+        if denominator == 0:
+            # Only scaling erased the reference, so the ratio exceeds float64.
+            return math.inf
+        return math.hypot(*residual) / denominator
 
 
 def make_cases(

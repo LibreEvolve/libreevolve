@@ -108,7 +108,7 @@ def test_html_comment_tokens_inside_strings_and_comments_are_not_quarantined():
 
 
 @pytest.mark.parametrize('operand', [
-    'obj.return', 'obj?.throw', 'obj. /* note */\n defaultValue.delete',
+    'obj.return', 'obj.default', 'obj.extends', 'obj?.throw', 'obj. /* note */\n defaultValue.delete',
     'obj. /* note */\n in', 'this.#return', 'of', 'yield', 'await',
     '/a/', '/[a/]/gi', 'π', 'e\u0301', r'\u{61}return', 'value!',
 ])
@@ -145,3 +145,33 @@ def test_jsx_opener_quarantines_text_even_when_closing_tag_is_hidden(name):
     assert ambiguous
     assert all(state != 'code' for state in states[1:])
     assert final != 'code'
+
+
+@pytest.mark.parametrize('prefix', [
+    'export default', 'export default /* note */\n', 'const x = await',
+    'yield // note\n', 'for (const x of', 'if (ready)', 'if (ready) {}',
+    'f(...', 'x >', 'class C extends',
+])
+def test_spaced_jsx_after_expression_prefix(prefix):
+    text = f'{prefix} < Box>\n// EVOLVE-BLOCK-START\n// EVOLVE-BLOCK-END\n// </Box>;'
+    states, final, ambiguous = scan(text)
+    assert ambiguous
+    assert states[-3:-1] == ['string_literal', 'string_literal']
+    assert final != 'code'
+
+
+@pytest.mark.parametrize('operand', [
+    '1 as Box< number>', '1 as Box< Box< number>>', 'fn< number>!',
+])
+@pytest.mark.parametrize('gap', ['', ' ', ' /* note */\n', ' // note\r\n'])
+def test_division_after_type_arguments_preserves_tagged_template(operand, gap):
+    text = f'const x = {operand}{gap}/ num`a/b\n// EVOLVE-BLOCK-START\n// EVOLVE-BLOCK-END\n`; // `'
+    states, final, ambiguous = scan(text)
+    assert ambiguous
+    assert states[-3:-1] == ['string_literal', 'string_literal']
+    assert final == 'code'
+
+
+@pytest.mark.parametrize('prefix', ['export default', 'const f = () =>'])
+def test_regex_after_expression_prefix(prefix):
+    assert scan(f'{prefix} /[`]/;\n// marker') == (['code', 'code'], 'code', False)

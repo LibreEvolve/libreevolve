@@ -18,7 +18,7 @@ _JSX_OPEN = re.compile(r"<(?:[a-zA-Z_$/>]|[^\x00-\x7f])")
 # them must take the ambiguous division path.
 _EXPR_KEYWORDS = {
     "return", "throw", "case", "delete", "void", "typeof", "instanceof",
-    "in", "new", "else", "do",
+    "in", "new", "else", "do", "default", "extends",
 }
 
 
@@ -31,6 +31,8 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
     """
     # Frames: code (brace depth, expression expected), template, quote,
     # block comment, regex (in character class), or unknown JSX.
+    # expect is None when an expression may start here. In that case
+    # quarantine spaced JSX, but never assume a slash opens a regex.
     stack: list[dict] = [{"kind": "code", "depth": 0, "expect": True}]
     states: list[str] = []
     ambiguous = False
@@ -115,8 +117,14 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
                 # Prefix/postfix interpretation depends on the preceding token.
                 frame["expect"] = False
                 i += 2
+            elif body.startswith("=>", i):
+                frame["expect"] = True
+                i += 2
+            elif body.startswith("...", i):
+                frame["expect"] = True
+                i += 3
             elif char == "/":
-                if frame["expect"]:
+                if frame["expect"] is True:
                     stack.append({"kind": "regex", "class": False})
                 else:
                     # Division versus a regex following a statement cannot in
@@ -126,7 +134,7 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
                 i += 1
             elif char == "<" and (
                 _JSX_OPEN.match(body, i)
-                or (frame["expect"] and (i + 1 == len(body) or body[i + 1].isspace()))
+                or (frame["expect"] is not False and (i + 1 == len(body) or body[i + 1].isspace()))
             ):
                 ambiguous = True
                 stack.append({"kind": "jsx"})
@@ -148,14 +156,22 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
                 if frame["depth"] == 0:
                     stack.pop()
                 else:
-                    frame["expect"] = False
+                    frame["expect"] = None
+            elif char in ")}>":
+                # A statement may follow a control header or block. A > may
+                # close TypeScript type arguments or start a comparison RHS.
+                frame["expect"] = None
+                i += 1
             else:
                 word = _WORD.match(body, i)
                 if word:
-                    frame["expect"] = not property_name and word.group() in _EXPR_KEYWORDS
+                    if not property_name and word.group() in {"of", "yield", "await"}:
+                        frame["expect"] = None
+                    else:
+                        frame["expect"] = not property_name and word.group() in _EXPR_KEYWORDS
                     i = word.end()
                 else:
-                    frame["expect"] = char not in ")]}"
+                    frame["expect"] = char != "]"
                     i += 1
         if line.endswith(("\r", "\n")):
             kind = stack[-1]["kind"]

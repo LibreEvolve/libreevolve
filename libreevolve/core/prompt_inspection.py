@@ -55,7 +55,10 @@ def inspect_assembled_prompt(
         semantic_delta_limit=config.semantic_delta_max_entries,
     )
     mode, _ = select_mutation_mode(config, parent.workspace(), parent.id, [])
-    prompt = sampler.build(parent, [], problem, "", mutation_mode=mode)
+    prompt = sampler.build(
+        parent, [], problem, "", mutation_mode=mode,
+        capture_proposal_metadata=config.capture_proposal_metadata,
+    )
     metadata = sampler.last_metadata
     report = metadata["section_budget"]
     if not validate_prompt_section_budget_report(report)["ok"]:

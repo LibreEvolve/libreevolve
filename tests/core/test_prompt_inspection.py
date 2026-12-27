@@ -128,8 +128,11 @@ def test_formatted_occurrence_validation_and_legacy_report():
     report = sampler.last_metadata["section_budget"]
     assert validate_prompt_section_budget_report(report)["ok"]
     section = report["sections"][0]
+    plain = section.pop("plain_occurrences")
+    assert not validate_prompt_section_budget_report(report)["ok"]
     lengths = section.pop("formatted_occurrence_chars")
     assert validate_prompt_section_budget_report(report)["ok"]
+    section["plain_occurrences"] = plain
     section["formatted_occurrence_chars"] = [sum(lengths) + 1]
     assert not validate_prompt_section_budget_report(report)["ok"]
 
@@ -144,3 +147,46 @@ def test_required_packing_count_uses_formatted_optional_and_required_fields():
     assert _required_prompt_chars_with_overhead(
         template, values, rendered_chars=len(rendered)
     ) == len(rendered) - 1
+
+
+def test_proposal_metadata_changes_default_prompt_under_tight_cap():
+    item = problem()
+    config = Config(mutation_mode="diff", prompt_max_chars=1800, capture_proposal_metadata=True)
+    sampler = PromptSampler(rng=random.Random(config.seed), max_prompt_chars=config.prompt_max_chars)
+    prompt = sampler.build(
+        Program(id="seed", code=item.initial_programs[0]), [], item, "",
+        mutation_mode="diff", capture_proposal_metadata=True,
+    )
+    report = sampler.last_metadata["section_budget"]
+    instructions = next(s for s in report["sections"] if s["name"] == "mutation_instructions")
+    result = inspect_assembled_prompt(item, config)
+    assert result["sections"]["mutation_instructions"]["chars"] == instructions["chars"]
+    assert result["packing"]["status"] == report["packing_status"]
+    assert result["prompt_chars"] == len(prompt)
+    assert result["final_truncated"] == sampler.last_metadata["truncated"] is True
+    config.capture_proposal_metadata = False
+    assert not inspect_assembled_prompt(item, config)["final_truncated"]
+
+
+@pytest.mark.parametrize("fields,changed_chars,code", [
+    ("{task}", 80, "section_estimated_tokens_mismatch"),
+    ("{task}", 7, "section_rendered_estimate_mismatch"),
+    ("{task:.2}|{task}|{task:12}", 7, "section_rendered_estimate_mismatch"),
+    ("{task:.2}", 80, "section_estimated_tokens_mismatch"),
+    pytest.param("{task:.2}", 10**400, "section_estimated_tokens_mismatch", id="huge-count"),
+])
+def test_rejects_changed_raw_section_length(fields, changed_chars, code):
+    from libreevolve.core.prompt import validate_prompt_section_budget_report
+
+    item = problem()
+    item.task_description = "abcdefgh"
+    sampler = PromptSampler([fields + " {parent_code} {mutation_instructions}"])
+    sampler.build(Program(id="seed", code="x = 1\n"), [], item, "", mutation_mode="diff")
+    report = sampler.last_metadata["section_budget"]
+    assert validate_prompt_section_budget_report(report)["ok"]
+    task = next(s for s in report["sections"] if s["name"] == "task")
+    assert task["chars"] == 8
+    task["chars"] = changed_chars
+    validation = validate_prompt_section_budget_report(report)
+    assert not validation["ok"]
+    assert code in {issue["code"] for issue in validation["issues"]}

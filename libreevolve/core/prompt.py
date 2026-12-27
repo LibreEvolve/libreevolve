@@ -2436,7 +2436,7 @@ def _required_prompt_chars_with_overhead(
     accounted_chars = 0
     required_chars = 0
     for field_name, lengths in fields.items():
-        rendered_estimate = sum(lengths)
+        rendered_estimate = sum(length for length, _ in lengths)
         accounted_chars += rendered_estimate
         if field_name in ALPHAEVOLVE_REQUIRED_PROMPT_CHANNELS:
             required_chars += rendered_estimate
@@ -2469,7 +2469,7 @@ def _prompt_section_budget_report(
     ):
         text = _prompt_section_text(values.get(field_name))
         chars = len(text)
-        occurrence_chars = fields[field_name]
+        occurrence_chars = [length for length, _ in fields[field_name]]
         occurrences = len(occurrence_chars)
         rendered_estimate = sum(occurrence_chars)
         accounted_chars += rendered_estimate
@@ -2488,6 +2488,7 @@ def _prompt_section_budget_report(
                 "estimated_tokens": _estimate_prompt_tokens(chars),
                 "rendered_estimate_chars": rendered_estimate,
                 "formatted_occurrence_chars": occurrence_chars,
+                "plain_occurrences": [plain for _, plain in fields[field_name]],
                 "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             }
         )
@@ -2687,9 +2688,24 @@ def _validate_prompt_section_budget_sections(
         occurrences = section.get("occurrences")
         rendered_estimate = section.get("rendered_estimate_chars")
         occurrence_chars = section.get("formatted_occurrence_chars")
-        if "formatted_occurrence_chars" in section:
+        plain = section.get("plain_occurrences")
+        if "formatted_occurrence_chars" in section or "plain_occurrences" in section:
+            if (
+                _is_nonnegative_int(chars)
+                and section.get("estimated_tokens") != _estimate_prompt_tokens(chars)
+            ):
+                issues.append(
+                    {
+                        "code": "section_estimated_tokens_mismatch",
+                        "message": f"sections[{index}].estimated_tokens must match chars",
+                    }
+                )
             if (
                 not isinstance(occurrence_chars, list)
+                or not isinstance(plain, list)
+                or len(plain) != len(occurrence_chars)
+                or not all(isinstance(flag, bool) for flag in plain)
+                or any(n != chars for n, flag in zip(occurrence_chars, plain) if flag)
                 or not all(_is_nonnegative_int(n) for n in occurrence_chars)
                 or len(occurrence_chars) != occurrences
                 or sum(occurrence_chars) != rendered_estimate
@@ -2697,7 +2713,7 @@ def _validate_prompt_section_budget_sections(
                 issues.append(
                     {
                         "code": "section_rendered_estimate_mismatch",
-                        "message": f"sections[{index}] formatted occurrence lengths must match the count and rendered total",
+                        "message": f"sections[{index}] occurrence lengths must match plain values, count and rendered total",
                     }
                 )
         elif (
@@ -3071,10 +3087,10 @@ def prompt_template_field_occurrences(template: str) -> dict[str, int]:
 
 def _formatted_prompt_section_lengths(
     template: str, values: Mapping[str, object]
-) -> dict[str, list[int]]:
-    """Count each rendered field, including conversion and format padding."""
+) -> dict[str, list[tuple[int, bool]]]:
+    """Pair each rendered length with whether it used the plain field value."""
     formatter = string.Formatter()
-    lengths: dict[str, list[int]] = {}
+    lengths: dict[str, list[tuple[int, bool]]] = {}
     for _, field_name, format_spec, conversion in formatter.parse(template):
         if field_name is None:
             continue
@@ -3084,7 +3100,8 @@ def _formatted_prompt_section_lengths(
             value = formatter.convert_field(value, conversion)
         spec = formatter.vformat(format_spec, (), values)
         rendered = formatter.format_field(value, spec)
-        lengths.setdefault(root, []).append(len(rendered))
+        plain = field_name == root and not conversion and not format_spec
+        lengths.setdefault(root, []).append((len(rendered), plain))
     return lengths
 
 
@@ -3127,7 +3144,7 @@ def _truncate_prompt_middle(prompt: str, max_chars: int) -> tuple[str, str]:
 
 
 def _estimate_prompt_tokens(chars: int) -> int:
-    return max(1, math.ceil(chars / 4)) if chars > 0 else 0
+    return (chars + 3) // 4 if chars > 0 else 0
 
 
 def validate_capture_proposal_metadata(value: object) -> bool:

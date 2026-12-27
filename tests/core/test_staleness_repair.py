@@ -62,6 +62,34 @@ def test_numpy_fitness_dominance_is_native_bool(base, current, dominated, action
     assert result.action is action
 
 
+@pytest.mark.parametrize("float_type", [float, np.float64])
+@pytest.mark.parametrize(
+    "base,current,dominated",
+    [
+        (2**53, 2**53 + 1, True),
+        (2**53 + 1, 2**53, False),
+        (-(2**53 + 1), -(2**53), True),
+        (2**53, 2**53, False),
+    ],
+)
+def test_mixed_integer_float_dominance_preserves_integer_precision(
+    float_type, base, current, dominated
+):
+    # Convert only the exactly representable operand, leaving the other an int.
+    if abs(base) == 2**53:
+        base = float_type(base)
+    else:
+        current = float_type(current)
+    result = decide_staleness(
+        ArchiveSnapshot(1, base), ArchiveSnapshot(2, current),
+        StalenessPolicy.REBASE_IF_DOMINATED,
+    )
+    assert result.dominated is dominated
+    assert result.action is (
+        StalenessAction.REQUEST_FRESH if dominated else StalenessAction.ADMIT
+    )
+
+
 def test_reverse_completions_are_deterministic_and_countable():
     base = ArchiveSnapshot(0, 1.0)
     # Synthetic current snapshots after other completions; decisions do not

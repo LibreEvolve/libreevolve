@@ -66,11 +66,17 @@ def decide_staleness(
     lag = current.epoch - base.epoch
     if lag < 0:
         raise ValueError("current epoch cannot precede base epoch")
-    dominated = (
-        None
-        if base.best_fitness is None or current.best_fitness is None
-        else bool(current.best_fitness > base.best_fitness)
-    )
+    base_score, current_score = base.best_fitness, current.best_fitness
+    if base_score is None or current_score is None:
+        dominated = None
+    else:
+        # Float subclasses may coerce integers to floats during comparison,
+        # losing precision. Native float/int comparisons preserve it.
+        if isinstance(base_score, float):
+            base_score = float(base_score)
+        if isinstance(current_score, float):
+            current_score = float(current_score)
+        dominated = bool(current_score > base_score)
     action = StalenessAction.ADMIT
     if lag and policy is StalenessPolicy.DROP_STALE:
         action = StalenessAction.DROP

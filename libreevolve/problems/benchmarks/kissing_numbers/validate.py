@@ -80,7 +80,7 @@ def evaluate(code: str) -> dict:
         if not callable(solve):
             raise ValueError("solve is not defined")
         verdict = verify(solve(DIMENSION), DIMENSION)
-    except BaseException as exc:
+    except (Exception, SystemExit) as exc:
         verdict = {"is_valid": False, "count": None, "reason": type(exc).__name__}
     return {
         "is_valid": verdict["is_valid"],

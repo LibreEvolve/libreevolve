@@ -11,6 +11,7 @@ from libreevolve.problems.benchmarks.geometry_validators import (
     verify_kissing_configuration,
 )
 from libreevolve.problems.benchmarks.kissing_numbers.validate import evaluate, verify
+from libreevolve.problems.loader import load_problem
 
 
 def e8_roots():
@@ -35,7 +36,9 @@ def test_root_systems(points, dimension, count, norm):
 
 def test_seed_is_runnable_and_scored():
     base = Path(__file__).resolve().parents[2] / 'libreevolve/problems/benchmarks/kissing_numbers'
-    result = evaluate((base / 'initial_programs/seed.py').read_text())
+    problem = load_problem(base)
+    assert len(problem.initial_programs) == 1
+    result = evaluate(problem.initial_programs[0])
     assert result['is_valid'] and result['count'] == 22
     assert result['outputs']['margin'] == 1
     assert yaml.safe_load((base / 'metrics.yaml').read_text())['metrics'][0]['name'] == 'count'
@@ -77,7 +80,7 @@ def test_arbitrary_precision_integer_arithmetic():
 
 
 @pytest.mark.parametrize('code', [
-    'raise ValueError()', 'x = 1', 'def solve(d): raise RuntimeError()',
+    'raise ValueError()', 'raise SystemExit()', 'x = 1', 'def solve(d): raise RuntimeError()',
     'def solve(d): return [[1.0] * d, [1] * d]',
 ])
 def test_bad_candidate_is_invalid(code):
@@ -102,3 +105,23 @@ def test_independent_angle_check_is_required_after_integer_bound(monkeypatch):
     assert not result['is_valid'] and result['angle_valid'] is False
     assert 'angle rejected' in result['reason']
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("code", [
+    "raise KeyboardInterrupt()",
+    "def solve(d): raise KeyboardInterrupt()",
+])
+def test_candidate_cancellation_propagates(code):
+    with pytest.raises(KeyboardInterrupt):
+        evaluate(code)
+
+
+def test_verification_cancellation_propagates(monkeypatch):
+    from libreevolve.problems.benchmarks.kissing_numbers import validate
+
+    def interrupted(*args):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(validate, "verify", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        validate.evaluate("def solve(d): return []")

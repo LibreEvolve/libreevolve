@@ -197,6 +197,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `problems/benchmarks/marl_coordination.py` simulates
+  two-player repeated matrix games with local seeded randomness and reports
+  mean team reward and cumulative external regret. It is not registered as a
+  benchmark and does not implement grid worlds or held-out evaluation.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   A standalone integer van der Waerden coloring verifier checks supplied

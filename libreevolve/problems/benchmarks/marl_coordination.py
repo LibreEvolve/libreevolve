@@ -1,0 +1,103 @@
+"""A local, two-player repeated matrix game simulator.
+
+Each payoff table has shape (player 0 actions, player 1 actions). A policy
+receives only its own state and random generator when selecting an action.
+After both actions have been collected, each update receives its state, the
+joint action, the joint reward, and its generator. Callbacks may mutate their
+own state; initial states are deep-copied separately for every run and player.
+Callbacks are trusted Python code, not sandboxed.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+import math
+from numbers import Integral
+from typing import Any, Callable, Sequence
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class GameResult:
+    """A complete trace, mean sum of rewards, and cumulative external regrets.
+
+    Regret compares actual cumulative reward with the best single action in
+    hindsight against the observed opponent actions. It may be negative.
+    """
+
+    actions: tuple[tuple[int, int], ...]
+    rewards: tuple[tuple[float, float], ...]
+    mean_team_reward: float
+    external_regret: tuple[float, float]
+
+
+def _payoffs(value: object) -> np.ndarray:
+    try:
+        raw = np.asarray(value)
+        if raw.dtype.kind not in "iuf":
+            raise ValueError("payoffs must be real numeric values")
+        tables = np.array(raw, dtype=float, copy=True)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("payoffs must be two rectangular finite matrices") from exc
+    if (tables.ndim != 3 or tables.shape[0] != 2 or
+            not tables.shape[1] or not tables.shape[2] or
+            not np.isfinite(tables).all()):
+        raise ValueError("payoffs must be two rectangular finite matrices of equal shape")
+    return tables
+
+
+def run_game(
+    payoffs: object,
+    horizon: int,
+    seed: int,
+    select_action: Sequence[Callable[[Any, np.random.Generator], int]],
+    update_policy: Sequence[Callable[[Any, tuple[int, int], tuple[float, float], np.random.Generator], None]],
+    initial_states: Sequence[Any],
+) -> GameResult:
+    """Simulate one episode with independent player callbacks and state.
+
+    The callbacks are each pairs ordered by player. Updates happen only after
+    both selected actions have been validated. Random generators are private
+    to this run and separately seeded for each player. Exceptions from policy
+    callbacks propagate; external callback side effects cannot be rolled back.
+    """
+    tables = _payoffs(payoffs)
+    if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, Integral) or horizon <= 0:
+        raise ValueError("horizon must be a positive integer")
+    if len(select_action) != 2 or len(update_policy) != 2 or len(initial_states) != 2:
+        raise ValueError("two callbacks and initial states are required")
+    if not all(callable(callback) for callback in (*select_action, *update_policy)):
+        raise ValueError("policy callbacks must be callable")
+    states = [deepcopy(state) for state in initial_states]
+    rngs = [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(2)]
+    actions = []
+    rewards = []
+    for _ in range(horizon):
+        selected = [select_action[i](states[i], rngs[i]) for i in range(2)]
+        for i, action in enumerate(selected):
+            if (isinstance(action, (bool, np.bool_)) or not isinstance(action, Integral)
+                    or not 0 <= action < tables.shape[i + 1]):
+                raise ValueError(f"invalid action for player {i}")
+        joint = (int(selected[0]), int(selected[1]))
+        reward = (float(tables[0, *joint]), float(tables[1, *joint]))
+        actions.append(joint)
+        rewards.append(reward)
+        for i in range(2):
+            update_policy[i](states[i], joint, reward, rngs[i])
+
+    try:
+        totals = [math.fsum(reward[i] for reward in rewards) for i in range(2)]
+        best = [
+            max(math.fsum(float(tables[0, a, opponent]) for _, opponent in actions)
+                for a in range(tables.shape[1])),
+            max(math.fsum(float(tables[1, opponent, a]) for opponent, _ in actions)
+                for a in range(tables.shape[2])),
+        ]
+        team = math.fsum(total / horizon for total in totals)
+        regret = (best[0] - totals[0], best[1] - totals[1])
+        if not all(math.isfinite(x) for x in (team, *regret)):
+            raise ValueError("game scores are not finite")
+    except OverflowError as exc:
+        raise ValueError("game scores are not finite") from exc
+    return GameResult(tuple(actions), tuple(rewards), team, regret)

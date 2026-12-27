@@ -38,7 +38,8 @@ def evaluate(code):
     if solve is not None:
         for value, expected in cases:
             try:
-                correct += solve(value) == expected
+                if solve(value) == expected:
+                    correct += 1
             except Exception:
                 pass
     errors = len(cases) - correct

@@ -32,6 +32,21 @@ def test_generated_problem_offline(tmp_path, multi):
     subprocess.run([sys.executable, "-m", "pytest", "-q", str(root / "test_template.py")], check=True)
 
 
+@pytest.mark.parametrize("multi", [False, True])
+def test_validator_accepts_numpy_scalar_results(tmp_path, multi):
+    root = problem_scaffold.create_problem(tmp_path / "problem", multi_objective=multi)
+    problem = load_problem(root)
+    candidate = problem.initial_programs[0].replace(
+        "return abs(value)", "import numpy\n    return numpy.abs(value)"
+    )
+    result = CascadeEvaluator(problem).evaluate(candidate, None)
+    assert result.is_valid is True, result.error
+    assert result.fitness == 1.0
+    assert result.metrics["accuracy"] == 1.0
+    if multi:
+        assert result.metrics["error_rate"] == 0.0
+
+
 @pytest.mark.parametrize("kind", ["file", "directory", "empty", "link"])
 def test_refuses_existing_destination(tmp_path, kind):
     target = tmp_path / "problem"

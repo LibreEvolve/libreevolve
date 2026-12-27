@@ -91,3 +91,39 @@ def test_parse_errors_on_each_side_and_unchanged_invalid_source():
 def test_zero_cutoff_does_not_flag_unchanged():
     empty = program("empty", "")
     assert "broad_edit" not in compare_variants(empty, empty, broad_edit_line_ratio=0)["review_reasons"]
+
+
+def test_entry_point_switch_changes_status_without_changing_files():
+    files = {"a.py": "def evaluate(): return 1\n", "b.py": "def evaluate(): return 2\n"}
+    before = Program(id="a", files=files, primary_file="a.py")
+    after = Program(id="b", files=files, primary_file="b.py")
+    result = compare_variants(before, after)
+    assert result["status"] == "changed"
+    assert result["entry_point_changed"] is True
+    assert (result["files_changed"], result["lines_added"], result["lines_deleted"]) == (0, 0, 0)
+    assert result["line_ratio"] == 0
+    assert compare_variants(before, before)["entry_point_changed"] is False
+    assert compare_variants(None, after)["entry_point_changed"] is None
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"])
+def test_form_feed_inside_comment_is_not_a_line_boundary(newline):
+    before = program("a", "# disabled\fx = 1" + newline)
+    after = program("b", "# disabled" + newline + "x = 1" + newline)
+    result = compare_variants(before, after)
+    assert (result["lines_added"], result["lines_deleted"]) == (2, 1)
+    assert result["line_ratio"] == 1
+    assert result["ast_after"] > result["ast_before"]
+    assert "broad_edit" in result["review_reasons"]
+
+
+def test_deep_expression_classifier_failure_keeps_counts():
+    terms = ["x"] * 600
+    before = program("a", "value = " + " + ".join(terms) + "\n")
+    terms[-1] = "y"
+    after = program("b", "value = " + " + ".join(terms) + "\n")
+    result = compare_variants(before, after)
+    assert result["status"] == "changed"
+    assert result["edit_class"] == "unclassifiable"
+    assert result["ast_before"] == result["ast_after"] > 0
+    assert (result["lines_added"], result["lines_deleted"], result["files_changed"]) == (1, 1, 1)

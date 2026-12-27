@@ -33,6 +33,15 @@ def test_hand_calculated_trace_and_simultaneous_updates():
     assert states == [policy([0, 1, 0]), policy([1, 0, 0])]
 
 
+def test_scores_preserve_small_terms_when_large_rewards_cancel():
+    large = 2**53
+    payoffs = [[[large, 1], [large, 2]], [[-large, 0], [-large, 0]]]
+    result = run_game(payoffs, 2, 0, (choose, choose), (update, update),
+                      (policy([0, 0]), policy([0, 1])))
+    assert result.mean_team_reward == 0.5
+    assert result.external_regret == (1, large)
+
+
 def test_cooperative_equilibrium_and_separate_player_state():
     shared = policy([0, 0, 0])
     result = run_game([[[4, 0], [0, 2]]] * 2, 3, 1,

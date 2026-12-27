@@ -87,15 +87,15 @@ def run_game(
             update_policy[i](states[i], joint, reward, rngs[i])
 
     try:
-        totals = [math.fsum(reward[i] for reward in rewards) for i in range(2)]
-        best = [
-            max(math.fsum(float(tables[0, a, opponent]) for _, opponent in actions)
+        team = math.fsum(value for reward in rewards for value in reward) / horizon
+        regret = (
+            max(math.fsum(value for (_, opponent), reward in zip(actions, rewards)
+                          for value in (float(tables[0, a, opponent]), -reward[0]))
                 for a in range(tables.shape[1])),
-            max(math.fsum(float(tables[1, opponent, a]) for opponent, _ in actions)
+            max(math.fsum(value for (opponent, _), reward in zip(actions, rewards)
+                          for value in (float(tables[1, opponent, a]), -reward[1]))
                 for a in range(tables.shape[2])),
-        ]
-        team = math.fsum(total / horizon for total in totals)
-        regret = (best[0] - totals[0], best[1] - totals[1])
+        )
         if not all(math.isfinite(x) for x in (team, *regret)):
             raise ValueError("game scores are not finite")
     except OverflowError as exc:

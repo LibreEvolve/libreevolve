@@ -138,3 +138,38 @@ def test_source_read_failure_has_portable_diagnostics(tmp_path, monkeypatch):
     assert diagnostic["reason"] == "static_source_copy_read_failed"
     assert diagnostic["paths"] == ["fixtures/input.bin"]
     assert str(root) not in json.dumps(diagnostic)
+
+
+@pytest.mark.parametrize("failure_at", ["source", "ancestor"])
+def test_source_link_inspection_failure_has_portable_diagnostics(
+    tmp_path, monkeypatch, failure_at
+):
+    root = tmp_path.resolve()
+    private = root / "private"
+    private.mkdir()
+    source = private / "source.bin"
+    source.write_bytes(b"original")
+    workspace = _workspace(source)
+    evaluator, marker = _evaluator(root)
+    original_lstat = Path.lstat
+    inaccessible = source if failure_at == "source" else private
+
+    def fail_lstat(path, *args, **kwargs):
+        if path == inaccessible:
+            raise PermissionError(13, "Permission denied", str(path))
+        return original_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", fail_lstat)
+    with pytest.raises(CandidateMaterializationError) as caught:
+        workspace.materialize(root / "candidate")
+    assert caught.value.reason == "static_source_copy_read_failed"
+    assert caught.value.paths == ("fixtures/input.bin",)
+    assert str(root) not in str(caught.value)
+
+    result = evaluator.evaluate(workspace, None)
+    assert result.error == "materialization_error"
+    assert not marker.exists()
+    diagnostic = result.metadata["materialization_error"]
+    assert diagnostic["reason"] == "static_source_copy_read_failed"
+    assert diagnostic["paths"] == ["fixtures/input.bin"]
+    assert str(root) not in json.dumps(diagnostic)

@@ -595,21 +595,21 @@ def _static_file_materialization_bytes(record: Mapping[str, str | int]) -> bytes
             paths=_materialization_paths(record.get("path")),
         )
     source = Path(source_copy_path)
-    if _path_is_link(source):
-        raise CandidateMaterializationError(
-            f"Static file {record.get('path')!r} source_copy_path cannot be a link",
-            reason="static_source_copy_link",
-            paths=_materialization_paths(record.get("path")),
-        )
-    linked_ancestor = _linked_existing_ancestor(source)
-    if linked_ancestor is not None:
-        raise CandidateMaterializationError(
-            f"Static file {record.get('path')!r} source_copy_path contains "
-            "a linked ancestor",
-            reason="static_source_copy_linked_ancestor",
-            paths=_materialization_paths(record.get("path")),
-        )
     try:
+        if _path_is_link(source):
+            raise CandidateMaterializationError(
+                f"Static file {record.get('path')!r} source_copy_path cannot be a link",
+                reason="static_source_copy_link",
+                paths=_materialization_paths(record.get("path")),
+            )
+        linked_ancestor = _linked_existing_ancestor(source)
+        if linked_ancestor is not None:
+            raise CandidateMaterializationError(
+                f"Static file {record.get('path')!r} source_copy_path contains "
+                "a linked ancestor",
+                reason="static_source_copy_linked_ancestor",
+                paths=_materialization_paths(record.get("path")),
+            )
         if not source.is_file():
             raise CandidateMaterializationError(
                 f"Static file {record.get('path')!r} source_copy_path is not a file",

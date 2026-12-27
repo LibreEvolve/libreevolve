@@ -1,0 +1,111 @@
+"""Offline tests using callbacks that inspect synthetic source, never execute it."""
+import json
+import random
+
+import pytest
+
+from libreevolve.tools.evaluator_equivalence import Probe, compare_evaluators
+
+
+def oracle(source, cases, seed):
+    return float(int(source.split('=')[1].split()[0]) + sum(cases))
+
+
+def probes():
+    return [Probe(str(i), f'value = {i}\n', (1, 2, 3)) for i in range(3)]
+
+
+def test_consistent_oracle_and_seeded_local_randomness():
+    random.seed(918)
+    state = random.getstate()
+    report = compare_evaluators(oracle, oracle, probes(), seed=17)
+    assert random.getstate() == state
+    assert report == compare_evaluators(oracle, oracle, probes(), seed=17)
+    assert report['schema'] == 'libreevolve.evaluator_equivalence_report.v1'
+    assert report['rank']['kendall_tau_b'] == 1.0
+    assert report['rank']['inversions'] == []
+    assert all(c['status'] == 'pass' for c in report['checks'])
+    json.dumps(report, allow_nan=False)
+
+
+def test_order_sensitive_and_flaky_validators_are_detected():
+    def order_sensitive(source, cases, seed):
+        return oracle(source, cases, seed) + cases[0]
+
+    count = iter(range(100))
+    def flaky(source, cases, seed):
+        return float(next(count))
+
+    report = compare_evaluators(order_sensitive, flaky, probes(), seed=9)
+    assert any(c['evaluator'] == 'proxy' and c['transformation'] == 'case_order'
+               and c['status'] == 'changed' for c in report['checks'])
+    assert any(c['evaluator'] == 'reference' and c['transformation'] == 'repeat'
+               and c['status'] == 'changed' for c in report['checks'])
+
+
+def test_inversions_ties_and_missing_results():
+    report = compare_evaluators(lambda s, c, seed: -oracle(s, c, seed), oracle, probes(), seed=4)
+    assert report['rank']['kendall_tau_b'] == -1.0
+    assert len(report['rank']['inversions']) == 3
+    assert report['rank']['inversions'][0]['probes'] == ['0', '1']
+    constant = compare_evaluators(lambda *args: 1, oracle, probes(), seed=4)
+    assert constant['rank']['kendall_tau_b'] is None
+    assert constant['rank']['proxy_ties'] == 3
+    missing = compare_evaluators(lambda s, c, seed: None if '1' in s else oracle(s, c, seed), oracle, probes(), seed=4)
+    assert missing['rank']['comparable_probes'] == 2
+    assert missing['rank']['kendall_tau_b'] == 1.0
+    assert any(c['status'] == 'evaluation_failed' for c in missing['checks'])
+
+
+def test_failure_is_not_reported_as_changed_score():
+    def failing(source, cases, seed):
+        if '# harmless' in source:
+            raise ValueError('failure')
+        return oracle(source, cases, seed)
+    report = compare_evaluators(failing, oracle, probes(), seed=1)
+    assert all(c['status'] == 'evaluation_failed' for c in report['checks']
+               if c['evaluator'] == 'proxy' and c['transformation'] == 'comment')
+
+
+def test_invalid_inputs_are_rejected_before_callbacks():
+    calls = []
+    def callback(*args):
+        calls.append(args)
+        return 0
+    with pytest.raises(ValueError):
+        compare_evaluators(callback, callback, [Probe('bad', 'invalid (', (1, 2))], seed=1)
+    with pytest.raises(ValueError):
+        compare_evaluators(callback, callback, [Probe('same', 'x=1\n', (1, 2))] * 2, seed=1)
+    assert calls == []
+
+
+def test_unavailable_permutation_and_invalid_scores():
+    report = compare_evaluators(lambda *args: float('nan'), oracle,
+                                [Probe('only', 'x=1\n', (1, 1))], seed=1)
+    assert report['rank']['kendall_tau_b'] is None
+    assert any(c['status'] == 'skipped' and c['transformation'] == 'case_order'
+               for c in report['checks'])
+    assert any(c['status'] == 'evaluation_failed' for c in report['checks'])
+
+
+def test_transformation_assumptions_and_partial_ties():
+    # Normalizing a physical newline inside a literal changes its value.
+    source = 'value = """a\r\nb"""\r\n'
+    report = compare_evaluators(lambda *args: 1, lambda *args: 1,
+                                [Probe('literal', source, (2, 1))], seed=3)
+    assert all(c['status'] == 'skipped' for c in report['checks']
+               if c['transformation'] == 'line_endings')
+    tied = compare_evaluators(lambda s, c, seed: min(oracle(s, c, seed), 7),
+                              oracle, probes(), seed=2)
+    assert tied['rank']['proxy_ties'] == 1
+    assert tied['rank']['kendall_tau_b'] == pytest.approx(2 / (6 ** 0.5))
+
+
+def test_callbacks_receive_same_seed_for_all_variants():
+    seen = []
+    def seeded(source, cases, seed):
+        seen.append(seed)
+        return random.Random(seed).random()
+    report = compare_evaluators(seeded, seeded, probes(), seed=123)
+    assert set(seen) == {123}
+    assert all(c['status'] == 'pass' for c in report['checks'])

@@ -1,0 +1,152 @@
+"""Compare trusted synthetic evaluator callbacks; this is not verification authority.
+
+Callbacks receive (Python source text, tuple of integer cases, seed) and return a
+finite numeric score (larger is better), or None for an unavailable evaluation.
+They are trusted code and run in-process. This module never executes source text,
+loads saved runs, or changes process-global randomness. AST equality checks only
+establish that the source edits preserve Python syntax trees, not that a callback
+ignores source representation. Case permutation assumes order-independent scoring;
+its applicability must be established by the caller for the chosen synthetic cases.
+"""
+from __future__ import annotations
+
+import ast
+import math
+import random
+from collections import Counter
+from dataclasses import dataclass
+from itertools import combinations
+from typing import Callable, Sequence
+
+REPORT_SCHEMA = 'libreevolve.evaluator_equivalence_report.v1'
+
+
+@dataclass(frozen=True)
+class Probe:
+    """A caller-supplied trusted synthetic program and order-independent cases."""
+
+    name: str
+    source: str
+    cases: tuple[int, ...]
+
+
+Evaluator = Callable[[str, tuple[int, ...], int], float | None]
+
+
+def _tree(source: str) -> str:
+    return ast.dump(ast.parse(source), include_attributes=False)
+
+
+def _same_tree(source: str, original_tree: str) -> bool:
+    try:
+        return _tree(source) == original_tree
+    except (SyntaxError, ValueError, TypeError):
+        return False
+
+
+def _evaluate(callback: Evaluator, source: str, cases: tuple[int, ...], seed: int) -> dict:
+    try:
+        value = callback(source, cases, seed)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return {'status': 'failed', 'score': None, 'reason': 'missing_or_invalid_score'}
+        score = float(value)
+        if not math.isfinite(score):
+            return {'status': 'failed', 'score': None, 'reason': 'missing_or_invalid_score'}
+        return {'status': 'ok', 'score': score, 'reason': None}
+    except Exception as exc:
+        return {'status': 'failed', 'score': None, 'reason': type(exc).__name__}
+
+
+def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[Probe],
+                       *, seed: int) -> dict:
+    """Return a JSON-compatible report for a small, explicitly supplied probe set.
+
+    Both evaluators receive the same seed on every call. Exceptions and invalid
+    scores are recorded as failures, never as score differences. Kendall tau-b
+    uses complete baseline pairs only; undefined correlations are represented by
+    None. The caller is responsible for callback isolation and case equivalence.
+    """
+    if not callable(proxy) or not callable(reference) or type(seed) is not int:
+        raise ValueError('callbacks and an integer seed are required')
+    probes = tuple(probes)
+    if not probes or len(probes) > 100:
+        raise ValueError('provide between 1 and 100 probes')
+    names = set()
+    for probe in probes:
+        if (not isinstance(probe, Probe) or not isinstance(probe.name, str)
+                or not probe.name or probe.name in names or not isinstance(probe.source, str)
+                or not isinstance(probe.cases, tuple) or not probe.cases
+                or any(type(case) is not int for case in probe.cases)):
+            raise ValueError('invalid probe or duplicate name')
+        try:
+            _tree(probe.source)
+        except (SyntaxError, ValueError, TypeError) as exc:
+            raise ValueError('probe source must parse as Python') from exc
+        names.add(probe.name)
+
+    rng = random.Random(seed)
+    checks = []
+    baselines = []
+    for probe in probes:
+        normalized = probe.source.replace('\r\n', '\n').replace('\r', '\n')
+        crlf = normalized.replace('\n', '\r\n')
+        comment = normalized + ('\n' if not normalized.endswith('\n') else '') + '# harmless\n'
+        original_tree = _tree(probe.source)
+        variants = [('repeat', probe.source, probe.cases, True),
+                    ('line_endings', crlf, probe.cases,
+                     normalized == crlf.replace('\r\n', '\n') and _same_tree(crlf, original_tree)
+                     and crlf != probe.source),
+                    ('comment', comment, probe.cases, _same_tree(comment, original_tree))]
+        shuffled = list(probe.cases)
+        rng.shuffle(shuffled)
+        if tuple(shuffled) == probe.cases and len(set(shuffled)) > 1:
+            shuffled = shuffled[1:] + shuffled[:1]
+            while tuple(shuffled) == probe.cases:
+                shuffled = shuffled[1:] + shuffled[:1]
+        reordered = tuple(shuffled)
+        variants.append(('case_order', probe.source, reordered,
+                         reordered != probe.cases and Counter(reordered) == Counter(probe.cases)))
+        row = {'probe': probe.name}
+        for label, callback in (('proxy', proxy), ('reference', reference)):
+            baseline = _evaluate(callback, probe.source, probe.cases, seed)
+            row[label] = baseline
+            for transformation, source, cases, applicable in variants:
+                if not applicable:
+                    checks.append({'probe': probe.name, 'evaluator': label,
+                                   'transformation': transformation, 'status': 'skipped',
+                                   'baseline': baseline, 'result': None})
+                    continue
+                result = _evaluate(callback, source, cases, seed)
+                status = ('evaluation_failed' if baseline['status'] != 'ok' or result['status'] != 'ok'
+                          else 'pass' if baseline['score'] == result['score'] else 'changed')
+                checks.append({'probe': probe.name, 'evaluator': label,
+                               'transformation': transformation, 'status': status,
+                               'baseline': baseline, 'result': result})
+        baselines.append(row)
+
+    complete = [row for row in baselines if row['proxy']['status'] == row['reference']['status'] == 'ok']
+    concordant = discordant = proxy_ties = reference_ties = 0
+    inversions = []
+    for a, b in combinations(complete, 2):
+        p = (a['proxy']['score'] > b['proxy']['score']) - (a['proxy']['score'] < b['proxy']['score'])
+        r = (a['reference']['score'] > b['reference']['score']) - (a['reference']['score'] < b['reference']['score'])
+        if p == 0:
+            proxy_ties += 1
+        if r == 0:
+            reference_ties += 1
+        if p and r:
+            if p == r:
+                concordant += 1
+            else:
+                discordant += 1
+                inversions.append({'probes': [a['probe'], b['probe']],
+                                   'proxy_scores': [a['proxy']['score'], b['proxy']['score']],
+                                   'reference_scores': [a['reference']['score'], b['reference']['score']]})
+    total = len(complete) * (len(complete) - 1) // 2
+    denominator = math.sqrt((total - proxy_ties) * (total - reference_ties))
+    return {'schema': REPORT_SCHEMA, 'seed': seed, 'baselines': baselines, 'checks': checks,
+            'rank': {'comparable_probes': len(complete), 'comparable_pairs': total,
+                     'concordant': concordant, 'discordant': discordant,
+                     'proxy_ties': proxy_ties, 'reference_ties': reference_ties,
+                     'kendall_tau_b': (concordant - discordant) / denominator if denominator else None,
+                     'inversions': inversions}}

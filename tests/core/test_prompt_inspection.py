@@ -1,0 +1,102 @@
+"""Offline checks for the private seed prompt inspector."""
+import json
+import random
+from pathlib import Path
+
+import pytest
+
+from libreevolve.core.config import Config
+from libreevolve.core.prompt import PromptSampler
+from libreevolve.core.prompt_guards import HoldoutLeakGuard, PromptLeakError
+from libreevolve.core.prompt_inspection import inspect_assembled_prompt
+from libreevolve.population.program import Program
+from libreevolve.problems.loader import Problem
+
+
+def problem(context="context marker"):
+    return Problem(name="test", task_description="Improve solve.", metrics=[{"name": "score", "primary": True, "bounds": [0.0, 1.0]}],
+                   primary_metric="score", primary_bounds=(0.0, 1.0),
+                   validate_path=Path("validate.py"), initial_programs=["x = 1\n"],
+                   problem_dir=Path("."), context_files={"notes.md": context})
+
+
+TEMPLATE = "Literal {task} / {task}\n{context}\n{parent_code}\n{mutation_instructions}"
+
+
+@pytest.mark.parametrize("template,budget", [(TEMPLATE, None),
+    ("Literal {task} {parent_code} {mutation_instructions}", None),
+    (TEMPLATE, 400)])
+def test_matches_real_sampler(template, budget):
+    item = problem("C" * 2000)
+    config = Config(prompt_variants=[template], prompt_variant_semantic_policy="compatibility",
+                    prompt_max_chars=budget, mutation_mode="diff")
+    result = inspect_assembled_prompt(item, config)
+    sampler = PromptSampler([template], random.Random(config.seed), max_prompt_chars=budget)
+    prompt = sampler.build(Program(id="seed", code=item.initial_programs[0]), [], item, "", mutation_mode="diff")
+    report = sampler.last_metadata["section_budget"]
+    assert result["prompt_chars"] == len(prompt)
+    assert result["template_literal_chars_before_cap"] == report["template_overhead_chars"]
+    assert result["sections"] == {s["name"]: {k: s.get(k) for k in (
+        "chars", "occurrences", "rendered_estimate_chars", "estimated_tokens", "provider_tokens")}
+        for s in report["sections"]}
+    assert result["packing"]["decisions"] == [
+        {k: d[k] for k in ("name", "action", "original_chars", "replacement_chars", "rendered_chars_after")}
+        for d in report["packing"]["decisions"]]
+    assert result["final_truncated"] == sampler.last_metadata["truncated"]
+    assert "Improve solve." not in json.dumps(result)
+    assert "x = 1" not in json.dumps(result)
+    if "{context}" not in template:
+        assert "context" not in result["sections"]
+    if template == TEMPLATE:
+        assert result["sections"]["task"]["occurrences"] == 2
+
+
+def test_counter_and_local_randomness():
+    config = Config(mutation_mode="diff")
+    state = random.getstate()
+    result = inspect_assembled_prompt(problem(), config, token_counter=lambda s: len(s.split()))
+    assert random.getstate() == state
+    assert result["provider_tokens"] is not None
+    assert all(s["provider_tokens"] is not None for s in result["sections"].values())
+    assert inspect_assembled_prompt(problem(), config)["provider_tokens"] is None
+    assert inspect_assembled_prompt(problem(), config) == inspect_assembled_prompt(problem(), config)
+
+
+def test_guard_blocks_without_exposing_input(capsys):
+    marker = "private_holdout_marker_839"
+    config = Config(prompt_holdout_labels=[marker])
+    with pytest.raises(PromptLeakError) as exc:
+        inspect_assembled_prompt(problem(marker), config)
+    assert marker not in str(exc.value)
+    assert marker not in json.dumps(exc.value.to_record())
+    assert marker not in str(capsys.readouterr())
+    clean = inspect_assembled_prompt(problem(), config)
+    assert clean["holdout_guard"] == "passed"
+    assert inspect_assembled_prompt(problem(), Config())["holdout_guard"] == "not_active"
+
+
+def test_workspace_seed_and_zero_counter():
+    from libreevolve.core.candidate import CandidateWorkspace
+
+    item = problem()
+    item.initial_workspaces = [CandidateWorkspace({"main.py": "workspace seed\n", "other.py": "other\n"}, "main.py")]
+    result = inspect_assembled_prompt(item, Config(), token_counter=lambda _: 0)
+    assert result["provider_tokens"] == 0
+    assert result["sections"]["parent_code"]["provider_tokens"] == 0
+    assert result["sections"]["parent_code"]["chars"] > len("workspace seed\n")
+    assert "workspace seed" not in json.dumps(result)
+
+
+def test_invalid_budget_report_fails_closed(monkeypatch):
+    import libreevolve.core.prompt_inspection as inspection
+
+    monkeypatch.setattr(inspection, "validate_prompt_section_budget_report", lambda _: {"ok": False})
+    with pytest.raises(ValueError, match="invalid prompt section budget report"):
+        inspect_assembled_prompt(problem(), Config())
+
+
+def test_missing_seed_fails():
+    item = problem()
+    item.initial_programs = []
+    with pytest.raises(ValueError, match="seed program"):
+        inspect_assembled_prompt(item, Config())

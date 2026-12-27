@@ -11,6 +11,7 @@ representatives, not the separate elite, metric, or Pareto archives.
 The SVG displays axes 0 and 1 at a fixed index of axis 2, with y increasing
 upwards. Empty cells and occupied cells with zero score have distinct fills.
 All functions consume snapshots without modifying them.
+SVG slices are limited to 10,000 cell rectangles.
 """
 
 from __future__ import annotations
@@ -113,10 +114,12 @@ def report_json(snapshot: object) -> str:
 
 
 def render_svg(snapshot: object, *, slice_index: int = 0) -> str:
-    """Render a deterministic SVG for the requested third-axis bin."""
+    """Render a deterministic SVG, rejecting slices over 10,000 cells."""
     bins, axes, cells = _read(snapshot)
     if type(slice_index) is not int or not 0 <= slice_index < bins:
         raise ValueError("slice_index must be a valid third-axis bin")
+    if bins * bins > 10_000:
+        raise ValueError("SVG slice exceeds the 10,000 rectangle limit")
     selected = {tuple(cell["cell"][:2]): cell for cell in cells if cell["cell"][2] == slice_index}
     size, left, top = 40, 80, 40
     width, height = left + bins * size + 30, top + bins * size + 70
@@ -136,9 +139,15 @@ def render_svg(snapshot: object, *, slice_index: int = 0) -> str:
     for i in range(bins):
         out.append(f'<text x="{left + i * size + size // 2}" y="{top + bins * size + 16}" text-anchor="middle">{i}</text>')
         out.append(f'<text x="{left - 8}" y="{top + (bins - 1 - i) * size + 25}" text-anchor="end">{i}</text>')
-    x_label, y_label, z_label = (html.escape(axis, quote=True) for axis in axes)
-    out.append(f'<text x="{left + bins * size // 2}" y="{height - 12}" text-anchor="middle">{x_label}</text>')
-    out.append(f'<text transform="translate(18 {top + bins * size // 2}) rotate(-90)" text-anchor="middle">{y_label}</text>')
-    out.append(f'<text x="{left}" y="22">{z_label} = {slice_index}</text>')
+    # SVG textLength keeps even long labels inside the viewport independently
+    # of font metrics. Avoid stretching short labels unnecessarily.
+    def label(text: str, available: int) -> str:
+        length = min(available, max(1, len(text) * 10))
+        return (f'font-size="16" textLength="{length}" lengthAdjust="spacingAndGlyphs">'
+                f'{html.escape(text, quote=True)}</text>')
+
+    out.append(f'<text x="{left + bins * size // 2}" y="{height - 12}" text-anchor="middle" ' + label(axes[0], bins * size))
+    out.append(f'<text transform="translate(18 {top + bins * size // 2}) rotate(-90)" text-anchor="middle" ' + label(axes[1], bins * size))
+    out.append(f'<text x="{left}" y="22" ' + label(f'{axes[2]} = {slice_index}', width - left - 10))
     out.append('</svg>')
     return "\n".join(out) + "\n"

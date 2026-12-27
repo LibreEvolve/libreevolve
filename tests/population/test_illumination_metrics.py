@@ -86,6 +86,34 @@ def test_deterministic_json_svg_and_empty_vs_zero():
     assert render_svg(state, slice_index=1) != svg
 
 
+def test_svg_rectangle_budget():
+    at_limit = MAPElites(bins=100).state_snapshot()
+    root = ET.fromstring(render_svg(at_limit))
+    assert len(root.findall('{http://www.w3.org/2000/svg}rect')) == 10_000
+    for bins in (101, 10_000):
+        with pytest.raises(ValueError, match='10,000 rectangle limit'):
+            render_svg(MAPElites(bins=bins).state_snapshot())
+
+
+@pytest.mark.parametrize('index', [0, 1])
+def test_svg_long_labels_fit_viewport(index):
+    state = snapshot()
+    state['descriptor_axes'] = [
+        'evaluation_metadata:long_horizontal_axis',
+        'evaluation_metadata:long_vertical_axis',
+        'evaluation_metadata:accuracy',
+    ]
+    root = ET.fromstring(render_svg(state, slice_index=index))
+    texts = root.findall('{http://www.w3.org/2000/svg}text')
+    x_label, y_label, title = texts[-3:]
+    assert title.text == f'evaluation_metadata:accuracy = {index}'
+    assert int(title.attrib['x']) + int(title.attrib['textLength']) <= int(root.attrib['width'])
+    for axis in (x_label, y_label):
+        assert int(axis.attrib['textLength']) <= 80
+        assert axis.attrib['lengthAdjust'] == 'spacingAndGlyphs'
+    assert title.attrib['lengthAdjust'] == 'spacingAndGlyphs'
+
+
 @pytest.mark.parametrize('field,value', [
     ('bins', 0), ('bins', True), ('bins', 2.0),
     ('perf_bounds', [0, 0]), ('perf_bounds', [0, float('inf')]),

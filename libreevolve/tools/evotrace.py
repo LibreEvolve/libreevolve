@@ -741,10 +741,18 @@ class _Program:
 
 @dataclass(frozen=True)
 class EvoTraceAnalysis:
-    """The report record and the per-edge records of one run."""
+    """The report, per-edge records, and separate oscillation diagnostic.
+
+    ``oscillation`` is an in-memory v1 diagnostic, independent of the existing
+    serialized report and edge contracts. Its events count three alternating
+    edits spanning at least two generations; repeated windows may overlap.
+    Edge statuses distinguish missing parents and sources from unchanged edits.
+    Whitespace normalization strips line ends; it is not semantic analysis.
+    """
 
     report: dict
     edges: tuple[dict, ...]
+    oscillation: dict = field(default_factory=dict)
 
     def report_json(self) -> str:
         return _dumps(self.report, indent=2)
@@ -821,7 +829,8 @@ def analyze_history_rows(rows: Sequence[Mapping[str, object]]) -> EvoTraceAnalys
     cycling = _walk_lineages(programs, children, roots, edges)
     edge_list = tuple(edges[pid] for pid in sorted(edges, key=order))
     report = _build_report(programs, edge_list, children, roots, cycling, issues)
-    return EvoTraceAnalysis(report=report, edges=edge_list)
+    diagnostic = _oscillation_diagnostic(programs, children, roots)
+    return EvoTraceAnalysis(report=report, edges=edge_list, oscillation=diagnostic)
 
 
 #: PhylogenyGraph issue codes about parent links. Inspiration-link issues do
@@ -893,6 +902,79 @@ def _walk_lineages(
                 stack.append((kid, chain + [pid], None, None, False))
     totals["reintroduced_share_bp"] = _bp(totals["reintroduced_lines"], totals["added_lines"])
     return totals
+
+
+def _oscillation_diagnostic(
+    programs: Mapping[str, _Program],
+    children: Mapping[str, list[str]],
+    roots: Sequence[str],
+) -> dict:
+    """Track three alternating line edits on each known parent chain.
+
+    Lines are stripped at their ends, blank lines ignored, and compared only
+    within the same workspace path. Counts are limited by the smallest edit
+    count in the three-edge window. Missing source breaks the chain of evidence.
+    The returned diagnostic contains no source text or paths.
+    """
+    events: Counter = Counter()
+    edge_rows = []
+    # State values contain the last two alternating edits: direction, count,
+    # generation, program id. Each branch receives its own state mapping.
+    for root in roots:
+        stack = [(root, {})]
+        while stack:
+            pid, inherited = stack.pop()
+            state = inherited.copy()
+            program = programs[pid]
+            if program.parent_id is not None:
+                parent = programs.get(program.parent_id)
+                if parent is None:
+                    status = MISSING_PARENT
+                    state.clear()
+                elif parent.sources is None or program.sources is None:
+                    status = MISSING_SOURCE
+                    state.clear()
+                else:
+                    changes: dict[tuple[str, str], list[int]] = {}
+                    for path in sorted(set(parent.sources) | set(program.sources)):
+                        old = [line.strip() for line in parent.sources.get(path, "").splitlines()
+                               if line.strip()]
+                        new = [line.strip() for line in program.sources.get(path, "").splitlines()
+                               if line.strip()]
+                        matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
+                        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+                            if tag in ("delete", "replace"):
+                                for line in old[i1:i2]:
+                                    changes.setdefault((path, line), [0, 0])[0] += 1
+                            if tag in ("insert", "replace"):
+                                for line in new[j1:j2]:
+                                    changes.setdefault((path, line), [0, 0])[1] += 1
+                    status = "changed" if parent.sources != program.sources else "unchanged"
+                    for key, (removed, added) in changes.items():
+                        # Cancel matching moves within an edge.
+                        delta = added - removed
+                        if not delta:
+                            continue
+                        direction = 1 if delta > 0 else -1
+                        current = (direction, abs(delta), program.generation, pid)
+                        previous = state.get(key, ())
+                        if previous and previous[-1][0] == direction:
+                            state[key] = (current,)
+                            continue
+                        if len(previous) == 2 and program.generation - previous[0][2] >= 2:
+                            ids = (previous[0][3], previous[1][3], pid)
+                            events[ids] += min(previous[0][1], previous[1][1], abs(delta))
+                        state[key] = (*previous, current)[-2:]
+                edge_rows.append({"program_id": pid, "status": status})
+            for child in reversed(children.get(pid, [])):
+                stack.append((child, state))
+    return {
+        "schema": "libreevolve.oscillation_diagnostic.v1",
+        "reversal_count": sum(events.values()),
+        "events": [{"program_ids": list(ids), "count": count}
+                   for ids, count in sorted(events.items())],
+        "edges": edge_rows,
+    }
 
 
 def _edge_lines(

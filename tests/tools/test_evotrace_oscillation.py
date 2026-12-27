@@ -1,0 +1,80 @@
+"""Normalized, lineage-scoped oscillation diagnostics."""
+import json
+
+from libreevolve.tools.evotrace import analyze_history_rows
+
+
+def row(pid, parent, generation, files=None):
+    result = {"id": pid, "parent_id": parent, "generation": generation}
+    if files is not None:
+        result["files"] = files
+    return result
+
+
+def test_add_remove_readd_and_whitespace():
+    rows = [row("s", None, 0, {"a.py": "base\n"}),
+            row("a", "s", 1, {"a.py": "base\n  secret = 1  \n"}),
+            row("b", "a", 2, {"a.py": "base\n"}),
+            row("c", "b", 3, {"a.py": "base\n\tsecret = 1\n"})]
+    analysis = analyze_history_rows(rows)
+    diag = analysis.oscillation
+    assert diag["reversal_count"] == 1
+    assert diag["events"] == [{"program_ids": ["a", "b", "c"], "count": 1}]
+    assert "secret = 1" not in json.dumps(diag)
+    assert analysis.edges[-1]["cycling"]["reintroduced_lines"] == 0
+
+
+def test_paths_and_siblings_do_not_mix():
+    rows = [row("s", None, 0, {"a": "", "b": ""}),
+            row("a", "s", 1, {"a": "x\n", "b": ""}),
+            row("b", "a", 2, {"a": "", "b": ""}),
+            row("c", "b", 3, {"a": "", "b": "x\n"}),
+            row("sibling", "s", 1, {"a": "x\n", "b": ""}),
+            row("sibling2", "sibling", 2, {"a": "x\n", "b": ""})]
+    assert analyze_history_rows(rows).oscillation["reversal_count"] == 0
+
+
+def test_missing_source_breaks_chain_and_is_distinct_from_unchanged():
+    rows = [row("s", None, 0, {"a": ""}), row("a", "s", 1, {"a": "x"}),
+            row("b", "a", 2, {"a": ""}), row("gap", "b", 3),
+            row("c", "gap", 4, {"a": "x"}), row("d", "c", 5, {"a": "x"}),
+            row("orphan", "lost", 5, {"a": "x"})]
+    diag = analyze_history_rows(rows).oscillation
+    assert diag["reversal_count"] == 0
+    statuses = {e["program_id"]: e["status"] for e in diag["edges"]}
+    assert statuses["gap"] == statuses["c"] == "missing_source"
+    assert statuses["d"] == "unchanged"
+    assert statuses["orphan"] == "missing_parent"
+
+
+def test_counts_are_bounded_and_generation_span_required():
+    rows = [row("s", None, 0, {"a": ""}), row("a", "s", 1, {"a": "x\nx\n"}),
+            row("b", "a", 1, {"a": ""}), row("c", "b", 1, {"a": "x\n"})]
+    assert analyze_history_rows(rows).oscillation["reversal_count"] == 0
+    rows[-1]["generation"] = 3
+    diag = analyze_history_rows(rows).oscillation
+    assert diag["reversal_count"] == 1
+    assert diag["events"][0]["count"] == 1
+
+
+def test_sibling_removal_is_not_a_reversal_on_other_branch():
+    rows = [row("s", None, 0, {"a": ""}),
+            row("a", "s", 1, {"a": "x"}),
+            row("b", "a", 2, {"a": ""}),
+            row("c", "a", 2, {"a": "x\ny"}),
+            row("d", "c", 3, {"a": "x\ny\nx"})]
+    assert analyze_history_rows(rows).oscillation["reversal_count"] == 0
+
+
+def test_remove_add_remove_and_repeated_reversals():
+    rows = [row("s", None, 0, {"a": "x"}),
+            row("a", "s", 1, {"a": ""}),
+            row("b", "a", 2, {"a": "x"}),
+            row("c", "b", 3, {"a": ""}),
+            row("d", "c", 4, {"a": "x"})]
+    diag = analyze_history_rows(rows).oscillation
+    assert diag["reversal_count"] == 2
+    assert diag["events"] == [
+        {"program_ids": ["a", "b", "c"], "count": 1},
+        {"program_ids": ["b", "c", "d"], "count": 1},
+    ]

@@ -44,6 +44,7 @@ from tests.llm.provider_fakes import offline_providers  # noqa: F401
 FAKE_ENV_NAME = "LIBREEVOLVE_TEST_FAKE_PROVIDER_KEY"
 FAKE_ENV_VALUE = "fake-env-value-7f3c9a1e-never-persist"  # pragma: allowlist secret
 FAKE_KEY_SHAPED = "sk-proj-FAKEFAKEFAKEFAKEFAKE0000"  # pragma: allowlist secret
+TOKEN_SHAPED_ENV_NAME = "GHP_" + "A" * 16
 EDIT = "<<<SEARCH\nx=1\n===\nx=2\n>>>REPLACE"
 
 
@@ -260,6 +261,15 @@ def test_gemini_override_replaces_profile_backend_and_records_only_env_name(tmp_
     assert FAKE_ENV_VALUE not in json.dumps([effective, source, references])
 
 
+@pytest.mark.parametrize("backend", ["gemini:gemini-2.5-flash", "openai:gpt-4.1", "anthropic:c"])
+def test_backend_override_rejects_token_shaped_env_name_without_echoing_it(backend):
+    with pytest.raises(ConfigProfileError, match="--api-key-env") as exc:
+        apply_cli_config_layers(
+            {}, {}, allowed_keys={"backends"}, backend=backend, api_key_env=TOKEN_SHAPED_ENV_NAME
+        )
+    assert TOKEN_SHAPED_ENV_NAME not in str(exc.value)
+
+
 @pytest.mark.parametrize("env_name", ["lowercase", "1INVALID", "BAD-NAME", ""])
 def test_gemini_shorthand_rejects_invalid_env_names(env_name):
     with pytest.raises(ConfigProfileError, match="upper-case environment variable"):
@@ -356,6 +366,11 @@ def test_every_layer_is_scanned_for_credentials():
 
 
 # -- env references and redaction -------------------------------------------
+
+
+def test_credential_env_references_skip_token_shaped_names():
+    backends = [{"type": "gemini", "api_key_env": TOKEN_SHAPED_ENV_NAME}]
+    assert credential_env_references(backends)["references"] == []
 
 
 def test_credential_env_references_report_presence_never_values(monkeypatch):

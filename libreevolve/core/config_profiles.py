@@ -33,7 +33,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from libreevolve.core.config import ConfigError
 from libreevolve.core.redaction import redact_sensitive_text
@@ -187,10 +187,18 @@ def literal_credential_field_hint(keys: list[str]) -> str:
     return ""
 
 
+def _is_safe_env_reference_name(value: object) -> TypeGuard[str]:
+    return (
+        isinstance(value, str)
+        and _ENV_NAME_RE.fullmatch(value) is not None
+        and redact_sensitive_text(value) == value
+    )
+
+
 def validate_env_reference_name(label: str, value: object) -> str:
     """Validate an ``*_env`` reference: an upper-case env var name, not a value."""
 
-    if not isinstance(value, str) or _ENV_NAME_RE.fullmatch(value) is None:
+    if not _is_safe_env_reference_name(value):
         raise ConfigProfileError(
             f"{label} must be an upper-case environment variable name such as "
             "'OPENAI_API_KEY', not a key value"
@@ -404,7 +412,7 @@ def credential_env_references(
                 if not _normalized_key(key).endswith(ENV_REFERENCE_SUFFIXES):
                     continue
                 name = backend[key]
-                if not isinstance(name, str) or _ENV_NAME_RE.fullmatch(name) is None:
+                if not _is_safe_env_reference_name(name):
                     continue
                 value = env.get(name)
                 references.append(

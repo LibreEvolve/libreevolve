@@ -102,3 +102,15 @@ or policy, or a template that drops a placeholder the parent used, is written
 to `prompt_history_invalid.jsonl` as a redacted, 500-character-bounded
 `reject` record. The parent then gets one penalty use at the lower reward
 bound, and `mutate` returns `None`.
+
+### Large Python workspaces
+
+When the filtered multi-file parent workspace itself exceeds the available
+prompt budget, Python siblings may be represented by deterministic AST
+summaries. These show imports, decorators, signatures, annotations and bounded
+docstrings, without executing source. The primary file and the first file in
+an explicitly selected or ranked order retain their source. Filtering and file
+limits run first, and per-file and overall caps still apply. Invalid Python and
+non-Python files keep their usual rendering; summaries are used only when
+shorter. This changes prompt context only, not the candidate workspace or
+validator inputs. The final budget can still truncate required content.

@@ -105,6 +105,9 @@ offline tests and the "Available today" lists are updated.
 
 ### 2. LLM Ensemble
 
+- Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
+  in `llm/bandit_policies.py` are tested offline; ensemble integration and
+  role-specific exploration settings remain planned.
 - Available today: `llm/ensemble.py` schedules calls across configured backends
   (UCB1 or throughput/depth strategies) with per-role limits and an
   `llm_calls.jsonl` ledger. `llm/backend_registry.py` builds Codex OAuth

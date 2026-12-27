@@ -56,6 +56,32 @@ def test_lossy_integer_payoffs_rejected_before_callbacks(payoffs):
     assert not calls
 
 
+@pytest.mark.skipif(np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant,
+                    reason="longdouble has no extra precision")
+@pytest.mark.parametrize("as_array", [False, True])
+def test_lossy_wide_float_payoffs_rejected_before_callbacks(as_array):
+    d = np.longdouble(2) ** -60
+    payoffs = [[[np.longdouble(1) + d], [np.longdouble(1) + 2*d]],
+               [[-1], [-1]]]
+    if as_array:
+        payoffs = np.array(payoffs, dtype=np.longdouble)
+    calls = []
+    def select(state, rng):
+        calls.append(True)
+        return 0
+    with pytest.raises(ValueError, match="payoffs"):
+        run_game(payoffs, 1, 0, (select, select), (update, update), ({}, {}))
+    assert not calls
+
+
+def test_exact_wide_float_payoffs_are_accepted():
+    payoffs = np.array([[[1], [2]], [[-1], [-1]]], dtype=np.longdouble)
+    result = run_game(payoffs, 1, 0, (choose, choose), (update, update),
+                      (policy([0]), policy([0])))
+    assert result.mean_team_reward == 0
+    assert result.external_regret == (1, 0)
+
+
 def test_large_finite_mean_and_regret_do_not_overflow_intermediate_sum():
     result = run_game([[[1e308]], [[0.0]]], 2, 0,
                       (choose, choose), (update, update),

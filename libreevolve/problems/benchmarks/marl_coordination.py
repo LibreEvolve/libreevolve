@@ -35,12 +35,14 @@ class GameResult:
 
 def _payoffs(value: object) -> np.ndarray:
     try:
-        # Inspect the original scalars before NumPy promotes mixed integer and
-        # floating-point inputs, which can silently round large integers.
+        # Inspect original scalars before NumPy promotion can lose precision.
         original = np.asarray(value, dtype=object)
         for item in original.flat:
             if isinstance(item, Integral) and int(float(item)) != int(item):
                 raise ValueError("integer payoffs must be exactly representable as floats")
+            if (isinstance(item, (float, np.floating)) and np.isfinite(item)
+                    and np.longdouble(float(item)) != item):
+                raise ValueError("floating payoffs must be exactly representable as floats")
         raw = np.asarray(value)
         if raw.dtype.kind not in "iuf":
             raise ValueError("payoffs must be real numeric values")
@@ -68,7 +70,7 @@ def run_game(
     both selected actions have been validated. Random generators are private
     to this run and separately seeded for each player. Exceptions from policy
     callbacks propagate; external callback side effects cannot be rolled back.
-    Integer payoffs must be exactly representable as floats. Scores outside
+    Payoffs must be exactly representable as floats. Scores outside
     the finite float range are rejected after the episode.
     """
     tables = _payoffs(payoffs)

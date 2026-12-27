@@ -427,3 +427,33 @@ stays `unknown` with no guaranteed cap.
 Local subprocesses are not a security sandbox. Treat source, logs and HTML as
 local research data: redaction reduces accidental exposure but is not a
 guarantee that arbitrary candidate source is safe to publish.
+
+## Single-run sample efficiency
+
+`libreevolve.tools.sample_efficiency.analyze_run(run_dir, threshold=...)` reads
+one saved run and returns a JSON-safe dictionary. It does not change the run or
+write a manifest. The curve begins at sample zero with the best valid finite
+seed score. Each later point is the best valid finite score observed through a
+logical mutation sample. Provider attempts whose `attempt_index` resets to zero
+start a sample; subsequent numbered retries belong to that sample. Candidate
+outcomes are joined by recorded call IDs, including failure records; generation
+numbers and history row positions are not used as joins. Multiple candidates
+or samples sharing a link are ambiguous. Missing and ambiguous outcomes remain
+unknown, rather than being counted as failed candidates.
+
+AUC sums the post-sample best over each unit interval (right-endpoint steps),
+so it is unavailable when an interval's best or an outcome is unknown. A
+threshold result distinguishes reached, unreached, unknown and not requested;
+the sample count is zero when a seed already reaches it. The valid, admitted and
+retained ratios each divide by all logical mutation samples, including failed
+model calls. Each ratio includes its known count and is unavailable when its
+denominator is zero or the relevant outcomes are incomplete. Retention means
+`elite_retained` at admission, not final archive membership.
+
+The optional timing result uses a complete async controller's own task
+intervals. Evaluator seconds are the sum of interval lengths and wall seconds
+are the span from the earliest start to the latest finish, including gaps;
+their quotient is effective parallelism for exactly those dispatches, not a
+whole-run speedup or a comparison to a measured serial run. Missing, truncated,
+unfinished or inconsistent interval evidence leaves timing unknown. Saved
+histories alone generally cannot provide matching wall-clock intervals.

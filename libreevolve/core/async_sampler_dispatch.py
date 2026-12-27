@@ -1,0 +1,201 @@
+"""Blocking access to the standalone async sampler on a private loop thread.
+
+Each worker receives a sampler from ``sampler_factory``. Batches use the
+controller's producer/collector backpressure and release outcomes in order.
+The owner must close the dispatcher (or use it as a context manager). Running
+backend calls cannot be interrupted; cancellation waits for them to return.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Coroutine, Iterable, Mapping
+from dataclasses import dataclass
+import threading
+from typing import Any, TypeVar
+
+from libreevolve.core.async_sampler import (
+    MAX_ASYNC_LLM_SAMPLER_WORKERS,
+    AsyncLLMSamplerController,
+    SamplerOutcome,
+    SamplerRequest,
+)
+
+_T = TypeVar("_T")
+
+
+@dataclass(frozen=True)
+class _Raised:
+    error: BaseException
+
+
+class ControllerSamplerDispatcher:
+    """A synchronous owner for one async sampler controller and its workers."""
+
+    def __init__(
+        self,
+        sampler_factory: Callable[[], object],
+        *,
+        worker_count: int,
+        queue_capacity: int,
+        max_backlog: int | None = None,
+        max_calls_by_role: Mapping[str, int] | None = None,
+        telemetry_limit: int = 200,
+    ) -> None:
+        if not callable(sampler_factory):
+            raise ValueError("sampler_factory must be callable")
+        if (isinstance(worker_count, bool) or not isinstance(worker_count, int)
+                or not 1 <= worker_count <= MAX_ASYNC_LLM_SAMPLER_WORKERS):
+            raise ValueError("worker_count is outside the supported range")
+        self._controller = AsyncLLMSamplerController(
+            [sampler_factory() for _ in range(worker_count)],
+            queue_capacity=queue_capacity,
+            max_backlog=max_backlog,
+            max_calls_by_role=max_calls_by_role,
+            telemetry_limit=telemetry_limit,
+        )
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._entered = False
+        self._closed = False
+        self._final_report: dict[str, Any] | None = None
+
+    @staticmethod
+    def _run_loop(loop: asyncio.AbstractEventLoop, ready: threading.Event) -> None:
+        asyncio.set_event_loop(loop)
+        ready.set()
+        try:
+            loop.run_forever()
+        finally:
+            loop.close()
+
+    def _call(self, factory: Callable[[], Coroutine[Any, Any, _T]]) -> _T:
+        assert self._loop is not None
+
+        async def guarded() -> _T | _Raised:
+            try:
+                return await factory()
+            except BaseException as exc:  # noqa: BLE001 - propagated on calling thread
+                return _Raised(exc)
+
+        future = asyncio.run_coroutine_threadsafe(guarded(), self._loop)
+        try:
+            result = future.result()
+        except BaseException:
+            future.cancel()
+            raise
+        if isinstance(result, _Raised):
+            raise result.error
+        return result
+
+    def start(self) -> None:
+        if self._closed:
+            raise RuntimeError("sampler dispatcher is closed")
+        if self._entered:
+            return
+        loop = asyncio.new_event_loop()
+        ready = threading.Event()
+        thread = threading.Thread(target=self._run_loop, args=(loop, ready),
+                                  name="libreevolve-async-sampler-dispatch", daemon=True)
+        self._loop, self._thread = loop, thread
+        try:
+            thread.start()
+            ready.wait()
+            self._call(self._controller.__aenter__)
+            self._entered = True
+        except BaseException:
+            self._closed = True
+            if thread.is_alive():
+                try:
+                    self._call(lambda: self._controller.aclose(cancel_pending=True))
+                except BaseException:  # noqa: BLE001 - preserve startup error
+                    pass
+                try:
+                    self._stop_loop()
+                except BaseException:  # noqa: BLE001 - preserve startup error
+                    pass
+            else:
+                loop.close()
+            raise
+
+    def _invoke(self, factory: Callable[[], Coroutine[Any, Any, _T]]) -> _T:
+        self.start()
+        try:
+            return self._call(factory)
+        except BaseException:
+            try:
+                self.close(cancel_pending=True)
+            except BaseException:  # noqa: BLE001 - preserve initiating error
+                pass
+            raise
+
+    def sample_all(self, requests: Iterable[SamplerRequest]) -> list[SamplerOutcome]:
+        """Submit a batch and collect all outcomes in submission order."""
+        return self._invoke(lambda: self._controller.sample_all(requests))
+
+    def record_reward(self, task_id: str, reward: float) -> dict | None:
+        """Route a reward to the worker that produced a merged task."""
+        return self._invoke(lambda: self._controller.record_reward(task_id, reward))
+
+    def close(self, *, cancel_pending: bool = False) -> dict[str, Any]:
+        """Drain or cancel queued work, then stop and join the private loop."""
+        if self._closed:
+            return self.controller_report()
+        if not self._entered:
+            self.start()
+        self._closed = True
+        try:
+            self._final_report = self._call(
+                lambda: self._controller.aclose(cancel_pending=cancel_pending)
+            )
+        except BaseException:
+            try:
+                self._stop_loop()
+            except BaseException:  # noqa: BLE001 - preserve close error
+                pass
+            raise
+        self._stop_loop()
+        return self.controller_report()
+
+    def _stop_loop(self) -> None:
+        assert self._loop is not None and self._thread is not None
+        loop = self._loop
+
+        async def shutdown() -> None:
+            tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            await loop.shutdown_asyncgens()
+            await loop.shutdown_default_executor()
+
+        try:
+            self._call(shutdown)
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            self._thread.join()
+
+    def controller_report(self) -> dict[str, Any]:
+        """Return controller telemetry, including terminal validation after close."""
+        if self._final_report is not None:
+            return self._final_report
+        if self._entered and not self._closed:
+            async def snapshot() -> dict[str, Any]:
+                return self._controller.snapshot()
+
+            return self._call(snapshot)
+        return self._controller.snapshot()
+
+    def __enter__(self) -> ControllerSamplerDispatcher:
+        self.start()
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        if exc_type is None:
+            self.close()
+        else:
+            try:
+                self.close(cancel_pending=True)
+            except BaseException:  # noqa: BLE001 - preserve body exception
+                pass

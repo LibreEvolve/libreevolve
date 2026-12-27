@@ -107,6 +107,32 @@ def test_point_markers_reject_underflowed_radius():
         render_point_set_svg([(0, 0), (1e-322, 0)])
 
 
+@pytest.mark.parametrize('render,data', [
+    (render_point_set_svg, [(2**53, 0), (2**53 + 1, 0)]),
+    (render_step_function_svg, [(2**53 - 2, 2**53, 1), (2**53 + 1, 2**53 + 4, 2)]),
+])
+def test_rejects_integer_coordinates_rounded_by_float_conversion(render, data):
+    with pytest.raises(ValueError, match='integer coordinate'):
+        render(data)
+
+
+def test_accepts_exactly_representable_large_integers():
+    n = 2**53
+    assert render_point_set_svg([(n, 0), (n + 2, 0)]).svg
+
+
+@pytest.mark.parametrize('offset', [Fraction(1, 10**20), -Fraction(1, 10**20)])
+def test_steps_reject_original_endpoints_that_round_to_same_float(offset):
+    with pytest.raises(ValueError, match='contiguous'):
+        render_step_function_svg([(0, 1, 1), (1 + offset, 2, 2)])
+
+
+@pytest.mark.parametrize('radius', [Fraction(1, 10**400), Fraction(-1, 10**400)])
+def test_circle_rejects_nonzero_radius_that_underflows(radius):
+    with pytest.raises(ValueError, match='too small'):
+        render_circle_packing_svg([(0, 0, radius)])
+
+
 def test_steps_and_hexagons_retain_explicit_coordinates():
     root = ET.fromstring(render_step_function_svg([(1, 2, 3), (2, 4, -1)]).svg)
     paths = root.findall('s:path', NS)

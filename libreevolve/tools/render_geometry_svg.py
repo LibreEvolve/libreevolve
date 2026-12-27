@@ -15,7 +15,7 @@ from fractions import Fraction
 from hashlib import sha256
 from html import escape
 import math
-from numbers import Real
+from numbers import Integral, Real
 from typing import Iterable
 
 
@@ -34,6 +34,10 @@ def _number(value: Real) -> float:
         raise ValueError('coordinates and radii must be finite') from exc
     if not math.isfinite(result):
         raise ValueError('coordinates and radii must be finite')
+    if isinstance(value, Integral) and int(result) != value:
+        raise ValueError('integer coordinate cannot be represented exactly')
+    if result == 0 and value != 0:
+        raise ValueError('coordinate is too small to represent')
     return result
 
 
@@ -160,11 +164,16 @@ def render_hexagon_packing_svg(hexagons: Iterable[Iterable[Iterable[Real]]], *, 
 
 
 def render_step_function_svg(bins: Iterable[Iterable[Real]], *, title: str = 'Step function') -> SVGArtifact:
-    steps = [_row(step, 3) for step in bins]
+    try:
+        original = [tuple(step) for step in bins]
+    except TypeError as exc:
+        raise ValueError('invalid construction data') from exc
+    steps = [_row(step, 3) for step in original]
     shapes: list[str] = []
     bounds: list[tuple[Fraction, Fraction]] = []
     for index, (start, end, height) in enumerate(steps):
-        if end <= start or (index and start != steps[index - 1][1]):
+        if (end <= start or original[index][1] <= original[index][0]
+                or (index and original[index][0] != original[index - 1][1])):
             raise ValueError('step bins must be contiguous and increasing')
         path = f'M {_fmt(start)} {_fmt(height)} H {_fmt(end)}'
         if index + 1 < len(steps):

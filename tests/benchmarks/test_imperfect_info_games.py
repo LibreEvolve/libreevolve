@@ -2,6 +2,7 @@
 from fractions import Fraction
 from itertools import permutations, product
 
+import numpy as np
 import pytest
 
 from libreevolve.problems.benchmarks.imperfect_info_games import kuhn_poker as kuhn
@@ -86,8 +87,15 @@ def test_deals_and_legal_histories():
     assert set(kuhn.TERMINAL_HISTORIES) == {"cc", "bc", "bf", "cbc", "cbf"}
 
 
+def test_float16_rounding_cannot_hide_excess_probability():
+    player0, player1 = equilibrium()
+    player0[("J", "")] = {"c": np.float16(0.5), "b": np.float16(0.50048828125)}
+    with pytest.raises(ValueError, match="probabilities must sum to one"):
+        kuhn.score(player0, player1)
+
+
 @pytest.mark.parametrize("mutation", ["missing_info", "missing_action", "extra_info", "extra_action",
-                                      "negative", "over_one", "not_normalized", "nan", "inf", "string"])
+                                      "negative", "over_one", "huge", "not_normalized", "nan", "inf", "string"])
 @pytest.mark.parametrize("player", [0, 1])
 def test_invalid_strategies_rejected(mutation, player):
     profile = list(equilibrium())
@@ -104,7 +112,7 @@ def test_invalid_strategies_rejected(mutation, player):
     elif mutation == "extra_action":
         dist["invalid"] = 0
     else:
-        dist[action] = {"negative": -0.1, "over_one": 1.1, "not_normalized": 0.42,
+        dist[action] = {"negative": -0.1, "over_one": 1.1, "huge": 10**400, "not_normalized": 0.42,
                         "nan": float("nan"), "inf": float("inf"), "string": "1"}[mutation]
     with pytest.raises(ValueError):
         kuhn.score(*profile)

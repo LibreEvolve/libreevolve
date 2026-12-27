@@ -12,7 +12,7 @@ floating point; the tree and best-response search are exhaustively enumerated.
 """
 from dataclasses import dataclass
 from itertools import permutations, product
-from math import isclose, isfinite
+from math import isclose
 from numbers import Real
 from collections.abc import Mapping
 
@@ -47,11 +47,12 @@ def _validate(strategy: Mapping, player: int) -> dict:
             raise ValueError(f"invalid actions at information set {key}")
         values = tuple(dist[action] for action in actions)
         if any(not isinstance(value, Real) or isinstance(value, bool)
-               or not isfinite(value) or not 0 <= value <= 1 for value in values):
+               or not 0 <= value <= 1 for value in values):
             raise ValueError(f"invalid probability at information set {key}")
-        if not isclose(sum(values), 1.0, rel_tol=0.0, abs_tol=1e-12):
+        probabilities = tuple(map(float, values))
+        if not isclose(sum(probabilities), 1.0, rel_tol=0.0, abs_tol=1e-12):
             raise ValueError(f"probabilities must sum to one at information set {key}")
-        result[key] = dict(zip(actions, map(float, values)))
+        result[key] = dict(zip(actions, probabilities))
     return result
 
 

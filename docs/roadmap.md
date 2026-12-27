@@ -196,7 +196,9 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
-  Research dossiers under [docs](README.md#research) are documentation only.
+  An offline three-tier storage simulator scores caller-supplied synthetic traces;
+  it is not a registered example or a measurement of real devices. Research
+  dossiers under [docs](README.md#research) are documentation only.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

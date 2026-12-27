@@ -42,11 +42,13 @@ import math
 import random
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Literal, cast
 
 from libreevolve.core.evidence_partition import count_held_out_labels
 from libreevolve.core.prompt_guards import HoldoutLeakGuard
+from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.population.failure_memory import (
     FAILURE_CATEGORIES,
     classify_failure_category,
@@ -57,6 +59,7 @@ from libreevolve.population.failure_memory import (
 
 NEGATIVE_FAILURE_MEMORY_SCHEMA = "libreevolve.negative_failure_memory.v1"
 NEGATIVE_SAMPLING_RNG_SCHEMA = "libreevolve.negative_failure_memory.rng.v1"
+NEGATIVE_SELECTION_SCHEMA = "libreevolve.negative_failure_selection.v1"
 NEGATIVE_SAMPLING_HEADER = "[FAILED ATTEMPTS - what not to do]"
 
 FailureReason = Literal["diff", "compile", "timeout", "invariant", "runtime", "invalid", "other"]
@@ -517,13 +520,17 @@ class NegativeFailureMemory:
 
     def render(self, attempts: Sequence[FailedAttempt]) -> str:
         """Render sampled attempts within ``policy.max_prompt_chars``; may be empty."""
+        return self._render_with_shown(attempts)[0]
+
+    def _render_with_shown(self, attempts: Sequence[FailedAttempt]) -> tuple[str, list[int]]:
         if not self.policy.enabled or not attempts:
-            return ""
+            return "", []
         header = f"\n{NEGATIVE_SAMPLING_HEADER}\n"
         budget = self.policy.max_prompt_chars - len(header)
         line_cap = self.policy.max_feedback_chars + MAX_SIGNATURE_CHARS + 200
         lines: list[str] = []
-        for attempt in list(attempts)[: self.policy.max_examples]:
+        shown: list[int] = []
+        for index, attempt in enumerate(list(attempts)[: self.policy.max_examples]):
             if not isinstance(attempt, FailedAttempt):
                 raise TypeError("attempts must be FailedAttempt instances")
             line = attempt.render_line(line_cap) + "\n"
@@ -532,12 +539,33 @@ class NegativeFailureMemory:
             if len(line) > budget:
                 break
             lines.append(line)
+            shown.append(index)
             budget -= len(line)
         if not lines:
-            return ""
-        return header + "".join(lines)
+            return "", []
+        return header + "".join(lines), shown
 
     def prompt_metadata(self, attempts: Sequence[FailedAttempt], rendered: str) -> dict:
+        """Describe the draw; probabilities apply before prompt rendering and packing.
+
+        Empty attempts mean no committed draw (including discarded previews).
+        Visibility is reported only when the supplied section matches rendering.
+        """
+        section, shown = self._render_with_shown(attempts)
+        if not rendered or rendered != redact_sensitive_text(section):
+            shown = []
+        count = len(attempts)
+        population = len(self._entries)
+        inclusion = Fraction(1)
+        ordered = Fraction(1)
+        if count and self.policy.selection == "seeded_random":
+            inclusion = Fraction(count, population)
+            for offset in range(count):
+                ordered /= population - offset
+
+        def exact(value: Fraction) -> str:
+            return f"{value.numerator}/{value.denominator}"
+
         return {
             "schema": NEGATIVE_FAILURE_MEMORY_SCHEMA,
             "policy": self.policy.to_record(),
@@ -555,6 +583,23 @@ class NegativeFailureMemory:
             ],
             "rendered_chars": len(rendered),
             "holdout_guard_active": bool(self.holdout_guard and self.holdout_guard.active),
+            "selection_diagnostic": {
+                "schema": NEGATIVE_SELECTION_SCHEMA,
+                "selection": self.policy.selection,
+                "population_size": population,
+                "sample_size": count,
+                "ordered_sample_probability": float(ordered) if count else None,
+                "ordered_sample_probability_exact": exact(ordered) if count else None,
+                "sampled": [
+                    {
+                        "dedup_key": attempt.dedup_key,
+                        "inclusion_probability": float(inclusion),
+                        "inclusion_probability_exact": exact(inclusion),
+                        "shown": index in shown,
+                    }
+                    for index, attempt in enumerate(attempts)
+                ],
+            },
         }
 
     # -- snapshot / restore -----------------------------------------------

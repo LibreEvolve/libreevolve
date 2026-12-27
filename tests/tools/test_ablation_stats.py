@@ -75,15 +75,44 @@ def test_runner_report_excludes_missing_preserves_input_and_is_order_independent
     assert analyze_report(report, seed=7, n_resamples=100) == result
 
 
-def test_report_rejects_duplicates_and_nonfinite_even_in_failed_runs():
+def test_report_excludes_failed_scores_and_rejects_duplicates():
     report = {'kind': 'ablation_runner_report_v1', 'arms': {'a': {}}, 'runs': [
         {'arm': 'a', 'seed': 1, 'status': 'failed', 'best_public_score': float('nan')}]}
-    with pytest.raises(ValueError, match='finite'):
-        analyze_report(report)
-    report['runs'][0]['best_public_score'] = None
+    assert analyze_report(report)['arms']['a']['n'] == 0
     report['runs'].append(dict(report['runs'][0]))
     with pytest.raises(ValueError, match='duplicate'):
         analyze_report(report)
+    report['runs'].pop()
+    report['runs'][0]['status'] = 'completed'
+    with pytest.raises(ValueError, match='finite'):
+        analyze_report(report)
+    report['runs'][0]['status'] = 'unknown'
+    with pytest.raises(ValueError, match='status'):
+        analyze_report(report)
+
+
+def test_runner_report_excludes_invalid_malformed_score():
+    from libreevolve.tools import ablation_runner as runner
+
+    spec = runner.AblationSpec(base_config={'meta_prompt_interval': 1}, seeds=(1, 2, 3),
+                               max_llm_calls=1, max_evaluations=2, arms=('full',))
+    plans = runner.plan_arms(spec)
+    plan = plans[0]
+    labels = [runner.backend_label(b) for b in runner._plan_backends(plan)]
+    records = [runner.RunRecord(
+        arm=plan.name, seed=seed, status='completed', provider_models=labels,
+        best_public_score=score, best_so_far=[score], evaluations_used=1,
+        config_sha256=plan.config_sha256())
+        for seed, score in [(1, 1.0), (2, 3.0), (3, 'bad')]]
+    report = runner.build_report(spec, plans, records, budget={}, providers={})
+    invalid = next(run for run in report['runs'] if run['seed'] == 3)
+    assert invalid['status'] == 'invalid'
+    assert invalid['invalid_reason'] == runner.REASON_INVALID_FIELD
+    assert invalid['best_public_score'] == 'bad'
+    summary = analyze_report(report, n_resamples=100)['arms']['full']
+    assert summary['n'] == 2
+    assert summary['mean'] == 2
+    assert summary['status'] == 'ok'
 
 
 def test_analysis_of_actual_runner_report_preserves_paired_summary():

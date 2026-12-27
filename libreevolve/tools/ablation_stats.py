@@ -148,12 +148,13 @@ def analyze_report(report: Mapping[str, Any], *, seed: int = 0,
         if key in seen:
             raise ValueError('duplicate arm and seed')
         seen.add(key)
+        if run['status'] not in ('completed', 'failed', 'invalid'):
+            raise ValueError('unknown run status')
+        if run['status'] != 'completed':
+            continue
         score = run['best_public_score']
         if score is not None:
             _values([score])
-        if run['status'] not in ('completed', 'failed', 'invalid'):
-            raise ValueError('unknown run status')
-        if run['status'] == 'completed' and score is not None:
             scores[arm].append(float(score))
     summaries = {}
     for arm, values in scores.items():

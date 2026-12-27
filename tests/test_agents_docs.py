@@ -88,6 +88,25 @@ def test_ramsey_verifier_is_listed_in_math_benchmarks():
         assert term in available
 
 
+def test_ramsey_dossier_documents_standalone_verifier_and_limits():
+    from libreevolve.problems.benchmarks.ramsey_numbers.validate import MAX_VERTICES
+
+    dossier = Path("docs/research/2603.09172/README.md")
+    section = _markdown_section(
+        dossier.read_text(encoding="utf-8"), "Relationship to AlphaEvolve and this repository"
+    )
+    guide = Path("libreevolve/problems/benchmarks/ramsey_numbers/README.md")
+    links = re.findall(r"\[([^]]+)\]\(([^)]+)\)", section)
+    assert any(
+        "verifier" in label.lower() and (dossier.parent / target).resolve() == guide.resolve()
+        for label, target in links
+    )
+    text = " ".join(section.lower().split())
+    assert f"up to {MAX_VERTICES} vertices" in text
+    for term in ("standalone", "offline", "integrated search", "reproduction"):
+        assert term in text
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

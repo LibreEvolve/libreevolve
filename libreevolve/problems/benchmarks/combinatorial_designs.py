@@ -43,7 +43,8 @@ def verify_mols(squares: Any, order: int) -> MOLSVerification:
     """Verify nonempty squares of positive integer order, without coercion.
 
     Python and NumPy integer symbols are accepted; booleans, floats and
-    strings are not. Malformed or non-Latin squares receive no pair score.
+    strings are not. Each square may use its own alphabet of integer symbols.
+    Malformed or non-Latin squares receive no pair score.
     """
     def reject(message: str) -> MOLSVerification:
         return MOLSVerification(False, (), None, (message,))
@@ -80,12 +81,13 @@ def verify_mols(squares: Any, order: int) -> MOLSVerification:
                 return reject(f"square {index} has a non-row value")
             if len(values) != order:
                 return reject(f"square {index} must have {order} columns")
-            if any(not _is_integer(x) or not 0 <= x < order for x in values):
-                return reject(f"square {index} has a non-integer or out-of-range symbol")
+            if any(not _is_integer(x) for x in values):
+                return reject(f"square {index} has a non-integer symbol")
             rows.append([int(x) for x in values])
-        if any(len(set(row)) != order for row in rows):
+        alphabet = set(rows[0])
+        if len(alphabet) != order or any(set(row) != alphabet for row in rows):
             return reject(f"square {index} has a non-permutation row")
-        if any(len({rows[i][j] for i in range(order)}) != order for j in range(order)):
+        if any({rows[i][j] for i in range(order)} != alphabet for j in range(order)):
             return reject(f"square {index} has a non-permutation column")
         normalized.append(rows)
 

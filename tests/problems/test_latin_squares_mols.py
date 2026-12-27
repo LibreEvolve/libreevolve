@@ -42,6 +42,34 @@ def test_known_complete_sets(squares, order, pair_count):
     assert result.issues == ()
 
 
+def test_one_based_square_and_complete_set_are_valid():
+    assert verify_mols([[[1, 2], [2, 1]]], 2).valid
+    squares = [[[value + 1 for value in row] for row in square] for square in order_four()]
+    result = verify_mols(squares, 4)
+    assert result.valid
+    assert result.pair_coverage == 1
+    assert all(count == 16 for _, _, count in result.pair_counts)
+
+
+def test_independent_integer_alphabets_preserve_orthogonality():
+    alphabets = [(-10, 7, 100, 200), (50, -4, 9, 0), (8, 20, -30, 400)]
+    squares = [
+        [[alphabet[value] for value in row] for row in square]
+        for square, alphabet in zip(order_four(), alphabets)
+    ]
+    result = verify_mols(squares, 4)
+    assert result.valid
+    assert result.pair_counts == ((0, 1, 16), (0, 2, 16), (1, 2, 16))
+    assert result.pair_coverage == 1
+
+
+def test_distinct_rows_must_use_the_same_alphabet():
+    result = verify_mols([[[1, 2], [3, 4]]], 2)
+    assert not result.valid
+    assert result.pair_counts == ()
+    assert result.pair_coverage is None
+
+
 def test_one_bad_pair_invalidates_all_and_score_is_order_independent():
     a, b, c, _ = affine_five()
     squares = [a, b, c, a]

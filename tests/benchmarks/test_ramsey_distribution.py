@@ -5,7 +5,22 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
+
+from packaging.requirements import Requirement
+
+
+def test_dev_dependencies_include_build_backend():
+    root = Path(__file__).resolve().parents[2]
+    with (root / "pyproject.toml").open("rb") as config_file:
+        config = tomllib.load(config_file)
+    build = next(Requirement(item) for item in config["build-system"]["requires"]
+                 if Requirement(item).name == "setuptools")
+    dev = next((Requirement(item) for item in config["project"]["optional-dependencies"]["dev"]
+                if Requirement(item).name == "setuptools"), None)
+    assert dev is not None
+    assert set(build.specifier).issubset(set(dev.specifier))
 
 
 def test_ramsey_data_in_sdist_and_wheel(tmp_path):

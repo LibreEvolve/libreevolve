@@ -15,7 +15,8 @@ Distribution = tuple[tuple[Fraction, Fraction], ...]
 
 def _fraction(value: object) -> Fraction:
     try:
-        return Fraction(value)
+        fraction = Fraction(value)
+        return Fraction(int(fraction.numerator), int(fraction.denominator))
     except (TypeError, ValueError, OverflowError, ZeroDivisionError) as exc:
         raise ValueError("values and probabilities must be finite rational numbers") from exc
 

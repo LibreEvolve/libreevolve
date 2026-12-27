@@ -1,5 +1,6 @@
 from fractions import Fraction as F
 
+import numpy as np
 import pytest
 
 from libreevolve.problems.benchmarks.bilateral_trade.validate import (
@@ -43,6 +44,22 @@ def test_point_masses_and_no_trade():
     assert (result.first_best, result.random_offerer, result.fb_over_ro) == (0, 0, None)
     result = score(distribution_from_cdf([1], [1]), distribution_from_cdf([1], [1]))
     assert (result.first_best, result.random_offerer, result.fb_over_ro) == (0, 0, None)
+
+
+def test_numpy_integer_inputs_use_exact_python_arithmetic():
+    seller = [(np.int64(-(2**62)), np.int64(1))]
+    buyer = [(np.int64(2**62), np.int64(1))]
+    expected = score([(-(2**62), 1)], [(2**62, 1)])
+    assert expected.first_best == 2**63
+    assert score(seller, buyer) == expected
+
+    numpy_seller = distribution_from_cdf([np.int64(0)], [np.int64(1)])
+    python_seller = distribution_from_cdf([0], [1])
+    assert type(numpy_seller[0][0].numerator) is int
+    assert type(numpy_seller[0][1].numerator) is int
+    result = score(numpy_seller, equal_revenue_buyer(50))
+    assert result == score(python_seller, equal_revenue_buyer(50))
+    assert result.fb_over_ro == 1
 
 
 def test_buyer_offer_tie_uses_lowest_price():

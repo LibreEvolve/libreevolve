@@ -98,6 +98,7 @@ def run_circle_packing(*, seed: int, budget_seconds: float, max_starts: int,
                               bounds=[(0.0, 1.0), (0.0, 1.0), (1e-12, 0.5)] * 26,
                               constraints=[{'type': 'ineq', 'fun': constraints}],
                               callback=callback, options={'maxiter': maxiter})
+            check_deadline()
             consider(result.x)
             check_deadline()
     except _Deadline:

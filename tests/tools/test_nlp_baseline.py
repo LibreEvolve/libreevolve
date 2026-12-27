@@ -55,6 +55,32 @@ def test_deadline_during_optimization_and_between_starts(monkeypatch):
     assert row['elapsed_seconds'] == 2
 
 
+def test_late_solver_return_does_not_verify_or_score_improvement(monkeypatch):
+    import scipy.optimize
+
+    now = [0.0]
+    original_verify = validate.verify
+    verified = []
+
+    def record_verify(circles):
+        verified.append(circles)
+        return original_verify(circles)
+
+    def fake_minimize(fun, x0, **kwargs):
+        now[0] = 2.0
+        circles = [(0.083 + (i % 6) / 6, 0.083 + (i // 6) / 6, 0.083)
+                   for i in range(26)]
+        return SimpleNamespace(x=[v for circle in circles for v in circle])
+
+    monkeypatch.setattr(validate, 'verify', record_verify)
+    monkeypatch.setattr(scipy.optimize, 'minimize', fake_minimize)
+    row = baseline.run_circle_packing(seed=3, budget_seconds=1, max_starts=1,
+                                      clock=lambda: now[0])['runs'][0]
+    assert row['status'] == 'budget_exhausted'
+    assert row['best_public_score'] == pytest.approx(2.08)
+    assert len(verified) == 1
+
+
 def test_expired_before_first_start_and_absent_scip(monkeypatch):
     monkeypatch.setattr(baseline, '_scip_available', lambda: False)
     ticks = iter([0, 1, 1])

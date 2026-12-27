@@ -203,6 +203,9 @@ offline tests and the "Available today" lists are updated.
   two-color length-four and length-five and three-color length-three instances;
   it does not provide a registered benchmark or search. Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: `libreevolve.tools.nlp_baseline.run_circle_packing` runs
+  offline SciPy SLSQP starts under a cooperative elapsed-time budget. It only
+  detects SCIP availability and runs separately from the ablation runner.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

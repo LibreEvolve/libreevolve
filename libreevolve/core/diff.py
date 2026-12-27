@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher, unified_diff
 from typing import Literal
 
 from libreevolve.core.redaction import redact_sensitive_text
@@ -149,6 +150,7 @@ class DiffApplication:
     code: str
     error: str | None
     blocks: tuple[DiffBlockMatch, ...] = field(default_factory=tuple)
+    diagnostics: dict[str, object] = field(default_factory=dict)
 
     @property
     def fuzzy_match_used(self) -> bool:
@@ -203,7 +205,12 @@ def apply_diff_detailed(
     records: list[DiffBlockMatch] = []
 
     def fail(error: str, record: DiffBlockMatch) -> DiffApplication:
-        return DiffApplication(code, error, tuple(records) + (record,))
+        diagnostics: dict[str, object] = {}
+        if error == "search_not_found":
+            closest = _closest_match(result, search, record.index)
+            if closest is not None:
+                diagnostics["closest_match"] = closest
+        return DiffApplication(code, error, tuple(records) + (record,), diagnostics)
 
     for index, (search, replace) in enumerate(blocks):
         if not search.strip():
@@ -253,6 +260,69 @@ def apply_diff_detailed(
     if result == code:
         return DiffApplication(code, "no_valid_changes", tuple(records))
     return DiffApplication(result, None, tuple(records))
+
+
+# Limits apply before any quadratic matcher or unified diff is invoked.
+_CLOSEST_MAX_INPUT_CHARS = 100_000
+_CLOSEST_MAX_SEARCH_CHARS = 2_048
+_CLOSEST_MAX_SEARCH_LINES = 40
+_CLOSEST_MAX_WINDOW_CHARS = 2_048
+_CLOSEST_MAX_COMPARISONS = 2_000_000
+_CLOSEST_MAX_DIFF_CHARS = 1_000
+
+
+def _closest_match(code: str, search: str, index: int) -> dict[str, object] | None:
+    """Describe the best equal-line-count window; line spans are zero-based, end exclusive.
+
+    The earliest window wins ties. Bounds reject the entire scan rather than
+    reporting a misleading best match from a partial scan. This is advice only.
+    """
+    if not search.strip() or len(code) > _CLOSEST_MAX_INPUT_CHARS:
+        return None
+    if len(search) > _CLOSEST_MAX_SEARCH_CHARS:
+        return None
+    search = _normalize_line_endings(search)
+    lines = _normalize_line_endings(code).splitlines()
+    search_lines = search.split("\n")
+    width = len(search_lines)
+    windows = len(lines) - width + 1
+    if width > _CLOSEST_MAX_SEARCH_LINES or windows < 1:
+        return None
+    max_line = max(map(len, lines), default=0)
+    max_window = min(_CLOSEST_MAX_WINDOW_CHARS + 1, max_line * width + width - 1)
+    if max_window > _CLOSEST_MAX_WINDOW_CHARS:
+        return None
+    if windows * len(search) * max_window > _CLOSEST_MAX_COMPARISONS:
+        return None
+    best_score = -1.0
+    best_start = 0
+    best_window = ""
+    for start in range(windows):
+        window = "\n".join(lines[start:start + width])
+        score = SequenceMatcher(None, search, window, autojunk=False).ratio()
+        if score > best_score:
+            best_score, best_start, best_window = score, start, window
+    diagnostic: dict[str, object] = {
+        "hunk_index": index,
+        "best_line_start": best_start,
+        "best_line_end": best_start + width,
+        "similarity": best_score,
+    }
+    # A partial PEM block cannot safely be redacted after selecting a window.
+    # Omit the excerpt if either input contains a private-key boundary.
+    if re.search(r"(?i)(?:BEGIN|END) [A-Z0-9 ]*PRIVATE KEY", code + search):
+        return diagnostic
+    if any(ord(char) < 32 and char not in "\n\t" for char in search + best_window):
+        return diagnostic
+    safe_search = redact_sensitive_text(search)
+    safe_window = redact_sensitive_text(best_window)
+    excerpt = "".join(unified_diff(
+        [line + "\n" for line in safe_search.split("\n")],
+        [line + "\n" for line in safe_window.split("\n")],
+        fromfile="search", tofile="target", lineterm="\n",
+    ))
+    diagnostic["unified_diff"] = excerpt[:_CLOSEST_MAX_DIFF_CHARS]
+    return diagnostic
 
 
 def _fuzzy_error(outcome: FuzzyOutcome) -> str:

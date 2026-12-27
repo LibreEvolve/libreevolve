@@ -84,6 +84,8 @@ def test_ramsey_verifier_is_listed_in_math_benchmarks():
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
     available = section.split("- Planned:", 1)[0].lower()
     assert "available today:" in available
+    assert "<<<<<<<" not in section
+    assert "van der waerden" in available
     for term in ("ramsey", "standalone", "verifier", "seed"):
         assert term in available
 

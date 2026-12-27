@@ -196,7 +196,11 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
-  Research dossiers under [docs](README.md#research) are documentation only.
+  Exact graph crossing utilities count adjacent-layer inversions and proper
+  straight-line segment intersections for a given drawing; these distinct
+  models do not establish graph crossing-number optima. They do not include a
+  runnable graph crossing task. Research dossiers under [docs](README.md#research)
+  are documentation only.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

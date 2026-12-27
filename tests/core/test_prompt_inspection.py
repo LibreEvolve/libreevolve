@@ -100,3 +100,47 @@ def test_missing_seed_fails():
     item.initial_programs = []
     with pytest.raises(ValueError, match="seed program"):
         inspect_assembled_prompt(item, Config())
+
+
+def test_formatted_occurrences_match_sampler_and_literal_overhead():
+    item = problem()
+    item.initial_programs = ["long seed " * 100]
+    template = "Start {{literal}} {task:1000}|{task:.3}|{parent_code:.1}|{parent_code:>12}|{mutation_instructions} End"
+    config = Config(prompt_variants=[template], prompt_variant_semantic_policy="compatibility", mutation_mode="diff")
+    result = inspect_assembled_prompt(item, config)
+    sampler = PromptSampler([template], random.Random(config.seed))
+    prompt = sampler.build(Program(id="seed", code=item.initial_programs[0]), [], item, "", mutation_mode="diff")
+    report = sampler.last_metadata["section_budget"]
+    sections = {section["name"]: section for section in report["sections"]}
+    assert sections["task"]["formatted_occurrence_chars"] == [1000, 3]
+    assert sections["parent_code"]["formatted_occurrence_chars"] == [1, sections["parent_code"]["chars"]]
+    assert result["sections"]["task"]["rendered_estimate_chars"] == 1003
+    assert result["sections"]["parent_code"]["rendered_estimate_chars"] == 1 + sections["parent_code"]["chars"]
+    assert result["template_literal_chars_before_cap"] == len("Start {literal} |||| End")
+    assert result["section_chars_before_cap"] + result["template_literal_chars_before_cap"] == len(prompt)
+
+
+def test_formatted_occurrence_validation_and_legacy_report():
+    from libreevolve.core.prompt import validate_prompt_section_budget_report
+
+    sampler = PromptSampler()
+    sampler.build(Program(id="seed", code="x = 1\n"), [], problem(), "", mutation_mode="diff")
+    report = sampler.last_metadata["section_budget"]
+    assert validate_prompt_section_budget_report(report)["ok"]
+    section = report["sections"][0]
+    lengths = section.pop("formatted_occurrence_chars")
+    assert validate_prompt_section_budget_report(report)["ok"]
+    section["formatted_occurrence_chars"] = [sum(lengths) + 1]
+    assert not validate_prompt_section_budget_report(report)["ok"]
+
+
+def test_required_packing_count_uses_formatted_optional_and_required_fields():
+    from libreevolve.core.prompt import _required_prompt_chars_with_overhead
+
+    template = "{task:10}|{context:.1}|{parent_code:.1}|{mutation_instructions}"
+    values = {"task": "hi", "context": "x" * 1000,
+              "parent_code": "y" * 1000, "mutation_instructions": "go"}
+    rendered = template.format(**values)
+    assert _required_prompt_chars_with_overhead(
+        template, values, rendered_chars=len(rendered)
+    ) == len(rendered) - 1

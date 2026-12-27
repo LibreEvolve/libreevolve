@@ -2432,12 +2432,11 @@ def _required_prompt_chars_with_overhead(
     *,
     rendered_chars: int,
 ) -> int:
-    fields = prompt_template_field_occurrences(template)
+    fields = _formatted_prompt_section_lengths(template, values)
     accounted_chars = 0
     required_chars = 0
-    for field_name, occurrences in fields.items():
-        chars = len(_prompt_section_text(values.get(field_name)))
-        rendered_estimate = chars * occurrences
+    for field_name, lengths in fields.items():
+        rendered_estimate = sum(lengths)
         accounted_chars += rendered_estimate
         if field_name in ALPHAEVOLVE_REQUIRED_PROMPT_CHANNELS:
             required_chars += rendered_estimate
@@ -2458,7 +2457,7 @@ def _prompt_section_budget_report(
     packing_metadata: Mapping[str, object] | None = None,
     section_priorities: Mapping[str, int] | None = None,
 ) -> dict:
-    fields = prompt_template_field_occurrences(template)
+    fields = _formatted_prompt_section_lengths(template, values)
     priorities = _effective_section_priorities(section_priorities)
     sections = []
     accounted_chars = 0
@@ -2470,8 +2469,9 @@ def _prompt_section_budget_report(
     ):
         text = _prompt_section_text(values.get(field_name))
         chars = len(text)
-        occurrences = fields[field_name]
-        rendered_estimate = chars * occurrences
+        occurrence_chars = fields[field_name]
+        occurrences = len(occurrence_chars)
+        rendered_estimate = sum(occurrence_chars)
         accounted_chars += rendered_estimate
         required = field_name in ALPHAEVOLVE_REQUIRED_PROMPT_CHANNELS
         if required:
@@ -2487,6 +2487,7 @@ def _prompt_section_budget_report(
                 "chars": chars,
                 "estimated_tokens": _estimate_prompt_tokens(chars),
                 "rendered_estimate_chars": rendered_estimate,
+                "formatted_occurrence_chars": occurrence_chars,
                 "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             }
         )
@@ -2685,7 +2686,21 @@ def _validate_prompt_section_budget_sections(
         chars = section.get("chars")
         occurrences = section.get("occurrences")
         rendered_estimate = section.get("rendered_estimate_chars")
-        if (
+        occurrence_chars = section.get("formatted_occurrence_chars")
+        if "formatted_occurrence_chars" in section:
+            if (
+                not isinstance(occurrence_chars, list)
+                or not all(_is_nonnegative_int(n) for n in occurrence_chars)
+                or len(occurrence_chars) != occurrences
+                or sum(occurrence_chars) != rendered_estimate
+            ):
+                issues.append(
+                    {
+                        "code": "section_rendered_estimate_mismatch",
+                        "message": f"sections[{index}] formatted occurrence lengths must match the count and rendered total",
+                    }
+                )
+        elif (
             _is_nonnegative_int(chars)
             and _is_nonnegative_int(occurrences)
             and _is_nonnegative_int(rendered_estimate)
@@ -3052,6 +3067,25 @@ def prompt_template_field_occurrences(template: str) -> dict[str, int]:
             raise PromptTemplateError(f"unknown prompt template field {root!r}")
         occurrences[root] = occurrences.get(root, 0) + 1
     return occurrences
+
+
+def _formatted_prompt_section_lengths(
+    template: str, values: Mapping[str, object]
+) -> dict[str, list[int]]:
+    """Count each rendered field, including conversion and format padding."""
+    formatter = string.Formatter()
+    lengths: dict[str, list[int]] = {}
+    for _, field_name, format_spec, conversion in formatter.parse(template):
+        if field_name is None:
+            continue
+        root = field_name.split(".", 1)[0].split("[", 1)[0]
+        value, _ = formatter.get_field(field_name, (), values)
+        if conversion:
+            value = formatter.convert_field(value, conversion)
+        spec = formatter.vformat(format_spec, (), values)
+        rendered = formatter.format_field(value, spec)
+        lengths.setdefault(root, []).append(len(rendered))
+    return lengths
 
 
 def _prompt_section_text(value: object) -> str:

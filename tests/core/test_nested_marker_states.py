@@ -81,8 +81,9 @@ def test_julia_interpolation_has_independent_nested_states():
     assert scan(text, "julia") == (["code", "code", "code"], "code", False)
 
 
-def test_julia_combining_mark_before_adjoint():
-    assert scan("B = A\u0302'\n# EVOLVE-BLOCK-START", "julia") == (
+@pytest.mark.parametrize("name", ["A\u0302", "🍎", "x🍎", "€", "∑", "x′", "x₊", "👍🏽"])
+def test_julia_identifier_before_adjoint(name):
+    assert scan(f"B = {name}'\n# EVOLVE-BLOCK-START", "julia") == (
         ["code", "code"], "code", False
     )
 
@@ -122,8 +123,37 @@ def test_identifier_punctuation_before_apostrophe(lexer, text):
 
 @pytest.mark.parametrize('lexer,text', [
     ('lean', "def c := +'a'\n-- EVOLVE-BLOCK-START"),
+    ('julia', "c = x↦'a'\n# EVOLVE-BLOCK-START"),
+    ('julia', "c = x×'a'\n# EVOLVE-BLOCK-START"),
     ('julia', "c = !'a'\n# EVOLVE-BLOCK-START"),
 ])
 def test_character_literal_after_operator(lexer, text):
     assert scan(text, lexer) == (['code', 'code'], 'code', False)
     assert scan(text.splitlines()[0][:-1], lexer)[1] == 'string_literal'
+
+
+@pytest.mark.parametrize("literal", ['r"[$(]"', 'Pkg.pattern2"""[$(]"""', '🍎"[$(]"', 'custom`$(`'])
+def test_julia_macro_literals_do_not_interpolate(literal):
+    assert scan(f"rx = {literal}\n# EVOLVE-BLOCK-START", "julia") == (
+        ["code", "code"], "code", False
+    )
+
+
+@pytest.mark.parametrize("prefix", ["m!", "f!"])
+def test_lean_interpolation_hides_quoted_comment_delimiters(prefix):
+    text = prefix + '"{"/-"}"\n-- EVOLVE-BLOCK-START'
+    assert scan(text, "lean") == (["code", "code"], "code", False)
+
+
+@pytest.mark.parametrize("name", ["«a/-b»", 'Ns.«a"b»', "«'a»"])
+def test_lean_escaped_identifier(name):
+    assert scan(f"def {name} := 1\n-- EVOLVE-BLOCK-START", "lean") == (
+        ["code", "code"], "code", False
+    )
+
+
+def test_lean_multiline_escaped_identifier_in_interpolation():
+    text = 's!"{«\n-- EVOLVE-BLOCK-START\n/-»}"\n-- EVOLVE-BLOCK-END'
+    assert scan(text, "lean") == (
+        ["code", "string_literal", "string_literal", "code"], "code", False
+    )

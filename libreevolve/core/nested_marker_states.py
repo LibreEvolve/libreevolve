@@ -10,10 +10,44 @@ import unicodedata
 
 _LEAN_RAW = re.compile(r'r(#+)"')
 
+# Julia's jl_id_start_char admits selected symbols outside the usual
+# letter, currency and other-symbol categories, but excludes arrow operators.
+_JULIA_EXTRA_START = re.compile(
+    r"[⁺-⁾₊-₎℘⅀-⅄∂∅∆∇∎-∑∞-∢∫-∳∿⊤⊥⊾⊿⋀-⋃◸-◿♯⟀⟁⟘⟙⦛-⦴"
+    r"⨀-⨆⨉-⨖⨛⨜゛゜𝛁𝛛𝛻𝜕𝜵𝝏𝝯𝞉𝞩𝟃𝟎-𝟡]"
+)
+
+
+def _julia_identifier_start(char: str) -> bool:
+    if char == "_" or char.isalpha():
+        return True
+    if ord(char) < 0xA1 or 0x2190 <= ord(char) <= 0x21FF:
+        return False
+    return (
+        unicodedata.category(char) in {"Nl", "Sc", "So"}
+        or bool(_JULIA_EXTRA_START.fullmatch(char))
+    )
+
 
 def _identifier_continue(char: str, lexer: str) -> bool:
-    punctuation = "_'!?" if lexer == "lean" else "_'!"
-    return bool(char) and (char.isalnum() or char in punctuation or unicodedata.category(char).startswith("M"))
+    if not char:
+        return False
+    if char.isalnum() or unicodedata.category(char).startswith("M"):
+        return True
+    if lexer == "lean":
+        return char in "_'!?"
+    return (
+        char in "!′″‴‵‶‷⁗"
+        or (ord(char) >= 0xA1 and unicodedata.category(char) in {"Pc", "Sk"})
+        or _julia_identifier_start(char)
+    )
+
+
+def _julia_macro_prefix(body: str, quote: int) -> bool:
+    start = quote
+    while start and _identifier_continue(body[start - 1], "julia"):
+        start -= 1
+    return start < quote and _julia_identifier_start(body[start])
 
 
 def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
@@ -85,19 +119,26 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                 if raw:
                     stack.append({"kind": "literal", "end": '"' + raw.group(1), "escape": False, "interpolate": False})
                     i = raw.end()
-                elif lexer == "julia" and body.startswith('raw"', i) and not _identifier_continue(previous, lexer):
-                    triple = body.startswith('raw"""', i)
-                    stack.append({"kind": "literal", "end": '"""' if triple else '"', "escape": True, "interpolate": False})
-                    i += 6 if triple else 4
-                elif lexer == "lean" and body.startswith('s!"', i) and not _identifier_continue(previous, lexer):
+                elif lexer == "lean" and body[i] == "«":
+                    stack.append({"kind": "literal", "end": "»", "escape": False, "interpolate": False})
+                    i += 1
+                elif (
+                    lexer == "lean"
+                    and body.startswith(('s!"', 'm!"', 'f!"'), i)
+                    and not _identifier_continue(previous, lexer)
+                ):
                     stack.append({"kind": "literal", "end": '"', "escape": True, "interpolate": "lean"})
                     i += 3
-                elif lexer == "julia" and body.startswith('"""', i):
-                    stack.append({"kind": "literal", "end": '"""', "escape": True, "interpolate": "julia"})
-                    i += 3
                 elif body[i] == '"' or (lexer == "julia" and body[i] == "`"):
-                    stack.append({"kind": "literal", "end": body[i], "escape": True, "interpolate": "julia" if lexer == "julia" else False})
-                    i += 1
+                    end = body[i]
+                    if lexer == "julia" and body.startswith(end * 3, i):
+                        end *= 3
+                    interpolate = lexer == "julia" and not _julia_macro_prefix(body, i)
+                    stack.append({
+                        "kind": "literal", "end": end, "escape": True,
+                        "interpolate": "julia" if interpolate else False,
+                    })
+                    i += len(end)
                 elif body[i] == "'":
                     identifier = _identifier_continue(previous, lexer)
                     if previous in "!?" and previous:

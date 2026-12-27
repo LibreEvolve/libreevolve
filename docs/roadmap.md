@@ -207,14 +207,17 @@ offline tests and the "Available today" lists are updated.
 
 ### 9. Optional Plugins/ThetaEvolve
 
-- Available today: no plugin or adapter. A declaration-only
+- Available today: the optional built-in causal guidance plugin tracks bounded
+  attribution history and lifetime factor-bandit totals. Its versioned in-memory
+  snapshot can be restored explicitly; it omits parent identifiers and arbitrary
+  baseline labels. File persistence and cross-run lifecycle integration remain
+  planned. A declaration-only
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
   inputs, identities, resource bounds, failure handling and review records; it
   authorizes and performs no training or live evaluation.
-- Planned: an optional, separately installed plugin interface, including
-  ThetaEvolve-style extensions. Plugins will not be part of the default install
-  or the offline CI lane.
+- Planned: additional separately installed plugins, including ThetaEvolve-style
+  extensions, and causal snapshot persistence and replay across runs.
 
 ### 10. Observability & Provenance
 

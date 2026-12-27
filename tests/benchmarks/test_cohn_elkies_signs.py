@@ -1,0 +1,71 @@
+"""Exact, offline tests for the radial polynomial sign verifier."""
+from fractions import Fraction as F
+
+import pytest
+
+from libreevolve.problems.benchmarks.cohn_elkies import (
+    _laguerre_factors,
+    _nonnegative_on_halfline,
+    verify_signs,
+)
+
+
+def test_laguerre_recurrence_and_fourier_signs():
+    # In d=4, L_0=1, L_1=2-x, L_2=3-3x+x²/2.
+    assert _laguerre_factors([F(1), F(2), F(3)], 4) == (
+        (F(14), F(-11), F(3, 2)), (F(6), F(-7), F(3, 2))
+    )
+
+
+def test_dimension_eight_linear_witness():
+    # 1 + L_1^3(x) = 5-x, transform = x-3.
+    result = verify_signs([1, 1], 8, F(5))
+    assert result.status == "invalid"
+    # The transformed normalization at zero is -3, so use 5+L_1 instead.
+    result = verify_signs([5, 1], 8, F(9))
+    assert result.status == "valid"
+
+
+def test_double_root_and_narrow_negative_interval():
+    assert _nonnegative_on_halfline((F(1), F(-2), F(1)), F(0), 100) == "valid"
+    # (x-1)^2 - 1/10^12 is negative only in a very narrow interval.
+    assert _nonnegative_on_halfline((F(1) - F(1, 10**12), F(-2), F(1)), F(0), 100) == "invalid"
+
+
+def test_exhausted_budget_is_inconclusive():
+    # Four distinct positive roots require subdivision to classify.
+    assert _nonnegative_on_halfline((F(24), F(-50), F(35), F(-10), F(1)), F(0), 0) == "inconclusive"
+    assert verify_signs([-4, -4, 1, 1], 8, 1, max_intervals=0).status == "inconclusive"
+
+
+def test_invalid_tails_and_origin():
+    assert verify_signs([1], 8, F(1)).status == "invalid"
+    assert verify_signs([0, 1], 8, F(4)).status == "invalid"
+    assert verify_signs([4, 1], 8, F(8)).status == "invalid"
+    assert verify_signs([20, 0, -1], 8, F(100)).status == "invalid"
+    assert _nonnegative_on_halfline((F(1), F(-1)), F(0), 100) == "invalid"
+
+
+@pytest.mark.parametrize("coeffs, dimension, cutoff", [
+    ([], 8, 1), ([True], 8, 1), ([1.0], 8, 1), ([1], True, 1),
+    ([1], 3, 1), ([1], 8, -1), ([1], 8, 1.0), ([1] * 34, 8, 1),
+    ([1 << 257], 8, 1), ([1], 8, F(1, 1 << 257)),
+])
+def test_invalid_inputs(coeffs, dimension, cutoff):
+    assert verify_signs(coeffs, dimension, cutoff).status == "invalid"
+
+
+@pytest.mark.parametrize("dimension", [4, 8, 24])
+def test_linear_witness_in_each_dimension(dimension):
+    a = dimension // 2
+    # f=(2a+1)-x and its Fourier transform is 1+x.
+    assert verify_signs([a + 1, 1], dimension, 2 * a + 1).status == "valid"
+    assert verify_signs([a + 1, 1], dimension, 2 * a).status == "invalid"
+
+
+def test_endpoint_roots_and_invalid_budget():
+    # x(x-1)(x-2): the interval right of the start is positive, but
+    # a negative interval lies between the other two roots.
+    assert _nonnegative_on_halfline((F(0), F(2), F(-3), F(1)), F(0), 100) == "invalid"
+    assert verify_signs([5, 1], 8, 9, max_intervals=-1).status == "invalid"
+    assert verify_signs([5, 1], 8, 9, max_intervals=True).status == "invalid"

@@ -8,6 +8,7 @@ import tarfile
 import tomllib
 import zipfile
 
+import pytest
 from packaging.requirements import Requirement
 
 
@@ -23,12 +24,74 @@ def test_dev_dependencies_include_build_backend():
     assert set(build.specifier).issubset(set(dev.specifier))
 
 
+def _stage_source(root: Path, tmp_path: Path) -> Path:
+    source = tmp_path / "source"
+    source.mkdir()
+    for name in ("pyproject.toml", "MANIFEST.in", "LICENSE", "README.md"):
+        path = root / name
+        if not path.is_symlink():
+            shutil.copy2(path, source)
+
+    def ignore(directory, names):
+        ignored = set()
+        for name in names:
+            path = Path(directory) / name
+            if name.startswith(".") or name in {"__pycache__", "venv", "runs"}:
+                ignored.add(name)
+            elif path == tmp_path or path.is_symlink():
+                ignored.add(name)
+        return ignored
+
+    package = root / "libreevolve"
+    if package.is_symlink():
+        raise ValueError("Expected a local libreevolve package directory")
+    shutil.copytree(package, source / package.name, ignore=ignore)
+    return source
+
+
+@pytest.mark.parametrize("location", [".pytest-tmp", "libreevolve/temp"])
+def test_stage_only_build_inputs(tmp_path, location):
+    root = tmp_path / "checkout"
+    package = root / "libreevolve"
+    package.mkdir(parents=True)
+    inputs = {"pyproject.toml", "MANIFEST.in", "LICENSE", "README.md"}
+    for name in inputs | {".env", "libreevolve/__init__.py", "libreevolve/.env"}:
+        (root / name).touch()
+    for name in ("runs", "venv"):
+        (root / name).mkdir()
+    destination = root / location
+    destination.mkdir()
+
+    source = _stage_source(root, destination)
+    assert {p.name for p in source.iterdir()} == inputs | {"libreevolve"}
+    assert {p.name for p in (source / "libreevolve").iterdir()} == {"__init__.py"}
+
+
+def test_stage_skips_symlinks(tmp_path):
+    root = tmp_path / "checkout"
+    package = root / "libreevolve"
+    package.mkdir(parents=True)
+    for name in ("pyproject.toml", "MANIFEST.in", "LICENSE"):
+        (root / name).touch()
+    external = tmp_path / "external"
+    external.mkdir()
+    try:
+        (root / "README.md").symlink_to(root / "LICENSE")
+        (package / "linked.py").symlink_to(root / "LICENSE")
+        (package / "linked").symlink_to(external, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+
+    source = _stage_source(root, tmp_path)
+    assert {p.name for p in source.iterdir()} == {
+        "pyproject.toml", "MANIFEST.in", "LICENSE", "libreevolve"
+    }
+    assert not list((source / "libreevolve").iterdir())
+
+
 def test_ramsey_data_in_sdist_and_wheel(tmp_path):
     root = Path(__file__).resolve().parents[2]
-    source = tmp_path / "source"
-    shutil.copytree(root, source, ignore=shutil.ignore_patterns(
-        ".git", "__pycache__", "*.egg-info", "build", "dist", ".pytest_cache"
-    ))
+    source = _stage_source(root, tmp_path)
     subprocess.run(
         [sys.executable, "-m", "build", "--no-isolation", "--outdir", str(tmp_path / "dist")],
         cwd=source, check=True, capture_output=True, text=True,

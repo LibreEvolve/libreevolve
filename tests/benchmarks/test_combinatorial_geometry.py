@@ -414,3 +414,68 @@ def test_module_imports_no_search_or_llm_code() -> None:
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module)
     assert not any(name.startswith("libreevolve") for name in imported), imported
+
+
+# --- maximum/minimum distance ratio -----------------------------------------
+
+
+def test_distance_ratio_exact_extremes_ties_and_claim() -> None:
+    points = [(0, 0), (1, 0), (0, 1), (1, 1), (3, 0)]
+    result = cg.verify_distance_ratio(points, 2, n=5, claimed_bound=10)
+    assert result.valid, result.issues
+    assert result.exact_value == 10
+    assert result.witness == (0, 1)
+    assert result.max_witness == (2, 4)
+    assert result.to_record()["max_witness"] == [2, 4]
+    assert not cg.verify_distance_ratio(points, 2, claimed_bound=F(10) - F(1, 10**30)).valid
+
+
+
+def test_distance_ratio_rational_coordinates_and_tied_extremes() -> None:
+    points = [("1/3", "0"), ("5/6", "0"), ("5/6", "1/2"), ("1/3", "1/2")]
+    result = cg.verify_distance_ratio(points, 2, claimed_bound="2")
+    assert result.valid and result.exact_value == 2
+    assert result.witness == (0, 1)
+    assert result.max_witness == (0, 2)
+
+
+def test_distance_ratio_translation_and_scale_invariance() -> None:
+    points = [(0, 0, 0), (1, 0, 0), (0, 2, 0), (0, 0, 3)]
+    transformed = [tuple(F(-7, 3) * c + offset for c, offset in zip(p, (4, -2, 9))) for p in points]
+    a = cg.verify_distance_ratio(points, 3)
+    b = cg.verify_distance_ratio(transformed, 3)
+    assert a.valid and b.valid
+    assert a.exact_value == b.exact_value == 13
+    assert a.witness == b.witness == (0, 1)
+    assert a.max_witness == b.max_witness == (2, 3)
+
+
+@pytest.mark.parametrize("n, dimension", [(16, 2), (14, 3)])
+def test_distance_ratio_target_instances_and_records(n: int, dimension: int) -> None:
+    points = [(i,) + (0,) * (dimension - 1) for i in range(n)]
+    record = construction_record("distance_ratio", points, dimension=dimension, claimed_bound=(n - 1) ** 2)
+    result = verify_construction_record(json.loads(json.dumps(record)))
+    assert result.valid, result.issues
+    assert result.exact_value == (n - 1) ** 2
+    assert result.witness == (0, 1)
+    assert result.max_witness == (0, n - 1)
+    assert not cg.verify_distance_ratio(points[:-1], dimension, n=n).valid
+
+
+@pytest.mark.parametrize("points, dimension, kwargs, message", [
+    ([(0, 0), (0, 0)], 2, {}, "coincide"),
+    ([(0, 0), (1, 0, 0)], 2, {}, "expected 2"),
+    ([(0, 0), (1, float('inf'))], 2, {}, "not finite"),
+    ([(0, 0), (1, float('nan'))], 2, {}, "not finite"),
+    ([(0, 0), (1, 0)], 4, {}, "dimension"),
+    ([(0, 0), (1, 0)], True, {}, "dimension"),
+    ([(0, 0)], 2, {}, "at least 2"),
+    ([(0, 0), (1, 0)], 2, {"n": True}, "n must"),
+    ([(0, 0), (1, 0)], 2, {"claimed_bound": float('nan')}, "not finite"),
+])
+def test_distance_ratio_rejects_invalid_input(points: object, dimension: object, kwargs: dict, message: str) -> None:
+    result = cg.verify_distance_ratio(points, dimension, **kwargs)
+    assert not result.valid
+    assert any(message in issue for issue in result.issues), result.issues
+    if "coincide" in message:
+        assert result.exact_value is None

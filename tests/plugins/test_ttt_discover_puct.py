@@ -79,3 +79,21 @@ def test_invalid_arguments_and_statistics():
 def test_extreme_mean_stays_finite():
     state = StateStats(1).record(sys.float_info.max).record(-sys.float_info.max)
     assert state.mean_reward == 0
+    state = StateStats(1).record(sys.float_info.max).record(sys.float_info.max)
+    assert state.mean_reward == pytest.approx(sys.float_info.max)
+    state = state.record(-sys.float_info.max)
+    assert state.mean_reward == pytest.approx(sys.float_info.max / 3)
+
+
+def test_one_visit_requires_equal_mean_and_maximum():
+    with pytest.raises(ValueError):
+        StateStats(0.5, 1, 10, 0)
+
+
+def test_mean_selection_after_cancelling_rewards():
+    state = StateStats(0.5)
+    for reward in (1e16, 1e16, -2e16):
+        state = state.record(reward)
+    assert state.mean_reward == 0
+    assert select_state({"candidate": state, "competitor": StateStats(0.5, 1, -0.5, -0.5)},
+                        c_puct=0, value="mean") == "candidate"

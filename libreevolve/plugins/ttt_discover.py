@@ -56,6 +56,8 @@ class StateStats:
             mean = _finite(self.mean_reward, "mean_reward")
             if mean > maximum:
                 raise ValueError("mean reward cannot exceed maximum reward")
+            if self.visits == 1 and mean != maximum:
+                raise ValueError("a single reward must equal its mean and maximum")
             object.__setattr__(self, "max_reward", maximum)
             object.__setattr__(self, "mean_reward", mean)
 
@@ -68,8 +70,13 @@ class StateStats:
             return StateStats(self.prior, 1, reward, reward)
         assert self.max_reward is not None and self.mean_reward is not None
         count = self.visits + 1
-        # A convex combination avoids overflowing the difference of extremes.
-        mean = self.mean_reward * (self.visits / count) + reward / count
+        total = self.mean_reward * self.visits
+        updated_total = total + reward
+        if math.isfinite(total) and math.isfinite(updated_total):
+            mean = updated_total / count
+        else:
+            # A convex combination avoids overflow in the accumulated total.
+            mean = self.mean_reward * (self.visits / count) + reward / count
         maximum = max(self.max_reward, reward)
         return StateStats(self.prior, count, maximum, min(mean, maximum))
 

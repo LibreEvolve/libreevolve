@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import random
+import sys
 
 import pytest
 
@@ -79,6 +80,26 @@ def test_bad_inputs_rejected_before_policy(state):
     calls = []
     with pytest.raises(ValueError):
         sim.simulate(lambda *args: calls.append(args), (state,), 0)
+    assert not calls
+
+
+def test_total_capacity_limit_checked_for_all_states_before_policy():
+    calls = []
+    valid = sim.State(((0, 1),), ((0, 1),))
+    too_large = sim.State(((0, 1), (1, 10**309)), ((0, 1),))
+    with pytest.raises(ValueError, match="total capacity"):
+        sim.simulate(lambda *args: calls.append(args), (valid, too_large), 0)
+    assert not calls
+
+    maximum = int(sys.float_info.max)
+    boundary = sim.State(((0, 1), (1, maximum - 1)), ((0, 1),))
+    result = sim.simulate(lambda *args: 0, (boundary,), 0)
+    assert result.error is None
+    assert result.p99_load_imbalance == sys.float_info.max
+
+    above_boundary = boundary._replace(nodes=((0, 1), (1, maximum)))
+    with pytest.raises(ValueError, match="total capacity"):
+        sim.simulate(lambda *args: calls.append(args), (above_boundary,), 0)
     assert not calls
 
 

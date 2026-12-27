@@ -5,6 +5,8 @@ requests are combined and each distinct key is routed once per membership
 state, in first-appearance order. Load is the sum of its request weights.
 Node snapshots are fresh lists of dictionaries with id, capacity and load.
 The callback receives (key, snapshot, deterministic_seed) and returns a node id.
+Each state's total capacity must not exceed int(sys.float_info.max), so that
+relative utilization remains representable as a float.
 
 For every state, divide each node's utilization (load / capacity) by the
 cluster's aggregate utilization (total load / total capacity); an idle state
@@ -19,6 +21,7 @@ from __future__ import annotations
 from collections import Counter
 from math import ceil, isfinite
 from random import Random
+import sys
 from typing import Callable, NamedTuple
 
 
@@ -38,6 +41,7 @@ Policy = Callable[[int, list[dict[str, int]], int], object]
 MAX_NODES = 1024
 MAX_REQUESTS = 100_000
 MAX_STATES = 100
+MAX_TOTAL_CAPACITY = int(sys.float_info.max)
 
 
 def _check_states(states: tuple[State, ...]) -> None:
@@ -51,6 +55,8 @@ def _check_states(states: tuple[State, ...]) -> None:
             if type(node) is not int or type(capacity) is not int or capacity <= 0 or node in ids:
                 raise ValueError("nodes need unique integer ids and positive integer capacities")
             ids.add(node)
+        if sum(capacity for _, capacity in state.nodes) > MAX_TOTAL_CAPACITY:
+            raise ValueError("total capacity exceeds maximum")
         for key, weight in state.trace:
             if type(key) is not int or type(weight) is not int or weight <= 0:
                 raise ValueError("keys and positive weights must be integers")

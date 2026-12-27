@@ -50,5 +50,5 @@ def evaluate(code: str) -> dict:
         exec(compile(code, "<candidate>", "exec"), namespace)  # noqa: S102
         value, shift = maximum_overlap(namespace["construct"]())
         return {"is_valid": True, "overlap": float(value), "outputs": {"shift": float(shift)}}
-    except BaseException:
+    except Exception:
         return {"is_valid": False, "overlap": 1.0, "outputs": {"shift": 0.0}}

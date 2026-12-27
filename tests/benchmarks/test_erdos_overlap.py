@@ -1,3 +1,4 @@
+from asyncio import CancelledError
 from fractions import Fraction
 from pathlib import Path
 import subprocess
@@ -7,6 +8,7 @@ import pytest
 
 from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.core.path_utils import is_path_link
+from libreevolve.problems.benchmarks.erdos_overlap import validate
 from libreevolve.problems.benchmarks.erdos_overlap.validate import (
     evaluate,
     maximum_overlap,
@@ -49,6 +51,20 @@ def test_evaluate_invalid_and_failure():
     for code in ("def construct(): return [(0, 1)]", "raise RuntimeError()", "x = 1"):
         result = evaluate(code)
         assert result["is_valid"] is False
+
+
+def test_evaluate_propagates_candidate_interrupt():
+    with pytest.raises(KeyboardInterrupt):
+        evaluate("def construct(): raise KeyboardInterrupt()")
+
+
+def test_evaluate_propagates_verifier_cancellation(monkeypatch):
+    def cancel(heights):
+        raise CancelledError
+
+    monkeypatch.setattr(validate, "maximum_overlap", cancel)
+    with pytest.raises(CancelledError):
+        evaluate("def construct(): return [(1, 2)]")
 
 
 def test_loader_smoke():

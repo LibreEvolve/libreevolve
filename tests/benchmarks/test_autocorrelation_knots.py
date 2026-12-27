@@ -1,6 +1,7 @@
 from fractions import Fraction as F
 
 import pytest
+import numpy as np
 
 from libreevolve.problems.benchmarks.autocorrelation.knots import (
     MAX_INTERVALS,
@@ -29,6 +30,12 @@ def test_signed_crossings():
     assert (result.minimum, result.maximum, result.sup_abs) == (F(-5, 2), F(25, 4), F(25, 4))
     assert result.integral_abs == F(1) + F(5, 28) + F(25, 44)
     assert result.integral_square == F(149, 24)
+
+
+def test_numpy_integer_heights_use_exact_arithmetic():
+    heights = [2**32, 4 - 2**32]
+    expected = self_convolution(heights, allow_negative=True)
+    assert self_convolution([np.int64(h) for h in heights], allow_negative=True) == expected
 
 
 def test_subdivision_preserves_results():

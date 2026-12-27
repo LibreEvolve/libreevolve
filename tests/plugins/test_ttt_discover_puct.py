@@ -1,0 +1,81 @@
+import math
+import sys
+
+import pytest
+
+from libreevolve.plugins.ttt_discover import StateStats, entropic_weights, select_state
+
+
+def test_exploration_and_breakthrough():
+    states = {
+        "popular": StateStats(prior=0.5, visits=100, max_reward=0.8, mean_reward=0.8),
+        "overlooked": StateStats(prior=0.5),
+    }
+    assert select_state(states, c_puct=2.0) == "overlooked"
+    states["overlooked"] = states["overlooked"].record(5.0)
+    assert select_state(states, c_puct=0.1, value="max") == "overlooked"
+    states["overlooked"] = states["overlooked"].record(1.0)
+    assert states["overlooked"].mean_reward == 3.0
+    assert states["overlooked"].max_reward == 5.0
+    assert states["overlooked"].visits == 2
+
+
+def test_value_modes_and_deterministic_initial_ties():
+    states = {"z": StateStats(0.5), "a": StateStats(0.5)}
+    assert select_state(states) == select_state(dict(reversed(list(states.items())))) == "a"
+    assert select_state({"a": StateStats(0.1), "z": StateStats(0.9)}) == "z"
+    states = {"a": StateStats(0.5, 2, 8, 1), "b": StateStats(0.5, 2, 4, 3)}
+    assert select_state(states, c_puct=0, value="max") == "a"
+    assert select_state(states, c_puct=0, value="mean") == "b"
+
+
+def test_entropic_weights_stable_and_high_tail():
+    weights = entropic_weights([0, 1, 4], temperature=1)
+    assert sum(weights) == pytest.approx(1)
+    assert weights[2] / weights[1] > weights[1] / weights[0]
+    assert entropic_weights([7, 7, 7]) == pytest.approx([1 / 3] * 3)
+    assert entropic_weights([-sys.float_info.max, sys.float_info.max], temperature=1e-300) == [0, 1]
+    extreme = entropic_weights([-sys.float_info.max, sys.float_info.max], temperature=sys.float_info.max)
+    assert extreme[0] == pytest.approx(1 / (1 + math.exp(2)))
+    assert entropic_weights([]) == []
+
+
+@pytest.mark.parametrize("prior", [-1, 1.1, float('nan'), float('inf'), True])
+def test_invalid_priors(prior):
+    with pytest.raises(ValueError):
+        StateStats(prior)
+
+
+@pytest.mark.parametrize("visits", [-1, 1.5, True, sys.maxsize + 1])
+def test_invalid_counts(visits):
+    with pytest.raises(ValueError):
+        StateStats(0.5, visits)
+
+
+@pytest.mark.parametrize("reward", [float('nan'), float('inf'), -float('inf'), True])
+def test_invalid_reward_does_not_change_state(reward):
+    state = StateStats(0.5).record(1)
+    with pytest.raises(ValueError):
+        state.record(reward)
+    assert state == StateStats(0.5, 1, 1, 1)
+    with pytest.raises(ValueError):
+        entropic_weights([1, reward])
+
+
+def test_invalid_arguments_and_statistics():
+    for args in [(0.5, 0, 1, 0), (0.5, 1, None, None), (0.5, 1, 1, 2), (0.5, 1, math.inf, 1)]:
+        with pytest.raises(ValueError):
+            StateStats(*args)
+    for temp in [0, -1, math.inf, math.nan, True]:
+        with pytest.raises(ValueError):
+            entropic_weights([1], temperature=temp)
+    for kwargs in [{"value": "bad"}, {"c_puct": -1}, {"c_puct": math.inf}]:
+        with pytest.raises(ValueError):
+            select_state({"x": StateStats(1)}, **kwargs)
+    with pytest.raises(ValueError):
+        select_state({})
+
+
+def test_extreme_mean_stays_finite():
+    state = StateStats(1).record(sys.float_info.max).record(-sys.float_info.max)
+    assert state.mean_reward == 0

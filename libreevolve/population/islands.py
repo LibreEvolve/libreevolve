@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from libreevolve.core.config import Config, ISLAND_MIGRATION_TOPOLOGIES
 from libreevolve.core.seed_policy import pinned_seed_island
 from libreevolve.population.map_elites import MAPElites, _selection_key
+from libreevolve.population.cvt_elites import CVTArchive, DescriptorSpace
 from libreevolve.population.program import (
     Program,
     validate_program_identity,
@@ -144,6 +145,10 @@ class IslandModel:
         perf_bounds: tuple[float, float] = (0.0, 1.0),
         metric_order: list[str] | None = None,
         rng: random.Random | None = None,
+        *,
+        cvt_descriptor_space: DescriptorSpace | Mapping | None = None,
+        cvt_num_centroids: int = 64,
+        cvt_samples: int | None = None,
     ):
         self.n_islands = config.n_islands
         self._migration_ratio = config.migration_ratio
@@ -181,21 +186,37 @@ class IslandModel:
             config.parent_selection_strategy == VISIT_BALANCED_STRATEGY
         )
         self._last_visit_balanced_plan: VisitBalancedPlan | None = None
-        self.islands: list[MAPElites] = [
-            MAPElites(
-                bins=config.map_elites_bins,
-                elite_archive_size=config.elite_archive_size,
-                perf_bounds=perf_bounds,
-                complexity_max_chars=config.map_elites_complexity_max_chars,
-                descriptor_axes=config.map_elites_descriptor_axes,
-                metric_order=self._metric_order,
-                rng=self._rng,
-                archive_replacement_policy=config.archive_replacement_policy,
-                pareto_cell_front_size=config.pareto_cell_front_size,
-                pareto_epsilon=config.pareto_epsilon,
-            )
-            for _ in range(self.n_islands)
-        ]
+        if cvt_descriptor_space is not None and config.archive_replacement_policy != "scalar":
+            raise ValueError("CVT archives require scalar replacement policy")
+        self.islands: list[MAPElites | CVTArchive]
+        if cvt_descriptor_space is None:
+            self.islands = [
+                MAPElites(
+                    bins=config.map_elites_bins,
+                    elite_archive_size=config.elite_archive_size,
+                    perf_bounds=perf_bounds,
+                    complexity_max_chars=config.map_elites_complexity_max_chars,
+                    descriptor_axes=config.map_elites_descriptor_axes,
+                    metric_order=self._metric_order,
+                    rng=self._rng,
+                    archive_replacement_policy=config.archive_replacement_policy,
+                    pareto_cell_front_size=config.pareto_cell_front_size,
+                    pareto_epsilon=config.pareto_epsilon,
+                )
+                for _ in range(self.n_islands)
+            ]
+        else:
+            centroid_rng = random.Random(config.seed)
+            self.islands = [
+                CVTArchive(
+                    cvt_descriptor_space,
+                    cvt_num_centroids,
+                    seed=centroid_rng.randrange(2**63),
+                    samples=cvt_samples,
+                    rng=self._rng,
+                )
+                for _ in range(self.n_islands)
+            ]
         self._current = 0
 
     def add(self, program: Program) -> dict:
@@ -384,12 +405,14 @@ class IslandModel:
                     {
                         "island_id": island_id,
                         "occupied_cell_count": len(island.occupied_cells()),
-                        "elite_count": len(island.elite_archive()),
+                        "elite_count": len(_migration_programs(island)),
                         "pareto_frontier_count": len(
                             island.pareto_frontier_archive()
+                            if isinstance(island, MAPElites) else []
                         ),
                         "metric_cell_archive_count": len(
                             island.metric_cell_archive()
+                            if isinstance(island, MAPElites) else []
                         ),
                     }
                     for island_id, island in enumerate(self.islands)
@@ -448,19 +471,25 @@ class IslandModel:
         programs_by_id: dict[str, Program],
     ) -> dict:
         """Restore cursor/counter state and replayable per-island archive contents."""
-        cursor = self.restore_cursor_state(snapshot)
+        _validate_cursor_state_snapshot(snapshot, self.n_islands, self._topology)
         contents = _validate_archive_contents_snapshot(
             snapshot.get("archive_contents"),
             self.n_islands,
         )
+        staged = (
+            [copy.copy(island) for island in self.islands]
+            if isinstance(self.islands[0], CVTArchive) else self.islands
+        )
         restored_islands = []
         for island_record in contents["islands"]:
             island_id = island_record["island_id"]
-            restored = self.islands[island_id].restore_state_snapshot(
+            restored = staged[island_id].restore_state_snapshot(
                 island_record["archive"],
                 programs_by_id,
             )
-            restored_islands.append({"island_id": island_id, **restored})
+            restored_islands.append({"island_id": island_id, **(restored or {})})
+        self.islands = staged
+        cursor = self.restore_cursor_state(snapshot)
         self._last_sample_metadata = {}
         return {
             **cursor,
@@ -683,7 +712,7 @@ class IslandModel:
         if self._migration_ratio <= 0:
             return []
         self._migration_sequence += 1
-        snapshots = [src.elite_archive() for src in self.islands]
+        snapshots = [_migration_programs(src) for src in self.islands]
         routes = _plan_migration_routes(
             [[program.id for program in elites] for elites in snapshots],
             self._migration_ratio,
@@ -714,7 +743,7 @@ class IslandModel:
             return []
         rng = self._migration_rng(policy.seed)
         state_before = _rng_state_sha256(rng)
-        snapshots = [src.elite_archive() for src in self.islands]
+        snapshots = [_migration_programs(src) for src in self.islands]
         elite_ids = [[program.id for program in elites] for elites in snapshots]
         draws: list[dict] = []
         routes = _plan_migration_routes(
@@ -782,7 +811,7 @@ class IslandModel:
         record = _validate_migration_decision(decision)
         if record["n_islands"] != self.n_islands:
             raise ValueError("migration decision n_islands does not match model")
-        snapshots = [src.elite_archive() for src in self.islands]
+        snapshots = [_migration_programs(src) for src in self.islands]
         current = [[program.id for program in elites] for elites in snapshots]
         if current != record["source_elite_ids"]:
             raise ValueError(
@@ -824,18 +853,19 @@ class IslandModel:
         lineage: dict | None,
     ) -> list[dict]:
         events: list[dict] = []
+        source_records = [
+            {p.id: dict(src._program_descriptors.get(p.id, {})) for p in snapshots[i]}
+            for i, src in enumerate(self.islands)
+        ]
         for route in routes:
             source_id = route["source_island"]
             dst_id = route["target_island"]
-            source = self.islands[source_id]
             by_id = {program.id: program for program in snapshots[source_id]}
             dst = self.islands[dst_id]
             target_ids = _island_program_ids(dst)
             for program_id in route["migrant_ids"]:
                 program = by_id[program_id]
-                source_descriptors = dict(
-                    source._program_descriptors.get(program.id, {})
-                )
+                source_descriptors = source_records[source_id][program.id]
                 if program.id in target_ids:
                     skipped = _migration_event(
                         self._migration_sequence,
@@ -851,7 +881,10 @@ class IslandModel:
                         )
                     events.append(skipped)
                     continue
-                event = dst.add(program)
+                event = (
+                    dst.add(program, descriptors=source_descriptors)
+                    if isinstance(dst, CVTArchive) else dst.add(program)
+                )
                 target_ids.add(program.id)
                 if event.get("search_state_changed") is True:
                     self._sequence += 1
@@ -914,8 +947,16 @@ class IslandModel:
         }
 
 
-def _island_retained_programs(island: MAPElites) -> list[Program]:
+def _migration_programs(island: MAPElites | CVTArchive) -> list[Program]:
+    if isinstance(island, CVTArchive):
+        return sorted(island.occupied_cells(), key=_selection_key, reverse=True)
+    return island.elite_archive()
+
+
+def _island_retained_programs(island: MAPElites | CVTArchive) -> list[Program]:
     """Every program one island retains, in the archive's stable order."""
+    if isinstance(island, CVTArchive):
+        return island.occupied_cells()
     return (
         island.occupied_cells()
         + island.cell_front_archive()
@@ -1084,7 +1125,9 @@ def _is_valid_normalized_metric(value: object) -> bool:
     return _is_finite_number(value) and 0.0 <= float(value) <= 1.0
 
 
-def _island_program_ids(island: MAPElites) -> set[str]:
+def _island_program_ids(island: MAPElites | CVTArchive) -> set[str]:
+    if isinstance(island, CVTArchive):
+        return {program.id for program in island.occupied_cells()}
     programs = (
         island.occupied_cells()
         + island.cell_front_archive()

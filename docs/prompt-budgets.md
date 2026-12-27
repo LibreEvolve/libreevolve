@@ -37,6 +37,10 @@ or provider token counts, SHA-256 digests and each packing decision. Section
 `formatted_occurrence_chars` records the length of each rendered occurrence,
 including precision, conversion and padding. The parallel `plain_occurrences`
 flags identify direct fields such as `{task}` whose lengths must equal `chars`.
+`formatted_occurrence_deltas` records each rendered length minus `chars`,
+including negative differences from precision; validation checks every length
+against its raw length and signed difference. Reports without these differences
+retain their earlier validation rules.
 Validation also checks the token estimate against the raw character count.
 `rendered_estimate_chars` is the sum of the occurrence lengths. Template
 overhead counts only literal characters. Older reports without

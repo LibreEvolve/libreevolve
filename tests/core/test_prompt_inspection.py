@@ -128,9 +128,13 @@ def test_formatted_occurrence_validation_and_legacy_report():
     report = sampler.last_metadata["section_budget"]
     assert validate_prompt_section_budget_report(report)["ok"]
     section = report["sections"][0]
+    deltas = section.pop("formatted_occurrence_deltas")
+    assert validate_prompt_section_budget_report(report)["ok"]
+    section["formatted_occurrence_deltas"] = deltas
     plain = section.pop("plain_occurrences")
     assert not validate_prompt_section_budget_report(report)["ok"]
     lengths = section.pop("formatted_occurrence_chars")
+    section.pop("formatted_occurrence_deltas")
     assert validate_prompt_section_budget_report(report)["ok"]
     section["plain_occurrences"] = plain
     section["formatted_occurrence_chars"] = [sum(lengths) + 1]
@@ -173,6 +177,11 @@ def test_proposal_metadata_changes_default_prompt_under_tight_cap():
     ("{task}", 7, "section_rendered_estimate_mismatch"),
     ("{task:.2}|{task}|{task:12}", 7, "section_rendered_estimate_mismatch"),
     ("{task:.2}", 80, "section_estimated_tokens_mismatch"),
+    ("{task!s}", 7, "section_rendered_estimate_mismatch"),
+    ("{task:.8}", 7, "section_rendered_estimate_mismatch"),
+    ("{task:>1}", 7, "section_rendered_estimate_mismatch"),
+    ("{task:.2}", 7, "section_rendered_estimate_mismatch"),
+    ("{task:12}", 7, "section_rendered_estimate_mismatch"),
     pytest.param("{task:.2}", 10**400, "section_estimated_tokens_mismatch", id="huge-count"),
 ])
 def test_rejects_changed_raw_section_length(fields, changed_chars, code):
@@ -190,3 +199,15 @@ def test_rejects_changed_raw_section_length(fields, changed_chars, code):
     validation = validate_prompt_section_budget_report(report)
     assert not validation["ok"]
     assert code in {issue["code"] for issue in validation["issues"]}
+
+
+@pytest.mark.parametrize("deltas", [None, [], [True], [0.0], [1], [0, 0]])
+def test_rejects_invalid_occurrence_deltas(deltas):
+    from libreevolve.core.prompt import validate_prompt_section_budget_report
+
+    sampler = PromptSampler(["{task!s} {parent_code} {mutation_instructions}"])
+    sampler.build(Program(id="seed", code="x = 1\n"), [], problem(), "", mutation_mode="diff")
+    report = sampler.last_metadata["section_budget"]
+    task = next(s for s in report["sections"] if s["name"] == "task")
+    task["formatted_occurrence_deltas"] = deltas
+    assert not validate_prompt_section_budget_report(report)["ok"]

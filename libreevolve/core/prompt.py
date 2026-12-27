@@ -2488,6 +2488,7 @@ def _prompt_section_budget_report(
                 "estimated_tokens": _estimate_prompt_tokens(chars),
                 "rendered_estimate_chars": rendered_estimate,
                 "formatted_occurrence_chars": occurrence_chars,
+                "formatted_occurrence_deltas": [length - chars for length in occurrence_chars],
                 "plain_occurrences": [plain for _, plain in fields[field_name]],
                 "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             }
@@ -2689,7 +2690,8 @@ def _validate_prompt_section_budget_sections(
         rendered_estimate = section.get("rendered_estimate_chars")
         occurrence_chars = section.get("formatted_occurrence_chars")
         plain = section.get("plain_occurrences")
-        if "formatted_occurrence_chars" in section or "plain_occurrences" in section:
+        deltas = section.get("formatted_occurrence_deltas")
+        if any(key in section for key in ("formatted_occurrence_chars", "plain_occurrences", "formatted_occurrence_deltas")):
             if (
                 _is_nonnegative_int(chars)
                 and section.get("estimated_tokens") != _estimate_prompt_tokens(chars)
@@ -2707,13 +2709,23 @@ def _validate_prompt_section_budget_sections(
                 or not all(isinstance(flag, bool) for flag in plain)
                 or any(n != chars for n, flag in zip(occurrence_chars, plain) if flag)
                 or not all(_is_nonnegative_int(n) for n in occurrence_chars)
+                or (
+                    "formatted_occurrence_deltas" in section
+                    and (
+                        not isinstance(deltas, list)
+                        or len(deltas) != len(occurrence_chars)
+                        or not all(isinstance(delta, int) and not isinstance(delta, bool) for delta in deltas)
+                        or not _is_nonnegative_int(chars)
+                        or any(length != chars + delta for length, delta in zip(occurrence_chars, deltas))
+                    )
+                )
                 or len(occurrence_chars) != occurrences
                 or sum(occurrence_chars) != rendered_estimate
             ):
                 issues.append(
                     {
                         "code": "section_rendered_estimate_mismatch",
-                        "message": f"sections[{index}] occurrence lengths must match plain values, count and rendered total",
+                        "message": f"sections[{index}] occurrence lengths must match raw values, differences, count and rendered total",
                     }
                 )
         elif (

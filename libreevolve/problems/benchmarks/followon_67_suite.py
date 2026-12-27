@@ -166,8 +166,17 @@ def _smoke_spherical_code() -> bool:
     return cg.verify_spherical_code(cg.baseline_spherical_code(12, 3), dimension=3, n=12).valid
 
 
+def _smoke_erdos_overlap() -> bool:
+    from fractions import Fraction
+    from libreevolve.problems.benchmarks.erdos_overlap.initial_programs.seed import construct
+    from libreevolve.problems.benchmarks.erdos_overlap.validate import maximum_overlap
+
+    return maximum_overlap(construct()) == (Fraction(1, 2), Fraction(0))
+
+
 #: One deterministic valid-baseline run per verifier reference the audit may name.
 SMOKE_CHECKS: Mapping[str, Callable[[], bool]] = {
+    "libreevolve/problems/benchmarks/erdos_overlap/validate.py::maximum_overlap": _smoke_erdos_overlap,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_kissing_benchmark": _smoke_kissing,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_circle_packing_benchmark": _smoke_circle_packing,
     "libreevolve/problems/benchmarks/combinatorial_geometry.py::verify_heilbronn": _smoke_heilbronn,

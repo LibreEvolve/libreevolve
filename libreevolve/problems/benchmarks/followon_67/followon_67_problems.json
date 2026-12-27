@@ -300,12 +300,16 @@
         }
       },
       "libreevolve": {
-        "status": "contract_only",
+        "status": "verifier_only",
         "problem_dir": null,
         "benchmark": null,
-        "verifiers": [],
-        "tests": [],
-        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+        "verifiers": [
+          "libreevolve/problems/benchmarks/erdos_overlap/validate.py::maximum_overlap"
+        ],
+        "tests": [
+          "tests/benchmarks/test_erdos_overlap.py::test_constant_and_seed"
+        ],
+        "scope": "Exact rational equal-width steps on [0,2], equivalent by translation to [-1,1]. The half-height seed is checked; no reported bound is verified."
       },
       "notes": "Tiny improvement over Haugland's step construction."
     },

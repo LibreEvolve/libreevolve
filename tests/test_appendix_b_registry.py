@@ -46,6 +46,17 @@ def test_every_linked_verifier_exists_in_main():
     assert resolve_verifier("libreevolve.problems.benchmarks.geometry_validators:nope") is None
 
 
+def test_overlap_verifier_is_linked_without_claiming_a_benchmark():
+    registry = load_appendix_b_registry()
+    family = next(f for f in registry.families if f.section_id == "B.5")
+    row = registry.row("b5_upper")
+    assert family.local_status == "verifier_only"
+    assert row.local_benchmark is None
+    assert row.local_verifier == "libreevolve.problems.benchmarks.erdos_overlap.validate:maximum_overlap"
+    assert resolve_verifier(row.local_verifier)([(1, 2)])[0] == 0.5
+    assert compare_outcome_to_row(row, None)["status"] == "no_local_outcome"
+
+
 def test_paper_values_keep_their_stated_precision():
     row = load_appendix_b_registry().row("b2_c2_lower")
     assert (row.prior.value, row.prior.precision) == ("0.88922", 5)

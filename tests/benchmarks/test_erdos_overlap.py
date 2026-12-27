@@ -54,6 +54,14 @@ def test_loader_smoke():
     assert evaluate(problem.initial_workspaces[0].code)["is_valid"] is True
 
 
+def test_roadmap_lists_overlap_as_available_by_path():
+    roadmap = (PROBLEM.parents[3] / "docs/roadmap.md").read_text()
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    assert "Available today" in section
+    assert "libreevolve/problems/benchmarks/erdos_overlap" in section
+    assert "exact verifier" in section
+
+
 def test_seed_through_cascade():
     problem = load_problem(PROBLEM)
     result = CascadeEvaluator(problem).evaluate(problem.initial_workspaces[0].code, None)
@@ -71,18 +79,59 @@ def test_invalid_witness_through_cascade():
     assert result.metadata["program_outputs"]["value"] == {"shift": 0.0}
 
 
-def test_installed_distribution_loads_benchmark(tmp_path):
+def _stage_tracked_files(root, destination):
     import os
     import shutil
+    import subprocess
+
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True,
+    ).stdout
+    for entry in tracked.split(b"\0"):
+        if not entry:
+            continue
+        relative = Path(os.fsdecode(entry))
+        source = root
+        for part in relative.parts:
+            source = source / part
+            if source.is_symlink():
+                break
+        else:
+            if source.is_file():
+                target = destination / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+
+
+def test_staging_uses_only_tracked_files_without_following_symlinks(tmp_path):
+    import subprocess
+
+    root = tmp_path / "checkout"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "tracked.txt").write_text("build input")
+    (root / ".env").write_text("private")
+    (root / ".venv").mkdir()
+    (root / ".venv" / "local").write_text("local")
+    outside = tmp_path / "outside"
+    outside.write_text("outside")
+    (root / "link").symlink_to(outside)
+    subprocess.run(["git", "add", "tracked.txt", "link"], cwd=root, check=True)
+    destination = root / "temporary" / "source"
+    _stage_tracked_files(root, destination)
+    assert (destination / "tracked.txt").read_text() == "build input"
+    assert sorted(p.relative_to(destination).as_posix() for p in destination.rglob("*")) == ["tracked.txt"]
+
+
+def test_installed_distribution_loads_benchmark(tmp_path):
+    import os
     import subprocess
     import sys
     import tarfile
 
     root = Path(__file__).resolve().parents[2]
     source = tmp_path / "source"
-    shutil.copytree(root, source, ignore=shutil.ignore_patterns(
-        ".git", "*.egg-info", "__pycache__", ".pytest_cache", "build", "dist"
-    ))
+    _stage_tracked_files(root, source)
     dist = tmp_path / "dist"
     subprocess.run(
         [sys.executable, "-m", "build", "--no-isolation", "--outdir", str(dist)],

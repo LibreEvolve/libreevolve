@@ -44,8 +44,8 @@ def test_status_counts(audit: dict[str, Any]) -> None:
     report = suite.check_audit(audit, REPO_ROOT)
     assert report.status_counts == {
         "bundled_verified": 1,
-        "verifier_only": 4,
-        "contract_only": 56,
+        "verifier_only": 5,
+        "contract_only": 55,
         "not_attempted": 6,
     }
     assert sum(report.status_counts.values()) == 67
@@ -57,7 +57,7 @@ def test_only_tested_verifiers_back_verified_statuses(audit: dict[str, Any]) -> 
         for p in audit["problems"]
         if p["libreevolve"]["status"] in ("bundled_verified", "verifier_only")
     }
-    assert set(linked) == {"ae-math-08", "ae-math-34", "ae-math-36", "ae-math-48", "ae-math-49"}
+    assert set(linked) == {"ae-math-05", "ae-math-08", "ae-math-34", "ae-math-36", "ae-math-48", "ae-math-49"}
     assert linked["ae-math-36"]["benchmark"] == "circle_packing"
     for le in linked.values():
         assert le["verifiers"] and le["tests"]
@@ -68,6 +68,13 @@ def test_every_linked_verifier_passes_its_smoke_check(audit: dict[str, Any]) -> 
     assert results and all(results.values()), results
     named = {v for p in audit["problems"] for v in p["libreevolve"]["verifiers"]}
     assert named == set(results) <= set(suite.SMOKE_CHECKS)
+
+
+def test_overlap_smoke_check_uses_the_seed(monkeypatch) -> None:
+    from libreevolve.problems.benchmarks.erdos_overlap.initial_programs import seed
+
+    monkeypatch.setattr(seed, "construct", lambda: [(1, 1), (0, 1)])
+    assert not suite._smoke_erdos_overlap()
 
 
 def test_smoke_checks_are_deterministic() -> None:

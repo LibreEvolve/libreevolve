@@ -201,6 +201,78 @@ def extract_semantic_delta(
     )
 
 
+@dataclass(frozen=True)
+class ProgressiveSemanticDelta:
+    """A complete selected view, or an empty view with an omission reason."""
+
+    parent_id: str
+    child_id: str
+    level: str | None
+    text: str
+    used_tokens: int
+    omission: str | None = None
+
+
+def progressive_semantic_delta(
+    parent: Program,
+    child: Program,
+    *,
+    max_tokens: int,
+    token_counter: Callable[[str], int],
+    admission: Mapping[str, object] | None = None,
+    max_diff_lines: int = DEFAULT_MAX_DIFF_LINES,
+    excluded_metric_names: Iterable[str] = (),
+    text_filter: Callable[[str], bool] | None = None,
+) -> ProgressiveSemanticDelta:
+    """Select the most detailed whole view fitting the caller's token budget.
+
+    The optional filter must reject held-out material using the caller's
+    partition-aware guard. It is applied to each complete candidate view;
+    without it held-out text cannot be identified reliably. No workspace is
+    retained in the result. Diff lines may be bounded and explicitly marked.
+    """
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 0:
+        raise ValueError("max_tokens must be a non-negative integer")
+    delta = extract_semantic_delta(
+        parent, child, admission=admission, max_diff_lines=max_diff_lines,
+        excluded_metric_names=excluded_metric_names,
+    )
+    before, after = _program_files(parent), _program_files(child)
+    summary = (
+        f"--- Delta {_sanitize(delta.parent_id)} -> {_sanitize(delta.child_id)} "
+        f"(generation {delta.generation}; fitness {delta.parent_fitness:.4f} -> "
+        f"{delta.child_fitness:.4f}, {delta.fitness_delta:+.4f}) ---\n"
+        f"Strategy hypothesis: {delta.hypothesis}\n"
+        f"Changes: {len(delta.changed_files)} files "
+        f"(+{delta.added_lines}/-{delta.removed_lines} lines)\n"
+    )
+    file_lines = []
+    for path in delta.changed_files:
+        old, new = before.get(path), after.get(path)
+        status = "added" if old is None else "deleted" if new is None else "modified"
+        _, _, _, added, removed = _workspace_diff(
+            {path: old} if old is not None else {},
+            {path: new} if new is not None else {}, 0,
+        )
+        file_lines.append(f"- {_sanitize(path)} ({status}; +{added}/-{removed})\n")
+    files = summary + "Files:\n" + ("".join(file_lines) or "(no file changes)\n")
+    hunks = files + "Hunks:\n" + (delta.diff + "\n" if delta.diff else "(none)\n")
+    if delta.diff_truncated:
+        hunks += "...[diff truncated]\n"
+    safe_candidate = False
+    for level, text in (("hunks", hunks), ("files", files), ("summary", summary)):
+        if text_filter is not None and not text_filter(text):
+            continue
+        safe_candidate = True
+        cost = token_counter(text)
+        if isinstance(cost, bool) or not isinstance(cost, int) or cost < 0:
+            raise ValueError("token_counter must return a non-negative integer")
+        if cost <= max_tokens:
+            return ProgressiveSemanticDelta(delta.parent_id, delta.child_id, level, text, cost)
+    reason = "over_budget" if safe_candidate else "guard"
+    return ProgressiveSemanticDelta(delta.parent_id, delta.child_id, None, "", 0, reason)
+
+
 @dataclass
 class SemanticDeltaHistory:
     """Bounded record of recent admitted deltas with M-step momentum selection."""

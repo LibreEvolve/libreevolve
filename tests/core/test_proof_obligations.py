@@ -1,7 +1,9 @@
 """Offline checks for the declarative finite-domain verifier."""
 
+from collections import UserList
 import itertools
 import json
+import sys
 
 import pytest
 
@@ -89,3 +91,40 @@ def test_validation_precedes_empty_domain_or_easy_proofs():
     with pytest.raises(ValueError):
         verify_obligations({}, [obligation("same", {}, "=="), obligation("same", {}, "==")])
     assert verify_obligations({"x": (2, 1)}, [obligation("unknown", {}, "unsupported")])["obligations"][0]["status"] == "inconclusive"
+
+
+def test_obligations_accept_user_list_and_snapshot_once():
+    class ReadOnce(UserList):
+        def __iter__(self):
+            assert not getattr(self, "read", False)
+            self.read = True
+            return super().__iter__()
+
+    items = [obligation("unit", {}, "==")]
+    expected = verify_obligations({}, items)
+    assert verify_obligations({}, UserList(items)) == expected
+    assert verify_obligations({}, ReadOnce(items)) == expected
+
+
+@pytest.mark.parametrize("items", ["", b"", bytearray(), memoryview(b""), iter([])])
+def test_reject_text_binary_and_non_sequences(items):
+    with pytest.raises(ValueError, match="sequence"):
+        verify_obligations({}, items)
+
+
+def test_domain_endpoints_must_fit_json_integers():
+    limit = 10**4300
+    item = obligation("positive", {"x": 1}, "<=")
+    for interval in [(limit, limit), (0, limit), (-limit, 0)]:
+        with pytest.raises(ValueError, match="digits"):
+            verify_obligations({"x": interval}, [item])
+    limit = 10**min(4300, sys.get_int_max_str_digits() or 4300)
+    for x in (limit - 1, 1 - limit):
+        report = verify_obligations({"x": (x, x)}, [obligation("zero", {"x": 1}, "==")])
+        assert json.loads(json.dumps(report))["obligations"][0]["counterexample"] == {"x": x}
+
+
+def test_lower_json_conversion_limit(monkeypatch):
+    monkeypatch.setattr(sys, "get_int_max_str_digits", lambda: 640)
+    with pytest.raises(ValueError, match="640 decimal digits"):
+        verify_obligations({"x": (0, 10**640)}, [])

@@ -176,7 +176,9 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: `core/proof_obligations.py` checks standalone declarative
   linear integer obligations over bounded domains using exact interval bounds
-  and bounded deterministic enumeration. It reports counterexamples and
+  and bounded deterministic enumeration. To keep counterexamples JSON-compatible,
+  domain endpoints are limited to 4,300 decimal digits or Python's active
+  conversion limit if lower. It reports counterexamples and
   inconclusive results; it is not wired into the evaluator or loop. Optional
   solver support remains planned.
 

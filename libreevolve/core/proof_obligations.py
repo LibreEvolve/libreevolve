@@ -15,6 +15,7 @@ checker, not a runtime hook or an SMT solver.
 from dataclasses import dataclass
 from collections.abc import Mapping, Sequence
 import operator
+import sys
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,9 @@ class ProofObligation:
     bound: int = 0
     constant: int = 0
 
+
+_JSON_DIGITS = 4300
+_JSON_LIMIT = 10**_JSON_DIGITS
 
 _OPERATORS = {
     "<=": operator.le, "<": operator.lt, ">=": operator.ge,
@@ -59,6 +63,10 @@ def verify_obligations(
 ) -> dict:
     """Return a versioned report with proved, disproved or inconclusive results.
 
+    Obligations are copied once from a non-text, non-binary sequence.
+    Domain endpoints may have up to 4,300 decimal digits or Python's
+    active integer conversion limit if lower, so witnesses encode as JSON.
+
     All inputs are validated before checking. A counterexample is independently
     checkable against the original domain and predicate. The work limit counts
     individual assignments, including a failing assignment, per obligation.
@@ -67,15 +75,25 @@ def verify_obligations(
         raise ValueError("max_assignments must be a nonnegative integer")
     if not isinstance(domain, Mapping):
         raise ValueError("domain must be a mapping")
+    digits = sys.get_int_max_str_digits()
+    if not digits or digits >= _JSON_DIGITS:
+        digits, endpoint_limit = _JSON_DIGITS, _JSON_LIMIT
+    else:
+        endpoint_limit = 10**digits
     bounds = {}
     for name, interval in domain.items():
         if (not isinstance(name, str) or not name or
                 not isinstance(interval, (tuple, list)) or len(interval) != 2 or
                 not all(_integer(value) for value in interval)):
             raise ValueError("domain requires names and integer bound pairs")
+        if any(not -endpoint_limit < value < endpoint_limit for value in interval):
+            raise ValueError(f"domain endpoints must have at most {digits} decimal digits")
         bounds[name] = (interval[0], interval[1])
-    if not isinstance(obligations, (list, tuple)):
-        raise ValueError("obligations must be a sequence")
+    if not isinstance(obligations, Sequence) or isinstance(
+        obligations, (str, bytes, bytearray, memoryview)
+    ):
+        raise ValueError("obligations must be a non-text, non-binary sequence")
+    obligations = tuple(obligations)
     for item in obligations:
         if (not isinstance(item, ProofObligation) or
                 not isinstance(item.name, str) or not item.name or

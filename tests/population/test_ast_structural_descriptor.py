@@ -132,3 +132,30 @@ except ValueError:
     values = ast_structural_descriptor(source)
     assert values["branches"] == 3 / 16
     assert values["nesting"] == 2 / 8
+
+
+def test_long_flat_expression_does_not_exhaust_visitor_stack():
+    source = "+".join(["x"] * 400)
+    compile(source, "<sum>", "exec")
+    assert ast_structural_descriptor(source) == {
+        "nesting": 0.0, "branches": 0.0, "loops": 0.0,
+        "comprehensions": 0.0, "recursion": 0.0, "vocabulary": 2 / 64,
+    }
+
+
+def test_large_integer_literals_and_equal_values_in_different_bases():
+    source = "0x" + "f" * 3600
+    compile(source, "<hex>", "exec")
+    assert ast_structural_descriptor(source)["vocabulary"] == 1 / 64
+    # Equal integers share one token; bool remains a distinct literal type.
+    assert ast_structural_descriptor("15; 0xf; 0b1111; True; 1")['vocabulary'] == 3 / 64
+
+
+def test_deep_expression_keeps_scope_and_control_depth():
+    expression = "+".join(["x"] * 400 + ["f()"])
+    source = f"async def f(x):\n    if x:\n        return {expression}\n"
+    result = ast_structural_descriptor(source)
+    assert result == {
+        "nesting": 1 / 8, "branches": 1 / 16, "loops": 0.0,
+        "comprehensions": 0.0, "recursion": 1 / 8, "vocabulary": 3 / 64,
+    }

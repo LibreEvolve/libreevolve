@@ -43,83 +43,58 @@ _CAPS = {
 }
 
 
-class _StructuralVisitor(ast.NodeVisitor):
+class _StructuralVisitor:
     def __init__(self) -> None:
         self.counts = dict.fromkeys(_CAPS, 0)
-        self.depth = 0
-        self.function: str | None = None
         self.vocabulary: set[tuple[str, ...]] = set()
 
-    def visit(self, node: ast.AST) -> None:
-        control = isinstance(node, _BRANCHES + _LOOPS)
-        if control:
-            self.depth += 1
-            self.counts["nesting"] = max(self.counts["nesting"], self.depth)
-        if isinstance(node, _BRANCHES):
-            self.counts["branches"] += 1
-        if isinstance(node, _LOOPS):
-            self.counts["loops"] += 1
-        if isinstance(node, _COMPREHENSIONS):
-            self.counts["comprehensions"] += 1
-        if isinstance(node, ast.Name):
-            self.vocabulary.add(("identifier", node.id))
-        elif isinstance(node, ast.arg):
-            self.vocabulary.add(("identifier", node.arg))
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            self.vocabulary.add(("identifier", node.name))
-        elif isinstance(node, ast.Attribute):
-            self.vocabulary.add(("identifier", node.attr))
-        elif isinstance(node, ast.Constant):
-            self.vocabulary.add(("literal", type(node.value).__name__, repr(node.value)))
-        elif isinstance(node, _OPERATORS):
-            self.vocabulary.add(("operator", type(node).__name__))
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id == self.function):
-            self.counts["recursion"] += 1
-        super().visit(node)
-        if control:
-            self.depth -= 1
+    def visit(self, root: ast.AST) -> None:
+        # Carry context per node so deeply nested expressions need no Python
+        # call stack and sibling scopes cannot affect one another.
+        stack: list[tuple[ast.AST, int, str | None]] = [(root, 0, None)]
+        while stack:
+            node, depth, function = stack.pop()
+            if isinstance(node, _BRANCHES + _LOOPS):
+                depth += 1
+                self.counts["nesting"] = max(self.counts["nesting"], depth)
+            if isinstance(node, _BRANCHES):
+                self.counts["branches"] += 1
+            if isinstance(node, _LOOPS):
+                self.counts["loops"] += 1
+            if isinstance(node, _COMPREHENSIONS):
+                self.counts["comprehensions"] += 1
+            if isinstance(node, ast.Name):
+                self.vocabulary.add(("identifier", node.id))
+            elif isinstance(node, ast.arg):
+                self.vocabulary.add(("identifier", node.arg))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.vocabulary.add(("identifier", node.name))
+            elif isinstance(node, ast.Attribute):
+                self.vocabulary.add(("identifier", node.attr))
+            elif isinstance(node, ast.Constant):
+                value = node.value
+                representation = hex(value) if type(value) is int else repr(value)
+                self.vocabulary.add(("literal", type(value).__name__, representation))
+            elif isinstance(node, _OPERATORS):
+                self.vocabulary.add(("operator", type(node).__name__))
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == function):
+                self.counts["recursion"] += 1
 
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        # Arguments, defaults, decorators and annotations belong to the outer scope.
-        for field, value in ast.iter_fields(node):
-            if field != "body":
+            for field, value in ast.iter_fields(node):
+                child_function = function
+                if field == "body":
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        child_function = node.name
+                    elif isinstance(node, (ast.ClassDef, ast.Lambda)):
+                        child_function = None
                 if isinstance(value, ast.AST):
-                    self.visit(value)
+                    stack.append((value, depth, child_function))
                 elif isinstance(value, list):
-                    for item in value:
-                        if isinstance(item, ast.AST):
-                            self.visit(item)
-        previous = self.function
-        self.function = node.name
-        for statement in node.body:
-            self.visit(statement)
-        self.function = previous
-
-    visit_FunctionDef = _visit_function
-    visit_AsyncFunctionDef = _visit_function
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self.visit(node.args)
-        previous = self.function
-        self.function = None
-        self.visit(node.body)
-        self.function = previous
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for decorator in node.decorator_list:
-            self.visit(decorator)
-        for base in node.bases:
-            self.visit(base)
-        for keyword in node.keywords:
-            self.visit(keyword)
-        for param in getattr(node, "type_params", ()):
-            self.visit(param)
-        previous = self.function
-        self.function = None
-        for statement in node.body:
-            self.visit(statement)
-        self.function = previous
+                    stack.extend(
+                        (item, depth, child_function)
+                        for item in value if isinstance(item, ast.AST)
+                    )
 
 
 def ast_structural_descriptor(source: str) -> dict[str, float]:

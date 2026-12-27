@@ -374,7 +374,7 @@ class CVTArchive:
     def insertion_cell(self, program_id: str) -> int | None:
         return self._program_cells.get(program_id)
 
-    def add(self, program: Program) -> dict:
+    def add(self, program: Program, *, descriptors: object = None) -> dict:
         """Try to place ``program``; return an admission event, never raise on data."""
         validate_program_identity(program.id, program.parent_id, program.lineage)
         evaluation = program.evaluation if isinstance(program.evaluation, dict) else {}
@@ -391,6 +391,7 @@ class CVTArchive:
             "sampling_eligible": False,
             "selection_score": None,
             "descriptor_error": None,
+            "search_state_changed": False,
         }
         selection_score = _selection_score(program)
         if math.isfinite(selection_score):
@@ -404,7 +405,7 @@ class CVTArchive:
         if not math.isfinite(selection_score):
             event["reason"] = "non_finite_fitness"
             return event
-        raw = program_evaluation_descriptors(program)
+        raw = program_evaluation_descriptors(program) if descriptors is None else descriptors
         if raw is None:
             event["reason"] = "missing_descriptors"
             return event
@@ -419,6 +420,11 @@ class CVTArchive:
         )
         event["cell"] = cell
         event["descriptors"] = dict(descriptors)
+        existing_cell = self._program_cells.get(program.id)
+        if existing_cell is not None and self._grid.get(existing_cell) is not None:
+            if self._grid[existing_cell].id == program.id:
+                event["reason"] = "already_present"
+                return event
         self._program_descriptors[program.id] = dict(descriptors)
         self._program_cells[program.id] = cell
         occupant = self._grid.get(cell)
@@ -430,6 +436,7 @@ class CVTArchive:
             event["reason"] = "cell_replaced" if occupant is not None else "empty_cell"
         else:
             event["reason"] = "not_improving_cell"
+        event["search_state_changed"] = event["entered_cell"]
         event["admitted"] = event["entered_cell"]
         event["sampling_eligible"] = event["entered_cell"]
         return event
@@ -512,8 +519,10 @@ class CVTArchive:
             if cell in grid:
                 raise ValueError(f"{label}.cell is duplicated")
             program = programs_by_id.get(record["program_id"])
-            if program is None:
+            if program is None or program.id != record["program_id"]:
                 raise ValueError(f"{label}.program_id is unknown")
+            if program.id in program_cells:
+                raise ValueError(f"{label}.program_id is duplicated")
             try:
                 descriptors = self._space.validate(record["descriptors"])
             except DescriptorValidationError as exc:

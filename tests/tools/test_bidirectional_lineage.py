@@ -5,6 +5,7 @@ import json
 import pytest
 
 from libreevolve.tools.bidirectional_lineage import analyze_bidirectional_lineage
+from libreevolve.core.proposal_lineage import RunLineage
 
 
 def row(pid, parent, score, *, valid=True, mode=None, backend=None, inspirations=()):
@@ -62,6 +63,34 @@ def test_branching_attribution_and_final_elites():
     assert backends[None]["program_count"] == 2
     assert json.dumps(result, allow_nan=False, sort_keys=True) == json.dumps(analyze_bidirectional_lineage(history, replay), allow_nan=False, sort_keys=True)
     assert (history, replay) == saved
+
+
+@pytest.mark.parametrize("earlier_mutation", [False, True])
+def test_roleless_last_producing_call_gets_backend_credit(earlier_mutation):
+    calls = []
+    if earlier_mutation:
+        calls.append({"id": "first", "role": "mutation", "backend_idx": 0,
+                      "backend_name": "A"})
+    calls.extend([
+        {"id": "producer", "backend_idx": 1, "backend_name": "B"},
+        {"id": "later", "role": "review", "backend_idx": 2, "backend_name": "C"},
+    ])
+    child = row("child", "root", 0.8)
+    child["lineage"] = ["root"]
+    child["metadata"].update(backend_idx=1, llm_calls=calls)
+    history = [row("root", None, 0.1), child]
+    _, replay = evidence()
+    replay["archive_state"]["archive_contents"]["islands"] = [
+        {"archive": {"elite_program_ids": ["child"]}}
+    ]
+
+    assert RunLineage(history, calls).check() == []
+    backends = {group["label"]: group for group in
+                analyze_bidirectional_lineage(history, replay)["backend_yield"]}
+    assert backends["B"]["program_count"] == 1
+    assert backends["B"]["elite_count"] == 1
+    assert "A" not in backends
+    assert "C" not in backends
 
 
 def test_unverified_or_inconsistent_archive_is_rejected():

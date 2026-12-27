@@ -21,8 +21,8 @@ headers are visited in the enclosing scope. The vocabulary includes Name,
 argument, function/class and attribute identifiers, Constant values (distinguished
 by type and representation), and arithmetic, boolean, unary and comparison
 operator kinds. Comments are ignored and literal contents are never parsed as
-code. An empty program yields all zeros. Malformed Python raises SyntaxError
-from ``ast.parse``; the source is never imported or executed.
+code. An empty program yields all zeros. Invalid Python raises SyntaxError
+during compilation; the source is never imported or executed.
 """
 
 from __future__ import annotations
@@ -99,6 +99,8 @@ class _StructuralVisitor:
 
 def ast_structural_descriptor(source: str) -> dict[str, float]:
     """Parse *source* and return the six fixed, unit-interval coordinates."""
+    # Parsing alone skips contextual checks such as return outside a function.
+    compile(source, "<descriptor>", "exec", dont_inherit=True)
     visitor = _StructuralVisitor()
     visitor.visit(ast.parse(source))
     visitor.counts["vocabulary"] = len(visitor.vocabulary)

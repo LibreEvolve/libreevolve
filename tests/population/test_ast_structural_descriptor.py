@@ -108,6 +108,24 @@ def test_invalid_source_raises_syntax_error():
         ast_structural_descriptor("def broken(:\n")
 
 
+@pytest.mark.parametrize("source", [
+    "return 1",
+    "break",
+    "continue",
+    "def f(x, x): pass",
+    "def f():\n    nonlocal missing\n",
+    "await f()",
+    "def f():\n    global x\n    x: int\n",
+])
+def test_contextual_syntax_errors_are_rejected(source):
+    with pytest.raises(SyntaxError):
+        ast_structural_descriptor(source)
+
+
+def test_validation_does_not_execute_source():
+    assert ast_structural_descriptor('raise RuntimeError("executed")')["vocabulary"] > 0
+
+
 def test_headers_use_outer_scope_and_lambdas_interrupt_it():
     source = """\
 def outer():

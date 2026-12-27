@@ -1,0 +1,155 @@
+import math
+
+import pytest
+
+from libreevolve.core.rubric_evolution import Batch, CriterionPool, PruningPolicy
+
+
+def batch(name, primary, criteria, partition="training"):
+    return Batch(name, tuple(primary), tuple((k, tuple(v)) for k, v in criteria), partition)
+
+
+def scores(values):
+    return tuple(zip("abcd", values))
+
+
+def example():
+    return batch("b", scores([1, 2, 3, 4]), [
+        ("useful", scores([1, 2, 3, 4])),
+        ("helpful", scores([2, 4, 6, 8])),
+        ("constant", scores([1, 1, 1, 1])),
+        ("reversed", scores([4, 3, 2, 1])),
+        ("noisy", scores([3, 1, 4, 2])),
+    ])
+
+
+def test_pool_prunes_uninformative_reversed_and_noisy():
+    pool = CriterionPool(["useful", "helpful", "constant", "reversed", "noisy"])
+    pool.add_batch(example())
+    result = pool.prune(PruningPolicy(min_observations=4, min_pairs=3,
+                                      min_primary_agreement=0.7, min_peer_agreement=0.5))
+    assert result.retained == ("helpful", "useful")
+    d = {x.criterion: x for x in result.diagnostics}
+    assert d["constant"].reason == "low_variance"
+    assert d["reversed"].reason == "primary_disagreement"
+    assert d["noisy"].reason == "primary_disagreement"
+    assert d["useful"].variance == pytest.approx(1.25)
+    assert d["useful"].primary_agreement == 1
+    assert d["useful"].peer_agreement is not None
+
+
+def test_single_grader_and_insufficient_evidence_are_retained():
+    pool = CriterionPool(["one"])
+    pool.add_batch(batch("b", scores([1, 2, 3, 4]), [("one", scores([1, 2, 3, 4]))]))
+    result = pool.prune(PruningPolicy(min_observations=4, min_pairs=3))
+    assert result.retained == ("one",)
+    assert result.diagnostics[0].reason == "insufficient_peer_evidence"
+    assert result.diagnostics[0].peer_agreement is None
+    empty = CriterionPool(["one"]).prune(PruningPolicy())
+    assert empty.retained == ("one",)
+    assert empty.diagnostics[0].reason == "insufficient_observations"
+
+
+def test_primary_is_authoritative_even_if_peers_agree_with_reverse():
+    p = CriterionPool(["a", "b", "c"])
+    p.add_batch(batch("x", scores([1, 2, 3, 4]), [(n, scores([4, 3, 2, 1])) for n in "abc"]))
+    r = p.prune(PruningPolicy(min_observations=4, min_pairs=3))
+    assert r.retained == ()
+    assert all(d.reason == "primary_disagreement" for d in r.diagnostics)
+    assert all(d.peer_agreement == 1 for d in r.diagnostics)
+
+
+def test_ties_and_leave_one_out_peer_disagreement():
+    p = CriterionPool(["a", "b"])
+    p.add_batch(batch("x", scores([1, 1, 2, 3]), [
+        ("a", scores([1, 1, 2, 3])), ("b", scores([3, 3, 2, 1]))]))
+    r = p.prune(PruningPolicy(min_observations=4, min_pairs=3, min_primary_agreement=0,
+                              min_peer_agreement=0.5))
+    assert r.retained == ()
+    assert all(d.peer_agreement == 0 for d in r.diagnostics)
+    assert all(d.primary_pairs == 5 and d.peer_pairs == 5 for d in r.diagnostics)
+
+
+def test_permutations_and_batch_accumulation():
+    b = example()
+    policy = PruningPolicy(min_observations=4, min_pairs=3)
+    results = []
+    for cs in (b.criteria, tuple(reversed(b.criteria))):
+        p = CriterionPool(reversed([name for name, _ in cs]))
+        p.add_batch(Batch(b.batch_id, tuple(reversed(b.primary)),
+                          tuple((n, tuple(reversed(s))) for n, s in cs), "training"))
+        results.append(p.prune(policy))
+    assert results[0] == results[1]
+    p = CriterionPool(["x"])
+    p.add_batch(batch("a", scores([1, 2, 3, 4]), [("x", scores([1, 2, 3, 4]))]))
+    p.add_batch(batch("b", scores([1, 2, 3, 4]), [("x", scores([11, 12, 13, 14]))]))
+    d = p.prune(policy).diagnostics[0]
+    assert d.observations == 8 and d.variance == pytest.approx(1.25)
+
+
+@pytest.mark.parametrize("bad", [
+    batch("b", [("a", 1), ("a", 2)], [("x", [("a", 1)])]),
+    batch("b", [("a", 1)], [("x", [("a", 1), ("a", 2)])]),
+    batch("b", [("a", 1)], [("x", [("b", 1)])]),
+    batch("b", [("a", 1)], [("x", [("a", 1)]), ("x", [("a", 1)])]),
+    batch("b", [("a", math.nan)], [("x", [("a", 1)])]),
+    batch("b", [("a", 1)], [("x", [("a", math.inf)])]),
+    batch("b", [("a", 1)], [("x", [("a", 1)])], "held_out"),
+])
+def test_rejected_batches_have_no_effect(bad):
+    p = CriterionPool(["x"])
+    before = p.prune(PruningPolicy())
+    with pytest.raises(ValueError):
+        p.add_batch(bad)
+    assert p.prune(PruningPolicy()) == before
+
+
+def test_duplicate_identities_and_policy_validation():
+    with pytest.raises(ValueError):
+        CriterionPool(["x", "x"])
+    p = CriterionPool(["x"])
+    b = batch("b", scores([1, 2, 3, 4]), [("x", scores([1, 2, 3, 4]))])
+    p.add_batch(b)
+    before = p.prune(PruningPolicy())
+    with pytest.raises(ValueError):
+        p.add_batch(b)
+    assert p.prune(PruningPolicy()) == before
+    for kwargs in ({"min_pairs": 0}, {"min_observations": 1}, {"min_variance": -1},
+                   {"min_peer_agreement": math.nan}, {"min_primary_agreement": 1.1}):
+        with pytest.raises(ValueError):
+            PruningPolicy(**kwargs)
+
+
+def test_tied_primary_and_peer_votes_are_insufficient():
+    p = CriterionPool(["a", "b", "c"])
+    p.add_batch(batch("x", scores([1, 1, 1, 1]), [
+        ("a", scores([1, 2, 3, 4])), ("b", scores([1, 2, 3, 4])),
+        ("c", scores([4, 3, 2, 1]))]))
+    r = p.prune(PruningPolicy())
+    assert r.retained == ("a", "b", "c")
+    assert all(d.reason == "insufficient_primary_evidence" for d in r.diagnostics)
+    assert r.diagnostics[0].peer_pairs == 0
+
+
+def test_threshold_boundaries_and_copy_on_admission():
+    primary = [["a", 1], ["b", 2], ["c", 3], ["d", 4]]
+    grades = [["a", 1], ["b", 2], ["c", 3], ["d", 4]]
+    p = CriterionPool(["x", "y"])
+    p.add_batch(Batch("b", primary, [("x", grades), ("y", grades)], "training"))
+    primary[0][1] = grades[0][1] = 99
+    r = p.prune(PruningPolicy(min_variance=1.25, min_primary_agreement=1,
+                              min_peer_agreement=1))
+    assert all(d.reason == "low_variance" for d in r.diagnostics)
+    r = p.prune(PruningPolicy(min_variance=1.24, min_primary_agreement=1,
+                              min_peer_agreement=1))
+    assert r.retained == ("x", "y")
+
+
+def test_single_candidate_batches_do_not_prove_zero_variance():
+    p = CriterionPool(["x"])
+    for i in range(4):
+        p.add_batch(batch(str(i), [("a", i)], [("x", [("a", i)])]))
+    result = p.prune(PruningPolicy())
+    assert result.retained == ("x",)
+    assert result.diagnostics[0].reason == "insufficient_observations"
+    assert result.diagnostics[0].variance is None

@@ -167,6 +167,9 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today (standalone, not yet wired into parent selection): epsilon-
+  lexicase selection over normalized objectives or explicit training cases,
+  with caller-owned randomness and held-out name screening.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing

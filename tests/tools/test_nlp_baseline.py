@@ -1,0 +1,106 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from libreevolve.problems.examples.circle_packing import validate
+from libreevolve.tools import nlp_baseline as baseline
+
+
+def test_real_scipy_bounded_run():
+    report = baseline.run_circle_packing(seed=17, budget_seconds=5, max_starts=1, maxiter=2)
+    row = report['runs'][0]
+    assert report['kind'] == 'nlp_baseline_report_v1'
+    assert (row['arm'], row['seed'], row['budget_seconds']) == ('scipy_slsqp', 17, 5)
+    assert row['starts'] == 1
+    assert row['status'] in ('completed', 'budget_exhausted')
+    assert row['best_public_score'] is not None and row['best_public_score'] > 0
+    assert row['elapsed_seconds'] >= 0
+    json.dumps(report, allow_nan=False)
+
+
+def test_infeasible_solver_success_is_never_scored(monkeypatch):
+    import scipy.optimize
+
+    def fake_minimize(fun, x0, **kwargs):
+        return SimpleNamespace(success=True, x=[0.5, 0.5, 0.4] * 26)
+
+    monkeypatch.setattr(scipy.optimize, 'minimize', fake_minimize)
+    report = baseline.run_circle_packing(seed=1, budget_seconds=10, max_starts=1)
+    row = report['runs'][0]
+    assert row['best_public_score'] == pytest.approx(2.08)
+    assert not validate.verify([(0.5, 0.5, 0.4)] * 26)['is_valid']
+
+
+def test_deadline_during_optimization_and_between_starts(monkeypatch):
+    import scipy.optimize
+
+    class Clock:
+        now = 0.0
+        def __call__(self):
+            return self.now
+
+    clock = Clock()
+    calls = []
+    def fake_minimize(fun, x0, **kwargs):
+        calls.append(1)
+        clock.now = 2.0
+        fun(x0)  # deadline must interrupt even before a callback
+        pytest.fail('deadline did not interrupt solver')
+
+    monkeypatch.setattr(scipy.optimize, 'minimize', fake_minimize)
+    row = baseline.run_circle_packing(seed=3, budget_seconds=1, max_starts=4, clock=clock)['runs'][0]
+    assert row['status'] == 'budget_exhausted'
+    assert row['starts'] == 1 and len(calls) == 1
+    assert row['elapsed_seconds'] == 2
+
+
+def test_expired_before_first_start_and_absent_scip(monkeypatch):
+    monkeypatch.setattr(baseline, '_scip_available', lambda: False)
+    ticks = iter([0, 1, 1])
+    report = baseline.run_circle_packing(seed=4, budget_seconds=1, max_starts=2,
+                                         clock=lambda: next(ticks))
+    row = report['runs'][0]
+    assert row['starts'] == 0 and row['best_public_score'] is None
+    assert row['status'] == 'budget_exhausted'
+    assert report['optional_scip']['status'] == 'unavailable'
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'budget_seconds': 0}, {'budget_seconds': float('nan')},
+    {'max_starts': 0}, {'maxiter': 0}, {'seed': -1},
+])
+def test_reject_invalid_inputs(kwargs):
+    args = dict(seed=1, budget_seconds=1, max_starts=1, maxiter=1)
+    args.update(kwargs)
+    with pytest.raises(ValueError):
+        baseline.run_circle_packing(**args)
+
+
+def test_solver_failure_keeps_verified_incumbent(monkeypatch):
+    import scipy.optimize
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('solver failed')
+
+    monkeypatch.setattr(scipy.optimize, 'minimize', fail)
+    row = baseline.run_circle_packing(seed=1, budget_seconds=10, max_starts=2)['runs'][0]
+    assert row['status'] == 'solver_failed' and row['starts'] == 1
+    assert row['best_public_score'] == pytest.approx(2.08)
+
+
+def test_starts_are_seeded_and_different(monkeypatch):
+    import scipy.optimize
+    seen = []
+
+    def fake(fun, x0, **kwargs):
+        seen.append(x0.copy())
+        return SimpleNamespace(x=x0)
+
+    monkeypatch.setattr(scipy.optimize, 'minimize', fake)
+    for seed in (5, 5, 6):
+        baseline.run_circle_packing(seed=seed, budget_seconds=10, max_starts=2)
+    import numpy as np
+    assert np.array_equal(seen[0], seen[2]) and np.array_equal(seen[1], seen[3])
+    assert not np.array_equal(seen[0], seen[1])
+    assert not np.array_equal(seen[1], seen[5])

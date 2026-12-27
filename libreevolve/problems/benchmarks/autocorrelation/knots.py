@@ -42,6 +42,7 @@ def self_convolution(
         raise ValueError("invalid number of intervals")
     if any(isinstance(h, bool) or not isinstance(h, Rational) for h in heights):
         raise TypeError("heights must be rational numbers")
+    # Rational components can be fixed-width integers, so normalize them first.
     values = tuple(Fraction(int(h.numerator), int(h.denominator)) for h in heights)
     if not allow_negative and any(h < 0 for h in values):
         raise ValueError("negative heights require allow_negative=True")

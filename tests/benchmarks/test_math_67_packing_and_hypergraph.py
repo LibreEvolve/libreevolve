@@ -3,6 +3,7 @@ from itertools import combinations
 from pathlib import Path
 
 import pytest
+import numpy as np
 
 from libreevolve.problems.benchmarks.math_67_packing_and_hypergraph import (
     MAX_ENUMERATION_WORK,
@@ -16,6 +17,18 @@ def test_tangent_spheres_and_exact_sum():
     result = verify_sphere_packing([((F(1, 4), F(1, 4), F(1, 4)), F(1, 4)),
                                     ((F(3, 4), F(1, 4), F(1, 4)), F(1, 4))])
     assert result.valid and result.radius_sum == F(1, 2)
+
+
+def test_fixed_width_fraction_components_use_exact_arithmetic():
+    center = (F(np.int64(1), np.int64(2)),) * 3
+    radius = F(np.int64(1600000000), np.int64(4000000001))
+    result = verify_sphere_packing([(center, radius), (center, radius)])
+    assert not result.valid and result.radius_sum is None
+
+    result = verify_sphere_packing([(center, radius)])
+    assert result.valid and result.radius_sum == F(1600000000, 4000000001)
+    assert type(result.radius_sum.numerator) is int
+    assert type(result.radius_sum.denominator) is int
 
 
 def test_tiny_overlap_and_boundary_escape():

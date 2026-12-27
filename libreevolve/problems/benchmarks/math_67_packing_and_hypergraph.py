@@ -35,8 +35,10 @@ class HypergraphVerification:
 
 
 def _rational(value: object) -> Fraction:
-    if type(value) is int or isinstance(value, Fraction):
+    if type(value) is int:
         return Fraction(value)
+    if isinstance(value, Fraction):
+        return Fraction(int(value.numerator), int(value.denominator))
     raise ValueError("coordinates and radii must be integers or Fractions")
 
 

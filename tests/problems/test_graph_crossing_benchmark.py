@@ -1,5 +1,6 @@
 from fractions import Fraction
 from itertools import combinations, permutations, product
+from pathlib import Path
 
 import pytest
 
@@ -7,6 +8,17 @@ from libreevolve.problems.benchmarks.graph_crossing import (
     count_layered_crossings,
     count_straight_line_crossings,
 )
+
+
+def test_roadmap_preserves_both_standalone_benchmark_descriptions():
+    roadmap = (Path(__file__).resolve().parents[2] / 'docs' / 'roadmap.md').read_text()
+    benchmarks = roadmap.split('### 7. Math & Systems Benchmarks', 1)[1].split('### 8.', 1)[0]
+    text = ' '.join(benchmarks.split())
+    assert 'Exact graph crossing utilities count adjacent-layer inversions' in text
+    assert 'models do not establish graph crossing-number optima' in text
+    assert 'They do not include a runnable graph crossing task' in text
+    assert 'standalone integer van der Waerden coloring verifier' in text
+    assert 'it does not provide a registered benchmark or search' in text
 
 
 def test_layered_permutations_against_brute_force():

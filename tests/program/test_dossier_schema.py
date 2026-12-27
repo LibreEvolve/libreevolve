@@ -73,3 +73,35 @@ def test_supported_locator_kinds(kind):
     data = record()
     data['claims'][0]['attributions'][0]['locator']['kind'] = kind
     assert not validate(data).diagnostics
+
+
+@pytest.mark.parametrize('separator', ['\v', '\f', '\x85', '\u2028', '\u2029', '\r'])
+def test_non_lf_separators_cannot_create_checksum_entries(separator):
+    data = record()
+    data['checksums'] = data['checksums'].replace('\n', separator, 1)
+    result = validate(data)
+    assert any(item.startswith('checksums[1]:') for item in result.diagnostics)
+    assert any(item.startswith('sources[1].file:') for item in result.diagnostics)
+    assert 'paper-v2.pdf' not in result.pins
+
+
+@pytest.mark.parametrize('ending', ['\n', '\r\n'])
+@pytest.mark.parametrize('trailing', [True, False])
+def test_lf_and_crlf_manifest_lines(ending, trailing):
+    data = record()
+    data['checksums'] = data['checksums'].rstrip('\n').replace('\n', ending)
+    if trailing:
+        data['checksums'] += ending
+    assert validate(data).diagnostics == ()
+    assert len(validate(data).pins) == 2
+
+
+def test_nul_filename_is_rejected_in_source_and_manifest():
+    data = record()
+    name = 'paper\x00.pdf'
+    data['sources'][0]['file'] = name
+    data['checksums'] = data['checksums'].replace('paper-v1.pdf', name)
+    result = validate(data, {name: b'first edition'})
+    assert any(item.startswith('checksums[1]:') for item in result.diagnostics)
+    assert any(item.startswith('sources[0].file:') for item in result.diagnostics)
+    assert name not in result.pins

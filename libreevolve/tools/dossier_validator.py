@@ -13,8 +13,8 @@ import re
 from typing import Mapping
 
 
-_CHECKSUM = re.compile(r'([0-9a-fA-F]{64}) [ *]([^/\\\s]+)')
-_FILENAME = re.compile(r'[^/\\\s]+')
+_CHECKSUM = re.compile(r'([0-9a-fA-F]{64}) [ *]([^/\\\s\x00]+)')
+_FILENAME = re.compile(r'[^/\\\s\x00]+')
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,12 @@ def validate(data: object, fixture_bytes: Mapping[str, bytes] | None = None) -> 
     if not isinstance(manifest, str) or not manifest.strip():
         error('checksums', 'expected a nonempty SHA256SUMS manifest')
     else:
-        for index, line in enumerate(manifest.splitlines(), 1):
+        lines = manifest.split('\n')
+        for index, line in enumerate(lines, 1):
+            if index == len(lines) and not line:
+                break  # A final LF terminates the preceding entry.
+            if index < len(lines):
+                line = line.removesuffix('\r')  # Accept CRLF, but not bare CR.
             match = _CHECKSUM.fullmatch(line)
             if not match or match.group(2) in ('.', '..'):
                 error(f'checksums[{index}]', 'malformed SHA-256 entry')

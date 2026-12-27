@@ -199,3 +199,34 @@ def test_lean_identifier_suffixes_do_not_start_literals(expression):
 def test_lean_repeated_negation_before_character():
     text = "def b := !!'\"'.isWhitespace\n-- EVOLVE-BLOCK-START"
     assert scan(text, "lean") == (["code", "code"], "code", False)
+
+
+@pytest.mark.parametrize("delimiter", ["`", "```"])
+@pytest.mark.parametrize("command", ["echo '$('", "echo '\"$(\nx'", "echo 'a\\' '$('"])
+def test_julia_single_quoted_command_text(delimiter, command):
+    text = f"cmd = {delimiter}{command}{delimiter}\n# EVOLVE-BLOCK-START"
+    states = ["code"] + ["string_literal"] * command.count("\n") + ["code"]
+    assert scan(text, "julia") == (states, "code", False)
+
+
+@pytest.mark.parametrize("command", [
+    "echo '$(' $(\nx)",
+    "echo \"'$(\nx)'\"",
+    r"echo \'$(" + "\nx)",
+])
+def test_julia_command_interpolation_outside_single_quotes(command):
+    text = f"cmd = `{command}`\n# EVOLVE-BLOCK-START"
+    assert scan(text, "julia") == (["code", "code", "code"], "code", False)
+
+
+@pytest.mark.parametrize("prefix", ["s!", "m!", "f!"])
+@pytest.mark.parametrize("gap", [" ", "\n", " /- /- nested -/ -/ ", " -- comment\r\n  "])
+def test_lean_interpolation_after_whitespace_and_comments(prefix, gap):
+    text = 'def msg := ' + prefix + gap + '"{"/-"}"\n-- EVOLVE-BLOCK-START'
+    assert scan(text, "lean") == (["code"] * (2 + gap.count("\n")), "code", False)
+
+
+@pytest.mark.parametrize("expression", ["Ns.s! ", "«Ns».m!", "names! ", "s! + ", "m! value ", "f! ("])
+def test_lean_only_immediately_preceding_token_enables_interpolation(expression):
+    text = expression + '"{"\n-- EVOLVE-BLOCK-START'
+    assert scan(text, "lean") == (["code", "code"], "code", False)

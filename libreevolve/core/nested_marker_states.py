@@ -91,12 +91,20 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                 else:
                     i += 1
             elif frame["kind"] == "literal":
-                if frame["escape"] and body[i] == "\\":
+                quote = frame.get("command_quote")
+                if quote == "'" and body.startswith("\\'", i):
+                    # A backslash inside single quotes leaves the apostrophe visible.
+                    i += 1
+                elif frame["escape"] and body[i] == "\\":
                     i += 2
                 elif body.startswith(frame["end"], i):
                     i += len(frame["end"])
                     stack.pop()
-                elif frame["interpolate"] == "julia" and body.startswith("$(", i):
+                elif quote is not None and body[i] in "'\"":
+                    if not quote or quote == body[i]:
+                        frame["command_quote"] = "" if quote else body[i]
+                    i += 1
+                elif frame["interpolate"] == "julia" and quote != "'" and body.startswith("$(", i):
                     stack.append({"kind": "code", "depth": 1, "delimiter": "("})
                     i += 2
                 elif frame["interpolate"] == "lean" and body.startswith("{{", i):
@@ -111,28 +119,35 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                 i += len(opening)
             elif body.startswith(line_comment, i):
                 break
-            elif frame["depth"] and body[i] in (frame["delimiter"], ")" if frame["delimiter"] == "(" else "}"):
-                frame["depth"] += 1 if body[i] == frame["delimiter"] else -1
+            elif body[i].isspace():
                 i += 1
-                if not frame["depth"]:
-                    stack.pop()
             else:
+                # Only whitespace and comments may separate a prefix from its string.
+                pending = frame.pop("lean_prefix", False)
                 raw = _LEAN_RAW.match(body, i) if lexer == "lean" else None
-                if raw:
+                if frame["depth"] and body[i] in (frame["delimiter"], ")" if frame["delimiter"] == "(" else "}"):
+                    frame["depth"] += 1 if body[i] == frame["delimiter"] else -1
+                    i += 1
+                    if not frame["depth"]:
+                        stack.pop()
+                elif raw:
                     stack.append({"kind": "literal", "end": '"' + raw.group(1), "escape": False, "interpolate": False})
                     i = raw.end()
                 elif lexer == "lean" and body[i] == "«":
                     stack.append({"kind": "literal", "end": "»", "escape": False, "interpolate": False})
                     i += 1
-                elif lexer == "lean" and body.startswith(('s!"', 'm!"', 'f!"'), i):
+                elif pending and body[i] == '"':
                     stack.append({"kind": "literal", "end": '"', "escape": True, "interpolate": "lean"})
-                    i += 3
+                    i += 1
                 elif lexer == "lean" and (body[i] == "_" or body[i].isalpha()):
                     # Consume suffix punctuation only as part of a name. A
                     # standalone ! leaves the next literal prefix visible.
+                    start = i
                     i += 1
                     while i < len(body) and _identifier_continue(body[i], lexer):
                         i += 1
+                    if body[start:i] in ("s!", "m!", "f!") and not (start and body[start - 1] == "."):
+                        frame["lean_prefix"] = True
                 elif body[i] == '"' or (lexer == "julia" and body[i] == "`"):
                     end = body[i]
                     if lexer == "julia" and body.startswith(end * 3, i):
@@ -142,6 +157,8 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                         "kind": "literal", "end": end, "escape": True,
                         "interpolate": "julia" if interpolate else False,
                     })
+                    if interpolate and body[i] == "`":
+                        stack[-1]["command_quote"] = ""
                     i += len(end)
                 elif body[i] == "'":
                     previous = body[i - 1] if i else ""

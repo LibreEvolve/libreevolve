@@ -919,21 +919,33 @@ def _oscillation_diagnostic(
     events: Counter = Counter()
     edge_rows = []
     # State values contain the last two alternating edits: direction, count,
-    # generation, program id. Each branch receives its own state mapping.
+    # generation, program id. Undo only keys changed on the current edge.
     for root in roots:
-        stack = [(root, {})]
+        state = {}
+        stack = [(root, None, None)]
         while stack:
-            pid, inherited = stack.pop()
-            state = inherited.copy()
+            pid, undo, saved_state = stack.pop()
+            if undo is not None:
+                if saved_state is not None:
+                    state = saved_state
+                else:
+                    for key, previous in undo.items():
+                        if previous is None:
+                            del state[key]
+                        else:
+                            state[key] = previous
+                continue
+            undo = {}
+            saved_state = None
             program = programs[pid]
             if program.parent_id is not None:
                 parent = programs.get(program.parent_id)
                 if parent is None:
                     status = MISSING_PARENT
-                    state.clear()
+                    saved_state, state = state, {}
                 elif parent.sources is None or program.sources is None:
                     status = MISSING_SOURCE
-                    state.clear()
+                    saved_state, state = state, {}
                 else:
                     changes: Counter = Counter()
                     for path in sorted(set(parent.sources) | set(program.sources)):
@@ -951,6 +963,7 @@ def _oscillation_diagnostic(
                         direction = 1 if delta > 0 else -1
                         current = (direction, abs(delta), program.generation, pid)
                         previous = state.get(key, ())
+                        undo[key] = state.get(key)
                         if previous and previous[-1][0] == direction:
                             state[key] = (current,)
                             continue
@@ -959,8 +972,9 @@ def _oscillation_diagnostic(
                             events[ids] += min(previous[0][1], previous[1][1], abs(delta))
                         state[key] = (*previous, current)[-2:]
                 edge_rows.append({"program_id": pid, "status": status})
+            stack.append((pid, undo, saved_state))
             for child in reversed(children.get(pid, [])):
-                stack.append((child, state))
+                stack.append((child, None, None))
     return {
         "schema": "libreevolve.oscillation_diagnostic.v1",
         "reversal_count": sum(events.values()),

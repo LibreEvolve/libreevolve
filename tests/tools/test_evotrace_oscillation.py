@@ -119,3 +119,47 @@ def test_diagnostic_counts_repeated_lines_without_alignment(monkeypatch):
     diag = evotrace._oscillation_diagnostic(
         programs, {"s": ["a"], "a": ["b"], "b": ["c"]}, ["s"])
     assert diag["events"] == [{"program_ids": ["a", "b", "c"], "count": 1}]
+
+
+def test_branching_state_memory_and_missing_source_isolation():
+    import tracemalloc
+    from libreevolve.tools import evotrace
+
+    def program(pid, parent, generation, sources):
+        return evotrace._Program(0, pid, parent, generation, sources,
+                                 None, None, "", (), "", "")
+
+    many_lines = "".join(f"line {i}\n" for i in range(4000))
+    full = {"data": many_lines}
+    empty = {}
+    programs = {p.program_id: p for p in [
+        program("root", None, 0, full),
+        program("deleted", "root", 1, empty),
+    ]}
+    children = {"root": ["deleted"]}
+    parent = "deleted"
+    for i in range(150):
+        chain, leaf = f"chain{i}", f"leaf{i}"
+        programs[chain] = program(chain, parent, i + 2, empty)
+        programs[leaf] = program(leaf, parent, i + 2, empty)
+        children[parent] = [chain, leaf]
+        parent = chain
+    programs["gap"] = program("gap", parent, 152, None)
+    programs["after_gap"] = program("after_gap", "gap", 153, empty)
+    programs["gap_add"] = program("gap_add", "after_gap", 154, full)
+    programs["add"] = program("add", parent, 152, full)
+    programs["remove"] = program("remove", "add", 153, empty)
+    children[parent] = ["gap", "add"]
+    children.update({"gap": ["after_gap"], "after_gap": ["gap_add"],
+                     "add": ["remove"]})
+
+    tracemalloc.start()
+    try:
+        diag = evotrace._oscillation_diagnostic(programs, children, ["root"])
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 12_000_000
+    assert diag["events"] == [
+        {"program_ids": ["deleted", "add", "remove"], "count": 4000}
+    ]

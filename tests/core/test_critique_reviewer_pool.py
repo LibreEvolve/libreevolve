@@ -1,0 +1,148 @@
+import asyncio
+
+import pytest
+
+from libreevolve.core.critique_pool import Reviewer, review_proposal
+from libreevolve.core.diff import validate_diff_payload_shape
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_concurrent_first_valid_and_sanitized_outcomes():
+    async def scenario():
+        started = [asyncio.Event(), asyncio.Event()]
+        release = [asyncio.Event(), asyncio.Event()]
+
+        def reviewer(index, text):
+            async def call(original):
+                assert original == "original"
+                started[index].set()
+                await release[index].wait()
+                return text
+            return call
+
+        task = asyncio.create_task(review_proposal(
+            "original", [Reviewer("a", reviewer(0, "slow")), Reviewer("b", reviewer(1, "fast"))],
+            lambda revision: True, policy="first_valid"))
+        await asyncio.gather(*(event.wait() for event in started))
+        release[1].set()
+        await asyncio.sleep(0)
+        release[0].set()
+        result = await task
+        assert result.proposal == "fast"
+        assert result.selected_reviewers == ("b",)
+        assert [o.status for o in result.outcomes] == ["accepted", "accepted"]
+        assert all(o.latency_seconds >= 0 for o in result.outcomes)
+        assert "slow" not in repr(result.outcomes) and "fast" not in repr(result.outcomes)
+    run(scenario())
+
+
+def test_consensus_tie_uses_reviewer_order_and_returns_all_supporters():
+    async def call(text):
+        return text
+    result = run(review_proposal("original", [
+        Reviewer("a", lambda _: call("x")), Reviewer("b", lambda _: call("y")),
+        Reviewer("c", lambda _: call("y")), Reviewer("d", lambda _: call("x")),
+    ], lambda _: True, policy="consensus"))
+    assert result.proposal == "x"
+    assert result.selected_reviewers == ("a", "d")
+
+
+def test_best_ranked_tie_and_invalid_revision():
+    valid = '<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE'
+    async def call(text):
+        return text
+    result = run(review_proposal("original", [
+        Reviewer("bad", lambda _: call("malformed diff")),
+        Reviewer("a", lambda _: call(valid)), Reviewer("b", lambda _: call(valid + '\n')),
+    ], lambda text: validate_diff_payload_shape(text) is None, policy="best_ranked",
+        rankings={"bad": 99, "a": 1, "b": 1}))
+    assert result.proposal == valid
+    assert result.selected_reviewers == ("a",)
+    assert [o.status for o in result.outcomes] == ["rejected", "accepted", "accepted"]
+
+
+def test_failures_and_total_rejection_do_not_leak_details():
+    async def broken(_):
+        raise RuntimeError("sensitive failure")
+    async def invalid(_):
+        return "private revision"
+    def validate(_):
+        raise ValueError("sensitive validation")
+    result = run(review_proposal("original", [Reviewer("a", broken), Reviewer("b", invalid)], validate))
+    assert result.proposal == "original"
+    assert result.selected_reviewers == ()
+    assert [o.status for o in result.outcomes] == ["error", "rejected"]
+    assert "sensitive" not in repr(result) and "private revision" not in repr(result)
+
+
+def test_cancellation_propagates_and_cancels_reviewers():
+    async def scenario():
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        async def reviewer(_):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        task = asyncio.create_task(review_proposal("original", [Reviewer("a", reviewer)], lambda _: True))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cancelled.is_set()
+    run(scenario())
+
+
+def test_configuration_rejected_before_callbacks():
+    calls = []
+    async def reviewer(_):
+        calls.append(1)
+        return "x"
+    async def scenario():
+        for reviewers, kwargs in [
+            ([Reviewer("a", reviewer), Reviewer("a", reviewer)], {}),
+            ([Reviewer(str(i), reviewer) for i in range(33)], {}),
+            ([Reviewer("a", reviewer)], {"policy": "unknown"}),
+            ([Reviewer("a", reviewer)], {"policy": "best_ranked", "rankings": {}}),
+            ([Reviewer("a", reviewer)], {"policy": "best_ranked", "rankings": {"a": float("nan")}}),
+        ]:
+            with pytest.raises(ValueError):
+                await review_proposal("original", reviewers, lambda _: True, **kwargs)
+        assert not calls
+    run(scenario())
+
+
+def test_rankings_override_input_order_and_empty_pool_falls_back():
+    async def call(text):
+        return text
+    result = run(review_proposal("original", [Reviewer("a", lambda _: call("one")),
+                                             Reviewer("b", lambda _: call("two"))],
+                                 lambda _: True, policy="best_ranked",
+                                 rankings={"a": 1, "b": 2}))
+    assert (result.proposal, result.selected_reviewers) == ("two", ("b",))
+    empty = run(review_proposal("original", [], lambda _: True))
+    assert (empty.proposal, empty.selected_reviewers, empty.outcomes) == ("original", (), ())
+
+
+def test_reviewer_cancellation_propagates():
+    async def scenario():
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+        async def waiting(_):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        async def cancelled(_):
+            await started.wait()
+            raise asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await review_proposal("original", [Reviewer("a", cancelled), Reviewer("b", waiting)],
+                                  lambda _: True)
+        assert stopped.is_set()
+    run(scenario())

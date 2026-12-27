@@ -126,6 +126,12 @@ offline tests and the "Available today" lists are updated.
   in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.
 
+- Available today (standalone, not wired into the loop): `core/critique_pool.py`
+  concurrently aggregates controller-authorized reviewer callbacks with active-mode
+  validation and bounded reviewer count. Offline tests cover selection and cancellation;
+  budget enforcement remains the caller’s responsibility, and improvement attribution
+  requires later evaluation and loop integration.
+
 ### 3. Mutation Engines
 
 - Available today: SEARCH/REPLACE diff and full-rewrite mutation modes over

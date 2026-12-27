@@ -74,3 +74,23 @@ def test_input_is_not_mutated() -> None:
     parts = [[2, 1], [3], []]
     verify_partition(parts, k=3, n=3)
     assert parts == [[2, 1], [3], []]
+
+
+@pytest.mark.parametrize("container", [list, tuple])
+@pytest.mark.parametrize("outer", [False, True])
+def test_rejects_changing_iterators(container: type, outer: bool) -> None:
+    class Changing(container):
+        passes = 0
+
+        def __iter__(self):
+            self.passes += 1
+            # Hide the double from the sum check after coverage passes.
+            if self.passes > (3 if outer else 2):
+                return iter(())
+            return super().__iter__()
+
+    changing = Changing([[1, 2], [], []] if outer else [1, 2])
+    parts = changing if outer else [changing, [], []]
+    result = verify_partition(parts, k=3, n=2)
+    assert not result.valid and result.reason == "invalid_parts"
+    assert changing.passes == 0

@@ -8,6 +8,7 @@ checker verifies only the supplied partition; it does not construct one.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TypeGuard
 
 # An explicit resource bound, independent of the target lengths.
 MAX_N = 4096
@@ -34,8 +35,9 @@ class SchurVerification:
 def verify_partition(parts: object, *, k: object, n: object) -> SchurVerification:
     """Verify k bounded lists/tuples partition exactly 1..n into sum-free sets.
 
-    k must be 3, 4 or 5 and n must be in 1..MAX_N. Only plain integers
-    are accepted, so booleans are rejected. Empty classes are allowed.
+    k must be 3, 4 or 5 and n must be in 1..MAX_N. The partition and its
+    classes must be built-in lists or tuples, with no subclasses. Only plain
+    integers are accepted, so booleans are rejected. Empty classes are allowed.
     Inputs are never mutated. Validation proceeds through parameter, shape,
     type, range, duplicate, coverage and sum checks in that order. The sum
     search takes O(n²) time after the bounded input has been validated.
@@ -43,12 +45,16 @@ def verify_partition(parts: object, *, k: object, n: object) -> SchurVerificatio
     def fail(reason: str, values: tuple[int, ...] = ()) -> SchurVerification:
         return SchurVerification(False, reason=reason, values=values)
 
+    def plain_container(value: object) -> TypeGuard[list | tuple]:
+        # Each validation pass must see the same entries and length.
+        return type(value) is list or type(value) is tuple
+
     if type(k) is not int or k not in TARGET_LENGTHS:
         return fail("invalid_k")
     if type(n) is not int or not 1 <= n <= MAX_N:
         return fail("invalid_n")
-    if (not isinstance(parts, (list, tuple)) or len(parts) != k
-            or any(not isinstance(part, (list, tuple)) or len(part) > MAX_N
+    if (not plain_container(parts) or len(parts) != k
+            or any(not plain_container(part) or len(part) > MAX_N
                    for part in parts)):
         return fail("invalid_parts")
     if any(type(value) is not int for part in parts for value in part):

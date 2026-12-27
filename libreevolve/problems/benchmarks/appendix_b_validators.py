@@ -118,6 +118,8 @@ def verify_witness(row_id: str, witness: object = None) -> WitnessResult:
             return WitnessResult(row_id, "invalid_witness", None, ("wrong witness type",))
     except OverflowError:
         return WitnessResult(row_id, "invalid_witness", None, ("overflow checking witness",))
+    except (TypeError, ValueError):
+        return WitnessResult(row_id, "invalid_witness", None, ("cannot read witness data",))
     if not checked.valid:
         return WitnessResult(row_id, "invalid_witness", None, checked.issues)
     return WitnessResult(row_id, "valid_witness", value, ())

@@ -103,3 +103,55 @@ def test_kissing_dimension_and_count_is_computed():
     duplicate = cross_polytope_kissing(11)
     duplicate[1] = duplicate[0]
     assert verify_witness(row, KissingWitness(duplicate)).status == "invalid_witness"
+
+
+def _guarded_items(item, limit):
+    for _ in range(limit):
+        yield item
+    pytest.fail("read past the first excess item")
+
+
+@pytest.mark.parametrize("points", [
+    _guarded_items((0, 0), 12),
+    [_guarded_items(0, 3)] + [(0, 0)] * 10,
+])
+def test_heilbronn_bounds_iterable_reads(points):
+    result = verify_witness("b9_n11_min_area", HeilbronnWitness(points))
+    assert result.status == "invalid_witness"
+    assert result.value is None and result.issues
+
+
+@pytest.mark.parametrize("shape", [(12, 2), (11, 3), (11, 2, 100), (3,)])
+def test_heilbronn_checks_shape_before_conversion(shape):
+    class GuardedArray:
+        def __init__(self, shape):
+            self.shape = shape
+
+        def tolist(self):
+            pytest.fail("converted oversized array")
+
+    points = GuardedArray(shape)
+    if len(shape) == 1:
+        points = [points] + [(0, 0)] * 10
+    result = verify_witness("b9_n11_min_area", HeilbronnWitness(points))
+    assert result.status == "invalid_witness"
+    assert result.value is None and result.issues
+
+
+def test_heilbronn_numpy_and_iterator_values_agree():
+    import numpy as np
+
+    points = baseline_heilbronn(11, "triangle")
+    expected = verify_witness("b9_n11_min_area", HeilbronnWitness(points))
+    for data in (np.array(points), (iter(row) for row in points)):
+        assert verify_witness("b9_n11_min_area", HeilbronnWitness(data)) == expected
+
+
+@pytest.mark.parametrize("points", [
+    zip(range(11), range(10), strict=True),
+    [zip(range(2), range(1), strict=True)] + [(0, 0)] * 10,
+])
+def test_heilbronn_mismatched_columns(points):
+    result = verify_witness("b9_n11_min_area", HeilbronnWitness(points))
+    assert result.status == "invalid_witness"
+    assert result.value is None and result.issues

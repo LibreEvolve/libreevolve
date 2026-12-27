@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 import sys
 from typing import Literal
@@ -77,6 +78,7 @@ class StateStats:
         else:
             # A convex combination avoids overflow in the accumulated total.
             mean = self.mean_reward * (self.visits / count) + reward / count
+        mean = max(min(self.mean_reward, reward), min(mean, max(self.mean_reward, reward)))
         maximum = max(self.max_reward, reward)
         return StateStats(self.prior, count, maximum, min(mean, maximum))
 
@@ -106,8 +108,17 @@ def select_state(
     for state_id in sorted(states):
         state = states[state_id]
         q = (state.max_reward if value == "max" else state.mean_reward)
-        exploration = c * (state.prior * (root / (1 + state.visits)))
-        score = (q if q is not None else 0.0) + exploration
+        multiplier = state.prior * (root / (1 + state.visits))
+        exploration = c * multiplier
+        q = q if q is not None else 0.0
+        if math.isfinite(exploration):
+            score = q + exploration
+        else:
+            # The product can exceed float range while its sum with q does not.
+            try:
+                score = float(Fraction(c) * Fraction(multiplier) + Fraction(q))
+            except OverflowError as exc:
+                raise ValueError("selection score exceeds finite range") from exc
         if not math.isfinite(score):
             raise ValueError("selection score exceeds finite range")
         if score > best_score:

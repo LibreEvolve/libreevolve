@@ -97,3 +97,23 @@ def test_mean_selection_after_cancelling_rewards():
     assert state.mean_reward == 0
     assert select_state({"candidate": state, "competitor": StateStats(0.5, 1, -0.5, -0.5)},
                         c_puct=0, value="mean") == "candidate"
+
+
+@pytest.mark.parametrize("reward", [0.7, -0.7])
+def test_repeated_reward_preserves_mean_selection_tie(reward):
+    state = StateStats(0.5)
+    for _ in range(3):
+        state = state.record(reward)
+    assert state.mean_reward == reward
+    assert select_state({"b": StateStats(0.5).record(reward), "a": state},
+                        c_puct=0, value="mean") == "a"
+
+
+def test_overflowing_exploration_can_cancel_negative_value():
+    maximum = sys.float_info.max
+    states = {"a": StateStats(1, 1, -maximum, -maximum),
+              "b": StateStats(0, 15, 0, 0)}
+    assert select_state(states, c_puct=maximum) == "a"
+    with pytest.raises(ValueError, match="selection score exceeds finite range"):
+        select_state({"a": StateStats(1, 1, 0, 0), "b": states["b"]},
+                     c_puct=maximum)

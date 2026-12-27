@@ -11,8 +11,9 @@ import unicodedata
 _LEAN_RAW = re.compile(r'r(#+)"')
 
 
-def _identifier_continue(char: str) -> bool:
-    return bool(char) and (char.isalnum() or char in "_'" or unicodedata.category(char).startswith("M"))
+def _identifier_continue(char: str, lexer: str) -> bool:
+    punctuation = "_'!?" if lexer == "lean" else "_'!"
+    return bool(char) and (char.isalnum() or char in punctuation or unicodedata.category(char).startswith("M"))
 
 
 def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
@@ -26,9 +27,9 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
     opening, closing, line_comment = (
         ("#=", "=#", "#") if lexer == "julia" else ("/-", "-/", "--")
     )
-    # Each frame is code (optionally interpolation parentheses), a literal,
+    # Each frame is code (optionally an interpolation expression), a literal,
     # or a nested block comment. Interpolation can itself contain all three.
-    stack = [{"kind": "code", "parens": 0}]
+    stack = [{"kind": "code", "depth": 0, "delimiter": ""}]
     states: list[str] = []
 
     def state():
@@ -58,9 +59,14 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                 elif body.startswith(frame["end"], i):
                     i += len(frame["end"])
                     stack.pop()
-                elif frame["interpolate"] and body.startswith("$(", i):
-                    stack.append({"kind": "code", "parens": 1})
+                elif frame["interpolate"] == "julia" and body.startswith("$(", i):
+                    stack.append({"kind": "code", "depth": 1, "delimiter": "("})
                     i += 2
+                elif frame["interpolate"] == "lean" and body.startswith("{{", i):
+                    i += 2
+                elif frame["interpolate"] == "lean" and body[i] == "{":
+                    stack.append({"kind": "code", "depth": 1, "delimiter": "{"})
+                    i += 1
                 else:
                     i += 1
             elif body.startswith(opening, i):
@@ -68,29 +74,40 @@ def _scan_nested_line_states(lines: list[str], lexer: str) -> tuple[list[str], s
                 i += len(opening)
             elif body.startswith(line_comment, i):
                 break
-            elif frame["parens"] and body[i] in "()":
-                frame["parens"] += 1 if body[i] == "(" else -1
+            elif frame["depth"] and body[i] in (frame["delimiter"], ")" if frame["delimiter"] == "(" else "}"):
+                frame["depth"] += 1 if body[i] == frame["delimiter"] else -1
                 i += 1
-                if not frame["parens"]:
+                if not frame["depth"]:
                     stack.pop()
             else:
                 previous = body[i - 1] if i else ""
-                raw = (_LEAN_RAW.match(body, i) if lexer == "lean" and not _identifier_continue(previous) else None)
+                raw = (_LEAN_RAW.match(body, i) if lexer == "lean" and not _identifier_continue(previous, lexer) else None)
                 if raw:
                     stack.append({"kind": "literal", "end": '"' + raw.group(1), "escape": False, "interpolate": False})
                     i = raw.end()
+                elif lexer == "julia" and body.startswith('raw"', i) and not _identifier_continue(previous, lexer):
+                    triple = body.startswith('raw"""', i)
+                    stack.append({"kind": "literal", "end": '"""' if triple else '"', "escape": True, "interpolate": False})
+                    i += 6 if triple else 4
+                elif lexer == "lean" and body.startswith('s!"', i) and not _identifier_continue(previous, lexer):
+                    stack.append({"kind": "literal", "end": '"', "escape": True, "interpolate": "lean"})
+                    i += 3
                 elif lexer == "julia" and body.startswith('"""', i):
-                    stack.append({"kind": "literal", "end": '"""', "escape": True, "interpolate": True})
+                    stack.append({"kind": "literal", "end": '"""', "escape": True, "interpolate": "julia"})
                     i += 3
                 elif body[i] == '"' or (lexer == "julia" and body[i] == "`"):
-                    stack.append({"kind": "literal", "end": body[i], "escape": True, "interpolate": lexer == "julia"})
+                    stack.append({"kind": "literal", "end": body[i], "escape": True, "interpolate": "julia" if lexer == "julia" else False})
                     i += 1
                 elif body[i] == "'":
-                    if _identifier_continue(previous) or (lexer == "julia" and previous in ")]}'\"" and previous):
+                    identifier = _identifier_continue(previous, lexer)
+                    if previous in "!?" and previous:
+                        identifier = i >= 2 and _identifier_continue(body[i - 2], lexer)
+                    if identifier or (lexer == "julia" and previous in ")]}'\"" and previous):
                         i += 1
                     else:
                         stack.append({"kind": "literal", "end": "'", "escape": True, "interpolate": False})
                         i += 1
                 else:
                     i += 1
-    return states, state(), False
+    terminal = "string_literal" if stack[-1]["kind"] == "code" and len(stack) > 1 else state()
+    return states, terminal, False

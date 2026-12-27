@@ -85,3 +85,45 @@ def test_julia_combining_mark_before_adjoint():
     assert scan("B = A\u0302'\n# EVOLVE-BLOCK-START", "julia") == (
         ["code", "code"], "code", False
     )
+
+
+@pytest.mark.parametrize('quote', ['"', '"""'])
+def test_julia_raw_strings_do_not_interpolate(quote):
+    text = f's = raw{quote}$(\n# EVOLVE-BLOCK-START\n){quote}\n# EVOLVE-BLOCK-END'
+    assert scan(text, 'julia') == (
+        ['code', 'string_literal', 'string_literal', 'code'], 'code', False
+    )
+
+
+def test_unfinished_interpolation_retains_enclosing_literal_at_eof():
+    assert scan('s = "$(\nx', 'julia') == (
+        ['code', 'code'], 'string_literal', False
+    )
+    assert scan('def s := s!"{\nx', 'lean') == (
+        ['code', 'code'], 'string_literal', False
+    )
+    assert scan('s = "$( #= open', 'julia')[1] == 'comment'
+
+
+def test_lean_interpolation_handles_nested_literals_comments_and_braces():
+    text = 'def s := s!"{String.append "/-" "x"}"\n-- EVOLVE-BLOCK-START'
+    assert scan(text, 'lean') == (['code', 'code'], 'code', False)
+    text = 'def s := s!"{{literal}} {f {x := s!"{g \"/-\"}"} /- } -/\n x}"\n-- EVOLVE-BLOCK-END'
+    assert scan(text, 'lean') == (['code', 'code', 'code'], 'code', False)
+
+
+@pytest.mark.parametrize('lexer,text', [
+    ('lean', "def check?' := true\n-- EVOLVE-BLOCK-START"),
+    ('julia', "B = A!'\n# EVOLVE-BLOCK-START"),
+])
+def test_identifier_punctuation_before_apostrophe(lexer, text):
+    assert scan(text, lexer) == (['code', 'code'], 'code', False)
+
+
+@pytest.mark.parametrize('lexer,text', [
+    ('lean', "def c := +'a'\n-- EVOLVE-BLOCK-START"),
+    ('julia', "c = !'a'\n# EVOLVE-BLOCK-START"),
+])
+def test_character_literal_after_operator(lexer, text):
+    assert scan(text, lexer) == (['code', 'code'], 'code', False)
+    assert scan(text.splitlines()[0][:-1], lexer)[1] == 'string_literal'

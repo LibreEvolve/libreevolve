@@ -197,6 +197,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   Research dossiers under [docs](README.md#research) are documentation only.
+- Available today: opt-in offline bin-packing distribution comparisons in
+  `problems/benchmarks/binpacking_distributions.py` generate separate seeded
+  training and reporting cases and compare verified packings to L1/L2 bounds.
+  They do not change onboarding scores or supply search feedback; see the
+  [distribution comparison notes](binpacking-distributions.md).
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

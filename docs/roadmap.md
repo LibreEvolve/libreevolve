@@ -197,6 +197,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   Research dossiers under [docs](README.md#research) are documentation only.
+- Available today: a standalone offline Ramsey verifier checks two-color
+  constructions for forbidden cliques and includes an editable five-cycle seed.
+  It is not integrated into the optimization workflow or a held-out evaluator.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

@@ -15,6 +15,7 @@ recursive-include examples *.md *.py *.jsonl
 recursive-include libreevolve/problems/examples/matrix_multiplication *.md *.txt *.yaml *.json
 recursive-include libreevolve/problems/examples/matrix_4x4_complex *.md *.txt *.yaml
 recursive-include libreevolve/problems/benchmarks/tcs_hardness *.md
+recursive-include libreevolve/problems/benchmarks/ramsey_numbers *.md *.yaml
 recursive-include libreevolve/problems/benchmarks/artifacts *.json
 include libreevolve/problems/benchmarks/alphaevolve_ablations.json
 include libreevolve/problems/benchmarks/alphaevolve_appendix_b.json

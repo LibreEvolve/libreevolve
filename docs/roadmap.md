@@ -223,6 +223,10 @@ offline tests and the "Available today" lists are updated.
   `best_workspace/`), git and runtime provenance, the HTML report, verified
   export, sanitized share export and release-artifact provenance checks. See
   the [artifact contract](run-artifacts.md).
+- Available today (calculation only): `tools/seed_variant_benchmark.py` reduces
+  supplied completed trials with matched seeds, budget evidence, evaluator
+  identity and distinct workspace pins into best-so-far curves, areas and
+  paired deltas. It does not execute trials or verify the supplied evidence.
 - Planned: lineage views, dashboards and cross-run comparison that read the
   same artifacts.
 

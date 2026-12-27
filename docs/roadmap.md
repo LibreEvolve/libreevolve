@@ -133,6 +133,10 @@ offline tests and the "Available today" lists are updated.
   `crossover_probability`, default 0.0) that picks a seeded, distant second
   parent from another MAP-Elites cell or island and falls back to point
   mutation with a typed reason.
+- Available today (explicit opt-in, not wired into the loop): the Python AST
+  consistency checker can derive an entrypoint contract from a seed and check
+  candidate positional ranges, required keyword-only arguments and async status
+  without executing candidate code (`core/consistency_check.py`).
 - Planned: further edit strategies and policies for choosing between them.
 
 ### 4. Prompt Evolution

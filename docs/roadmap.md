@@ -222,7 +222,11 @@ offline tests and the "Available today" lists are updated.
   quarantine streams, `archive_events.jsonl`, `llm_calls.jsonl`,
   `best_workspace/`), git and runtime provenance, the HTML report, verified
   export, sanitized share export and release-artifact provenance checks. See
-  the [artifact contract](run-artifacts.md).
+  the [artifact contract](run-artifacts.md). The offline
+  `tools/benchmark_bundle.py` library serializes explicit problem identities
+  and validated run records after paired fairness checks, separating held-out
+  scores and effects from run identities and recording artifact hashes. It
+  does not ingest run directories or publish bundles.
 - Planned: lineage views, dashboards and cross-run comparison that read the
   same artifacts.
 

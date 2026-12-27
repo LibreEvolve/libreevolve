@@ -1,0 +1,96 @@
+"""Offline paired-score and model-comparison diagnostics."""
+
+import math
+
+import pytest
+
+from libreevolve.tools.proxy_calibration import (
+    ModelConfiguration,
+    ScoreObservation,
+    compare_configurations,
+    evaluate_proxy,
+)
+
+
+def scores(values):
+    return [ScoreObservation(str(i), value) for i, value in enumerate(values)]
+
+
+def test_agreement_reversal_directions_and_threshold():
+    full = scores([1, 2, 3, 4])
+    result = evaluate_proxy(scores([1, 2, 3, 4]), full, k=2, threshold=1)
+    assert result.spearman == pytest.approx(1)
+    assert result.top_k_recall == 1
+    assert result.status == "meets_threshold"
+    result = evaluate_proxy(scores([4, 3, 2, 1]), full, k=2, threshold=0)
+    assert result.spearman == pytest.approx(-1)
+    assert result.top_k_recall == 0
+    assert result.status == "below_threshold"
+    result = evaluate_proxy(scores([4, 3, 2, 1]), full, k=2, threshold=1,
+                            proxy_direction="minimize")
+    assert result.status == "meets_threshold"
+    assert result.top_k_recall == 1
+
+
+def test_ties_use_average_ranks_and_boundary_id_order():
+    proxy = [ScoreObservation("b", 2), ScoreObservation("a", 2), ScoreObservation("c", 1)]
+    full = [ScoreObservation("c", 1), ScoreObservation("b", 3), ScoreObservation("a", 2)]
+    result = evaluate_proxy(proxy, full, k=1, threshold=0)
+    assert result.spearman == pytest.approx(math.sqrt(3) / 2)
+    assert result.top_k_recall == 0  # proxy chooses a, full chooses b
+    assert evaluate_proxy(proxy[::-1], full[::-1], k=1, threshold=0) == result
+
+
+@pytest.mark.parametrize("proxy,full", [
+    (scores([1]), scores([1, 2])),
+    ([ScoreObservation("x", 1), ScoreObservation("x", 2)], scores([1, 2])),
+    ([ScoreObservation("", 1)], [ScoreObservation("", 1)]),
+    (scores([float("nan")]), scores([1])),
+    (scores([1]), scores([float("inf")])),
+    (scores([True]), scores([1])),
+])
+def test_invalid_observations_rejected(proxy, full):
+    with pytest.raises(ValueError):
+        evaluate_proxy(proxy, full, k=1, threshold=0)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"k": 0, "threshold": 0}, {"k": 3, "threshold": 0},
+    {"k": True, "threshold": 0}, {"k": 1, "threshold": float("nan")},
+    {"k": 1, "threshold": 1.1}, {"k": 1, "threshold": 0, "full_direction": "up"},
+])
+def test_invalid_parameters(kwargs):
+    with pytest.raises(ValueError):
+        evaluate_proxy(scores([1, 2]), scores([1, 2]), **kwargs)
+
+
+def test_insufficient_evidence():
+    for proxy, full in [(scores([1]), scores([2])),
+                        (scores([1, 1]), scores([1, 2])),
+                        (scores([1, 2]), scores([2, 2]))]:
+        result = evaluate_proxy(proxy, full, k=1, threshold=0)
+        assert result.status == "insufficient_evidence"
+        assert result.spearman is None
+        assert result.top_k_recall is not None
+
+
+def test_pareto_comparison_deterministic_and_unknown():
+    configs = [ModelConfiguration("small", 2, 8), ModelConfiguration("large", 5, 10),
+               ModelConfiguration("worse", 5, 8), ModelConfiguration("equal", 2, 8),
+               ModelConfiguration("unknown", None, 100)]
+    result = compare_configurations(configs)
+    assert result.nondominated == ("equal", "large", "small")
+    assert result.dominated == ("worse",)
+    assert result.unranked == ("unknown",)
+    assert compare_configurations(configs[::-1]) == result
+    assert compare_configurations(configs, quality_direction="minimize").nondominated == ("equal", "small")
+
+
+@pytest.mark.parametrize("configs", [
+    [ModelConfiguration("a", -1, 1)], [ModelConfiguration("a", float("inf"), 1)],
+    [ModelConfiguration("a", 1, float("nan"))], [ModelConfiguration("", 1, 2)],
+    [ModelConfiguration("a", 1, 1), ModelConfiguration("a", 2, 2)],
+])
+def test_invalid_configurations(configs):
+    with pytest.raises(ValueError):
+        compare_configurations(configs)

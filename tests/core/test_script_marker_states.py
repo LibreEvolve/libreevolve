@@ -195,3 +195,24 @@ def test_spaced_comparison_after_operand_on_same_line(operand):
     states, final, ambiguous = scan(f'const ok =\n{operand} < limit;\n// marker')
     assert states[-1] == final == 'code'
     assert not ambiguous
+
+
+@pytest.mark.parametrize('operator', ['++', '--'])
+@pytest.mark.parametrize('prefix', ['', 'const x = ', 'value\n', 'if (ready) '])
+def test_prefix_update_quarantines_spaced_jsx(operator, prefix):
+    text = f'{prefix}{operator}< Box>\n// EVOLVE-BLOCK-START\ntext\n// EVOLVE-BLOCK-END\n// </Box>.props.count;'
+    states, final, ambiguous = scan(text)
+    assert ambiguous
+    assert states[-4:-1] == ['string_literal'] * 3
+    assert final == 'string_literal'
+
+
+@pytest.mark.parametrize('operator', ['++', '--'])
+def test_postfix_update_keeps_same_line_comparison(operator):
+    assert scan(f'value{operator} < limit;\n// marker') == (['code', 'code'], 'code', False)
+
+
+@pytest.mark.parametrize('operator', ['++', '--'])
+def test_prefix_update_does_not_assume_slash_is_regex(operator):
+    _, _, ambiguous = scan(f'{operator}/x/;\n// marker')
+    assert ambiguous

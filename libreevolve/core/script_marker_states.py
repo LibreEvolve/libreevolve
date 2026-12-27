@@ -121,8 +121,10 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
                 stack.append({"kind": "template"} if char == "`" else {"kind": "quote", "quote": char})
                 i += 1
             elif body.startswith(("++", "--"), i):
-                # Prefix/postfix interpretation depends on the preceding token.
-                frame["expect"] = False
+                # A line break forbids postfix updates; uncertain preceding
+                # context can also mean this update still needs an operand.
+                if after_break or frame["expect"] is not False:
+                    frame["expect"] = None
                 i += 2
             elif body.startswith("=>", i):
                 frame["expect"] = True

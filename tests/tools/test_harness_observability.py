@@ -1,0 +1,97 @@
+import hashlib
+
+import pytest
+
+from libreevolve.tools.harness_observability import (
+    index_trace,
+    prepare_edit,
+    review_edit,
+)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+TRACE = (
+    b'{"generation":0,"status":"fail","trace":"secret"}\n'
+    b'{"generation":0,"status":"fail","trace":"secret"}\n'
+    b'{"generation":1,"status":"pass"}\n'
+)
+
+
+def test_tiers_keep_distinct_exact_byte_pointers_and_are_stable():
+    digest = index_trace(TRACE)
+    assert digest == index_trace(bytes(TRACE))
+    assert digest.trace_sha256 == sha(TRACE)
+    assert digest.record_count == 3
+    assert digest.failure_count == 2
+    assert [batch.generation for batch in digest.generations] == [0, 1]
+    failures = digest.generations[0].failures
+    assert len(failures) == 2
+    assert failures[0].sha256 == failures[1].sha256 == sha(TRACE.splitlines(keepends=True)[0])
+    assert failures[0].offset == 0
+    assert failures[1].offset == failures[0].length
+    assert b'secret' not in repr(digest).encode()
+    assert digest != index_trace(TRACE.replace(b'secret', b'changed', 1))
+
+
+def test_edit_pass_and_regression_bound_to_pre_edit_evidence():
+    plan = prepare_edit(TRACE, b'original', b'edited', minimum=0.9)
+    passed = review_edit(plan, TRACE, b'original', b'edited', observation=0.95)
+    failed = review_edit(plan, TRACE, b'original', b'edited', observation=0.8)
+    assert passed.passed is True and failed.passed is False
+    assert failed.expectation == plan
+    assert plan.original_sha256 == sha(b'original')
+    assert plan.edited_sha256 == sha(b'edited')
+
+
+@pytest.mark.parametrize('trace', [TRACE.replace(b'secret', b'changed', 1), b''.join(reversed(TRACE.splitlines(keepends=True)))])
+def test_changed_or_reordered_evidence_refused(trace):
+    plan = prepare_edit(TRACE, b'original', b'edited', minimum=0.9)
+    with pytest.raises(ValueError):
+        review_edit(plan, trace, b'original', b'edited', observation=1.0)
+
+
+@pytest.mark.parametrize('original,edited', [(b'other', b'edited'), (b'original', b'other')])
+def test_mismatched_artifacts_refused(original, edited):
+    plan = prepare_edit(TRACE, b'original', b'edited', minimum=0.9)
+    with pytest.raises(ValueError):
+        review_edit(plan, TRACE, original, edited, observation=1.0)
+
+
+@pytest.mark.parametrize('number', [float('nan'), float('inf'), float('-inf'), True])
+def test_nonfinite_and_boolean_numbers_refused(number):
+    with pytest.raises(ValueError):
+        prepare_edit(TRACE, b'original', b'edited', minimum=number)
+    plan = prepare_edit(TRACE, b'original', b'edited', minimum=0.9)
+    with pytest.raises(ValueError):
+        review_edit(plan, TRACE, b'original', b'edited', observation=number)
+
+
+@pytest.mark.parametrize('trace', [
+    b'{"generation":1,"status":"pass"}\n{"generation":0,"status":"fail"}\n',
+    b'{"generation":0,"status":"oops"}\n',
+    b'{"generation":true,"status":"fail"}\n',
+    b'{"generation":0,"status":"fail"',
+    b'{"generation":0,"generation":1,"status":"fail"}\n',
+    b'\n',
+])
+def test_invalid_trace_rejected(trace):
+    with pytest.raises(ValueError):
+        index_trace(trace)
+
+
+def test_unchanged_edit_refused():
+    with pytest.raises(ValueError):
+        prepare_edit(TRACE, b'same', b'same', minimum=0.9)
+
+
+def test_reordering_within_generation_is_rejected():
+    trace = b'{"generation":0,"status":"pass"}\n' + TRACE.splitlines(keepends=True)[0]
+    plan = prepare_edit(trace, b'original', b'edited', minimum=1.0)
+    reordered = b''.join(reversed(trace.splitlines(keepends=True)))
+    assert index_trace(reordered).record_count == 2
+    with pytest.raises(ValueError):
+        review_edit(plan, reordered, b'original', b'edited', observation=1.0)
+    assert review_edit(plan, trace, b'original', b'edited', observation=1.0).passed

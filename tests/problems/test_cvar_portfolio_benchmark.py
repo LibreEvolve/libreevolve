@@ -1,0 +1,104 @@
+"""Offline tests for the synthetic portfolio scoring layer."""
+import numpy as np
+import pytest
+
+from libreevolve.problems.benchmarks.cvar_portfolio import (
+    empirical_cvar, generate_scenario_sets, score_allocation, validate_allocation,
+)
+
+
+def test_scenarios_reproducible_independent_and_local():
+    np.random.seed(17)
+    expected = np.random.random()
+    np.random.seed(17)
+    first = generate_scenario_sets(4, 9, n_assets=3, n_scenarios=200)
+    assert np.random.random() == expected
+    again = generate_scenario_sets(4, 9, n_assets=3, n_scenarios=200)
+    for a, b in zip(first, again):
+        np.testing.assert_array_equal(a, b)
+    different_stress = generate_scenario_sets(4, 10, n_assets=3, n_scenarios=200)
+    np.testing.assert_array_equal(first[0], different_stress[0])
+    np.testing.assert_array_equal(first[1], different_stress[1])
+    assert not np.array_equal(first[2], different_stress[2])
+    different_train = generate_scenario_sets(5, 9, n_assets=3, n_scenarios=200)
+    np.testing.assert_array_equal(first[2], different_train[2])
+    assert not np.array_equal(first[1], first[2])
+    assert np.corrcoef(first[1].T)[0, 1] > 0.1
+    assert first[2].std() > first[1].std()
+
+
+def test_fractional_tail_with_ties_and_small_samples():
+    # 30 losses: worst loss 10 plus half of the next loss 4, divided by 1.5.
+    losses = np.array([10, 4, 4] + [0] * 27)
+    assert empirical_cvar(-losses) == pytest.approx(8.0)
+    assert empirical_cvar([0.2, -0.3]) == pytest.approx(0.3)
+    assert empirical_cvar([0.1]) == pytest.approx(-0.1)
+
+
+def test_inverse_volatility_fixture_beats_equal_weights():
+    scenarios = np.array([[-0.20, -0.02], [0.20, 0.02]] * 20)
+    expected = [0.01, 0.01]
+    equal = [0.5, 0.5]
+    inverse_vol = [1 / 11, 10 / 11]
+    assert score_allocation(inverse_vol, expected, scenarios, equal, 1) > score_allocation(
+        equal, expected, scenarios, equal, 1
+    )
+    assert score_allocation(equal, expected, scenarios, equal, 0) == pytest.approx(-0.10)
+
+
+def test_turnover_and_simplex_boundaries():
+    validate_allocation([0.75, 0.25], 2, [0.5, 0.5], 0.5)
+    with pytest.raises(ValueError, match="turnover"):
+        validate_allocation([0.75, 0.25], 2, [0.5, 0.5], 0.499999)
+    validate_allocation([1.0, 0.000000099], 2, [1, 0], 1)
+    with pytest.raises(ValueError, match="sum"):
+        validate_allocation([1.0, 0.000000101], 2, [1, 0], 1)
+
+
+@pytest.mark.parametrize("weights", [
+    [1], [0.5, 0.5, 0], [-0.1, 1.1], [float('nan'), 0.5],
+    [float('inf'), 0], [0.5 + 0j, 0.5], [True, 0], ['0.5', 0.5],
+    [[0.5, 0.5]], [0.4, 0.4],
+])
+def test_invalid_weights_rejected_without_mutation(weights):
+    previous = np.array([0.5, 0.5])
+    scenarios = np.array([[0.1, -0.1]])
+    with pytest.raises(ValueError):
+        score_allocation(weights, [0.1, 0.1], scenarios, previous, 1)
+    np.testing.assert_array_equal(previous, [0.5, 0.5])
+    np.testing.assert_array_equal(scenarios, [[0.1, -0.1]])
+
+
+@pytest.mark.parametrize("previous,limit", [
+    ([0.5], 1), ([-0.1, 1.1], 1), ([0.4, 0.4], 1),
+    ([0.5, 0.5], -1), ([0.5, 0.5], float('nan')), ([0.5, 0.5], True),
+])
+def test_invalid_constraints_rejected(previous, limit):
+    with pytest.raises(ValueError):
+        validate_allocation([0.5, 0.5], 2, previous, limit)
+
+
+@pytest.mark.parametrize("returns,scenarios", [
+    ([0.1], [[0.1, 0.2]]), ([0.1, float('nan')], [[0.1, 0.2]]),
+    ([0.1, 0.2], []), ([0.1, 0.2], [[0.1]]),
+    ([0.1, 0.2], [[0.1, float('inf')]]),
+])
+def test_invalid_scoring_data_rejected(returns, scenarios):
+    with pytest.raises(ValueError):
+        score_allocation([0.5, 0.5], returns, scenarios, [0.5, 0.5], 1)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"train_seed": -1, "stress_seed": 1}, {"train_seed": 1, "stress_seed": True},
+    {"train_seed": 1, "stress_seed": 2, "n_assets": 0},
+    {"train_seed": 1, "stress_seed": 2, "n_scenarios": 0},
+])
+def test_invalid_scenario_parameters(kwargs):
+    with pytest.raises(ValueError):
+        generate_scenario_sets(**kwargs)
+
+
+@pytest.mark.parametrize("returns", [[], [[0.1]], [float('nan')], [1j]])
+def test_invalid_cvar_returns(returns):
+    with pytest.raises(ValueError):
+        empirical_cvar(returns)

@@ -197,6 +197,10 @@ offline tests and the "Available today" lists are updated.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   Research dossiers under [docs](README.md#research) are documentation only.
+- Available today: `problems/benchmarks/cvar_portfolio.py` provides synthetic
+  correlated training and separately seeded stress returns, allocation
+  validation and empirical CVaR scoring. It is a standalone offline layer;
+  the executable allocation problem and seed are still planned.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

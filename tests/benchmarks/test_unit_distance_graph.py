@@ -1,10 +1,25 @@
 """Tests of finite unit-distance certificates and bounded coloring search."""
 
 from decimal import Decimal, localcontext
+from typing import Literal, get_type_hints, is_typeddict
 
 import pytest
 
 from libreevolve.problems.examples.unit_distance_graph import validate
+
+
+def test_verifier_declares_result_and_search_outcomes():
+    hints = get_type_hints(validate.verify_graph)
+    assert set(hints) == {'points', 'edges', 'requested_colors', 'max_nodes', 'return'}
+    result = hints['return']
+    assert is_typeddict(result)
+    assert get_type_hints(result) == {
+        'status': Literal['proved', 'colorable', 'exhausted', 'invalid'],
+        'reason': str | None,
+        'chromatic_lower_bound': int | None,
+        'score': float,
+    }
+    assert get_type_hints(validate._colorable)['return'] == (bool | None)
 
 
 def spindle():

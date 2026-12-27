@@ -9,8 +9,10 @@ algebraic geometry or a general plane-coloring result. Non-edges need not be
 more than unit distance apart. The graph and search have explicit size limits.
 """
 
+from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+from typing import Literal, TypedDict
 
 MAX_VERTICES = 64
 MAX_SEARCH_NODES = 1_000_000
@@ -18,8 +20,18 @@ DEFAULT_SEARCH_NODES = 100_000
 _SEPARATION_SQUARED = Fraction(1, 10**12)
 _EDGE_TOLERANCE = Fraction(1, 10**12)
 
+Coordinate = int | float | str | Decimal
+Status = Literal['proved', 'colorable', 'exhausted', 'invalid']
 
-def _number(value):
+
+class VerificationResult(TypedDict):
+    status: Status
+    reason: str | None
+    chromatic_lower_bound: int | None
+    score: float
+
+
+def _number(value: Coordinate) -> Fraction:
     if type(value) not in (int, float, str, Decimal):
         raise ValueError
     try:
@@ -30,19 +42,20 @@ def _number(value):
         number = Decimal(text)
         if not number.is_finite() or len(number.as_tuple().digits) > 100:
             raise ValueError
-        if not -100 <= number.as_tuple().exponent <= 100:
+        exponent = number.as_tuple().exponent
+        if not isinstance(exponent, int) or not -100 <= exponent <= 100:
             raise ValueError
         return Fraction(number)
     except (InvalidOperation, ValueError, OverflowError):
         raise ValueError from None
 
 
-def _colorable(adjacency, colors, max_nodes):
+def _colorable(adjacency: list[set[int]], colors: int, max_nodes: int) -> bool | None:
     """DSATUR with color symmetry breaking; None means budget exhausted."""
     assigned = [-1] * len(adjacency)
     nodes = 0
 
-    def search(colored, used):
+    def search(colored: int, used: int) -> bool | None:
         nonlocal nodes
         if nodes >= max_nodes:
             return None
@@ -71,14 +84,22 @@ def _colorable(adjacency, colors, max_nodes):
     return search(0, 0)
 
 
-def verify_graph(points, edges, requested_colors, *, max_nodes=DEFAULT_SEARCH_NODES):
+def verify_graph(
+    points: Sequence[Sequence[Coordinate]],
+    edges: Sequence[Sequence[int]],
+    requested_colors: int,
+    *,
+    max_nodes: int = DEFAULT_SEARCH_NODES,
+) -> VerificationResult:
     """Check geometry then decide whether fewer than requested_colors suffice.
 
+    Supply points and edges as lists or tuples of two-element lists or tuples.
     Status is 'proved', 'colorable', 'exhausted', or 'invalid'. Only 'proved'
     supplies a lower bound and a score (bound / vertex count); all other scores
     are zero. An exhausted search makes no claim about colorability.
     """
-    def invalid(reason):
+
+    def invalid(reason: str) -> VerificationResult:
         return {'status': 'invalid', 'reason': reason, 'chromatic_lower_bound': None, 'score': 0.0}
 
     if type(points) not in (list, tuple) or not 1 <= len(points) <= MAX_VERTICES:
@@ -98,7 +119,7 @@ def verify_graph(points, edges, requested_colors, *, max_nodes=DEFAULT_SEARCH_NO
     except ValueError:
         return invalid('invalid_coordinate')
 
-    adjacency = [set() for _ in points]
+    adjacency: list[set[int]] = [set() for _ in points]
     for edge in edges:
         if type(edge) not in (list, tuple) or len(edge) != 2:
             return invalid('invalid_edge')
@@ -113,14 +134,16 @@ def verify_graph(points, edges, requested_colors, *, max_nodes=DEFAULT_SEARCH_NO
 
     for u in range(len(points)):
         for v in range(u):
-            distance = sum((coordinates[u][i] - coordinates[v][i]) ** 2 for i in (0, 1))
+            dx = coordinates[u][0] - coordinates[v][0]
+            dy = coordinates[u][1] - coordinates[v][1]
+            distance = dx * dx + dy * dy
             if distance < _SEPARATION_SQUARED:
                 return invalid('vertices_too_close')
             if v in adjacency[u] and abs(distance - 1) > _EDGE_TOLERANCE:
                 return invalid('non_unit_edge')
 
     result = _colorable(adjacency, requested_colors - 1, max_nodes)
-    status = 'exhausted' if result is None else 'colorable' if result else 'proved'
+    status: Status = 'exhausted' if result is None else 'colorable' if result else 'proved'
     return {
         'status': status,
         'reason': None,

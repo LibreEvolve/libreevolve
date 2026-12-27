@@ -143,7 +143,8 @@ def prepare_candidates(candidates: Sequence[HarnessCandidate], *, base_config: M
         for task in train:
             for seed in seeds:
                 run_values = dict(values, seed=seed)
-                Config(**run_values)
+                validated = Config(**run_values)
+                run_values['run_id'] = validated.run_id
                 schedule.append(ScheduledEvaluation(candidate.identity, task, seed,
                                                     _canonical(run_values)))
     return CandidatePlan(candidates, train, held, seeds, tuple(schedule))

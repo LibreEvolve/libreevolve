@@ -69,6 +69,21 @@ def test_schedule_and_shared_config_are_snapshotted():
     assert plan.schedule[0].config.max_evaluations == 4
 
 
+@pytest.mark.parametrize('base', [{}, {'compute_budget': {'enabled': True}},
+                                  {'run_id': 'given', 'compute_budget': {'enabled': True}}])
+def test_scheduled_config_keeps_resolved_run_identity(base):
+    row = prepare_candidates([candidate()], base_config=base, training_tasks=['a'],
+                             held_out_tasks=['b'], seeds=[1]).schedule[0]
+    first, second = row.config, row.config
+    assert first is not second
+    assert first.run_id == second.run_id
+    if 'run_id' in base:
+        assert first.run_id == base['run_id']
+    if first.compute_budget is not None:
+        assert first.compute_budget is not second.compute_budget
+        assert first.compute_budget['budget_id'] == second.compute_budget['budget_id'] == first.run_id
+
+
 def test_set_validation_rejects_overlap_duplicates_and_bad_seeds():
     a = candidate()
     for candidates, train, held, seeds in [

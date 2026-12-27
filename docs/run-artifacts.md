@@ -27,6 +27,27 @@ unfinished exports are not proof of success. Inspection rejects required-state
 errors. A forced termination or persistence failure can leave only partial
 state.
 
+## Offline trace conversion
+
+`libreevolve.tools.otel_trace_export.export_run_traces(run_dir)` reads the
+manifest and the history, evaluator result, archive and model call streams and
+returns an OTLP-JSON dictionary. `convert_run_artifacts` accepts those records
+in memory. The manifest must contain `config.run_id`; missing optional streams
+are empty, and malformed JSON is rejected. The conversion never writes or
+sends data. It emits only a clock-status attribute, not raw record fields.
+
+The run span uses recorded wall-clock start and finish where available. Unknown
+timestamps are `0` (OTLP unknown), and the clock attribute says `missing`;
+reversed bounds or a non-wall-clock declaration are both unknown and marked
+`incompatible`. Individual spans
+have unknown times because their artifacts do not record absolute bounds;
+monotonic elapsed times are not wall-clock timestamps. Model calls and evaluator
+or archive records are children of a proposal only when recorded identifiers
+establish an unambiguous link; otherwise they are children of the run. Span
+identities include the stream row position, so retries stay distinct but changing
+row order changes those identities. Conversion is evidence projection, not
+independent verification of the recorded events.
+
 ## Archive event replay
 
 `libreevolve.core.archive_event_replay` rebuilds archive state from

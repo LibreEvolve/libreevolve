@@ -176,7 +176,9 @@ offline tests and the "Available today" lists are updated.
   (`alpha_verify_worker.py`).
   Validator allowlists reject the following variables case-insensitively.
   The environment builder also filters them for direct callers.
-  - Python: `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`.
+  - Python: `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONBREAKPOINT`,
+    `PYTHONINSPECT`, `PYTHONWARNINGS`, `PYTHON_PRESITE`, `PYTHONPLATLIBDIR`,
+    `PYTHONPYCACHEPREFIX`, `PYTHONEXECUTABLE`, `__PYVENV_LAUNCHER__`.
   - Linux: `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`.
   - macOS: `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `DYLD_FRAMEWORK_PATH`,
     `DYLD_FALLBACK_LIBRARY_PATH`, `DYLD_FALLBACK_FRAMEWORK_PATH`,

@@ -19,7 +19,9 @@ HOOKS = (
     "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_FALLBACK_FRAMEWORK_PATH",
     "DYLD_VERSIONED_LIBRARY_PATH", "DYLD_VERSIONED_FRAMEWORK_PATH",
     "DYLD_IMAGE_SUFFIX", "DYLD_ROOT_PATH",
-    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONBREAKPOINT",
+    "PYTHONINSPECT", "PYTHONWARNINGS", "PYTHON_PRESITE",
+    "PYTHONPLATLIBDIR", "PYTHONPYCACHEPREFIX", "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__",
 )
 
 
@@ -52,19 +54,31 @@ def test_real_validator_sees_hygiene_flags(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONNOUSERSITE", "0")
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "0")
     monkeypatch.setenv("BENCHMARK_DATA_DIR", "private-value")
+    monkeypatch.setenv("PYTHONBREAKPOINT", "0")
+    monkeypatch.setenv("PythonBreakpoint", "0")
     validator = tmp_path / "validate.py"
     validator.write_text(
         "import os, sys\n"
         "def evaluate(c):\n"
         "    ok = (os.environ.get('PYTHONNOUSERSITE') == '1' and "
         "os.environ.get('PYTHONDONTWRITEBYTECODE') == '1' and "
+        "all(key.upper() != 'PYTHONBREAKPOINT' for key in os.environ) and "
         "sys.flags.no_user_site == 1 and sys.dont_write_bytecode and "
         "os.environ.get('BENCHMARK_DATA_DIR') == 'private-value')\n"
         "    return {'score': float(ok), 'is_valid': ok}\n", encoding="utf-8")
     problem = Problem(name="t", task_description="t", metrics=[{"name": "score", "primary": True, "bounds": [0.0, 1.0]}],
                       primary_metric="score", primary_bounds=(0.0, 1.0), validate_path=validator,
                       initial_programs=[], problem_dir=tmp_path)
-    result = CascadeEvaluator(problem, validator_env_allowlist=["PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE", "BENCHMARK_DATA_DIR"]).evaluate("x=1", None)
+    cascade = CascadeEvaluator(
+        problem,
+        validator_env_allowlist=["PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE", "BENCHMARK_DATA_DIR"],
+    )
+    # Defaults reach the builder without passing through allowlist validation.
+    monkeypatch.setattr(
+        evaluator, "_DEFAULT_VALIDATOR_ENV_NAMES",
+        (*evaluator._DEFAULT_VALIDATOR_ENV_NAMES, "PYTHONBREAKPOINT", "PythonBreakpoint"),
+    )
+    result = cascade.evaluate("x=1", None)
     assert result == 1.0
     assert "private-value" not in json.dumps(result.metadata)
 

@@ -940,14 +940,17 @@ def _require_feedback_metric_label(name: str, value: object) -> str:
     return value
 
 
-# Interpreter and dynamic-loader hooks are never part of validator environments.
+# Block known interpreter and dynamic-loader hooks even for explicit opt-ins.
 VALIDATOR_FORBIDDEN_ENV_NAMES = frozenset({
     "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH",
     "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
     "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_FALLBACK_FRAMEWORK_PATH",
     "DYLD_VERSIONED_LIBRARY_PATH", "DYLD_VERSIONED_FRAMEWORK_PATH",
     "DYLD_IMAGE_SUFFIX", "DYLD_ROOT_PATH",
-    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONBREAKPOINT",
+    # Warning categories and presite modules can trigger imports at startup.
+    "PYTHONINSPECT", "PYTHONWARNINGS", "PYTHON_PRESITE",
+    "PYTHONPLATLIBDIR", "PYTHONPYCACHEPREFIX", "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__",
 })
 
 

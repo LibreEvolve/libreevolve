@@ -52,6 +52,90 @@ def validate_pareto_cell_bound(value: object) -> int:
     return value
 
 
+
+def pareto_hypervolume(
+    vectors: Sequence[ObjectiveVector],
+    metric_order: Sequence[str],
+    reference_point: Sequence[float] | None = None,
+) -> float:
+    """Return the union volume of maximization boxes above a reference.
+
+    Coordinates follow the unique names in ``metric_order``. The reference is
+    in that order and defaults to the origin. Vectors must contain exactly
+    those names; all coordinates must be finite numbers in [0, 1]. Points
+    at or below the reference in any coordinate contribute no volume.
+
+    Two dimensions use an O(N log N) sweep. Higher dimensions use exact
+    slicing, limited to eight dimensions, 256 input vectors and at most
+    100,000 estimated slices (N ** (dimensions - 2)), to bound work before
+    recursion. Arithmetic uses floating point.
+    """
+    order = tuple(metric_order)
+    if not order or any(not isinstance(name, str) or not name for name in order):
+        raise ValueError("metric_order must contain nonempty objective names")
+    if len(set(order)) != len(order):
+        raise ValueError("metric_order must contain unique objectives")
+
+    def coordinate(value: object) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("coordinates must be finite numbers in [0, 1]")
+        try:
+            number = float(value)
+        except OverflowError as exc:
+            raise ValueError("coordinates must be finite numbers in [0, 1]") from exc
+        if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+            raise ValueError("coordinates must be finite numbers in [0, 1]")
+        return number
+
+    reference = tuple(0.0 for _ in order) if reference_point is None else tuple(
+        coordinate(value) for value in reference_point
+    )
+    if len(reference) != len(order):
+        raise ValueError("reference dimensions must match metric_order")
+    points = []
+    for vector in vectors:
+        if set(vector) != set(order):
+            raise ValueError("vectors must cover exactly the declared objectives")
+        points.append(tuple(coordinate(vector[name]) for name in order))
+
+    dimensions = len(order)
+    count = len(points)
+    if dimensions >= 3 and (
+        dimensions > 8 or count > 256 or count ** (dimensions - 2) > 100_000
+    ):
+        raise ValueError("hypervolume input is too large or expensive")
+    points = [
+        tuple(value - base for value, base in zip(point, reference))
+        for point in points
+        if all(value > base for value, base in zip(point, reference))
+    ]
+
+    def volume(boxes: list[tuple[float, ...]], dims: int) -> float:
+        if not boxes:
+            return 0.0
+        if dims == 1:
+            return max(point[0] for point in boxes)
+        if dims == 2:
+            ordered = sorted(boxes, key=lambda point: point[0], reverse=True)
+            height = 0.0
+            area = 0.0
+            for index, point in enumerate(ordered):
+                height = max(height, point[1])
+                next_x = ordered[index + 1][0] if index + 1 < len(ordered) else 0.0
+                area += (point[0] - next_x) * height
+            return area
+        levels = sorted({point[dims - 1] for point in boxes})
+        previous = 0.0
+        result = 0.0
+        for level in levels:
+            active = [point for point in boxes if point[dims - 1] >= level]
+            result += (level - previous) * volume(active, dims - 1)
+            previous = level
+        return result
+
+    return volume(points, dimensions)
+
+
 def dominates(
     left: ObjectiveVector,
     right: ObjectiveVector,

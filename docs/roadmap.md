@@ -196,6 +196,8 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  The standalone binary codebook verifier checks exact Hamming distances and
+  optional constant weight; it is not a runnable benchmark example.
   Research dossiers under [docs](README.md#research) are documentation only.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.

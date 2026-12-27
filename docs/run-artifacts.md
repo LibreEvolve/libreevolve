@@ -27,6 +27,20 @@ unfinished exports are not proof of success. Inspection rejects required-state
 errors. A forced termination or persistence failure can leave only partial
 state.
 
+## Cross-run artifact query
+
+`libreevolve.tools.artifact_index.query_artifacts` reads saved manifests, history
+and candidate-linked evaluator artifacts without executing candidate code or
+writing an index. It filters finite fitness and public metric thresholds,
+canonical workspace digests, recorded changed-file globs and substrings of
+redacted UTF-8 artifact text. It bounds reads and results, excludes held-out
+labels and links, and verifies stored file digests when present. Missing changed
+file evidence cannot match a glob. Binary, oversized, modified or unreadable
+artifacts cannot match text. Results contain only candidate identifiers, scores,
+workspace digests and bounded redacted excerpts. Redaction and label detection
+are best effort and cannot identify every secret or unlabeled held-out case;
+use only appropriately classified local runs. No CLI is registered yet.
+
 ## Archive event replay
 
 `libreevolve.core.archive_event_replay` rebuilds archive state from

@@ -1,0 +1,114 @@
+import json
+import math
+from dataclasses import replace
+
+import pytest
+
+from libreevolve.tools.portfolio_runner import (
+    PortfolioSpec, TrialRecord, Verification, build_scoreboard,
+    scoreboard_json, scoreboard_markdown,
+)
+
+
+def spec():
+    return PortfolioSpec(
+        problems=['bin_packing', 'sort|<ing>'], seeds=[7, 2],
+        config_overrides={'max_generations': 2},
+        targets={'bin_packing': 0.8, 'sort|<ing>': 1.0},
+    )
+
+
+def trial(problem, seed, training, holdout, tokens=10):
+    return TrialRecord(problem=problem, seed=seed,
+                       config_overrides={'max_generations': 2},
+                       training=training, holdout=holdout,
+                       elapsed_seconds=1.5, total_tokens=tokens,
+                       saved_fitness=99.0)
+
+
+def test_shuffled_records_threshold_and_independent_verification():
+    passed = Verification('passed', 0.8)
+    failed = Verification('failed')
+    unavailable = Verification('unavailable')
+    records = [trial('bin_packing', 7, passed, failed),
+               trial('bin_packing', 2, failed, passed, None),
+               trial('sort|<ing>', 7, Verification('passed', 1.0), unavailable),
+               trial('sort|<ing>', 2, Verification('passed', 0.9), unavailable)]
+    a = build_scoreboard(spec(), records)
+    assert scoreboard_json(a) == scoreboard_json(build_scoreboard(spec(), records[::-1]))
+    assert json.loads(scoreboard_json(a)) == a
+    b, s = a['problems']
+    assert b['threshold_successes'] == 1
+    assert b['training_verification_failures'] == 1
+    assert b['holdout_verification_failures'] == 1
+    assert b['training_verification_passes'] == 1 and b['holdout_verification_passes'] == 1
+    assert b['total_tokens'] is None and b['known_tokens'] == 10
+    assert b['unknown_usage_trials'] == 1
+    assert s['threshold_successes'] == 1 and s['holdout_unavailable'] == 2
+    assert s['expected_trials'] == 2 and s['completed_trials'] == 2
+    assert 'sort\\|&lt;ing&gt;' in scoreboard_markdown(a)
+    assert a['trials'][0]['training']['status'] != a['trials'][0]['holdout']['status']
+
+
+def test_missing_trials_are_in_denominator():
+    report = build_scoreboard(spec(), [trial('bin_packing', 2, Verification('passed', 0.8), Verification('passed', 0.9))])
+    b, s = report['problems']
+    assert (b['expected_trials'], b['completed_trials'], b['missing_trials']) == (2, 1, 1)
+    assert b['threshold_success_rate'] == 0.5
+    assert s['threshold_success_rate'] == 0 and s['missing_trials'] == 2
+    assert b['total_tokens'] is None and not b['elapsed_complete']
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'problems': []}, {'problems': ['a', 'a']}, {'problems': ['']},
+    {'seeds': []}, {'seeds': [1, 1]}, {'seeds': [True]},
+    {'targets': {'bin_packing': math.nan, 'sort|<ing>': 1}},
+    {'targets': {'bin_packing': 1}},
+    {'config_overrides': {'seed': 3}},
+    {'config_overrides': {'not_a_config': 1}},
+    {'config_overrides': {'max_generations': -1}},
+])
+def test_invalid_spec(kwargs):
+    values = dict(problems=['bin_packing', 'sort|<ing>'], seeds=[7, 2],
+                  config_overrides={}, targets={'bin_packing': 1, 'sort|<ing>': 1})
+    values.update(kwargs)
+    with pytest.raises((ValueError, TypeError)):
+        PortfolioSpec(**values)
+
+
+def test_record_validation():
+    good = trial('bin_packing', 2, Verification('passed', 0.8), Verification('unavailable'))
+    for bad in [replace(good, problem='other'), replace(good, seed=8),
+                replace(good, seed=True), replace(good, config_overrides={}),
+                replace(good, elapsed_seconds=math.inf), replace(good, total_tokens=-1),
+                replace(good, training=Verification('unavailable')),
+                replace(good, training=Verification('passed', math.nan)),
+                replace(good, holdout=Verification('failed', 1.0))]:
+        with pytest.raises((ValueError, TypeError)):
+            build_scoreboard(spec(), [bad])
+    with pytest.raises(ValueError, match='duplicate'):
+        build_scoreboard(spec(), [good, good])
+
+
+def test_sorting_validator_has_no_holdout_entry_point():
+    import ast
+    from pathlib import Path
+
+    validator = (Path(__file__).resolve().parents[2] / 'libreevolve' / 'problems'
+                 / 'examples' / 'sorting' / 'validate.py')
+    functions = {node.name for node in ast.parse(validator.read_text()).body
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    assert 'evaluate' in functions
+    assert 'evaluate_holdout' not in functions
+
+
+def test_complete_usage_and_markdown_escaping():
+    report = build_scoreboard(spec(), [
+        trial('bin_packing', seed, Verification('passed', 0.8), Verification('passed', 0.9), 0)
+        for seed in (2, 7)
+    ])
+    assert report['problems'][0]['total_tokens'] == 0
+    name = '*name* [link](url)\nnext|line'
+    other = PortfolioSpec([name], [0], {}, {name: 1})
+    text = scoreboard_markdown(build_scoreboard(other, []))
+    assert r'\*name\* \[link\]\(url\)&#10;next\|line' in text

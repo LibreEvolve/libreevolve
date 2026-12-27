@@ -1258,13 +1258,15 @@ def semantic_template_key(template: str, context_policy: dict | None = None) -> 
     """Return a digest that is equal for semantically identical prompts.
 
     Two templates are treated as identical when they match after Unicode NFKC
-    normalization, removal of invisible format characters, case folding and
-    whitespace collapsing, and their validated context policies are equal.
+    normalization, removal of standalone HTML comments and invisible format
+    characters, case folding and whitespace collapsing, and their validated
+    context policies are equal. Comments in code or containing template syntax
+    remain significant.
     """
     if not isinstance(template, str):
         raise TypeError("prompt template must be a string")
     payload = {
-        "template": _normalized_template_text(template),
+        "template": _normalized_template_text(_without_template_comments(template)),
         "context_policy_sha256": prompt_context_policy_sha256(
             validate_prompt_context_policy(context_policy)
         ),
@@ -1763,6 +1765,46 @@ def _find_program(programs: list[PromptProgram], prompt_id: str) -> PromptProgra
         if program.id == prompt_id:
             return program
     raise KeyError(f"unknown prompt program id: {prompt_id!r}")
+
+
+def _without_template_comments(template: str) -> str:
+    """Remove only complete, standalone HTML comments outside fenced code."""
+    lines = template.splitlines(keepends=True)
+    kept: list[str] = []
+    fence_char = ""
+    fence_length = 0
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if fence:
+            marker = fence.group(1)
+            if not fence_char:
+                fence_char, fence_length = marker[0], len(marker)
+            elif (
+                marker[0] == fence_char
+                and len(marker) >= fence_length
+                and not line[fence.end():].strip()
+            ):
+                fence_char = ""
+            kept.append(line)
+            index += 1
+            continue
+        if not fence_char and re.match(r"^ {0,3}<!--", line):
+            end = index
+            while end < len(lines) and "-->" not in lines[end]:
+                end += 1
+            if end < len(lines):
+                comment = "".join(lines[index:end + 1])
+                if (
+                    re.fullmatch(r" {0,3}<!--(?:(?!-->|<!--)[\s\S])*-->[ \t]*(?:\r?\n)?", comment)
+                    and not any(mark in comment for mark in ("{", "}", "[[prompt:", "```", "~~~"))
+                ):
+                    index = end + 1
+                    continue
+        kept.append(line)
+        index += 1
+    return "".join(kept)
 
 
 def _normalized_template_text(template: str) -> str:

@@ -65,6 +65,18 @@ def test_minimization_and_completion_order():
     assert expected['targets'][1]['arms']['evolution']['target_hit_sample_index'] == {0: 2, 1: 2, 2: 3}
 
 
+def test_large_finite_scores_do_not_require_summary_statistics():
+    runs = [replace(run(arm, seed), score=1e308,
+                    compute_budget=ComputeBudget(llm_calls=1),
+                    compute_usage=ComputeUsage(llm_calls=1))
+            for arm in ('baseline', 'evolution') for seed in range(3)]
+    trajectories = {(r.arm, r.seed): [Sample(1, 1e308)] for r in runs}
+    target = compare_sample_efficiency(runs, SPEC, trajectories, [1e308])['targets'][0]
+    assert target['arms']['baseline']['median_samples'] == 1
+    assert target['arms']['evolution']['median_samples'] == 1
+    assert target['sample_efficiency_ratio'] == 1
+
+
 @pytest.mark.parametrize('field, replacement, code', [
     ('evaluator_id', 'different', 'evaluator_mismatch'),
     ('compute_budget', ComputeBudget(llm_calls=5), 'compute_budget_mismatch'),

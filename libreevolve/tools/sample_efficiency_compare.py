@@ -21,7 +21,8 @@ from libreevolve.problems.benchmarks.scientific_report import (
     ArmRunRecord,
     ComparisonSpec,
     ScientificReportError,
-    require_fair_comparison,
+    UnfairComparisonError,
+    audit_fairness,
 )
 
 
@@ -51,7 +52,9 @@ def compare_sample_efficiency(
     are ignored, as in the fairness audit, and must not appear in trajectories.
     """
     run_list = list(runs)
-    require_fair_comparison(run_list, spec)
+    issues = audit_fairness(run_list, spec)
+    if issues:
+        raise UnfairComparisonError(issues)
     selected = [r for r in run_list if r.arm in (spec.baseline_arm, spec.treatment_arm)]
     budget = selected[0].compute_budget.llm_calls
     if budget is None or budget <= 0:

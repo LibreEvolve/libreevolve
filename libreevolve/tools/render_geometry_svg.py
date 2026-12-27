@@ -1,0 +1,137 @@
+"""Private, standalone SVG diagrams from explicit construction data.
+
+Each function returns an SVGArtifact containing UTF-8 text and its SHA-256.
+Circle entries are (x, y, radius), points are (x, y), hexagons are
+sequences of six (x, y) vertices, and step bins are contiguous
+(x_start, x_end, height) triples in increasing x order. Coordinates remain
+in the caller's units; the viewBox encloses them with equal-axis scaling.
+These diagrams do not validate mathematical constructions or integrate with
+reports, verification, or sharing.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+from html import escape
+import math
+from numbers import Real
+from typing import Iterable
+
+
+@dataclass(frozen=True)
+class SVGArtifact:
+    svg: str
+    sha256: str
+
+
+def _number(value: Real) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ValueError('coordinates and radii must be real numbers')
+    try:
+        result = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError('coordinates and radii must be finite') from exc
+    if not math.isfinite(result):
+        raise ValueError('coordinates and radii must be finite')
+    return result
+
+
+def _row(value: Iterable[Real], length: int) -> tuple[float, ...]:
+    try:
+        row = tuple(_number(item) for item in value)
+    except TypeError as exc:
+        raise ValueError('invalid construction data') from exc
+    if len(row) != length:
+        raise ValueError(f'expected {length} values')
+    return row
+
+
+def _fmt(value: float) -> str:
+    return format(value, '.17g') if value else '0'
+
+
+def _title(value: str) -> str:
+    if not isinstance(value, str) or any(
+        not (ord(c) in (9, 10, 13) or 0x20 <= ord(c) <= 0xD7FF
+             or 0xE000 <= ord(c) <= 0xFFFD or 0x10000 <= ord(c) <= 0x10FFFF)
+        for c in value
+    ):
+        raise ValueError('title must contain valid XML text')
+    return escape(value, quote=True)
+
+
+def _artifact(shapes: list[str], bounds: list[tuple[float, float]], title: str) -> SVGArtifact:
+    if not bounds:
+        raise ValueError('construction must not be empty')
+    xs, ys = zip(*bounds)
+    xmin, xmax, ymin, ymax = min(xs), max(xs), min(ys), max(ys)
+    span = max(xmax - xmin, ymax - ymin)
+    if not math.isfinite(span):
+        raise ValueError('geometry is too large to render')
+    padding = span * 0.05 if span else 0.5
+    left, top = xmin - padding, ymin - padding
+    width, height = xmax - xmin + 2 * padding, ymax - ymin + 2 * padding
+    if not all(math.isfinite(v) for v in (left, top, width, height)) or width <= 0 or height <= 0:
+        raise ValueError('geometry cannot be represented in a finite viewBox')
+    viewbox = ' '.join(_fmt(v) for v in (left, top, width, height))
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{viewbox}" '
+           f'preserveAspectRatio="xMidYMid meet" role="img">\n'
+           f'<title>{_title(title)}</title>\n' + '\n'.join(shapes) + '\n</svg>\n')
+    return SVGArtifact(svg=svg, sha256=sha256(svg.encode('utf-8')).hexdigest())
+
+
+def render_circle_packing_svg(circles: Iterable[Iterable[Real]], *, title: str = 'Circle packing') -> SVGArtifact:
+    shapes: list[str] = []
+    bounds: list[tuple[float, float]] = []
+    for circle in circles:
+        x, y, radius = _row(circle, 3)
+        if radius < 0:
+            raise ValueError('radius must be nonnegative')
+        corners = [(x - radius, y - radius), (x + radius, y + radius)]
+        if not all(math.isfinite(v) for point in corners for v in point):
+            raise ValueError('circle bounds must be finite')
+        bounds.extend(corners)
+        shapes.append(f'<circle cx="{_fmt(x)}" cy="{_fmt(y)}" r="{_fmt(radius)}" fill="none" stroke="black" vector-effect="non-scaling-stroke"/>')
+    return _artifact(shapes, bounds, title)
+
+
+def render_point_set_svg(points: Iterable[Iterable[Real]], *, title: str = 'Point set') -> SVGArtifact:
+    coords = [_row(point, 2) for point in points]
+    if not coords:
+        raise ValueError('construction must not be empty')
+    xs, ys = zip(*coords)
+    span = max(max(xs) - min(xs), max(ys) - min(ys))
+    if not math.isfinite(span):
+        raise ValueError('geometry is too large to render')
+    radius = span * 0.01 if span else 0.01
+    shapes = [f'<circle cx="{_fmt(x)}" cy="{_fmt(y)}" r="{_fmt(radius)}" fill="black"/>'
+              for x, y in coords]
+    return _artifact(shapes, coords, title)
+
+
+def render_hexagon_packing_svg(hexagons: Iterable[Iterable[Iterable[Real]]], *, title: str = 'Hexagon packing') -> SVGArtifact:
+    shapes: list[str] = []
+    bounds: list[tuple[float, float]] = []
+    for hexagon in hexagons:
+        vertices = [_row(point, 2) for point in hexagon]
+        if len(vertices) != 6:
+            raise ValueError('hexagons must have six vertices')
+        bounds.extend(vertices)
+        points = ' '.join(f'{_fmt(x)},{_fmt(y)}' for x, y in vertices)
+        shapes.append(f'<polygon points="{points}" fill="none" stroke="black" vector-effect="non-scaling-stroke"/>')
+    return _artifact(shapes, bounds, title)
+
+
+def render_step_function_svg(bins: Iterable[Iterable[Real]], *, title: str = 'Step function') -> SVGArtifact:
+    steps = [_row(step, 3) for step in bins]
+    shapes: list[str] = []
+    bounds: list[tuple[float, float]] = []
+    for index, (start, end, height) in enumerate(steps):
+        if end <= start or (index and start != steps[index - 1][1]):
+            raise ValueError('step bins must be contiguous and increasing')
+        path = f'M {_fmt(start)} {_fmt(height)} H {_fmt(end)}'
+        if index + 1 < len(steps):
+            path += f' V {_fmt(steps[index + 1][2])}'
+        shapes.append(f'<path d="{path}" fill="none" stroke="black" vector-effect="non-scaling-stroke"/>')
+        bounds.extend(((start, height), (end, height)))
+    return _artifact(shapes, bounds, title)

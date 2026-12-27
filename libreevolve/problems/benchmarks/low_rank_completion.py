@@ -61,18 +61,32 @@ class CompletionCase:
                 return 0.0
             raise ValueError("relative error is undefined for zero reference norm")
 
-        # Scale by a power of two so subtraction cannot overflow and nearby
-        # values retain their precision. hypot avoids squaring tiny entries.
-        largest = max(np.max(np.abs(truth)), np.max(np.abs(prediction)))
-        shift = 1 - math.frexp(largest)[1]
-        with np.errstate(under="ignore"):
-            scaled_truth = np.ldexp(truth, shift)
-            residual = np.ldexp(prediction, shift) - scaled_truth
-        denominator = math.hypot(*scaled_truth)
-        if denominator == 0:
-            # Only scaling erased the reference, so the ratio exceeds float64.
+        # Subtract first to retain small errors. If a subtraction overflows,
+        # store half of that residual and account for the factor in its exponent.
+        with np.errstate(over="ignore", under="ignore"):
+            residual = prediction - truth
+            overflow = np.isinf(residual)
+            residual[overflow] = prediction[overflow] / 2 - truth[overflow] / 2
+
+        def norm_parts(values, exponent_adjustment=0):
+            mantissas, exponents = np.frexp(values)
+            exponents = exponents + exponent_adjustment
+            nonzero = mantissas != 0
+            if not nonzero.any():
+                return 0.0, 0
+            exponent = int(np.max(exponents[nonzero]))
+            with np.errstate(under="ignore"):
+                scaled = np.ldexp(mantissas, exponents - exponent)
+            return math.hypot(*scaled), exponent
+
+        numerator, numerator_exponent = norm_parts(residual, overflow.astype(int))
+        denominator, denominator_exponent = norm_parts(truth)
+        if numerator == 0:
+            return 0.0
+        try:
+            return math.ldexp(numerator / denominator, numerator_exponent - denominator_exponent)
+        except OverflowError:
             return math.inf
-        return math.hypot(*residual) / denominator
 
 
 def make_cases(

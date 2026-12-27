@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import pytest
 
@@ -25,6 +27,13 @@ def test_missing_error_at_extreme_scales(truth, recovered, expected):
     mask = [[True] + [False] * (len(truth[0]) - 1)]
     case = CompletionCase(truth, mask)
     assert case.relative_error(recovered) == pytest.approx(expected, rel=1e-12, abs=0)
+
+
+def test_combined_small_residuals_produce_subnormal_relative_error():
+    truth = [[0.0, 2.0**1023, 0.0, 0.0, 0.0, 0.0]]
+    recovered = [[0.0, 2.0**1023, *([2.0**-52] * 4)]]
+    case = CompletionCase(truth, [[True, False, False, False, False, False]])
+    assert case.relative_error(recovered) == math.ulp(0.0)
 
 
 def test_zero_reference_norm():

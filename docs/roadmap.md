@@ -200,7 +200,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: `problems/benchmarks/cuda_ptx_occupancy.py` simulates launch
   resource limits, warp occupancy, lane-address bank conflicts and global
   segments, and checks claimed tile index coverage against a CPU reference.
-  Its score is a deterministic heuristic, not device performance evidence.
+  It checks per-axis block dimensions and per-block shared memory limits.
+  Partial warps reserve full warp resources. Address counts average across
+  warps using only active lanes. The score is a simulation heuristic.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   A standalone integer van der Waerden coloring verifier checks supplied

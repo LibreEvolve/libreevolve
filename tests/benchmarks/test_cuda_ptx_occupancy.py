@@ -9,7 +9,9 @@ from libreevolve.problems.benchmarks.cuda_ptx_occupancy import (
 )
 
 
-LIMITS = HardwareLimits(max_threads_per_block=1024, max_threads_per_sm=2048,
+LIMITS = HardwareLimits(max_block_dimensions=(1024, 1024, 64),
+                        max_shared_bytes_per_block=49152,
+                        max_threads_per_block=1024, max_threads_per_sm=2048,
                         max_warps_per_sm=64, max_blocks_per_sm=16,
                         shared_bytes_per_sm=65536, registers_per_sm=65536,
                         max_registers_per_thread=255)
@@ -43,7 +45,6 @@ def test_occupancy_and_resource_exhaustion():
 
 @pytest.mark.parametrize('launch', [
     replace(LAUNCH, block=(1025, 1, 1)),
-    replace(LAUNCH, block=(33, 1, 1)),
     replace(LAUNCH, block=(0, 1, 1)),
     replace(LAUNCH, shared_bytes=65537),
     replace(LAUNCH, registers_per_thread=256),
@@ -93,3 +94,63 @@ def test_segment_boundary_and_bounded_tiles():
 def test_invalid_output_shape_and_non_integer_coordinates():
     assert not simulate(LIMITS, replace(LAUNCH, outputs=LAUNCH.outputs[:-1] + ((True, 0),)))['is_valid']
     assert not simulate(LIMITS, replace(LAUNCH, outputs=LAUNCH.outputs[:-1] + ((0,),)))['is_valid']
+
+
+@pytest.mark.parametrize('threads, warps, conflicts, segments', [
+    (1, 1, 0, 1),
+    (17, 1, 16, 17),
+    (33, 2, 15.5, 16.5),
+    (64, 2, 31, 32),
+    (66, 3, 21, 22),
+])
+def test_active_lanes_and_warp_occupancy(threads, warps, conflicts, segments):
+    launch = replace(LAUNCH, block=(threads, 1, 1), shared_stride_words=32,
+                     global_stride_bytes=128)
+    report = simulate(LIMITS, launch)
+    assert report['is_valid']
+    occupancy = 16 * warps / 64
+    assert report['theoretical_warp_occupancy'] == occupancy
+    assert report['shared_bank_conflicts'] == conflicts
+    assert report['global_segments'] == segments
+    assert report['score'] == occupancy / ((1 + conflicts) * segments)
+
+
+@pytest.mark.parametrize('capacity', [
+    dict(max_warps_per_sm=3),
+    dict(max_threads_per_sm=96),
+    dict(registers_per_sm=96 * 32),
+])
+def test_partial_warp_reserves_full_slots(capacity):
+    report = simulate(replace(LIMITS, **capacity), replace(LAUNCH, block=(3, 11, 1)))
+    assert report['resident_blocks'] == 1
+
+
+@pytest.mark.parametrize('axis', range(3))
+def test_block_axis_boundaries(axis):
+    limits = replace(LIMITS, max_block_dimensions=(256, 128, 64))
+    block = [1, 1, 1]
+    block[axis] = limits.max_block_dimensions[axis]
+    assert simulate(limits, replace(LAUNCH, block=tuple(block)))['score'] > 0
+    block[axis] += 1
+    report = simulate(limits, replace(LAUNCH, block=tuple(block)))
+    assert not report['is_valid'] and report['score'] == 0
+
+
+def test_shared_memory_per_block_boundary():
+    assert simulate(LIMITS, replace(LAUNCH, shared_bytes=49152))['score'] > 0
+    report = simulate(LIMITS, replace(LAUNCH, shared_bytes=49153))
+    assert not report['is_valid'] and report['score'] == 0
+    assert simulate(replace(LIMITS, max_shared_bytes_per_block=0), LAUNCH)['is_valid']
+
+
+@pytest.mark.parametrize('limit', [
+    dict(max_block_dimensions=(1, 2)),
+    dict(max_block_dimensions=(1024, 0, 64)),
+    dict(max_block_dimensions=(1024, 1024, True)),
+    dict(max_shared_bytes_per_block=-1),
+    dict(max_shared_bytes_per_block=True),
+])
+def test_invalid_block_limits(limit):
+    report = simulate(replace(LIMITS, **limit), LAUNCH)
+    assert report['errors'] == ['invalid hardware limits']
+    assert report['score'] == 0

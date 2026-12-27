@@ -8,27 +8,85 @@ missing values are unobserved, not failures. The report is JSON-serializable.
 
 An optional score_ceiling and nonnegative ceiling_tolerance (both required
 together) flag baselines within that absolute distance of the ceiling. Such
-flags indicate possible compression, not proof of a ceiling effect. Inputs
+flags indicate possible compression, not proof of a ceiling effect. The inclusive
+cutoff is ceiling minus tolerance, computed exactly from the decimal string
+representations of the inputs. Integers outside [-2**53, 2**53] are rejected
+to avoid losing precision when converted to floating point. Inputs
 must describe in-situ observations; the caller is responsible for their
 provenance and for ensuring the declared baselines are genuinely matched.
 """
 
 import math
 from collections.abc import Mapping
+from fractions import Fraction
+from typing import Literal, NotRequired, TypedDict
 
 
 SCHEMA = "libreevolve.harness_attribution_matrix.v1"
 
 
-def _name(value):
+Number = int | float
+
+
+class Baseline(TypedDict):
+    id: str
+    score: Number
+
+
+class Cell(TypedDict):
+    evolver: str
+    task_agent: str
+    baseline_id: str
+    score: Number
+    prompt_loaded: NotRequired[bool | None]
+    trace_adherence: NotRequired[bool | None]
+
+
+class MatrixInput(TypedDict):
+    anchor_evolvers: list[str]
+    anchor_task_agents: list[str]
+    baselines: dict[str, Baseline]
+    cells: list[Cell]
+    score_ceiling: NotRequired[Number]
+    ceiling_tolerance: NotRequired[Number]
+
+
+class ObservationRate(TypedDict):
+    positive: int
+    eligible: int
+    rate: float | None
+
+
+class ReportMetadata(TypedDict):
+    evidence: str
+    score_ceiling: float | None
+    ceiling_tolerance: float | None
+    ceiling_compression_candidates: list[str] | None
+
+
+class AttributionReport(TypedDict):
+    schema: str
+    anchor_evolvers: list[str]
+    anchor_task_agents: list[str]
+    delta_grid: dict[str, dict[str, float]]
+    harness_updating_mean: dict[str, float]
+    harness_benefit_max: dict[str, float]
+    prompt_loaded_rate: ObservationRate
+    trace_adherence_rate: ObservationRate
+    metadata: ReportMetadata
+
+
+def _name(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("identities must be nonempty strings")
     return value
 
 
-def _number(value):
+def _number(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("scores and ceiling parameters must be finite numbers")
+    if isinstance(value, int) and abs(value) > 2**53:
+        raise ValueError("integer outside the exact score range")
     try:
         result = float(value)
     except OverflowError as exc:
@@ -38,7 +96,7 @@ def _number(value):
     return result
 
 
-def _anchors(value):
+def _anchors(value: object) -> list[str]:
     if not isinstance(value, list) or not value:
         raise ValueError("anchors must be nonempty lists")
     names = [_name(item) for item in value]
@@ -47,7 +105,7 @@ def _anchors(value):
     return names
 
 
-def _rate(cells, key):
+def _rate(cells: list[Cell], key: Literal["prompt_loaded", "trace_adherence"]) -> ObservationRate:
     observations = [cell.get(key) for cell in cells]
     if any(value is not None and type(value) is not bool for value in observations):
         raise ValueError(f"{key} must be a boolean or unavailable")
@@ -57,7 +115,7 @@ def _rate(cells, key):
             "rate": positive / eligible if eligible else None}
 
 
-def build_report(data):
+def build_report(data: MatrixInput) -> AttributionReport:
     """Validate a complete rectangular matrix and return its attribution report.
 
     Deltas are absolute score differences. Updating is the row mean and benefit
@@ -120,7 +178,8 @@ def build_report(data):
     updating = {e: math.fsum(grid[e][a] / len(agents) for a in agents) for e in evolvers}
     benefit = {a: max(grid[e][a] for e in evolvers) for a in agents}
     candidates = None if ceiling is None else [
-        a for a in agents if ceiling - baseline_values[a][1] <= tolerance
+        a for a in agents
+        if Fraction(str(baseline_values[a][1])) >= Fraction(str(ceiling)) - Fraction(str(tolerance))
     ]
     return {
         "schema": SCHEMA,

@@ -82,3 +82,39 @@ def test_nonfinite_delta_rejected(matrix):
     matrix["cells"][0]["score"] = 1e308
     with pytest.raises(ValueError):
         build_report(matrix)
+
+
+def test_ceiling_cutoff_is_inclusive_in_decimal(matrix):
+    matrix["ceiling_tolerance"] = 0.05
+    matrix["baselines"]["b"]["score"] = 0.9499999999999998
+    assert build_report(matrix)["metadata"]["ceiling_compression_candidates"] == ["c"]
+
+
+@pytest.mark.parametrize("field", ["baseline", "cell", "ceiling", "tolerance"])
+def test_integers_outside_exact_range_are_rejected(matrix, field):
+    matrix["baselines"]["a"]["score"] = 2**53
+    matrix["cells"][0]["score"] = 2**53
+    matrix["score_ceiling"] = 2**53
+    if field == "baseline":
+        matrix["baselines"]["a"]["score"] = 2**53 + 1
+    elif field == "cell":
+        matrix["cells"][0]["score"] = 2**53 + 1
+    elif field == "ceiling":
+        matrix["score_ceiling"] = 2**53 + 1
+    else:
+        matrix["ceiling_tolerance"] = 2**53 + 1
+    with pytest.raises(ValueError, match="exact score range"):
+        build_report(matrix)
+
+
+def test_public_contract_exposes_input_and_nullable_output_types():
+    from typing import get_type_hints
+    from libreevolve.tools.harness_attribution import (
+        AttributionReport, Cell, MatrixInput, ObservationRate, ReportMetadata,
+    )
+
+    hints = get_type_hints(build_report)
+    assert hints == {"data": MatrixInput, "return": AttributionReport}
+    assert get_type_hints(Cell)["prompt_loaded"] == bool | None
+    assert get_type_hints(ObservationRate)["rate"] == float | None
+    assert get_type_hints(ReportMetadata)["ceiling_compression_candidates"] == list[str] | None

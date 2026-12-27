@@ -174,7 +174,10 @@ offline tests and the "Available today" lists are updated.
 - Available today: a staged local evaluator cascade (`core/evaluator.py`) and
   fresh-subprocess candidate verification on named training and held-out cases
   (`alpha_verify_worker.py`). Local subprocess execution has host access and is
-  not a security sandbox.
+  not a security sandbox. Validator environments exclude interpreter and loader
+  hooks and force Python user-site and bytecode hygiene flags. These controls do
+  not prevent candidate or validator code from accessing host files or the host
+  network with the user's permissions.
 - Available today: optional `depends_on` stage graphs
   (`core/stage_scheduler.py`). Stages run one at a time in dependency order,
   and a failing stage prunes every stage that has not started yet. See

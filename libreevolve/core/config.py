@@ -940,6 +940,14 @@ def _require_feedback_metric_label(name: str, value: object) -> str:
     return value
 
 
+# Interpreter and dynamic-loader hooks are never part of validator environments.
+VALIDATOR_FORBIDDEN_ENV_NAMES = frozenset({
+    "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+})
+
+
 def canonicalize_env_var_allowlist(name: str, value: object) -> list[str]:
     if not isinstance(value, list):
         raise ConfigError(f"{name} must be a list of strings")
@@ -951,6 +959,8 @@ def canonicalize_env_var_allowlist(name: str, value: object) -> list[str]:
         env_name = item.strip().upper()
         if re.fullmatch(r"[A-Z_][A-Z0-9_]{0,127}", env_name) is None:
             raise ConfigError(f"{name} must be a list of manifest-safe environment variable names")
+        if env_name in VALIDATOR_FORBIDDEN_ENV_NAMES:
+            raise ConfigError(f"{name} contains a forbidden interpreter or loader variable")
         if env_name not in seen:
             seen.add(env_name)
             canonical.append(env_name)

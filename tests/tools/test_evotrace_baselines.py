@@ -1,0 +1,101 @@
+"""Offline checks for the caller-evaluated constant tuning baseline."""
+import ast
+import math
+import random
+
+import pytest
+
+from libreevolve.tools.constant_retuning_baseline import extract_constants, retune
+
+
+def test_spans_and_independent_literals_preserve_other_text():
+    source = 'é = "2"; a = -2; b = +2; c = 2 # 2\nflag = True\nx = 1e999\ny = 3j\n'
+    constants = extract_constants(source)
+    assert [c.value for c in constants] == [-2, 2, 2]
+    raw = source.encode()
+    assert [raw[c.start:c.end].decode() for c in constants] == ['-2', '+2', '2']
+    seen = []
+    result = retune(source, lambda code: seen.append(code) or 1, budget=3, seed=4,
+                    evolved_score=1)
+    assert result.evaluations == 3
+    assert len(seen) == 3
+    assert seen[0] == source
+    assert 'é = "2"' in seen[1] and '# 2\nflag = True\nx = 1e999\ny = 3j' in seen[1]
+    values = extract_constants(seen[1])
+    assert values[0].value != values[1].value
+    assert ast.dump(ast.parse(seen[1])).count('Assign') == ast.dump(ast.parse(source)).count('Assign')
+
+
+def test_quadratic_and_reproducible_local_rng():
+    source = 'def f(x):\n    return (x - 0.0) ** 2\n'
+    # Read the proposed first constant; no source is executed by the baseline.
+    def score(code):
+        x = extract_constants(code)[0].value
+        return (x - 1.0) ** 2
+    random.seed(17)
+    state = random.getstate()
+    result = retune(source, score, budget=100, seed=3, maximize=False, evolved_score=0.1)
+    assert result == retune(source, score, budget=100, seed=3, maximize=False, evolved_score=0.1)
+    assert random.getstate() == state
+    assert result.best_score < 0.01
+    assert result.evaluations == 100
+    assert result.evolved_better is False
+    assert 'def f(x):\n    return (x - ' in result.best_source
+
+
+def test_invalid_scores_and_exceptions_consume_budget():
+    scores = iter([float('nan'), None, True, float('inf'), 4.0, 2.0])
+    def evaluate(_):
+        score = next(scores)
+        if score is None:
+            raise ValueError('bad evaluation')
+        return score
+    result = retune('x = 1', evaluate, budget=6, seed=0, evolved_score=3)
+    assert result.evaluations == 6
+    assert result.best_score == 4
+    assert result.evolved_better is False
+    assert retune('x = 1', lambda _: math.nan, budget=2, evolved_score=1).best_source is None
+    assert retune('x = 1', lambda _: math.nan, budget=2, evolved_score=1).evolved_better is None
+
+
+def test_no_constants_and_seed_only_budget():
+    calls = []
+    result = retune('x = True\n', lambda s: calls.append(s) or 5, budget=8, evolved_score=6)
+    assert calls == ['x = True\n']
+    assert result.evaluations == 1 and result.best_score == 5 and result.evolved_better is True
+    assert retune('x=2', lambda _: 5, budget=1, evolved_score=5).evaluations == 1
+
+
+@pytest.mark.parametrize('kwargs', [dict(budget=0), dict(budget=True), dict(budget=1, evolved_score=float('nan')), dict(budget=1, maximize=1)])
+def test_reject_invalid_configuration_before_evaluation(kwargs):
+    calls = []
+    with pytest.raises(ValueError):
+        retune('x=1', lambda s: calls.append(s), **kwargs)
+    assert not calls
+
+
+def test_proposals_are_bounded_and_keep_structure():
+    source = 'def f(x):\n    if x > 10:\n        return x * -2 + 0.5\n    return x\n'
+    proposals = []
+    retune(source, lambda code: proposals.append(code) or 0, budget=25, seed=7)
+    class Mask(ast.NodeTransformer):
+        def visit_UnaryOp(self, node):
+            if isinstance(node.op, (ast.UAdd, ast.USub)) and isinstance(node.operand, ast.Constant) and type(node.operand.value) in (int, float):
+                return ast.Constant(value=0)
+            return self.generic_visit(node)
+        def visit_Constant(self, node):
+            return ast.Constant(value=0) if type(node.value) in (int, float) else node
+    structure = ast.dump(Mask().visit(ast.parse(source)))
+    for candidate in proposals[1:]:
+        assert ast.dump(Mask().visit(ast.parse(candidate))) == structure
+        values = [c.value for c in extract_constants(candidate)]
+        assert -10 <= values[0] <= 30
+        assert -6 <= values[1] <= 2
+        assert -1.5 <= values[2] <= 2.5
+
+
+def test_minimize_comparison_and_invalid_seed_can_recover():
+    values = iter([None, 2, 1])
+    result = retune('x=1', lambda _: next(values), budget=3, maximize=False, evolved_score=0)
+    assert result.evaluations == 3 and result.best_score == 1
+    assert result.evolved_better is True

@@ -194,6 +194,7 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `problems/benchmarks/matrix_results.py` reads bounded matrix sweep spaces, scalar fields and near-integrality diagnostics as canonical offline records. Approximate diagnostics do not certify a scheme; exact certification remains a separate check.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   Research dossiers under [docs](README.md#research) are documentation only.

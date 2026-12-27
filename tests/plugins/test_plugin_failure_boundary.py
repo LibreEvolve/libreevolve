@@ -1,0 +1,111 @@
+import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from libreevolve.core.plugin_failures import PluginFailureBoundary
+
+
+def fail(message="failure"):
+    raise RuntimeError(message)
+
+
+def rows(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_default_propagates_original_without_side_effects(tmp_path):
+    boundary = PluginFailureBoundary([object()], run_dir=tmp_path)
+    error = RuntimeError("original")
+
+    def hook():
+        raise error
+
+    with pytest.raises(RuntimeError) as caught:
+        boundary.invoke(0, "on_run_start", hook)
+    assert caught.value is error
+    assert boundary.active_slots == (0,)
+    assert boundary.quarantined_slots == ()
+    assert not list(tmp_path.iterdir())
+
+
+def test_threshold_across_hooks_and_independent_identical_plugins(tmp_path):
+    class Plugin:
+        pass
+
+    boundary = PluginFailureBoundary([Plugin(), Plugin()], policy="isolate", max_failures=2, run_dir=tmp_path)
+    assert boundary.invoke(0, "on_run_start", fail).status == "failed"
+    assert boundary.invoke(1, "on_run_start", lambda: None).status == "success"
+    result = boundary.invoke(0, "on_generation_end", fail)
+    assert result.status == "failed"
+    assert boundary.active_slots == (1,)
+    assert boundary.quarantined_slots == (0,)
+    for _ in range(3):
+        assert boundary.invoke(0, "on_run_end", lambda: pytest.fail("called")).status == "skipped"
+    assert boundary.invoke(1, "on_run_end", lambda: 42).value == 42
+    records = rows(tmp_path / "plugin_failures.jsonl")
+    assert [(r["slot"], r["hook"], r["failure_count"], r["quarantined"]) for r in records] == [
+        (0, "on_run_start", 1, False), (0, "on_generation_end", 2, True)
+    ]
+
+
+def test_diagnostics_do_not_retain_error_text(tmp_path):
+    boundary = PluginFailureBoundary([object()], policy="isolate", run_dir=tmp_path)
+    secret = "password=hunter2 " + "z" * 10000  # pragma: allowlist secret
+    boundary.invoke(0, "on_run_start", lambda: fail(secret))
+    text = (tmp_path / "plugin_failures.jsonl").read_text()
+    assert "hunter2" not in text and "z" * 100 not in text
+    assert len(text) < 1024
+    assert rows(tmp_path / "plugin_failures.jsonl")[0]["error"] == "[REDACTED]"
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(), asyncio.CancelledError()])
+def test_interruption_propagates_without_state_or_log(tmp_path, error):
+    boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
+
+    def hook():
+        raise error
+
+    with pytest.raises(type(error)) as caught:
+        boundary.invoke(0, "on_run_start", hook)
+    assert caught.value is error
+    assert boundary.active_slots == (0,)
+    assert not list(tmp_path.iterdir())
+
+
+def test_log_failure_propagates_and_failure_still_counts(tmp_path, monkeypatch):
+    boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
+
+    def bad_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("libreevolve.core.plugin_failures.append_strict_jsonl", bad_write)
+    with pytest.raises(OSError, match="disk full"):
+        boundary.invoke(0, "on_run_start", fail)
+    assert boundary.quarantined_slots == (0,)
+    assert boundary.invoke(0, "on_run_start", fail).status == "skipped"
+
+
+@pytest.mark.parametrize("threshold", [0, -1, True, 1.5, "2"])
+def test_invalid_threshold_rejected(threshold):
+    with pytest.raises(ValueError):
+        PluginFailureBoundary([], policy="isolate", max_failures=threshold)
+
+
+def test_invalid_policy_and_slot_refused_without_hook_or_file(tmp_path):
+    with pytest.raises(ValueError):
+        PluginFailureBoundary([], policy="other")
+    boundary = PluginFailureBoundary([object()], policy="isolate", run_dir=tmp_path)
+    for slot in (-1, 1, True, "0"):
+        with pytest.raises((IndexError, TypeError)):
+            boundary.invoke(slot, "on_run_start", lambda: pytest.fail("called"))
+    assert not list(tmp_path.iterdir())
+
+
+def test_concurrent_calls_cannot_pass_quarantine_threshold():
+    boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(lambda _: boundary.invoke(0, "on_run_start", fail).status, range(20)))
+    assert outcomes.count("failed") == 1
+    assert outcomes.count("skipped") == 19

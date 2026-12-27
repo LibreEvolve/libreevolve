@@ -225,3 +225,38 @@ def test_integer_literals_beyond_float_range_are_tuned(sign):
     values = [extract_constants(code)[0].value for code in seen[1:]]
     assert all(type(value) is int and -limit <= value <= limit for value in values)
     assert len(set(values)) > 1
+
+
+def test_long_flat_sum_visits_every_literal_and_uses_budget():
+    source = 'x = ' + '+'.join(['1'] * 1200)
+    compile(source, '<seed>', 'exec')
+    constants = extract_constants(source)
+    assert [item.start for item in constants] == list(range(4, len(source), 2))
+    seen = []
+    result = retune(source, lambda code: seen.append(code) or 0, budget=3)
+    assert result.evaluations == len(seen) == 3
+    assert seen[0] == source
+    assert len(set(seen)) == 3
+
+
+@pytest.mark.parametrize('inner', ['1', '\n # keep grouping\n 1\n', '1 + 1'])
+@pytest.mark.parametrize('suffix', ['', ' ** n'])
+def test_proposals_compile_at_parenthesis_limit(inner, suffix):
+    source = 'x = ' + '(' * 200 + inner + ')' * 200 + suffix
+    seen = []
+    retune(source, lambda code: seen.append(code) or 0, budget=3, seed=6)
+    assert seen[0] == source
+    assert len(set(seen)) == 3
+    for code in seen:
+        compile(code, '<proposal>', 'exec')
+    assert any('-' in code for code in seen)
+
+
+def test_replacements_preserve_keyword_boundary_and_attribute_precedence():
+    source = 'def f(): return.5 + 1 .imag'
+    seen = []
+    retune(source, lambda code: seen.append(code) or 0, budget=2, seed=2)
+    expression = ast.parse(seen[1]).body[0].body[0].value
+    assert isinstance(expression.left, ast.Constant)
+    assert isinstance(expression.right, ast.Attribute)
+    assert isinstance(expression.right.value, ast.UnaryOp)

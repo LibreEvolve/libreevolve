@@ -23,6 +23,18 @@ class Constant:
     value: int | float
     number_start: int | None = None
     number_end: int | None = None
+    needs_grouping: bool = False
+
+
+def _needs_grouping(node: ast.Constant, parent: ast.AST | None) -> bool:
+    # A new unary minus binds less tightly than powers, primary expressions
+    # and await. Existing parentheses are included in the parent's span only.
+    if isinstance(parent, ast.Await):
+        return (parent.end_lineno, parent.end_col_offset) == (node.end_lineno, node.end_col_offset)
+    if isinstance(parent, (ast.Attribute, ast.Call, ast.Subscript)) or (
+            isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Pow)):
+        return (parent.lineno, parent.col_offset) == (node.lineno, node.col_offset)
+    return False
 
 
 def extract_constants(source: str) -> list[Constant]:
@@ -34,28 +46,8 @@ def extract_constants(source: str) -> list[Constant]:
         offsets.append(offsets[-1] + len(line))
     found: list[Constant] = []
 
-    def visit(node: ast.AST) -> None:
-        # Pattern values and mapping keys have a restricted literal grammar.
-        # Leave them unchanged while still visiting the mapping's subpatterns.
-        if isinstance(node, ast.MatchValue):
-            return
-        if isinstance(node, ast.MatchMapping):
-            for pattern in node.patterns:
-                visit(pattern)
-            return
-        if (isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub))
-                and isinstance(node.operand, ast.Constant)
-                and type(node.operand.value) in (int, float)):
-            add(node, node.operand.value, -1 if isinstance(node.op, ast.USub) else 1, node.operand)
-            return
-        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-            add(node, node.value, 1)
-            return
-        for child in ast.iter_child_nodes(node):
-            visit(child)
-
     def add(node: ast.AST, value: int | float, sign: int,
-            operand: ast.Constant | None = None) -> None:
+            operand: ast.Constant | None = None, *, needs_grouping: bool = False) -> None:
         number = value * sign
         if isinstance(number, int) or math.isfinite(number):
             assert node.end_lineno is not None and node.end_col_offset is not None
@@ -63,9 +55,29 @@ def extract_constants(source: str) -> list[Constant]:
                                   offsets[node.end_lineno - 1] + node.end_col_offset,
                                   number,
                                   offsets[operand.lineno - 1] + operand.col_offset if operand else None,
-                                  offsets[operand.end_lineno - 1] + operand.end_col_offset if operand else None))
+                                  offsets[operand.end_lineno - 1] + operand.end_col_offset if operand else None,
+                                  needs_grouping))
 
-    visit(tree)
+    stack: list[tuple[ast.AST, ast.AST | None]] = [(tree, None)]
+    while stack:
+        node, parent = stack.pop()
+        # Pattern values and mapping keys have a restricted literal grammar.
+        # Leave them unchanged while still visiting the mapping's subpatterns.
+        if isinstance(node, ast.MatchValue):
+            continue
+        if isinstance(node, ast.MatchMapping):
+            stack.extend((pattern, node) for pattern in node.patterns)
+            continue
+        if (isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub))
+                and isinstance(node.operand, ast.Constant)
+                and type(node.operand.value) in (int, float)):
+            add(node, node.operand.value, -1 if isinstance(node.op, ast.USub) else 1, node.operand)
+            continue
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            add(node, node.value, 1, needs_grouping=_needs_grouping(node, parent))
+            continue
+        stack.extend((child, node) for child in ast.iter_child_nodes(node))
+
     return sorted(found, key=lambda item: item.start)
 
 
@@ -141,7 +153,12 @@ def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
             for item in constants:
                 value = _sample(item.value, rng)
                 if item.number_start is None:
-                    replacement = ('(' + repr(value) + ')').encode('ascii')
+                    replacement = repr(value).encode('ascii')
+                    if item.needs_grouping:
+                        replacement = b'(' + replacement + b')'
+                    elif item.start and raw[item.start - 1:item.start].isalpha():
+                        # Keep a leading-dot literal separate from e.g. return.5.
+                        replacement = b' ' + replacement
                 else:
                     sign = b'-' if math.copysign(1.0, value) < 0 else b'+'
                     replacement = (sign + raw[item.start + 1:item.number_start]

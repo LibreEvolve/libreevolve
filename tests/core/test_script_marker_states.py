@@ -105,3 +105,43 @@ def test_html_comment_tokens_inside_strings_and_comments_are_not_quarantined():
     assert scan('const s = "<!-- -->"; /* <!-- --> */\n// marker\n') == (
         ['code', 'code'], 'code', False
     )
+
+
+@pytest.mark.parametrize('operand', [
+    'obj.return', 'obj?.throw', 'obj. /* note */\n defaultValue.delete',
+    'obj. /* note */\n in', 'this.#return', 'of', 'yield', 'await',
+    '/a/', '/[a/]/gi', 'π', 'e\u0301', r'\u{61}return', 'value!',
+])
+def test_division_cannot_swallow_template_opener(operand):
+    text = f'const x = {operand} / `a/b\n// EVOLVE-BLOCK-START\n// EVOLVE-BLOCK-END\n`; // `'
+    states, final, ambiguous = scan(text)
+    assert states[-3:-1] == ['string_literal', 'string_literal']
+    assert final == 'code'
+    assert ambiguous
+
+
+def test_return_still_allows_a_regex():
+    assert scan('function f() { return /[`]/g; }\n// marker') == (
+        ['code', 'code'], 'code', False
+    )
+
+
+@pytest.mark.parametrize('newline', ['\n', '\r\n', '\r'])
+def test_hashbang_cannot_open_a_template(newline):
+    text = newline.join([
+        '#!/bin/node `', 'const t = `', '// EVOLVE-BLOCK-START',
+        '// EVOLVE-BLOCK-END', '`; // `',
+    ])
+    assert scan(text) == (
+        ['code', 'code', 'string_literal', 'string_literal', 'string_literal'],
+        'code', False,
+    )
+
+
+@pytest.mark.parametrize('name', ['_Box', '$Box', 'ⅣBox', ' _Box'])
+def test_jsx_opener_quarantines_text_even_when_closing_tag_is_hidden(name):
+    text = f'const x = <{name}>\n// EVOLVE-BLOCK-START\n// EVOLVE-BLOCK-END\n// </{name}>;'
+    states, final, ambiguous = scan(text)
+    assert ambiguous
+    assert all(state != 'code' for state in states[1:])
+    assert final != 'code'

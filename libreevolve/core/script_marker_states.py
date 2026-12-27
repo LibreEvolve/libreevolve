@@ -8,10 +8,17 @@ separators and HTML-like script comments are also treated conservatively.
 
 import re
 
-_WORD = re.compile(r"[A-Za-z_$][\w$]*|\d+(?:\.\d+)?")
+# Keep non-ASCII identifier parts (including combining marks) and Unicode
+# escapes together so a keyword suffix cannot change the slash context.
+_WORD = re.compile(
+    r"\d+(?:\.\d+)?|(?:[a-zA-Z0-9_$]|[^\x00-\x7f\s\ufeff]|\\u\{[\da-fA-F]+\})+"
+)
+_JSX_OPEN = re.compile(r"<(?:[a-zA-Z_$/>]|[^\x00-\x7f])")
+# Contextual words (of, yield, await) may be identifiers. A slash after
+# them must take the ambiguous division path.
 _EXPR_KEYWORDS = {
     "return", "throw", "case", "delete", "void", "typeof", "instanceof",
-    "in", "of", "new", "yield", "await", "else", "do",
+    "in", "new", "else", "do",
 }
 
 
@@ -35,7 +42,7 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
             return "string_literal"
         return "code"
 
-    for line in lines:
+    for index, line in enumerate(lines):
         states.append(public_state())
         body = line.removesuffix("\n").removesuffix("\r")
         # The caller's physical lines can contain JavaScript line terminators.
@@ -43,6 +50,8 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
         # not trust any marker states in a file containing either separator.
         if "\u2028" in body or "\u2029" in body:
             ambiguous = True
+        if index == 0 and body.startswith(("#!", "\ufeff#!")):
+            continue
         i = 0
         while i < len(body):
             frame = stack[-1]
@@ -75,19 +84,25 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
                     stack.pop()
                     i += 1
                     if kind == "regex":
+                        stack[-1]["expect"] = False
                         while i < len(body) and body[i].isalpha():
                             i += 1
                 else:
                     i += 1
                 continue
-            if char.isspace():
+            if char.isspace() or char == "\ufeff":
                 i += 1
+                continue
             elif body.startswith("//", i):
                 break
             elif body.startswith("/*", i):
                 stack.append({"kind": "comment"})
                 i += 2
-            elif body.startswith(("<!--", "-->"), i):
+                continue
+
+            # Whitespace and comments may separate a dot from its property.
+            property_name = frame.pop("property", False)
+            if body.startswith(("<!--", "-->"), i):
                 # Their interpretation depends on script and line context.
                 ambiguous = True
                 stack.append({"kind": "jsx"})
@@ -109,11 +124,19 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
                     ambiguous = True
                     frame["expect"] = True
                 i += 1
-            elif char == "<" and i + 1 < len(body) and (
-                body[i + 1].isalpha() or body[i + 1] in "/>"
+            elif char == "<" and (
+                _JSX_OPEN.match(body, i)
+                or (frame["expect"] and (i + 1 == len(body) or body[i + 1].isspace()))
             ):
                 ambiguous = True
                 stack.append({"kind": "jsx"})
+                i += 1
+            elif char in ".#":
+                frame["property"] = True
+                frame["expect"] = False
+                i += 1
+            elif char == "!":
+                # Prefix negation or TypeScript postfix non-null assertion.
                 i += 1
             elif char == "{" and len(stack) > 1:
                 frame["depth"] += 1
@@ -129,10 +152,10 @@ def _scan_js_ts(lines: list[str]) -> tuple[list[str], str, bool]:
             else:
                 word = _WORD.match(body, i)
                 if word:
-                    frame["expect"] = word.group() in _EXPR_KEYWORDS
+                    frame["expect"] = not property_name and word.group() in _EXPR_KEYWORDS
                     i = word.end()
                 else:
-                    frame["expect"] = char not in ")]}."
+                    frame["expect"] = char not in ")]}"
                     i += 1
         if line.endswith(("\r", "\n")):
             kind = stack[-1]["kind"]

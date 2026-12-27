@@ -545,18 +545,15 @@ class PromptDatabase:
             quarantine_snapshot_retention_mode=self._quarantine_snapshot_retention_mode,
         )
         validate_prompt_program(parent)
-        previous_uses = parent.uses
-        previous_reward_sum = parent.reward_sum
-        previous_metadata = dict(parent.metadata)
+        staged_parent = _copy_prompt_program(parent)
         penalty_raw = self._reward_bounds[0]
         penalty_normalized = self._normalize_reward(penalty_raw)
-        parent.uses += 1
-        parent.reward_sum += penalty_normalized
-        rejected = list(parent.metadata.get("rejected_prompt_mutations", []))
+        staged_parent.uses += 1
+        staged_parent.reward_sum += penalty_normalized
+        rejected = list(staged_parent.metadata.get("rejected_prompt_mutations", []))
         rejected.append({"generation": generation, "error": error})
-        parent.metadata = dict(parent.metadata)
-        parent.metadata["rejected_prompt_mutations"] = rejected
-        parent.metadata["last_prompt_penalty"] = {
+        staged_parent.metadata["rejected_prompt_mutations"] = rejected
+        staged_parent.metadata["last_prompt_penalty"] = {
             "reason": "invalid_mutation",
             "generation": generation,
             "mode": self._reward_mode,
@@ -565,14 +562,13 @@ class PromptDatabase:
             "bounds": [self._reward_bounds[0], self._reward_bounds[1]],
             "error": error,
         }
-        try:
-            self._write("penalty", parent)
-        except Exception:
-            parent.uses = previous_uses
-            parent.reward_sum = previous_reward_sum
-            parent.metadata = previous_metadata
-            raise
-        self._publish_snapshot()
+        snapshot = tuple(
+            _copy_prompt_program(staged_parent if p.id == parent.id else p)
+            for p in self._programs.values()
+        )
+        self._write("penalty", staged_parent)
+        self._programs[parent.id] = staged_parent
+        self._snapshot = snapshot
 
     def _write_reference_error(
         self,

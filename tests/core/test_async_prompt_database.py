@@ -128,3 +128,46 @@ def test_readers_see_committed_snapshot_during_write(tmp_path, monkeypatch):
             release.set()
         write.result(timeout=10)
     assert db.select().uses == 1
+
+
+def test_invalid_rejection_does_not_poison_later_updates(tmp_path):
+    db = PromptDatabase(tmp_path, templates=['first {task}', 'second {task}'])
+    first, second = db.all()
+    history = tmp_path / 'prompt_history.jsonl'
+    before = history.read_bytes()
+
+    with pytest.raises(ValueError, match='display-safe'):
+        db.reject_mutation(first.id, 'bad', 1, 'bad\u200bfield')
+
+    assert history.read_bytes() == before
+    assert [p.to_dict() for p in db.all()] == [first.to_dict(), second.to_dict()]
+    db.record_result(second.id, 0.5)
+    records = [json.loads(line) for line in history.read_text().splitlines()]
+    assert [record['event'] for record in records] == ['add', 'add', 'score']
+    assert db.all()[1].uses == 1
+    assert db.all()[1].reward_sum == 0.5
+    assert [p.to_dict() for p in PromptDatabase(tmp_path).all()] == [p.to_dict() for p in db.all()]
+
+
+def test_rejection_write_failure_keeps_parent_and_snapshot(tmp_path, monkeypatch):
+    db = PromptDatabase(tmp_path, templates=['parent {task}'])
+    parent = db.select()
+    history = tmp_path / 'prompt_history.jsonl'
+    before = history.read_bytes()
+    original_write = db._write
+
+    def fail_write(event, program):
+        assert event == 'penalty'
+        assert program.uses == 1
+        assert db._programs[parent.id].uses == 0
+        raise OSError('write failed')
+
+    monkeypatch.setattr(db, '_write', fail_write)
+    with pytest.raises(OSError, match='write failed'):
+        db.reject_mutation(parent.id, 'bad', 1, 'invalid')
+    assert db.all()[0].to_dict() == parent.to_dict()
+    assert history.read_bytes() == before
+    monkeypatch.setattr(db, '_write', original_write)
+    db.reject_mutation(parent.id, 'bad', 1, 'invalid')
+    assert db.all()[0].uses == 1
+    assert PromptDatabase(tmp_path).all()[0].to_dict() == db.all()[0].to_dict()

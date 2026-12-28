@@ -21,6 +21,8 @@ from ._path_policy import safe_relative_path
 SCHEMA = "libreevolve.matrix_artifact_inventory.v1"
 DEFAULT_MAX_FILES = 128
 DEFAULT_MAX_BYTES = 64 * 1024 * 1024
+MAX_NAME_LENGTH = 4096
+MAX_NAME_COMPONENTS = 64
 _CHUNK = 64 * 1024
 
 
@@ -45,6 +47,9 @@ def _names(names: Iterable[str], max_files: int) -> list[str]:
         for name in names:
             if len(result) >= max_files:
                 raise InventoryError("file limit exceeded")
+            if (not isinstance(name, str) or len(name) > MAX_NAME_LENGTH
+                    or name.count("/") >= MAX_NAME_COMPONENTS):
+                raise InventoryError("invalid relative name")
             path = safe_relative_path(name)
             if path is None or "\\" in name or path.as_posix() != name or name == ".":
                 raise InventoryError("invalid relative name")
@@ -86,7 +91,8 @@ def inventory_artifacts(
     """Inventory explicit names, bounding count and total bytes before reading.
 
     Records contain sorted POSIX relative names, byte lengths, content SHA-256,
-    and a digest over the schema and file records in canonical JSON. Files that
+    and a digest over the schema and file records in canonical JSON. Names are
+    limited to 4096 characters and 64 components. Files that
     change while read are refused. No file contents or root path are returned.
     """
     _limits(max_files, max_bytes)

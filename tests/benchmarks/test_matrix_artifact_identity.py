@@ -1,11 +1,36 @@
 import os
 import pytest
 
+from libreevolve.problems.benchmarks import matrix_artifact_identity as identity
 from libreevolve.problems.benchmarks.matrix_artifact_identity import (
     InventoryError,
     inventory_artifacts,
     recheck_inventory,
 )
+
+
+@pytest.mark.parametrize("name", ["a/" * 10000 + "a", "a" * 4097, "a/" * 64 + "a"])
+def test_oversized_names_rejected_before_path_parsing(tmp_path, monkeypatch, name):
+    def forbidden(_name):
+        pytest.fail("oversized name reached path parsing")
+
+    monkeypatch.setattr(identity, "safe_relative_path", forbidden)
+    with pytest.raises(InventoryError, match="invalid relative name"):
+        inventory_artifacts(tmp_path, [name], max_files=1, max_bytes=0)
+    record = {
+        "schema": identity.SCHEMA,
+        "files": [{"path": name, "size_bytes": 0, "sha256": "0" * 64}],
+        "sha256": "0" * 64,
+    }
+    assert not recheck_inventory(tmp_path, record, max_files=1, max_bytes=0)
+
+
+def test_name_bounds_include_limit():
+    assert identity._names(["a/" * 63 + "a"], 1) == ["a/" * 63 + "a"]
+    name = "/".join(["a" * 64] * 63 + ["b" * 64])
+    assert len(name) == 4159
+    name = name[:4096]
+    assert identity._names([name], 1) == [name]
 
 
 needs_safe_open = pytest.mark.skipif(

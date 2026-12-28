@@ -2,20 +2,30 @@
 
 from math import ceil
 from random import Random
+from collections.abc import Sequence
+from typing import TypedDict
 
 Q = 97
 GENERATOR = 5
 REGISTER_CAPACITY = 32
 
 
-def _roots(n):
+class EvaluationResult(TypedDict):
+    quality: float
+    simulated_cycles: int
+    spill_cycles: int
+    is_valid: bool
+
+
+def _roots(n: int) -> tuple[int, int]:
     if n not in (8, 16):
         raise ValueError('supported lengths are 8 and 16')
     psi = pow(GENERATOR, (Q - 1) // (2 * n), Q)
     return psi, psi * psi % Q
 
 
-def scheduled_transform(values, vector_tile, register_tile, *, inverse=False, negacyclic=False):
+def scheduled_transform(values: Sequence[int], vector_tile: int, register_tile: int, *,
+                        inverse: bool = False, negacyclic: bool = False) -> list[int]:
     """Execute a tiled direct transform; tiles group output rows and input columns."""
     n = len(values)
     psi, omega = _roots(n)
@@ -38,7 +48,8 @@ def scheduled_transform(values, vector_tile, register_tile, *, inverse=False, ne
     return result
 
 
-def reference_transform(values, *, inverse=False, negacyclic=False):
+def reference_transform(values: Sequence[int], *, inverse: bool = False,
+                        negacyclic: bool = False) -> list[int]:
     """Direct definition, separate from the tiled execution loops."""
     n = len(values)
     psi, omega = _roots(n)
@@ -57,14 +68,16 @@ def reference_transform(values, *, inverse=False, negacyclic=False):
     return out
 
 
-def scheduled_product(a, b, vector_tile, register_tile, *, negacyclic=False):
+def scheduled_product(a: Sequence[int], b: Sequence[int], vector_tile: int,
+                      register_tile: int, *, negacyclic: bool = False) -> list[int]:
     left = scheduled_transform(a, vector_tile, register_tile, negacyclic=negacyclic)
     right = scheduled_transform(b, vector_tile, register_tile, negacyclic=negacyclic)
     return scheduled_transform([x * y % Q for x, y in zip(left, right)], vector_tile,
                                register_tile, inverse=True, negacyclic=negacyclic)
 
 
-def reference_product(a, b, *, negacyclic=False):
+def reference_product(a: Sequence[int], b: Sequence[int], *,
+                      negacyclic: bool = False) -> list[int]:
     n = len(a)
     result = [0] * n
     for i, x in enumerate(a):
@@ -74,7 +87,8 @@ def reference_product(a, b, *, negacyclic=False):
     return [x % Q for x in result]
 
 
-def transform_cost(n, vector_tile, register_tile, *, inverse=False, negacyclic=False):
+def transform_cost(n: int, vector_tile: int, register_tile: int, *,
+                   inverse: bool = False, negacyclic: bool = False) -> tuple[int, int]:
     """Return (cycles, spill cycles) for one tiled transform in the model."""
     cycles = spills = 0
     for row in range(0, n, register_tile):
@@ -94,11 +108,11 @@ def transform_cost(n, vector_tile, register_tile, *, inverse=False, negacyclic=F
     return cycles + spills, spills
 
 
-def _invalid():
+def _invalid() -> EvaluationResult:
     return {'quality': 0.0, 'simulated_cycles': 0, 'spill_cycles': 0, 'is_valid': False}
 
 
-def evaluate(code):
+def evaluate(code: str) -> EvaluationResult:
     """Validate candidate tile choices and score a fixed deterministic corpus."""
     try:
         namespace = {}
@@ -138,5 +152,5 @@ def evaluate(code):
                     cycles += ceil(n / 4)  # pointwise product
         return {'quality': 1.0 / cycles, 'simulated_cycles': cycles,
                 'spill_cycles': spills, 'is_valid': True}
-    except BaseException:
+    except Exception:
         return _invalid()

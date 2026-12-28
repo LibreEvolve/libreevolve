@@ -1,5 +1,8 @@
 from pathlib import Path
 from random import Random
+import inspect
+import runpy
+import typing
 
 import pytest
 
@@ -56,3 +59,28 @@ def test_spill_threshold_changes_deterministic_score():
 def test_seed_and_bad_candidate():
     assert validate.evaluate(SEED.read_text())['is_valid']
     assert not validate.evaluate('raise RuntimeError()')['is_valid']
+
+
+def test_benchmark_interfaces_are_annotated():
+    functions = [value for name, value in vars(validate).items()
+                 if inspect.isfunction(value) and value.__module__ == validate.__name__]
+    functions.append(runpy.run_path(str(SEED))['choose_tiles'])
+    for function in functions:
+        hints = typing.get_type_hints(function)
+        assert 'return' in hints
+        assert all(name in hints for name in inspect.signature(function).parameters)
+    assert typing.get_type_hints(functions[-1])['return'] == tuple[int, int]
+
+
+@pytest.mark.parametrize('exception', [KeyboardInterrupt, SystemExit])
+def test_candidate_cancellation_propagates(exception):
+    with pytest.raises(exception):
+        validate.evaluate(f'raise {exception.__name__}()')
+
+
+def test_scoring_cancellation_propagates(monkeypatch):
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(validate, 'transform_cost', interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        validate.evaluate(SEED.read_text())

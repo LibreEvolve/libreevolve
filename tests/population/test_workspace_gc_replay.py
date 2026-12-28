@@ -1,0 +1,92 @@
+import json
+import shutil
+
+import pytest
+
+from libreevolve.core import workspace_retention as wr
+
+
+GC_ID = "a" * 32
+OTHER_ID = "b" * 32
+
+
+def mark(gc_id=GC_ID, victims=None):
+    return {"schema": wr.WORKSPACE_GC_JOURNAL_SCHEMA, "op": "mark", "gc_id": gc_id,
+            "policy": "elites_only", "victims": victims if victims is not None else ["one"],
+            "roots_sha256": "c" * 64}
+
+
+def commit(gc_id=GC_ID, deleted=None, restored=None, recovered=False):
+    return {"schema": wr.WORKSPACE_GC_JOURNAL_SCHEMA, "op": "commit", "gc_id": gc_id,
+            "deleted": deleted if deleted is not None else ["one"],
+            "restored": restored if restored is not None else [], "recovered": recovered}
+
+
+def setup_store(tmp_path):
+    store = tmp_path / wr.CANDIDATE_WORKSPACE_STORE
+    store.mkdir()
+    for name in ("one", "two", f".trash-{GC_ID}-one", ".staging-test"):
+        (store / name).mkdir()
+        (store / name / "data").write_bytes(name.encode())
+    (tmp_path / "history.jsonl").write_text(
+        ''.join(json.dumps({"id": name}) + '\n' for name in ("one", "two")), encoding="utf-8"
+    )
+    return store
+
+
+def snapshot(store):
+    return {str(p.relative_to(store)): p.read_bytes() if p.is_file() else None
+            for p in store.rglob('*')}
+
+
+def lines(*records):
+    return ''.join(json.dumps(r) + '\n' for r in records).encode()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("bad", [
+    b'{"schema":"x","schema":"y"}\n', b'{"x":NaN}\n', b'\xff\n', b'[]\n',
+    lines(mark(gc_id="../escape")), lines(mark(gc_id="A" * 32)),
+    lines(mark(victims=["one", "one"])), lines(mark(victims=[None])),
+    lines({**mark(), "policy": "invalid"}), lines({**mark(), "roots_sha256": "bad"}),
+    lines({**mark(), "op": []}), lines({**mark(), "victims": "one"}),
+    lines(mark(), mark(victims=["two"])), lines(mark(), mark(OTHER_ID, ["one"])),
+    lines(commit()), lines(mark(), commit(), commit()),
+    lines(mark(), commit(deleted=["two"])),
+    lines(mark(), commit(deleted=["one"], restored=["one"])),
+    lines(mark(), commit(recovered=1)), lines(mark(), {**commit(), "deleted": ["one", "one"]}),
+    lines(mark(), {**commit(), "restored": None}),
+    lines(mark(), commit(), mark()),
+    lines(mark()) + (json.dumps(mark(OTHER_ID, ["two"]))[:-1] + ', "gc_id": "' + OTHER_ID + '"}\n').encode(),
+    lines(mark()) + b'{"invalid": true}\n',
+])
+def test_bad_complete_journal_never_changes_store(tmp_path, dry_run, bad):
+    store = setup_store(tmp_path)
+    journal = store / wr.GC_JOURNAL_NAME
+    journal.write_bytes(bad + b'{"torn":')
+    before = snapshot(store)
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=wr.RetentionRoots(), dry_run=dry_run)
+    assert snapshot(store) == before
+
+
+def test_interrupted_sweep_restores_new_pin_once(tmp_path):
+    store = setup_store(tmp_path)
+    # Model an atomic rename of the original entry, then a torn journal append.
+    shutil.rmtree(store / "one")
+    trash = store / f".trash-{GC_ID}-one"
+    original = snapshot(trash)
+    journal = store / wr.GC_JOURNAL_NAME
+    journal.write_bytes(lines(mark(victims=["one", "two"])) + b'{"torn":\xff')
+    roots = wr.RetentionRoots(pinned_ids=frozenset({"one"}))
+    dry = wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots, dry_run=True)
+    assert dry.recovered[0]["pending_victims"] == ["one", "two"]
+    assert snapshot(trash) == original
+    report = wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots)
+    assert report.recovered[0]["restored"] == ["one"]
+    assert report.recovered[0]["deleted"] == ["two"]
+    assert snapshot(store / "one") == original
+    assert not trash.exists()
+    assert not (store / "two").exists()
+    assert wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots).recovered == ()
+    assert [r["op"] for r in wr.read_workspace_gc_journal(tmp_path)] == ["mark", "commit"]

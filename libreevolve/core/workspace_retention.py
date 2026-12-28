@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -51,7 +52,11 @@ from libreevolve.core.candidate import (
     tree_sha256_from_digests,
     workspace_file_digests,
 )
-from libreevolve.core.jsonl import StrictJsonlError, iter_strict_jsonl_objects
+from libreevolve.core.jsonl import (
+    StrictJsonlError,
+    iter_strict_jsonl_objects,
+    reject_duplicate_json_object_names,
+)
 from libreevolve.core.path_utils import is_path_link
 from libreevolve.population.program import Program, validate_program_identity
 
@@ -686,6 +691,14 @@ def _repair_torn_journal_tail(journal: Path) -> None:
         os.fsync(handle.fileno())
 
 
+def _journal_ids(value: object) -> bool:
+    return (
+        isinstance(value, list)
+        and all(isinstance(item, str) and _is_program_id(item) for item in value)
+        and len(value) == len(set(value))
+    )
+
+
 def _read_journal(journal: Path) -> list[dict[str, Any]]:
     if is_path_link(journal):
         raise WorkspaceRetentionError("workspace GC journal is a link")
@@ -693,39 +706,84 @@ def _read_journal(journal: Path) -> list[dict[str, Any]]:
         return []
     data = journal.read_bytes()
     complete = data[: data.rfind(b"\n") + 1] if not data.endswith(b"\n") else data
-    records = []
-    for number, raw in enumerate(complete.decode("utf-8").splitlines(), start=1):
+    records: list[dict[str, Any]] = []
+    marks: dict[str, set[str]] = {}
+    active: dict[str, set[str]] = {}
+
+    def reject_constant(value: str) -> None:
+        raise ValueError(f"invalid JSON constant: {value}")
+
+    for number, raw in enumerate(complete.splitlines(), start=1):
         try:
-            record = json.loads(raw)
-        except ValueError as exc:
+            record = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=reject_duplicate_json_object_names,
+                parse_constant=reject_constant,
+            )
+            if (
+                not isinstance(record, dict)
+                or record.get("schema") != WORKSPACE_GC_JOURNAL_SCHEMA
+            ):
+                raise ValueError("invalid schema")
+            gc_id = record.get("gc_id")
+            if not isinstance(gc_id, str) or re.fullmatch(r"[0-9a-f]{32}", gc_id) is None:
+                raise ValueError("invalid transaction id")
+            op = record.get("op")
+            if op == "mark":
+                victims = record.get("victims")
+                policy = record.get("policy")
+                digest = record.get("roots_sha256")
+                if (
+                    not _journal_ids(victims)
+                    or not isinstance(policy, str)
+                    or policy not in WORKSPACE_RETENTION_POLICIES
+                    or not isinstance(digest, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                    or gc_id in marks
+                ):
+                    raise ValueError("invalid mark")
+                victim_set = set(victims)
+                if any(victim_set & pending for pending in active.values()):
+                    raise ValueError("overlapping pending marks")
+                marks[gc_id] = victim_set
+                active[gc_id] = victim_set
+            elif op == "commit":
+                deleted = record.get("deleted")
+                restored = record.get("restored")
+                if (
+                    gc_id not in active
+                    or not _journal_ids(deleted)
+                    or not _journal_ids(restored)
+                    or not isinstance(record.get("recovered"), bool)
+                ):
+                    raise ValueError("invalid commit")
+                deleted_set, restored_set = set(deleted), set(restored)
+                if (
+                    deleted_set & restored_set
+                    or not (deleted_set | restored_set) <= active[gc_id]
+                ):
+                    raise ValueError("commit does not match mark")
+                del active[gc_id]
+            else:
+                raise ValueError("invalid operation")
+        except (ValueError, TypeError, RecursionError) as exc:
             raise WorkspaceRetentionError(
                 f"workspace GC journal line {number} is malformed"
             ) from exc
-        if (
-            not isinstance(record, dict)
-            or record.get("schema") != WORKSPACE_GC_JOURNAL_SCHEMA
-            or record.get("op") not in {"mark", "commit"}
-            or not isinstance(record.get("gc_id"), str)
-        ):
-            raise WorkspaceRetentionError(
-                f"workspace GC journal line {number} is malformed"
-            )
         records.append(record)
     return records
 
 
 def _pending_transactions(journal: Path) -> list[dict[str, Any]]:
     marks: dict[str, dict[str, Any]] = {}
-    committed: set[str] = set()
     for record in _read_journal(journal):
         if record["op"] == "mark":
-            victims = record.get("victims")
-            if not isinstance(victims, list) or not all(_is_program_id(v) for v in victims):
-                raise WorkspaceRetentionError("workspace GC journal mark is malformed")
-            marks[record["gc_id"]] = {"gc_id": record["gc_id"], "victims": list(victims)}
+            marks[record["gc_id"]] = {
+                "gc_id": record["gc_id"], "victims": list(record["victims"])
+            }
         else:
-            committed.add(record["gc_id"])
-    return [tx for gc_id, tx in marks.items() if gc_id not in committed]
+            del marks[record["gc_id"]]
+    return list(marks.values())
 
 
 def _pending_victims(pending: list[dict[str, Any]]) -> set[str]:

@@ -587,28 +587,40 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
     assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
-    scorer = next(entry for entry in entries if "symbolic_regression.py" in entry)
+    allocation, = [entry for entry in entries if "offline register-allocation scoring kernel" in entry]
+    sqlite, = [entry for entry in entries if "internal SQLite scorer" in entry]
+    covering, = [entry for entry in entries if "standalone online bin-covering helper" in entry]
+    consensus, = [entry for entry in entries if "standalone DNA consensus scorer" in entry]
+    circle, = [entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry]
+    assert "cooperative elapsed-time budget" in " ".join(circle.split())
+    assert "detects SCIP availability" in " ".join(circle.split())
+    schur = next(entry for entry in entries if "standalone Schur partition checker" in entry)
+    kuhn, = [entry for entry in entries if "Kuhn poker oracle" in entry]
+    ramsey, = [entry for entry in entries if "standalone offline Ramsey verifier" in entry]
+    job_shop, = [entry for entry in entries if "job-shop simulator" in entry]
+    scorer, = [entry for entry in entries if "symbolic_regression.py" in entry]
     hexagons = next(entry for entry in entries if "verify_hexagon_packing" in entry)
+    assert len({
+        packing, sqlite, consensus, schur, kuhn, ramsey, circle, job_shop,
+        allocation, scorer, hexagons, covering,
+    }) == 12
+    assert "forbidden cliques" in ramsey
+    assert "typed result multisets" in sqlite
+    assert "not a registered benchmark or a held-out evaluator" in " ".join(covering.split())
+    assert "CLI registration remain planned" in sqlite
+    assert "bundled CLI integration remain planned" in schur
     assert "negative RMSE and inverse node count" in " ".join(scorer.split())
     assert "does not search for packings or prove optimality" in " ".join(hexagons.split())
-    allocation = next(entry for entry in entries if "offline register-allocation scoring kernel" in entry)
     assert "weighted spill costs" in allocation
     assert "archive integration" in " ".join(scorer.split())
-    ramsey = next(entry for entry in entries if "standalone offline Ramsey verifier" in entry)
-    kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
-    covering = next(entry for entry in entries if "standalone online bin-covering helper" in entry)
-    schur = next(entry for entry in entries if "Schur partition checker" in entry)
-    consensus = next(entry for entry in entries if "DNA consensus scorer" in entry)
-    job_shop = next(entry for entry in entries if "job-shop simulator" in entry)
-    assert len({allocation, ramsey, kuhn, covering, consensus, schur, packing, scorer, hexagons, job_shop}) == 10
     assert "training and holdout splits" in " ".join(scorer.split())
     assert "A bundled job-shop task and held-out evaluation remain planned" in " ".join(job_shop.split())
     training = next(entry for entry in planned if "Kuhn poker training" in entry)
     registration = next(entry for entry in planned if "DNA consensus example" in entry)
     assert training != registration
-    assert any("FHE NTT scheduling microbenchmark" in entry and entry != packing for entry in entries)
-    assert any("graph_layout.py" in entry and entry != packing for entry in entries)
-    assert any("online knapsack simulator" in entry and entry != packing for entry in entries)
+    assert any("offline FHE NTT scheduling microbenchmark" in entry and entry != packing for entry in entries)
+    assert any("problems/benchmarks/graph_layout.py" in entry and entry != packing for entry in entries)
+    assert any("bounded online knapsack simulator" in entry and entry != packing for entry in entries)
 
 
 def test_roadmap_distinguishes_storage_traces_from_bundle_run_records():

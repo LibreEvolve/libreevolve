@@ -469,6 +469,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: a standalone online bin-covering helper simulates causal
   placement and reports an exact volume-bound score. It is not a registered
   benchmark or a held-out evaluator.
+- Available today: an internal SQLite scorer compares typed result multisets
+  across three fixtures and measures query execution. Candidate packaging and
+  CLI registration remain planned.
 - Available today: the standalone [symbolic regression scorer](../libreevolve/problems/benchmarks/symbolic_regression.py)
   scores bounded arithmetic expressions by negative RMSE and inverse node count.
   Callers supply samples, choose training and holdout splits, and handle archive

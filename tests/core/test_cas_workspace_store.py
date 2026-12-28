@@ -116,7 +116,7 @@ def test_index_entries_are_validated_even_when_index_digest_matches(tmp_path):
 def test_failed_atomic_creation_cleans_temporary_file(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path)
 
-    def fail_link(*args):
+    def fail_link(*args, **kwargs):
         raise OSError("injected failure")
 
     monkeypatch.setattr("libreevolve.core.cas_store.os.link", fail_link)
@@ -205,8 +205,7 @@ def test_corrupt_entry_reads_are_bounded(tmp_path, monkeypatch, directory):
         limit = len(b"hello")
     with target.open("r+b") as stream:
         stream.truncate(limit * 2)
-    from pathlib import Path
-    original_open = Path.open
+    original_open = os.fdopen
     read_sizes = []
 
     class TrackedFile:
@@ -223,11 +222,11 @@ def test_corrupt_entry_reads_are_bounded(tmp_path, monkeypatch, directory):
             read_sizes.append(size)
             return self.stream.read(size)
 
-    def tracked_open(path, *args, **kwargs):
-        stream = original_open(path, *args, **kwargs)
-        return TrackedFile(stream) if path == target else stream
+    def tracked_open(fd, *args, **kwargs):
+        stream = original_open(fd, *args, **kwargs)
+        return TrackedFile(stream) if os.path.samestat(os.fstat(fd), target.stat()) else stream
 
-    monkeypatch.setattr(Path, "open", tracked_open)
+    monkeypatch.setattr(os, "fdopen", tracked_open)
     with pytest.raises(ValueError, match="Corrupt"):
         store.load(key)
     assert read_sizes == [limit + 1]
@@ -335,12 +334,93 @@ def test_reject_extra_link_created_during_publication(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path / "run")
     link = os.link
 
-    def publish_shared(source, target):
-        link(source, target)
-        link(source, tmp_path / "outside")
+    def publish_shared(source, target, **kwargs):
+        link(source, target, **kwargs)
+        link(source, tmp_path / "outside", src_dir_fd=kwargs["src_dir_fd"])
 
     monkeypatch.setattr(os, "link", publish_shared)
     with pytest.raises(ValueError, match="link"):
         store.save(CandidateWorkspace.from_code("hello"))
     assert not (store.run_dir / "indexes").exists()
     assert not list((store.run_dir / "objects").glob(".tmp-*"))
+
+
+@pytest.mark.parametrize("directory", ["objects", "indexes"])
+def test_directory_swap_before_temp_creation(tmp_path, monkeypatch, directory):
+    store = CASWorkspaceStore(tmp_path / "run")
+    folder = store.run_dir / directory
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    original_open = os.open
+    moved = tmp_path / "moved"
+
+    def swap_before_create(name, flags, *args, dir_fd=None, **kwargs):
+        if flags & os.O_CREAT and folder.exists() and not moved.exists():
+            folder.rename(moved)
+            _symlink(folder, outside)
+        return original_open(name, flags, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_before_create)
+    with pytest.raises(ValueError, match="link"):
+        store.save(CandidateWorkspace.from_code("hello"))
+    assert moved.is_dir()
+    assert not list(outside.iterdir())
+    assert not list(moved.glob(".tmp-*"))
+
+
+@pytest.mark.parametrize("directory", ["objects", "indexes"])
+def test_read_stays_in_open_directory(tmp_path, monkeypatch, directory):
+    store = CASWorkspaceStore(tmp_path / "run")
+    key = store.save(CandidateWorkspace.from_code("hello"))
+    digest = key if directory == "indexes" else hashlib.sha256(b"hello").hexdigest()
+    folder = store.run_dir / directory
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / digest).write_bytes(b"wrong")
+    original_open = os.open
+
+    def swap_before_read(name, *args, **kwargs):
+        if name == digest:
+            folder.rename(tmp_path / "moved")
+            _symlink(folder, outside)
+        return original_open(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_before_read)
+    assert store.load(key).code == "hello"
+    assert folder.is_symlink()
+
+
+def test_check_opened_file_type(tmp_path, monkeypatch):
+    store = CASWorkspaceStore(tmp_path)
+    key = store.save(CandidateWorkspace.from_code("hello"))
+    original_open = os.open
+
+    def swap_to_fifo(name, *args, **kwargs):
+        if name == key:
+            entry = tmp_path / "indexes" / key
+            entry.unlink()
+            os.mkfifo(entry)
+            assert args[0] & os.O_NONBLOCK
+        return original_open(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_to_fifo)
+    with pytest.raises(ValueError, match="regular"):
+        store.load(key)
+
+
+def test_shared_temp_rejected_before_write(tmp_path, monkeypatch):
+    store = CASWorkspaceStore(tmp_path / "run")
+    outside = tmp_path / "outside"
+    original_open = os.open
+
+    def share_temp(name, flags, *args, dir_fd=None, **kwargs):
+        fd = original_open(name, flags, *args, dir_fd=dir_fd, **kwargs)
+        if flags & os.O_CREAT:
+            os.link(name, outside, src_dir_fd=dir_fd)
+        return fd
+
+    monkeypatch.setattr(os, "open", share_temp)
+    with pytest.raises(ValueError, match="link"):
+        store.save(CandidateWorkspace.from_code("hello"))
+    assert outside.read_bytes() == b""
+    assert not list((store.run_dir / "objects").iterdir())

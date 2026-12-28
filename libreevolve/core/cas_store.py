@@ -3,18 +3,22 @@
 ``save`` returns the SHA-256 key of a versioned JSON index. ``load`` accepts
 that key and verifies both the index and every referenced object. The store
 never changes the existing workspace persistence or garbage collection policy.
+It requires POSIX-style no-follow, descriptor-relative operations and hard links.
 """
 
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterator
+from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
-import tempfile
 import time
 
 from libreevolve.core.candidate import (
@@ -23,7 +27,6 @@ from libreevolve.core.candidate import (
     DEFAULT_MAX_CANDIDATE_TOTAL_CHARS,
     validate_candidate_workspace_limits,
 )
-from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
 
 _KEY = re.compile(r"[0-9a-f]{64}\Z")
 _SCHEMA = "libreevolve.cas_workspace.v1"
@@ -46,56 +49,115 @@ class CASWorkspaceStore:
     def __init__(self, run_dir: str | Path):
         self.run_dir = Path(run_dir)
 
-    def _entry_path(self, directory: str, digest: str) -> Path:
-        target = self.run_dir / directory / digest
-        if linked_existing_ancestor(target) is not None or is_path_link(target):
-            raise ValueError(f"CAS path contains a link: {directory}/{digest}")
-        return target
+    @contextmanager
+    def _folder(self, directory: str, *, create: bool = False) -> Iterator[int]:
+        """Pin each parent until its child has been opened without following links."""
+        path = self.run_dir / directory
+        if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+            raise NotImplementedError("CAS requires no-follow directory descriptors")
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+        def open_child(parent: int, name: str) -> int:
+            try:
+                return os.open(name, flags, dir_fd=parent)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise ValueError("CAS path contains a link or non-directory") from exc
+                raise
+
+        root = path.anchor or "."
+        fd = os.open(root, flags)
+        try:
+            current = Path(root)
+            for part in path.relative_to(root).parts:
+                current /= part
+                if hasattr(current, "is_junction") and current.is_junction():
+                    raise ValueError("CAS path contains a link")
+                try:
+                    child = open_child(fd, part)
+                except FileNotFoundError:
+                    if not create:
+                        raise
+                    try:
+                        os.mkdir(part, dir_fd=fd)
+                    except FileExistsError:
+                        pass  # Another writer may have created it.
+                    child = open_child(fd, part)
+                os.close(fd)
+                fd = child
+            yield fd
+        finally:
+            os.close(fd)
 
     def _read(self, directory: str, key: object, size: int | None = None) -> bytes:
         digest = _key(key)
+        with self._folder(directory) as folder:
+            return self._read_at(folder, directory, digest, size)
+
+    @staticmethod
+    def _read_at(folder: int, directory: str, digest: str, size: int | None) -> bytes:
         limit = _MAX_INDEX_BYTES if size is None else size
-        target = self._entry_path(directory, digest)
-        if not stat.S_ISREG(target.lstat().st_mode):
-            raise ValueError(f"CAS entry must be a regular file: {directory}/{digest}")
-        with target.open("rb") as stream:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            fd = os.open(digest, flags, dir_fd=folder)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError(f"CAS entry is a link: {directory}/{digest}") from exc
+            raise
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"CAS entry must be a regular file: {directory}/{digest}")
             # A concurrent publisher briefly owns a second name between
             # link and unlink. Wait at most 255 ms for that name to go away.
-            info = os.fstat(stream.fileno())
             for attempt in range(8):
                 if info.st_nlink != 2:
                     break
                 time.sleep(0.001 * 2**attempt)
-                info = os.fstat(stream.fileno())
+                info = os.fstat(fd)
             if info.st_nlink != 1:
                 raise ValueError(f"CAS entry has unexpected hard links: {directory}/{digest}")
-            data = stream.read(limit + 1)
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                data = stream.read(limit + 1)
+        finally:
+            os.close(fd)
         if len(data) > limit or (size is not None and len(data) != size) or _digest(data) != digest:
             raise ValueError(f"Corrupt {directory} entry: {digest}")
         return data
 
     def _put(self, directory: str, data: bytes) -> str:
         digest = _digest(data)
-        target = self._entry_path(directory, digest)
-        folder = target.parent
-        folder.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            self._read(directory, digest, len(data))
-            return digest
-        fd, temp = tempfile.mkstemp(prefix=".tmp-", dir=folder)
+        with self._folder(directory, create=True) as folder:
+            try:
+                self._read_at(folder, directory, digest, len(data))
+            except FileNotFoundError:
+                self._publish(folder, digest, data)
+                self._read_at(folder, directory, digest, len(data))
+            # A renamed folder is safe to use but may no longer be reachable.
+            with self._folder(directory) as current:
+                if not os.path.samestat(os.fstat(folder), os.fstat(current)):
+                    raise ValueError("CAS directory changed during save")
+        return digest
+
+    @staticmethod
+    def _publish(folder: int, digest: str, data: bytes) -> None:
+        temp = ".tmp-" + secrets.token_hex(16)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(temp, flags, 0o600, dir_fd=folder)
         try:
             with os.fdopen(fd, "wb") as stream:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("CAS temporary file must be regular with one link")
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
             try:
-                os.link(temp, target)
+                os.link(temp, digest, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
             except FileExistsError:
                 pass
         finally:
-            os.unlink(temp)
-        self._read(directory, digest, len(data))
-        return digest
+            os.unlink(temp, dir_fd=folder)
 
     def save(self, workspace: CandidateWorkspace) -> str:
         """Validate and save a workspace, returning its immutable index key."""

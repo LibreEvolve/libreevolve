@@ -80,6 +80,8 @@ inspiration links. Duplicate IDs, cycles, missing ancestors, inconsistent
 lineage and missing saved source stop the export. Recorded ancestor lists,
 root IDs, seed status, archive admission IDs and primary parents in v1 prompt
 snapshots and crossover records must agree with the reconstructed chain.
+Seed IDs can appear only at the root. Generated IDs require a parent and
+must encode the history generation. Legacy opaque IDs remain supported.
 
 The exporter checks recorded seed digests even without a cache record or
 file inventory. It hashes the saved primary path, text files and static file
@@ -115,7 +117,11 @@ edit classification, a fitness delta, and deltas for finite numeric metrics
 present on both sides. Fitness and shared metrics must agree with any
 copies in the saved evaluation. Legacy evaluations may omit these fields,
 and history may include additional derived metrics. Deltas subtract the
-parent value from the child value.
+parent value from the child value. When available, the exporter checks
+the parent baseline and numeric parent fitness in v1 prompt snapshots
+against the linked parent. Numeric `backend_reward.raw_improvement` must
+match the loop’s unrounded subtraction. Clipping and penalties affect
+the reward and do not change this comparison.
 Integer pairs retain exact differences. Floating-point differences are rounded
 to nine decimal places. If float subtraction overflows, the exporter computes
 the exact difference and writes it as an integer. For mixed integer and

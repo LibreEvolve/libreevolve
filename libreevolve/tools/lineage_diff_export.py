@@ -32,7 +32,9 @@ from libreevolve.core.mutation_operators import CROSSOVER_DECISION_METADATA_KEY,
 from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
 from libreevolve.core.prompt_context_snapshot import PROGRAM_ROLE_PARENT, PROMPT_CONTEXT_SNAPSHOT_SCHEMA
 from libreevolve.core.proposal_lineage import lineage_from_history_record
-from libreevolve.population.program import ID_DIGEST_HEX_CHARS
+from libreevolve.population.program import (
+    ID_DIGEST_HEX_CHARS, PROGRAM_ID_SCHEME_GENERATED, PROGRAM_ID_SCHEME_SEED, program_id_scheme,
+)
 from libreevolve.problems.loader import SeedValidationCode
 from libreevolve.tools.evotrace import EDIT_TAXONOMY_VERSION, classify_edit
 
@@ -234,9 +236,13 @@ def _same_score(a: object, b: object) -> bool:
     return isinstance(a, bool) == isinstance(b, bool) and a == b
 
 
+def _numeric(value: object) -> bool:
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
 def _delta(a: object, b: object) -> int | float | None:
     for operand in (a, b):
-        if type(operand) is not int and (type(operand) is not float or not math.isfinite(operand)):
+        if not _numeric(operand):
             return None
     if type(a) is int and type(b) is int:
         return b - a
@@ -285,7 +291,11 @@ def _diff(path: str, old: str | None, new: str | None) -> str:
     return "".join(output)
 
 
-def _check_prompt_parents(metadata: dict, pid: str, parent: str | None) -> None:
+def _check_parent_evidence(row: dict, parent_row: dict | None) -> None:
+    pid = row["id"]
+    metadata = _object(row.get("metadata"))
+    parent = row.get("parent_id")
+    score = parent_row.get("fitness") if parent_row is not None else None
     diagnostics = _object(metadata.get("prompt_diagnostics"))
     snapshot = _object(diagnostics.get("prompt_context_snapshot"))
     if snapshot.get("schema") == PROMPT_CONTEXT_SNAPSHOT_SCHEMA:
@@ -295,8 +305,19 @@ def _check_prompt_parents(metadata: dict, pid: str, parent: str | None) -> None:
         for entry in programs:
             if not isinstance(entry, dict):
                 raise LineageExportError(f"invalid prompt_context_snapshot program for {pid!r}")
-            if entry.get("role") == PROGRAM_ROLE_PARENT and entry.get("program_id", parent) != parent:
+            if entry.get("role") != PROGRAM_ROLE_PARENT:
+                continue
+            if entry.get("program_id", parent) != parent:
                 raise LineageExportError(f"conflicting parent in prompt_context_snapshot for {pid!r}")
+            recorded = entry.get("fitness")
+            if _numeric(recorded):
+                # Snapshot entries serialize fitness as a float.
+                try:
+                    matches = _numeric(score) and float(score) == recorded
+                except OverflowError:
+                    matches = False
+                if not matches:
+                    raise LineageExportError(f"conflicting parent fitness in prompt_context_snapshot for {pid!r}")
 
     for container, field, schema in (
         (diagnostics, "crossover_context", CROSSOVER_PROMPT_CONTEXT_SCHEMA),
@@ -305,6 +326,24 @@ def _check_prompt_parents(metadata: dict, pid: str, parent: str | None) -> None:
         evidence = _object(container.get(field))
         if evidence.get("schema") == schema and evidence.get("primary_parent_id", parent) != parent:
             raise LineageExportError(f"conflicting parent in {field} for {pid!r}")
+
+    if parent_row is None:
+        return
+    baseline = _object(metadata.get("causal_reward_baseline"))
+    if (baseline.get("source") == "parent_program" and "score" in baseline
+            and not _same_score(baseline["score"], score)):
+        raise LineageExportError(f"conflicting parent baseline score for {pid!r}")
+
+    raw = _object(metadata.get("backend_reward")).get("raw_improvement")
+    if _numeric(raw):
+        # The loop subtracts before reward clipping, penalties or display rounding.
+        child_score = row.get("fitness")
+        try:
+            matches = _numeric(score) and _numeric(child_score) and child_score - score == raw
+        except OverflowError:
+            matches = False
+        if not matches:
+            raise LineageExportError(f"conflicting raw_improvement for {pid!r}")
 
 
 def _check_lineage(row: dict, ancestors: list[str]) -> None:
@@ -317,7 +356,15 @@ def _check_lineage(row: dict, ancestors: list[str]) -> None:
     if stored is not None and (not isinstance(stored, dict) or stored.get("program_id") != pid):
         raise LineageExportError(f"ambiguous program id for {pid!r}")
     parent = row.get("parent_id")
-    _check_prompt_parents(metadata, pid, parent)
+    scheme = program_id_scheme(pid)
+    if scheme == PROGRAM_ID_SCHEME_SEED and parent is not None:
+        raise LineageExportError(f"seed candidate id has a parent: {pid!r}")
+    if scheme == PROGRAM_ID_SCHEME_GENERATED:
+        if parent is None:
+            raise LineageExportError(f"generated candidate id lacks a parent: {pid!r}")
+        if pid.split("-", 3)[2] != str(row["generation"]):
+            raise LineageExportError(f"conflicting generation in candidate id {pid!r}")
+
     for field, key in (("proposal_lineage", "parent_id"),
                        ("parent_selection", "selected_program_id"),
                        ("causal_reward_baseline", "parent_id")):
@@ -416,8 +463,9 @@ def build_export(run_dir: str | Path) -> dict:
         raise LineageExportError("ancestor generation is later than child generation")
     ids = []
     sources = []
-    for row in chain:
+    for i, row in enumerate(chain):
         _check_lineage(row, ids)
+        _check_parent_evidence(row, chain[i - 1] if i else None)
         ids.append(row["id"])
         files = _sources(row)
         _check_workspace(row, files, manifest)
@@ -431,10 +479,6 @@ def build_export(run_dir: str | Path) -> dict:
     steps = []
     for i in range(1, len(chain)):
         parent, child = chain[i - 1], chain[i]
-        baseline = _object(_object(child.get("metadata")).get("causal_reward_baseline"))
-        if (baseline.get("source") == "parent_program" and "score" in baseline
-                and not _same_score(baseline["score"], parent.get("fitness"))):
-            raise LineageExportError(f"conflicting parent baseline score for {child['id']!r}")
         old, new = sources[i - 1], sources[i]
         files = []
         for path in sorted(old.keys() | new.keys()):

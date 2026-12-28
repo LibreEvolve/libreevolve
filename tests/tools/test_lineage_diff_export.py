@@ -12,6 +12,7 @@ from libreevolve.core.mutation_operators import CROSSOVER_DECISION_SCHEMA
 from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
 from libreevolve.core.prompt_context_snapshot import PROMPT_CONTEXT_SNAPSHOT_SCHEMA
 from libreevolve.core.proposal_lineage import PROPOSAL_LINEAGE_SCHEMA
+from libreevolve.population.program import format_generated_candidate_id, format_seed_candidate_id
 from libreevolve.problems.abstractions import workspace_sha256
 from libreevolve.tools.lineage_diff_export import (
     LineageExportError,
@@ -842,8 +843,6 @@ def test_legacy_seed_inventory_uses_code_primary(tmp_path):
 
 @pytest.mark.parametrize("damage", ["missing_helper", "digest", "metadata_index", "validation_index"])
 def test_deterministic_seed_id_checks_inventory_and_workspace(tmp_path, damage):
-    from libreevolve.population.program import format_seed_candidate_id
-
     files = {"main.py": "import helper", "helper.py": "x = 1"}
     digest = workspace_sha256(CandidateWorkspace(files))
     seed_id = format_seed_candidate_id(0, digest)
@@ -869,7 +868,6 @@ def test_deterministic_seed_id_checks_inventory_and_workspace(tmp_path, damage):
 
 @pytest.mark.parametrize("damage", ["pin", "missing_pin", "observation"])
 def test_deterministic_mutated_seed_id_checks_original_pin(tmp_path, damage):
-    from libreevolve.population.program import format_seed_candidate_id
     from libreevolve.problems.loader import SeedPin, classify_seed
 
     original = CandidateWorkspace({"main.py": "before"})
@@ -909,5 +907,54 @@ def test_parent_baseline_score_conflict_stops_export(tmp_path, score):
     baseline["score"] = score
     out = tmp_path / "private"
     with pytest.raises(LineageExportError, match="baseline score"):
+        write_export(saved(run, [seed, child]), out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("case", ["generated_root", "seed_child", "generation"])
+def test_candidate_id_must_agree_with_chain(tmp_path, case):
+    generated = format_generated_candidate_id(
+        generation=3, loop_generation_index=7, proposal_index=1, payload_sha256="a" * 64,
+    )
+    seed = row("seed", None, 0, {"x": "a"})
+    middle = row(generated, "seed", 3, {"x": "b"})
+    child = row("win", generated, 4, {"x": "c"})
+    run = tmp_path / "run"
+    run.mkdir()
+    rows = [seed, middle, child]
+    assert build_export(saved(run, rows))["lineage"] == ["seed", generated, "win"]
+    if case == "generated_root":
+        rows = [row(generated, None, 0, {"x": "a"})]
+    elif case == "seed_child":
+        middle["id"] = child["parent_id"] = format_seed_candidate_id(0, "b" * 64)
+    else:
+        middle["generation"] = 2
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="candidate id"):
+        write_export(saved(run, rows, winner=rows[-1]["id"]), out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("evidence", ["snapshot", "raw_improvement", "rounded_improvement"])
+def test_parent_fitness_evidence_without_baseline(tmp_path, evidence):
+    seed = row("seed", None, 0, {"x": "a"}, 0.8)
+    child = row("win", "seed", 1, {"x": "b"}, 0.6)
+    if evidence == "snapshot":
+        child["metadata"]["prompt_diagnostics"] = {"prompt_context_snapshot": {
+            "schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA,
+            "programs": [{"role": "inspiration", "fitness": 0.3},
+                         {"role": "parent", "program_id": "seed", "fitness": 0.8}],
+        }}
+    else:
+        child["metadata"]["backend_reward"] = {"raw_improvement": 0.6 - 0.8, "reward": 0.0}
+    run = tmp_path / "run"
+    run.mkdir()
+    assert build_export(saved(run, [seed, child]))["steps"][0]["fitness_delta"] == -0.2
+    if evidence == "rounded_improvement":
+        child["metadata"]["backend_reward"]["raw_improvement"] = -0.2
+    else:
+        seed["fitness"] = 0.2
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="parent fitness|raw_improvement"):
         write_export(saved(run, [seed, child]), out)
     assert not out.exists()

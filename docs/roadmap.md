@@ -136,6 +136,9 @@ offline tests and the "Available today" lists are updated.
   `crossover_probability`, default 0.0) that picks a seeded, distant second
   parent from another MAP-Elites cell or island and falls back to point
   mutation with a typed reason.
+- Available today (standalone, not wired into the loop): `core/strategic_planner.py`
+  builds guarded planner requests and checks, bounds and hashes advisory guidance.
+  Model role routing, budget accounting and persistence remain planned.
 - Planned: further edit strategies and policies for choosing between them.
 
 ### 4. Prompt Evolution
@@ -230,7 +233,10 @@ offline tests and the "Available today" lists are updated.
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
   inputs, identities, resource bounds, failure handling and review records; it
-  authorizes and performs no training or live evaluation.
+  authorizes and performs no training or live evaluation. A standalone
+  [fictional duplicate-admission replay](research/thetaevolve/README.md#mock-duplicate-admission-replay)
+  validates and replays pre-scored batch slots; it is not a plugin adapter or
+  evidence of ThetaEvolve parity.
 - Planned: an optional, separately installed plugin interface, including
   ThetaEvolve-style extensions. Plugins will not be part of the default install
   or the offline CI lane.

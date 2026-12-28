@@ -386,6 +386,10 @@ offline tests and the "Available today" lists are updated.
   proposed least-eigenvalue lower bound and report its margin over the verified
   fraction, distinguishing conservative spectral bounds from exact eigenvalues.
   This is not a registered benchmark.
+  The standalone B.7 verifier `verify_hexagon_packing` checks supplied
+  packings of eleven or twelve unit regular hexagons using exact
+  quadratic-field rotations. It does not search for packings or prove
+  optimality.
   A standalone radial Fourier verifier checks strict positivity at the origin
   and half-line signs for bounded rational Laguerre coefficients in dimensions
   4, 8 and 24. Root isolation can be inconclusive when the subdivision budget

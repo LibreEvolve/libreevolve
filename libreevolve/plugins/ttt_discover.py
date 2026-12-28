@@ -86,10 +86,6 @@ class StateStats:
         return updated
 
 
-# At this midpoint a float conversion rounds up to infinity.
-_OVERFLOW = int(sys.float_info.max) + int(math.ulp(sys.float_info.max)) // 2
-
-
 def _positive(a: Fraction, b: Fraction, n: int) -> bool:
     """Test a + b*sqrt(n) > 0 exactly for positive n."""
     if b == 0:
@@ -106,10 +102,11 @@ def select_state(
     """Choose the highest Q + c*prior*sqrt(N)/(1+visits).
 
     N is the sum of candidate visits, floored to one so initial selection
-    prefers the largest prior. Unvisited Q is zero. Equal scores choose the
-    lexicographically smallest state ID, independent of mapping order. Priors
-    are individual probabilities; callers need not normalize a candidate subset.
-    Selection does not itself record a visit.
+    prefers the largest prior. Unvisited Q is zero. Scores are compared exactly
+    even when they exceed the float range. Equal scores choose the lexicographically
+    smallest state ID, independent of mapping order. Priors are individual
+    probabilities and callers need not normalize a candidate subset. Selection
+    does not itself record a visit.
     """
     c = _finite(c_puct, "c_puct")
     if c < 0 or value not in ("max", "mean"):
@@ -132,9 +129,6 @@ def select_state(
             assert state.max_reward is not None
             q = Fraction(state.max_reward)
         bonus = scale * Fraction(state.prior) / (1 + state.visits)
-        # The bonus is nonnegative, so only the upper limit can be crossed.
-        if not _positive(_OVERFLOW - q, -bonus, total):
-            raise ValueError("selection score exceeds finite range")
         if best_id is None or _positive(q - best_q, bonus - best_bonus, total):
             best_id, best_q, best_bonus = state_id, q, bonus
     assert best_id is not None

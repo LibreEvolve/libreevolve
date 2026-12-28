@@ -114,9 +114,11 @@ def test_overflowing_exploration_can_cancel_negative_value():
     states = {"a": StateStats(1, 1, -maximum, -maximum),
               "b": StateStats(0, 15, 0, 0)}
     assert select_state(states, c_puct=maximum) == "a"
-    with pytest.raises(ValueError, match="selection score exceeds finite range"):
-        select_state({"a": StateStats(1, 1, 0, 0), "b": states["b"]},
-                     c_puct=maximum)
+
+
+def test_unvisited_state_can_win_above_float_range():
+    states = {"a": StateStats(1), "b": StateStats(0, 4, 0, 0)}
+    assert select_state(states, c_puct=sys.float_info.max) == "a"
 
 
 def test_proportional_priors_tie_in_both_mapping_orders():
@@ -183,13 +185,13 @@ def test_irrational_bonus_does_not_create_a_false_tie(reverse):
     assert select_state(states, c_puct=2**54) == "z"
 
 
-def test_score_range_uses_exact_visit_total():
-    # sqrt(2**54 + 1) rounds down to 2**27. The missing part of the
-    # bonus pushes this score past the midpoint above the largest float.
-    states = {"a": StateStats(1).record(3 * 2**968),
-              "z": StateStats(0, 2**54, 0, 0)}
-    with pytest.raises(ValueError, match="selection score exceeds finite range"):
-        select_state(states, c_puct=sys.float_info.max / 2**26)
+@pytest.mark.parametrize("value", ["max", "mean"])
+def test_scores_above_float_range_remain_distinguishable(value):
+    # Both bonuses are twice the largest float. A single reward unit decides.
+    states = {"a": StateStats(1).record(0),
+              "z": StateStats(1).record(1),
+              "other": StateStats(0, 14, 0, 0)}
+    assert select_state(states, c_puct=sys.float_info.max, value=value) == "z"
 
 
 @pytest.mark.parametrize("lower", [2**54, float(2**54)])

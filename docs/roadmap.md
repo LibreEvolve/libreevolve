@@ -16,6 +16,8 @@ Every item in this section is implemented and covered by the offline test suite
 on `main`.
 
 - Source installation from the public checkout.
+- Python-only [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)
+  with caller-supplied callbacks.
 - Bounded Python bin-packing initialization and local offline preflight.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
   access and explicit subscription authorization. Built-in backends: `codex`
@@ -217,14 +219,18 @@ offline tests and the "Available today" lists are updated.
 
 ### 9. Optional Plugins/ThetaEvolve
 
-- Available today: no plugin or adapter. A declaration-only
+- Available today: Python callers can pass `GZeroCoevolutionPlugin` to
+  `evolve()` for [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics).
+  This internal Python-only hook uses caller-supplied callbacks to compare
+  labels with and without hints. It reports coverage and rejection counts
+  and leaves evaluator scores unchanged. The hook has no registry activation
+  and performs no live generation or training.
+- Available today: a declaration-only
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
   inputs, identities, resource bounds, failure handling and review records; it
   authorizes and performs no training or live evaluation.
-- Planned: an optional, separately installed plugin interface, including
-  ThetaEvolve-style extensions. Plugins will not be part of the default install
-  or the offline CI lane.
+- Planned: separately installed ThetaEvolve-style extensions.
 
 ### 10. Observability & Provenance
 

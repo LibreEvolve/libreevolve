@@ -79,6 +79,18 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_synthetic_hint_diagnostics_are_listed_as_available_today():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    available = plugins.split("Available today:", 1)[1].split("Planned:", 1)[0]
+    text = " ".join(available.split())
+    assert "`GZeroCoevolutionPlugin`" in text
+    assert "Python-only" in text
+    assert "no plugin or adapter" not in text
+    for limit in ("registry activation", "live generation", "training"):
+        assert limit in text
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

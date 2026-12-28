@@ -189,7 +189,8 @@ offline tests and the "Available today" lists are updated.
   snapshot. Without one, a missing file is `absent` and an inaccessible or
   replaced destination is `partial`. An uncaptured file is `partial` before
   expiry and `stale` afterward. A failed capture can give a more specific
-  reason such as `score_mismatch`. After close, recovery uses only the
+  reason such as `score_mismatch` while the selected file identity and
+  version remain unchanged. After close, recovery uses only the
   verified snapshot or the last capture result (defaulting to `absent`).
   The caller must supply an independent verifier, serialize capture with its
   completion records, close the budget (or use it as a context manager) to

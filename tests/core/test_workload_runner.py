@@ -119,7 +119,10 @@ def test_file_changed_between_selection_and_read_is_rejected(tmp_path, monkeypat
     read = runner.read_selected_artifact
 
     def changed(selection, **kwargs):
-        run.incumbent_artifact_path.write_bytes(b'2')
+        path = run.incumbent_artifact_path
+        modified = path.stat().st_mtime + 5
+        path.write_bytes(b'2')
+        os.utime(path, (modified, modified))
         return read(selection, **kwargs)
 
     monkeypatch.setattr(runner, 'read_selected_artifact', changed)
@@ -317,3 +320,39 @@ def test_exact_integer_scores_and_overflow_are_handled(tmp_path):
     with pytest.raises(ValueError, match='invalid incumbent witness'):
         run.capture(witness(b'1', 10**400), lambda _: 10**400)
     assert run.recover() == result
+
+
+@pytest.mark.parametrize('change', ['replace', 'rewrite'])
+def test_failed_capture_applies_only_to_unchanged_incumbent(tmp_path, change):
+    clock = Clock()
+    with prepare_workload('inner_search', 3, 20, tmp_path, clock=clock) as run:
+        path = run.incumbent_artifact_path
+        path.write_bytes(b'1')
+        failed = run.capture(witness(b'1', 2), verify)
+        assert failed.status == 'score_mismatch'
+        assert run.recover() == failed
+
+        if change == 'replace':
+            replacement = tmp_path / 'replacement'
+            replacement.write_bytes(b'2')
+            replacement.replace(path)
+        else:
+            modified = path.stat().st_mtime + 5
+            path.write_bytes(b'2')
+            os.utime(path, (modified, modified))
+
+        assert run.recover().status == 'partial'
+        clock.now = run.deadline
+        assert run.recover().status == 'stale'
+
+
+def test_unselectable_capture_does_not_describe_later_file(tmp_path):
+    clock = Clock()
+    with prepare_workload('ml_training', 1, 20, tmp_path, clock=clock) as run:
+        path = run.incumbent_artifact_path
+        path.mkdir()
+        assert run.capture(witness(b'1', 1), verify).status == 'partial'
+        path.rmdir()
+        path.write_bytes(b'1')
+        clock.now = run.deadline
+        assert run.recover().status == 'stale'

@@ -24,6 +24,7 @@ from libreevolve.core.artifact_source_identity import (
     canonical_sha256,
     read_selected_artifact,
     select_artifact_sources,
+    _identity_is_complete,
     _identity_key,
     _identity_snapshot,
     _windows_snapshot_path,
@@ -84,6 +85,7 @@ class WorkloadBudget:
     _directory_handle: object | None = field(repr=False)
     _last: IncumbentResult = field(default_factory=lambda: IncumbentResult('absent'), repr=False)
     _verified: IncumbentResult | None = field(default=None, repr=False)
+    _last_identity: dict[str, object] | None = field(default=None, init=False, repr=False)
 
     def close(self) -> None:
         """Release the pinned directory handle; further capture is unavailable."""
@@ -120,27 +122,40 @@ class WorkloadBudget:
             raise ValueError('workload budget is closed')
         source = self._select_incumbent()
         if isinstance(source, IncumbentResult):
-            return self._record(source)
+            self._last_identity = None
+            self._last = source
+        else:
+            result = self._capture_selected(source, witness, verifier)
+            self._last_identity = source.selection_identity.copy()
+            self._last = result
+        return self._last
+
+    def _capture_selected(
+        self,
+        source: ArtifactSourceSelection,
+        witness: IncumbentWitness,
+        verifier: Callable[[bytes], int | float],
+    ) -> IncumbentResult:
         if self._clock() >= self.deadline:
-            return self._record(IncumbentResult('stale'))
+            return IncumbentResult('stale')
         read = read_selected_artifact(source, max_bytes=self.max_bytes)
         if not read.ok or read.data is None:
-            return self._record(IncumbentResult('partial'))
+            return IncumbentResult('partial')
         if len(read.data) != witness.size:
-            return self._record(IncumbentResult('partial'))
+            return IncumbentResult('partial')
         if read.content_sha256 != witness.sha256:
-            return self._record(IncumbentResult('stale'))
+            return IncumbentResult('stale')
         try:
             verified_score = verifier(read.data)
         except Exception:
-            return self._record(IncumbentResult('partial'))
+            return IncumbentResult('partial')
         if self._clock() >= self.deadline:
-            return self._record(IncumbentResult('stale'))
+            return IncumbentResult('stale')
         if not _finite_number(verified_score) or verified_score != witness.score:
-            return self._record(IncumbentResult('score_mismatch'))
+            return IncumbentResult('score_mismatch')
         result = IncumbentResult('verified', read.data, verified_score, read.content_sha256)
         self._verified = result
-        return self._record(result)
+        return result
 
     def _select_incumbent(self) -> ArtifactSourceSelection | IncumbentResult:
         """Check the pinned destination without reading incumbent bytes."""
@@ -160,10 +175,6 @@ class WorkloadBudget:
             return IncumbentResult('partial')
         return selected[0]
 
-    def _record(self, result: IncumbentResult) -> IncumbentResult:
-        self._last = result
-        return result
-
     def recover(self) -> IncumbentResult:
         """Return the last verified snapshot, or a reason it cannot be recovered."""
         if self._verified is not None:
@@ -173,7 +184,8 @@ class WorkloadBudget:
         source = self._select_incumbent()
         if isinstance(source, IncumbentResult):
             return source
-        if self._last.status != 'absent':
+        if (_identity_is_complete(source.selection_identity)
+                and source.selection_identity == self._last_identity):
             return self._last
         return IncumbentResult('stale' if self._clock() >= self.deadline else 'partial')
 

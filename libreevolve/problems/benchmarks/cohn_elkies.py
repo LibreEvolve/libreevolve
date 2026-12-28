@@ -135,11 +135,14 @@ def _laguerre_factors(
     return _trim(normal), _trim(fourier)
 
 
-def _bounded_rational(value: object) -> bool:
-    return (isinstance(value, (int, Fraction))
-            and type(value) in (int, Fraction)
-            and value.numerator.bit_length() <= 256
-            and value.denominator.bit_length() <= 256)
+def _bounded_rational(value: object) -> Fraction | None:
+    if type(value) not in (int, Fraction):
+        return None
+    # Fraction can retain fixed-width integers, including NumPy scalars.
+    result = Fraction(int(value.numerator), int(value.denominator))
+    if result.numerator.bit_length() > 256 or result.denominator.bit_length() > 256:
+        return None
+    return result
 
 
 def verify_signs(
@@ -155,18 +158,24 @@ def verify_signs(
     if type(dimension) is not int or dimension not in (4, 8, 24):
         return SignVerification("invalid", "unsupported dimension")
     if (not isinstance(coefficients, (list, tuple)) or not coefficients
-            or len(coefficients) > 33
-            or any(not _bounded_rational(c) for c in coefficients)):
+            or len(coefficients) > 33):
         return SignVerification("invalid", "coefficients must be bounded rationals")
-    if not _bounded_rational(cutoff) or cutoff < 0:
+    normalized = []
+    for coefficient in coefficients:
+        value = _bounded_rational(coefficient)
+        if value is None:
+            return SignVerification("invalid", "coefficients must be bounded rationals")
+        normalized.append(value)
+    start = _bounded_rational(cutoff)
+    if start is None or start < 0:
         return SignVerification("invalid", "cutoff must be a nonnegative bounded rational")
     if type(max_intervals) is not int or not 0 <= max_intervals <= 4096:
         return SignVerification("invalid", "invalid subdivision budget")
-    normal, fourier = _laguerre_factors(tuple(map(Fraction, coefficients)), dimension)
+    normal, fourier = _laguerre_factors(normalized, dimension)
     if normal[0] <= 0 or fourier[0] <= 0:
         return SignVerification("invalid", "both values at the origin must be positive")
     results = (
-        _nonnegative_on_halfline(tuple(-c for c in normal), Fraction(cutoff), max_intervals),
+        _nonnegative_on_halfline(tuple(-c for c in normal), start, max_intervals),
         _nonnegative_on_halfline(fourier, Fraction(0), max_intervals),
     )
     if "invalid" in results:

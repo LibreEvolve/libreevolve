@@ -5,6 +5,7 @@ from typing import get_type_hints
 
 from libreevolve.problems.benchmarks import cohn_elkies
 
+import numpy as np
 import pytest
 
 from libreevolve.problems.benchmarks.cohn_elkies import (
@@ -28,6 +29,16 @@ def test_dimension_eight_linear_witness():
     # The transformed normalization at zero is -3, so use 5+L_1 instead.
     result = verify_signs([5, 1], 8, F(9))
     assert result.status == "valid"
+
+
+@pytest.mark.parametrize("coefficients, cutoff", [
+    ([F(np.int64(5)), 1], 9),
+    ([5, 1], F(9, np.int64(1))),
+    # The constant term 9 * 2**60 exceeds the signed 64-bit range.
+    ([F(np.int64(5 << 60)), 1 << 60], 9),
+])
+def test_fraction_with_numpy_integer_components(coefficients, cutoff):
+    assert verify_signs(coefficients, 8, cutoff).status == "valid"
 
 
 def test_double_root_and_narrow_negative_interval():

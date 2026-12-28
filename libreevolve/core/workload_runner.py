@@ -86,6 +86,7 @@ class WorkloadBudget:
     _last: IncumbentResult = field(default_factory=lambda: IncumbentResult('absent'), repr=False)
     _verified: IncumbentResult | None = field(default=None, repr=False)
     _last_identity: dict[str, object] | None = field(default=None, init=False, repr=False)
+    _last_digest: str | None = field(default=None, init=False, repr=False)
 
     def close(self) -> None:
         """Release the pinned directory handle; further capture is unavailable."""
@@ -123,10 +124,12 @@ class WorkloadBudget:
         source = self._select_incumbent()
         if isinstance(source, IncumbentResult):
             self._last_identity = None
+            self._last_digest = None
             self._last = source
         else:
-            result = self._capture_selected(source, witness, verifier)
+            result, digest = self._capture_selected(source, witness, verifier)
             self._last_identity = source.selection_identity.copy()
+            self._last_digest = digest
             self._last = result
         return self._last
 
@@ -135,27 +138,29 @@ class WorkloadBudget:
         source: ArtifactSourceSelection,
         witness: IncumbentWitness,
         verifier: Callable[[bytes], int | float],
-    ) -> IncumbentResult:
+    ) -> tuple[IncumbentResult, str | None]:
+        """Return the outcome and the digest of the bytes actually read."""
         if self._clock() >= self.deadline:
-            return IncumbentResult('stale')
+            return IncumbentResult('stale'), None
         read = read_selected_artifact(source, max_bytes=self.max_bytes)
         if not read.ok or read.data is None:
-            return IncumbentResult('partial')
+            return IncumbentResult('partial'), None
+        digest = read.content_sha256
         if len(read.data) != witness.size:
-            return IncumbentResult('partial')
-        if read.content_sha256 != witness.sha256:
-            return IncumbentResult('stale')
+            return IncumbentResult('partial'), digest
+        if digest != witness.sha256 or self._clock() >= self.deadline:
+            return IncumbentResult('stale'), digest
         try:
             verified_score = verifier(read.data)
         except Exception:
-            return IncumbentResult('partial')
+            return IncumbentResult('partial'), digest
         if self._clock() >= self.deadline:
-            return IncumbentResult('stale')
+            return IncumbentResult('stale'), digest
         if not _finite_number(verified_score) or verified_score != witness.score:
-            return IncumbentResult('score_mismatch')
-        result = IncumbentResult('verified', read.data, verified_score, read.content_sha256)
+            return IncumbentResult('score_mismatch'), digest
+        result = IncumbentResult('verified', read.data, verified_score, digest)
         self._verified = result
-        return result
+        return result, digest
 
     def _select_incumbent(self) -> ArtifactSourceSelection | IncumbentResult:
         """Check the pinned destination without reading incumbent bytes."""
@@ -184,9 +189,15 @@ class WorkloadBudget:
         source = self._select_incumbent()
         if isinstance(source, IncumbentResult):
             return source
-        if (_identity_is_complete(source.selection_identity)
+        if (self._last_digest is not None
+                and _identity_is_complete(source.selection_identity)
                 and source.selection_identity == self._last_identity):
-            return self._last
+            # An in-place rewrite can preserve size and both timestamps.
+            read = read_selected_artifact(
+                source, max_bytes=self.max_bytes, expected_sha256=self._last_digest,
+            )
+            if read.ok:
+                return self._last
         return IncumbentResult('stale' if self._clock() >= self.deadline else 'partial')
 
 

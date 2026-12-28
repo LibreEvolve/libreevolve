@@ -356,3 +356,62 @@ def test_unselectable_capture_does_not_describe_later_file(tmp_path):
         path.write_bytes(b'1')
         clock.now = run.deadline
         assert run.recover().status == 'stale'
+
+
+def test_read_crossing_deadline_skips_verifier(tmp_path, monkeypatch):
+    import libreevolve.core.workload_runner as runner
+
+    clock = Clock()
+    with prepare_workload('inner_search', 1, 20, tmp_path, clock=clock) as run:
+        run.incumbent_artifact_path.write_bytes(b'1')
+        read = runner.read_selected_artifact
+
+        def slow_read(*args, **kwargs):
+            result = read(*args, **kwargs)
+            assert result.ok
+            clock.now = 11.1
+            return result
+
+        def forbidden(_):
+            pytest.fail('verification started after expiry')
+
+        monkeypatch.setattr(runner, 'read_selected_artifact', slow_read)
+        clock.now = 10.9
+        assert run.capture(witness(b'1', 1), forbidden).status == 'stale'
+
+
+@pytest.mark.parametrize('reported,reason', [(b'1', 'score_mismatch'), (b'2', 'stale')])
+def test_recovery_checks_bytes_even_when_timestamps_collide(tmp_path, monkeypatch, reported, reason):
+    import libreevolve.core.artifact_source_identity as artifacts
+
+    # Simulate a single filesystem timestamp tick for selection and descriptor checks.
+    name = '_windows_handle_identity' if os.name == 'nt' else '_identity_snapshot'
+    snapshot = getattr(artifacts, name)
+
+    def same_tick(*args, **kwargs):
+        identity = snapshot(*args, **kwargs)
+        if not identity['directory']:
+            identity.update(mtime_ns=1, ctime_ns=1)
+        return identity
+
+    monkeypatch.setattr(artifacts, name, same_tick)
+    clock = Clock()
+    with prepare_workload('inner_search', 1, 20, tmp_path, clock=clock, max_bytes=1) as run:
+        path = run.incumbent_artifact_path
+        path.write_bytes(b'1')
+        failed = run.capture(witness(reported, 2), verify)
+        assert failed.status == reason
+        assert run.recover() == failed
+        path.write_bytes(b'2')
+        assert run.recover().status == 'partial'
+        clock.now = run.deadline
+        assert run.recover().status == 'stale'
+
+
+def test_unreadable_capture_has_no_digest_to_reuse(tmp_path):
+    clock = Clock()
+    with prepare_workload('inner_search', 1, 20, tmp_path, clock=clock, max_bytes=1) as run:
+        run.incumbent_artifact_path.write_bytes(b'12')
+        assert run.capture(witness(b'1', 1), verify).status == 'partial'
+        clock.now = run.deadline
+        assert run.recover().status == 'stale'

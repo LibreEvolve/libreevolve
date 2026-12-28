@@ -38,7 +38,7 @@ def _csv_bytes(fields: Sequence[str], rows: Iterable[Mapping[str, object]]) -> b
         safe = {}
         for field in fields:
             value = row[field]
-            if isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@')):
+            if isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@', "'")):
                 value = "'" + value
             safe[field] = value
         writer.writerow(safe)
@@ -70,6 +70,9 @@ def build_bundle(
     returned. The inventory covers all other artifacts, not itself. CSV scores
     are raw held-out observations; effects use the report's higher-is-better
     orientation. A null permutation p-value means the exact test was too large.
+    CSV text beginning, after whitespace, with =, +, -, @, or an apostrophe
+    is prefixed with an apostrophe. Remove one leading apostrophe from a CSV
+    text field to recover the original value.
     """
     if not isinstance(baseline_arm, str) or not baseline_arm.strip() or baseline_arm != baseline_arm.strip():
         raise ValueError("baseline_arm must be a non-empty, trimmed string")

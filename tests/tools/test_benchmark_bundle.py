@@ -11,7 +11,7 @@ from libreevolve.problems.benchmarks.scientific_report import (
     ArmRunRecord, ComparisonSpec, ComputeBudget, ComputeUsage,
     UnfairComparisonError, require_fair_comparison,
 )
-from libreevolve.tools.benchmark_bundle import build_bundle
+from libreevolve.tools.benchmark_bundle import _csv_bytes, build_bundle
 
 
 def records():
@@ -107,6 +107,44 @@ def test_allowlist_and_escaping():
     assert rows(bundle, 'runs.csv')[0]['problem'].startswith("'=")
     report = bundle['report.md'].decode()
     assert '<tag>' not in report and '&#124;' in report and '&#10;' in report
+
+
+def test_csv_identifiers_escape_reversibly_without_collisions():
+    template = records()[0][1]
+    data = [
+        (problem, replace(template, arm=arm, seed=seed, metric=metric,
+                          score=seed + offset))
+        for problem, metric in [('=p', '=metric'), ("'=p", "'=metric")]
+        for arm, offset in [('=arm', 0), ("'=arm", 2)]
+        for seed in (1, 2, 3)
+    ]
+    bundle = build_bundle(data, baseline_arm='=arm', bootstrap_resamples=100)
+
+    def decode(value):
+        return value[1:] if value.startswith("'") else value
+
+    runs = rows(bundle, 'runs.csv')
+    assert {(decode(r['problem']), decode(r['arm']), int(r['seed'])) for r in runs} == {
+        (problem, run.arm, run.seed) for problem, run in data
+    }
+    heldout = rows(bundle, 'holdout_summary.csv')
+    assert {(decode(r['problem']), decode(r['arm']), int(r['seed']),
+             decode(r['metric']), float(r['heldout_score'])) for r in heldout} == {
+        (problem, run.arm, run.seed, run.metric, run.score) for problem, run in data
+    }
+    stats = rows(bundle, 'paired_stats.csv')
+    assert {(decode(r['problem']), decode(r['baseline_arm']),
+             decode(r['treatment_arm']), decode(r['metric'])) for r in stats} == {
+        ('=p', '=arm', "'=arm", '=metric'),
+        ("'=p", '=arm', "'=arm", "'=metric"),
+    }
+
+    values = ['plain', '=x', "'=x", "''=x", '  =x', "  '=x", '+x', '-x', '@x']
+    encoded = list(csv.DictReader(io.StringIO(
+        _csv_bytes(('value',), ({'value': value} for value in values)).decode()
+    )))
+    assert [decode(row['value']) for row in encoded] == values
+    assert len({row['value'] for row in encoded}) == len(values)
 
 
 def test_minimize_orientation_and_unpaired_or_over_budget_refusal():

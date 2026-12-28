@@ -236,7 +236,9 @@ offline tests and the "Available today" lists are updated.
   `tools/benchmark_bundle.py` library serializes explicit problem identities
   and validated run records after paired fairness checks, separating held-out
   scores and effects from run identities and recording artifact hashes. It
-  does not ingest run directories or publish bundles.
+  does not ingest run directories or publish bundles. In its CSV files, text
+  beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe gets
+  one leading apostrophe; remove that first apostrophe to recover the text.
 - Planned: lineage views, dashboards and cross-run comparison that read the
   same artifacts.
 

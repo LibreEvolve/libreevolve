@@ -157,6 +157,10 @@ offline tests and the "Available today" lists are updated.
   `distributed/throughput_benchmark.py` compares serial, local async and
   leased worker schedules using a deterministic offline simulation with matched
   work allowances; its results do not measure real machine throughput.
+- Available today: [`FairScheduler`](../libreevolve/distributed/fair_scheduler.py)
+  is a standalone local queue that limits pending and active jobs separately.
+  Priority aging bounds how long accepted jobs wait for dispatch when service
+  times are bounded and at least one worker keeps polling promptly.
 - Available today (standalone, not wired into the loop): `core/evaluation_patience.py`
   tracks strict training-score improvements across completed evaluations, with
   validated state for resume and a signal for the external stopping reason.
@@ -496,6 +500,9 @@ offline tests and the "Available today" lists are updated.
   vertex orderings exactly for bandwidth and profile and provides a
   deterministic Cuthill–McKee baseline. Graph generation, held-out
   evaluation and runnable graph benchmark packaging remain planned.
+- Available today: `problems/benchmarks/resilient_routing.py` provides a bounded
+  synthetic routing evaluator with failure sampling and an equal-cost baseline.
+  It does not include a training task or held-out topology corpus.
 - Available today: `problems/benchmarks/cvar_portfolio.py` provides synthetic
   correlated training and stress returns using distinct seeds, allocation
   validation and empirical CVaR scoring offline. The executable problem
@@ -553,7 +560,13 @@ offline tests and the "Available today" lists are updated.
   quarantine streams, `archive_events.jsonl`, `llm_calls.jsonl`,
   `best_workspace/`), git and runtime provenance, the HTML report, verified
   export, sanitized share export and release-artifact provenance checks. See
-  the [artifact contract](run-artifacts.md).
+  the [artifact contract](run-artifacts.md). The offline
+  `tools/benchmark_bundle.py` library serializes explicit problem identities
+  and validated run records after paired fairness checks, separating held-out
+  scores and effects from run identities and recording artifact hashes. It
+  does not ingest run directories or publish bundles. In its CSV files, text
+  beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe gets
+  one leading apostrophe; remove that first apostrophe to recover the text.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.

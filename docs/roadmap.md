@@ -184,6 +184,9 @@ offline tests and the "Available today" lists are updated.
   `gemini:gemini-2.5-flash` with an optional `api_key_env` variable name,
   but Config currently rejects that field for Gemini, so the optional CLI
   `--api-key-env` cannot yet be used with it. Literal credentials are rejected.
+- Available today (standalone): `llm/response_schema.py` validates a bounded
+  schema subset and strictly parses JSON responses with content-free errors.
+  Provider requests, feedback parsing and retries do not yet use this contract.
 - Planned: a config-level custom-backend opt-in, and fast/strong model mixes
   in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.

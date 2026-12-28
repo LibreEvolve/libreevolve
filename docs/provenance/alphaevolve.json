@@ -1,0 +1,201 @@
+{
+  "records": [
+    {
+      "id": "source-1",
+      "kind": "source",
+      "description": "AlphaEvolve v1 section 2.1: task and marked seed.",
+      "url": "https://arxiv.org/html/2506.13131v1#S2.SS1",
+      "version": "v1",
+      "locator": "§2.1"
+    },
+    {
+      "id": "source-2",
+      "kind": "source",
+      "description": "AlphaEvolve v1 section 2.2: prompt construction.",
+      "url": "https://arxiv.org/html/2506.13131v1#S2.SS2",
+      "version": "v1",
+      "locator": "§2.2"
+    },
+    {
+      "id": "source-3",
+      "kind": "source",
+      "description": "AlphaEvolve v1 section 2.3: candidate generation.",
+      "url": "https://arxiv.org/html/2506.13131v1#S2.SS3",
+      "version": "v1",
+      "locator": "§2.3"
+    },
+    {
+      "id": "source-4",
+      "kind": "source",
+      "description": "AlphaEvolve v1 section 2.4: evaluation.",
+      "url": "https://arxiv.org/html/2506.13131v1#S2.SS4",
+      "version": "v1",
+      "locator": "§2.4"
+    },
+    {
+      "id": "source-5",
+      "kind": "source",
+      "description": "AlphaEvolve v1 section 2.5: population database.",
+      "url": "https://arxiv.org/html/2506.13131v1#S2.SS5",
+      "version": "v1",
+      "locator": "§2.5"
+    },
+    {
+      "id": "source-6",
+      "kind": "source",
+      "description": "AlphaEvolve v1 section 2.6: controller.",
+      "url": "https://arxiv.org/html/2506.13131v1#S2.SS6",
+      "version": "v1",
+      "locator": "§2.6"
+    },
+    {
+      "id": "interpretation-marked",
+      "kind": "interpretation",
+      "description": "The authors describe a task evaluator and an initial program with marked editable regions. This overlaps candidate editing in interpretation-edits; the records capture different steps, not independent evidence.",
+      "classification": "documented",
+      "parent": "source-1",
+      "promoted": true
+    },
+    {
+      "id": "requirement-marked",
+      "kind": "requirement",
+      "description": "Preserve the fixed skeleton when changing a marked program.",
+      "parent": "interpretation-marked"
+    },
+    {
+      "id": "work-marked",
+      "kind": "work",
+      "description": "Line-ending-invariant marker parsing and splicing; local enforcement is an implementation choice, not evidence of identical paper semantics.",
+      "reference": "https://github.com/LibreEvolve/libreevolve/issues/656",
+      "parent": "requirement-marked"
+    },
+    {
+      "id": "validation-marked-1",
+      "kind": "validation",
+      "description": "Checks a fixed-text change is rejected.",
+      "reference": "tests/core/test_workspace_math_example.py::test_fixed_text_change_breaks_each_skeleton",
+      "parent": "work-marked"
+    },
+    {
+      "id": "interpretation-prompts",
+      "kind": "interpretation",
+      "description": "The authors describe prompts with scored program context and optional evolved instructions. Local parity and the paper-specific prompt policy remain unverified.",
+      "classification": "documented",
+      "parent": "source-2",
+      "promoted": false
+    },
+    {
+      "id": "interpretation-edits",
+      "kind": "interpretation",
+      "description": "The authors report structured edits and full-block generation. This overlaps the marked regions in interpretation-marked; neither establishes identical parser rules.",
+      "classification": "documented",
+      "parent": "source-3",
+      "promoted": true
+    },
+    {
+      "id": "requirement-edits",
+      "kind": "requirement",
+      "description": "Apply structured edits while preserving the editable region boundary.",
+      "parent": "interpretation-edits"
+    },
+    {
+      "id": "work-edits",
+      "kind": "work",
+      "description": "Marker parsing and splicing work relates to edit boundaries; local exact-match and failure policies are implementation inferences.",
+      "reference": "https://github.com/LibreEvolve/libreevolve/issues/656",
+      "parent": "requirement-edits"
+    },
+    {
+      "id": "validation-edits-1",
+      "kind": "validation",
+      "description": "Checks edits succeed.",
+      "reference": "tests/core/test_diff.py::test_successful_canonical_alphaevolve_block",
+      "parent": "work-edits"
+    },
+    {
+      "id": "validation-edits-2",
+      "kind": "validation",
+      "description": "Checks failed edits are atomic.",
+      "reference": "tests/core/test_diff.py::test_partial_apply_is_atomic",
+      "parent": "work-edits"
+    },
+    {
+      "id": "interpretation-stages",
+      "kind": "interpretation",
+      "description": "The authors describe evaluation that can proceed in stages and can use parallel resources. The local cascade is a serial interpretation of the staged aspect, not proof of the same evaluator.",
+      "classification": "documented",
+      "parent": "source-4",
+      "promoted": true
+    },
+    {
+      "id": "requirement-stages",
+      "kind": "requirement",
+      "description": "Stop a local evaluation cascade when a stage fails and record its outcome.",
+      "parent": "interpretation-stages"
+    },
+    {
+      "id": "work-stages",
+      "kind": "work",
+      "description": "Typed cascade exit categories and promotion behavior for local stages.",
+      "reference": "https://github.com/LibreEvolve/libreevolve/issues/273",
+      "parent": "requirement-stages"
+    },
+    {
+      "id": "validation-stages-1",
+      "kind": "validation",
+      "description": "Checks ordered promotion.",
+      "reference": "tests/core/test_evaluation_cascade.py::test_cascade_runs_stages_in_order_and_records_passed",
+      "parent": "work-stages"
+    },
+    {
+      "id": "validation-stages-2",
+      "kind": "validation",
+      "description": "Checks a failed threshold skips later stages.",
+      "reference": "tests/core/test_evaluation_cascade.py::test_score_just_below_threshold_short_circuits",
+      "parent": "work-stages"
+    },
+    {
+      "id": "interpretation-retention",
+      "kind": "interpretation",
+      "description": "The paper describes a program database drawing on MAP-Elites and islands. Local admission and sampling policies are implementation inferences; this overlaps evaluation in interpretation-stages at the handoff, not as a duplicate claim.",
+      "classification": "documented",
+      "parent": "source-5",
+      "promoted": true
+    },
+    {
+      "id": "requirement-retention",
+      "kind": "requirement",
+      "description": "Distinguish candidate validity, archive retention and sampling eligibility.",
+      "parent": "interpretation-retention"
+    },
+    {
+      "id": "work-retention",
+      "kind": "work",
+      "description": "Separate local admission, retention and sampling decisions.",
+      "reference": "https://github.com/LibreEvolve/libreevolve/issues/325",
+      "parent": "requirement-retention"
+    },
+    {
+      "id": "validation-retention-1",
+      "kind": "validation",
+      "description": "Checks the distinct archive flags.",
+      "reference": "tests/population/test_database.py::test_archive_admission_flags_distinguish_retention_outcomes",
+      "parent": "work-retention"
+    },
+    {
+      "id": "validation-retention-2",
+      "kind": "validation",
+      "description": "Checks invalid candidates are not archived.",
+      "reference": "tests/population/test_database.py::test_admit_invalid_evaluation_does_not_archive_even_with_high_fitness",
+      "parent": "work-retention"
+    },
+    {
+      "id": "interpretation-controller",
+      "kind": "interpretation",
+      "description": "The authors report asynchronous coordination of generation and evaluation. Local default evolution is bounded and serial; optional local evaluation overlap is not distributed parity. Throughput and behavioral equivalence remain unverified.",
+      "classification": "documented",
+      "parent": "source-6",
+      "promoted": false
+    }
+  ]
+}

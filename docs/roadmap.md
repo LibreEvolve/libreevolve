@@ -498,6 +498,12 @@ offline tests and the "Available today" lists are updated.
   labels with and without hints. It reports coverage and rejection counts
   and leaves evaluator scores unchanged. The hook has no registry activation
   and performs no live generation or training.
+- Available today: the standalone offline advisor
+  `libreevolve.plugins.evox_meta.advise` reads saved training summaries and
+  current settings. It uses rolling best-fitness gains and archive occupancy
+  entropy to return bounded policy proposals with reasons and supporting
+  evidence. It does not apply or persist changes or validate them against
+  live models.
 - Available today: an explicit, standalone TTT-Discover-inspired state selector
   and entropic reward weighting helper (`libreevolve/plugins/ttt_discover.py`).
   These helpers do not register a plugin, alter default sampling, train a model,

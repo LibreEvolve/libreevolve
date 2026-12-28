@@ -23,10 +23,9 @@ _HELD_OUT_TEXT = "private held-out evidence that must not be displayed"
 def partition(tmp_path, monkeypatch):
     secret = tmp_path / "held_out" / "nested" / "choice.txt"
     secret.parent.mkdir(parents=True)
-    secret.write_text(_HELD_OUT_TEXT, encoding="utf-8")
+    secret.write_bytes(_HELD_OUT_TEXT.encode())
     public = tmp_path / "held_outside" / "choice.txt"
     public.parent.mkdir()
-    public.write_text("Public choice.\n", encoding="utf-8")
     original = Path.read_bytes
     reads = []
 
@@ -69,9 +68,11 @@ def test_config_rejects_unselected_zero_weight_held_out_without_read(tmp_path, p
     assert digest not in str(caught.value)
 
 
-def test_public_sibling_digest_inline_options_and_draw_order(tmp_path, partition):
+@pytest.mark.parametrize("content", [b"Public choice.\n", b"Public choice.\r\n"], ids=["lf", "crlf"])
+def test_public_sibling_digest_inline_options_and_draw_order(tmp_path, partition, content):
     _, public, reads = partition
-    digest = hashlib.sha256(b"Public choice.\n").hexdigest()
+    public.write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
     (tmp_path / "config.yaml").write_text(
         "prompt_format_options:\n"
         "  tone:\n"

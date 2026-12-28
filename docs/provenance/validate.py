@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Validate a small, offline evidence graph: python validate.py graph.json."""
+from ipaddress import IPv6Address
 import json
 import re
 import sys
@@ -8,19 +9,33 @@ from urllib.parse import urlparse
 KINDS = {'source', 'interpretation', 'requirement', 'work', 'validation'}
 EDGES = {'interpretation': 'source', 'requirement': 'interpretation',
          'work': 'requirement', 'validation': 'work'}
+HOST_LABEL = re.compile(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?')
 ID = re.compile(r'^[a-z][a-z0-9-]*$')
 
 
 def valid_source_url(url):
-    if not isinstance(url, str):
+    # urlparse silently strips tabs and line breaks, even inside a host.
+    if not isinstance(url, str) or re.search(r'[\x00-\x1f\x7f]', url):
         return False
     try:
         parsed = urlparse(url)
         hostname = parsed.hostname
+        if parsed.scheme != 'https' or not hostname or re.search(r'\s', parsed.netloc):
+            return False
         parsed.port  # Access validates numeric form and range, when present.
+        host_port = parsed.netloc.rsplit('@', 1)[-1]
+        if host_port.endswith(':'):
+            return False
+        if host_port.startswith('['):
+            if not re.fullmatch(r'\[[0-9a-fA-F:.]+\](?::[0-9]+)?', host_port):
+                return False
+            IPv6Address(hostname)
+            return True
+        # Check DNS labels after converting internationalized names to ASCII.
+        domain = hostname.encode('idna').decode('ascii').removesuffix('.')
     except ValueError:
         return False
-    return parsed.scheme == 'https' and bool(hostname)
+    return len(domain) <= 253 and all(HOST_LABEL.fullmatch(label) for label in domain.split('.'))
 
 
 def validate(graph):

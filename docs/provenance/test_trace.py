@@ -54,13 +54,29 @@ class TraceTests(unittest.TestCase):
                     'source-example: version required',
                 ])
 
+    def test_invalid_host_alone_rejects_graph(self):
+        graph = json.loads((HERE / 'example.json').read_text())
+        for host in ('bad host.example', 'bad\thost.example', 'bad\\host.example',
+                     'bad|host.example', 'bad..example', '-bad.example',
+                     'bad%20host.example', '[2001:db8::1]extra', 'example.org:'):
+            with self.subTest(host=host):
+                graph['records'][0]['url'] = f'https://{host}/paper'
+                result = self.run_trace(graph)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.stderr.splitlines(),
+                                 ['source-example: HTTPS source URL required'])
+
     def test_versioned_source_fragment_is_preserved(self):
         graph = json.loads((HERE / 'example.json').read_text())
-        url = 'https://example.org/paper/v2#section-1'
-        graph['records'][0]['url'] = url
-        result = self.run_trace(graph)
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(json.loads(result.stdout)['paths'][0]['url'], url)
+        for url in ('https://example.org/paper/v2#section-1',
+                    'https://[2001:db8::1]:443/v2#section-1',
+                    'https://bücher.example/v2#section-1'):
+            with self.subTest(url=url):
+                graph['records'][0]['url'] = url
+                result = self.run_trace(graph)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(json.loads(result.stdout)['paths'][0]['url'], url)
 
     def test_unpromoted_incomplete_graph_has_no_paths(self):
         graph = json.loads((HERE / 'example.json').read_text())

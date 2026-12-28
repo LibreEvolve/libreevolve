@@ -1,11 +1,14 @@
-"""Keep both standalone verifier descriptions when updating the roadmap."""
+"""Keep standalone benchmark descriptions when updating the roadmap."""
 
 from pathlib import Path
 
 
-def test_roadmap_describes_both_standalone_verifiers() -> None:
-    roadmap = (Path(__file__).resolve().parents[2] / "docs" / "roadmap.md").read_text()
+def test_roadmap_describes_standalone_benchmarks() -> None:
+    path = Path(__file__).resolve().parents[2] / "docs" / "roadmap.md"
+    roadmap = " ".join(path.read_text(encoding="utf-8").split())
     assert "standalone Schur partition checker" in roadmap
     assert "coverage and sum-free classes for three, four or five classes" in roadmap
     assert "standalone integer van der Waerden coloring verifier" in roadmap
     assert "two-color length-four and length-five and three-color length-three" in roadmap
+    assert "graph_layout.py` scores supplied vertex orderings exactly for bandwidth and profile" in roadmap
+    assert "deterministic Cuthill–McKee baseline" in roadmap

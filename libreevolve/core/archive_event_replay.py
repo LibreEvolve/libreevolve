@@ -50,7 +50,11 @@ from libreevolve.core.database import (
     admission_stream_commitment_record,
     admission_stream_line,
 )
-from libreevolve.core.jsonl import StrictJsonlError, iter_strict_jsonl_objects
+from libreevolve.core.jsonl import (
+    StrictJsonlError,
+    iter_strict_jsonl_objects,
+    strict_json_loads_object,
+)
 from libreevolve.population.islands import IslandModel
 from libreevolve.population.program import Program, validate_program_identity
 
@@ -923,7 +927,9 @@ def _first_difference(
 
 def _manifest_runtime_history(path: Path) -> dict[str, object]:
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest = strict_json_loads_object(
+            path.read_text(encoding="utf-8"), source="manifest.json"
+        )
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
@@ -931,9 +937,23 @@ def _manifest_runtime_history(path: Path) -> dict[str, object]:
             f"manifest.json is unreadable: {_bounded_text(str(exc))}",
             code="manifest_unreadable",
         ) from exc
-    runtime = manifest.get("runtime") if isinstance(manifest, dict) else None
-    history = runtime.get("history") if isinstance(runtime, dict) else None
-    return history if isinstance(history, dict) else {}
+    if "runtime" not in manifest:
+        return {}
+    runtime = manifest["runtime"]
+    if not isinstance(runtime, dict):
+        raise ArchiveEventReplayError(
+            "manifest.json is unreadable: runtime must be an object",
+            code="manifest_unreadable",
+        )
+    if "history" not in runtime:
+        return {}
+    history = runtime["history"]
+    if not isinstance(history, dict):
+        raise ArchiveEventReplayError(
+            "manifest.json is unreadable: runtime.history must be an object",
+            code="manifest_unreadable",
+        )
+    return history
 
 
 def _json_normalized(value: object, label: str) -> Any:

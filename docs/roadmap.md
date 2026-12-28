@@ -344,6 +344,14 @@ offline tests and the "Available today" lists are updated.
   site and bytecode writes even when Python ignores environment settings.
   Local subprocess execution is not a security sandbox. Candidates and validators
   retain access to host files and the network with the user's permissions.
+- Available today: `tools/evaluator_equivalence.py` compares trusted synthetic
+  probe scores from explicit proxy and reference callbacks, including repeat,
+  source representation and case-order checks and tie-aware rank inversions.
+  It is an offline diagnostic, not independent verification or a sandbox;
+  callers must establish that case order is semantically irrelevant. Integer
+  scores and seeds are limited to 640 decimal digits for JSON serialization;
+  larger scores fail evaluation and larger seeds are rejected. Comment variants
+  preserve all line endings and are skipped if the syntax tree changes.
 - Available today (offline utility, not wired into the evaluator):
   `core/workload_runner.py` prepares a stage-bounded inner workload allowance
   and a fresh run-local incumbent path. Before expiry, callers can capture a

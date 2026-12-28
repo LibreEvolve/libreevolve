@@ -60,6 +60,61 @@ def test_evaluation_roadmap_keeps_workload_wasm_and_validator_limits():
     assert "not a security sandbox" in text
 
 
+def test_roadmap_distinguishes_offline_comparison_from_candidate_verification():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = roadmap.split("Evaluation & Sandboxing\n", 1)[1].split("\n### ", 1)[0]
+    entries = [" ".join(item.split()) for item in available.split("\n- ")]
+    worker = next(item for item in entries if "`alpha_verify_worker.py`" in item)
+    assert "not a security sandbox" in worker
+    assert "host files and the network" in worker
+    diagnostic = next(item for item in entries if "`tools/evaluator_equivalence.py`" in item)
+    assert "offline diagnostic" in diagnostic
+    assert "not independent verification" in diagnostic
+    assert diagnostic != worker
+    launcher = next(item for item in entries if "`core/sandbox_wasm.py`" in item)
+    assert "unregistered Wasmtime" in launcher
+    assert launcher != diagnostic
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", available, re.MULTILINE)
+
+
+def test_roadmap_keeps_lattice_verifier_and_evaluator_in_their_sections():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    evaluation = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]
+    assert "`erdos_szekeres_points`" in available
+    assert "`tools/evaluator_equivalence.py`" in evaluation
+    assert "`erdos_szekeres_points`" not in evaluation
+
+
+def test_evaluation_roadmap_separates_comparison_from_workload_recovery():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]
+    entries = section.split("\n- ")[1:]
+    comparison = [item for item in entries if "`tools/evaluator_equivalence.py`" in item]
+    recovery = [item for item in entries if "`core/workload_runner.py`" in item]
+    assert len(comparison) == len(recovery) == 1
+    assert comparison != recovery
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+
+
+def test_roadmap_keeps_evaluator_diagnostic_and_unit_distance_verifier():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert roadmap.count("`tools/evaluator_equivalence.py`") == 1
+    assert roadmap.count("`unit_distance_graph`") == 1
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", roadmap, re.MULTILINE)
+
+
+def test_roadmap_distinguishes_evaluator_callbacks_from_harness_attribution():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    entries = [" ".join(item.split()) for item in roadmap.split("\n- ")]
+    comparison, = [item for item in entries if "`tools/evaluator_equivalence.py`" in item]
+    attribution, = [item for item in entries if "`tools/harness_attribution.py`" in item]
+    assert comparison != attribution
+    assert "proxy and reference callbacks" in comparison
+    assert "declared in-situ scores" in attribution
+    assert "runs no evaluations" in attribution
+
+
 def _available_today_section(text: str) -> str:
     start = text.index("## Available today")
     end = text.index("\n## ", start + 1)

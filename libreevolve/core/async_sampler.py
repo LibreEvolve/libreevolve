@@ -46,9 +46,9 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import CancelledError as FutureCancelledError
-from contextvars import ContextVar
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import CancelledError as FutureCancelledError, ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import math
@@ -207,6 +207,14 @@ def _request_telemetry(request: SamplerRequest) -> dict[str, Any]:
             "max_queue_wait_sec": None if wait is None else _plain_seconds(wait),
         },
     }
+
+
+def _batch_requests(requests: Iterable[SamplerRequest]) -> Iterator[SamplerRequest]:
+    # Defer even iter(requests) to the producer. Only exhaustion may signal EOF.
+    for request in requests:
+        if not isinstance(request, SamplerRequest):
+            raise ValueError("request must be a SamplerRequest")
+        yield request
 
 
 @dataclass(frozen=True)
@@ -408,7 +416,6 @@ class AsyncLLMSamplerController:
         self._closed = False
         self._cancel_pending = False
         self._batch_owner: asyncio.Task[Any] | None = None
-        self._batch_producer: asyncio.Task[None] | None = None
         self._pending_submissions = 0
 
         self._jobs: dict[int, _Job] = {}
@@ -551,7 +558,7 @@ class AsyncLLMSamplerController:
             self._check_open()
             if (
                 self._batch_owner is not None
-                and asyncio.current_task() is not self._batch_producer
+                and asyncio.current_task() is not self._batch_owner
             ):
                 raise RuntimeError("sampler batch is active")
             if request.request_id in self._request_ids:
@@ -1012,13 +1019,33 @@ class AsyncLLMSamplerController:
     async def sample_all(self, requests: Iterable[SamplerRequest]) -> list[SamplerOutcome]:
         """Submit ``requests`` with backpressure; return outcomes in submission order.
 
-        Requires no uncollected work or submissions waiting for capacity. While
-        active, other batches, submissions and collectors are rejected. If a
-        submission fails or the batch is cancelled, unmerged outcomes remain
-        collectable with :meth:`collect`.
+        A dedicated thread advances the finite iterable only when there is room.
+        Cancellation cannot interrupt a running ``next()``. The returned list
+        retains every outcome and its request.
+
+        Start with no uncollected work or submissions waiting for capacity.
+        While active, other batches, submissions and collectors are rejected.
+        If iteration or submission fails or the batch is cancelled, unmerged
+        outcomes remain collectable with :meth:`collect`.
         """
 
-        request_list = list(requests)
+        loop = asyncio.get_running_loop()
+        iterator = _batch_requests(requests)
+        # A blocking iterator must not occupy the executor needed by generate.
+        producer = ThreadPoolExecutor(max_workers=1)
+        context = copy_context()
+        try:
+            return await self._sample_all(
+                lambda: loop.run_in_executor(producer, context.run, next, iterator, None)
+            )
+        finally:
+            # A running next() cannot be interrupted on cancellation.
+            producer.shutdown(wait=False, cancel_futures=True)
+
+    async def _sample_all(
+        self, pull: Callable[[], Awaitable[SamplerRequest | None]]
+    ) -> list[SamplerOutcome]:
+        """Ask for one request per free slot, with None marking exhaustion."""
         await self.start()
         condition = self._condition
         assert condition is not None
@@ -1031,34 +1058,30 @@ class AsyncLLMSamplerController:
             self._batch_owner = asyncio.current_task()
 
         outcomes: list[SamplerOutcome] = []
-
-        async def produce() -> None:
-            self._batch_producer = asyncio.current_task()
-            for request in request_list:
-                await self.submit(request)
-
-        producer: asyncio.Task[None] | None = None
         try:
-            producer = asyncio.create_task(produce())
-            while len(outcomes) < len(request_list):
-                if producer.done() and producer.exception() is not None:
+            while True:
+                # Only this task can submit or collect during the batch. Once
+                # capacity is available it stays available while pull runs.
+                waited = self._outstanding() >= self._max_backlog
+                if waited:
+                    outcomes.extend(await self.collect(wait=True))
+                async with condition:
+                    while self._queued >= self._queue_capacity:
+                        self._check_open()
+                        waited = True
+                        await condition.wait()
+                    self._check_open()
+                request = await pull()
+                if request is None:
                     break
-                batch = await self.collect(wait=True)
-                if not batch:
-                    # Nothing outstanding yet: let the producer submit.
-                    await asyncio.sleep(0)
-                outcomes.extend(batch)
-            await producer
+                await self.submit(request)
+                if waited:
+                    self._backpressure_waits += 1
+            while self._outstanding():
+                outcomes.extend(await self.collect(wait=True))
+            return outcomes
         finally:
-            if producer is not None and not producer.done():
-                producer.cancel()
-            try:
-                if producer is not None:
-                    await asyncio.gather(producer, return_exceptions=True)
-            finally:
-                self._batch_producer = None
-                self._batch_owner = None
-        return outcomes
+            self._batch_owner = None
 
     # ------------------------------------------------------------------ rewards
 

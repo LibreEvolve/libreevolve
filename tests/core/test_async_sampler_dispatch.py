@@ -512,21 +512,120 @@ def test_generator_can_read_live_report_on_calling_thread():
         assert outcome.request.request_id == "0"
 
 
-def test_iteration_failure_closes_dispatcher_before_submission():
+@pytest.mark.parametrize(("queue_capacity", "max_backlog", "window"), [(1, 8, 2), (4, 1, 1)])
+def test_generator_advances_with_capacity_on_calling_thread(queue_capacity, max_backlog, window):
+    started = threading.Event()
+    release = threading.Event()
+    filled = threading.Event()
+    pulled = []
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            started.set()
+            assert release.wait(timeout=5)
+            return prompt, 0
+
+    dispatch = ControllerSamplerDispatcher(
+        Sampler, worker_count=1, queue_capacity=queue_capacity, max_backlog=max_backlog
+    )
+
+    def run():
+        caller = threading.current_thread()
+
+        def requests():
+            for i in range(12):
+                assert threading.current_thread() is caller
+                if i == 1:
+                    assert started.wait(timeout=5)
+                report = dispatch.controller_report()
+                assert report["submitted_count"] == i
+                assert report["uncollected_count"] < max_backlog
+                assert report["queue"]["queued_count"] < queue_capacity
+                pulled.append(i)
+                if len(pulled) == window:
+                    filled.set()
+                yield SamplerRequest(str(i), str(i))
+
+        return dispatch.sample_all(requests())
+
+    with dispatch:
+        batch = _in_thread(run)
+        try:
+            assert filled.wait(timeout=5)
+            assert started.wait(timeout=5)
+            assert pulled == list(range(window))
+        finally:
+            release.set()
+        outcomes = batch.result(timeout=5)
+        assert [outcome.response for outcome in outcomes] == [str(i) for i in range(12)]
+        assert dispatch.sample_all(iter(())) == []
+    assert dispatch.controller_report()["validation"]["ok"]
+
+
+def test_invalid_request_stops_iteration_without_pulling_another_item():
+    dispatch = ControllerSamplerDispatcher(
+        lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1
+    )
+
+    def requests():
+        yield None
+        pytest.fail("consumed input after an invalid request")
+
+    with pytest.raises(ValueError, match="request must be a SamplerRequest"):
+        dispatch.sample_all(requests())
+    assert dispatch.controller_report()["submitted_count"] == 0
+    assert dispatch._loop.is_closed()
+
+
+@pytest.mark.parametrize("submitted", [0, 1])
+def test_iteration_failure_closes_dispatcher(submitted):
     dispatch = ControllerSamplerDispatcher(
         lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1
     )
 
     def requests():
         assert threading.current_thread() is not dispatch._thread
-        yield SamplerRequest("a", "one")
+        if submitted:
+            yield SamplerRequest("a", "one")
         raise ValueError("iteration failed")
 
     with pytest.raises(ValueError, match="iteration failed"):
         dispatch.sample_all(requests())
-    assert dispatch.controller_report()["submitted_count"] == 0
+    report = dispatch.controller_report()
+    assert report["submitted_count"] == report["finished_count"] == submitted
+    assert report["validation"]["ok"]
     assert dispatch._loop.is_closed()
     assert not dispatch._thread.is_alive()
+
+
+@pytest.mark.parametrize("more", [False, True])
+def test_close_drains_submitted_work_while_generator_is_paused(more):
+    dispatch = ControllerSamplerDispatcher(
+        lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1
+    )
+    paused = threading.Event()
+    resume = threading.Event()
+
+    def requests():
+        yield SamplerRequest("a", "one")
+        paused.set()
+        assert resume.wait(timeout=5)
+        if more:
+            yield SamplerRequest("b", "two")
+
+    batch = _in_thread(lambda: dispatch.sample_all(requests()))
+    try:
+        assert paused.wait(timeout=5)
+        report = _in_thread(dispatch.close).result(timeout=5)
+    finally:
+        resume.set()
+    if more:
+        with pytest.raises(RuntimeError, match="sampler dispatcher is closed"):
+            batch.result(timeout=5)
+    else:
+        assert [outcome.response for outcome in batch.result(timeout=5)] == ["one"]
+    assert report["submitted_count"] == report["merge_count"] == 1
+    assert report["validation"]["ok"]
 
 
 @pytest.mark.parametrize("during_start", [True, False])

@@ -1,7 +1,7 @@
 """Blocking access to the standalone async sampler on a private loop thread.
 
-Each worker receives a sampler from ``sampler_factory``. Batches use the
-controller's producer/collector backpressure and release outcomes in order.
+Each worker receives a sampler from ``sampler_factory``. The controller asks
+the caller for requests as capacity opens and releases outcomes in order.
 The owner must close the dispatcher (or use it as a context manager). Running
 backend calls cannot be interrupted; cancellation waits for them to return.
 Backend report reads fail during shutdown; other readers wait for the final
@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from contextvars import Context
 from copy import deepcopy
 from dataclasses import dataclass
+from queue import SimpleQueue
 import threading
 from typing import Any, TypeVar
 
@@ -28,6 +29,7 @@ from libreevolve.core.async_sampler import (
     AsyncLLMSamplerController,
     SamplerOutcome,
     SamplerRequest,
+    _batch_requests,
     _in_sampler_backend,
 )
 
@@ -68,6 +70,7 @@ class ControllerSamplerDispatcher:
         self._thread: threading.Thread | None = None
         self._state_lock = threading.RLock()
         self._batch_lock = threading.Lock()
+        self._pending_request: asyncio.Future[SamplerRequest | None] | None = None
         self._close_lock = threading.RLock()
         self._entered = False
         self._closed = False
@@ -89,9 +92,9 @@ class ControllerSamplerDispatcher:
         finally:
             loop.close()
 
-    def _call(
+    def _post(
         self, factory: Callable[[], Coroutine[Any, Any, _T]], *, during_shutdown: bool = False
-    ) -> _T:
+    ) -> Future[_T | _Raised]:
         assert self._loop is not None
 
         async def guarded() -> _T | _Raised:
@@ -105,7 +108,16 @@ class ControllerSamplerDispatcher:
         with self._state_lock:
             if self._closed and not during_shutdown:
                 raise RuntimeError("sampler dispatcher is closed")
-            future = asyncio.run_coroutine_threadsafe(guarded(), self._loop)
+            return asyncio.run_coroutine_threadsafe(guarded(), self._loop)
+
+    def _call(
+        self, factory: Callable[[], Coroutine[Any, Any, _T]], *, during_shutdown: bool = False
+    ) -> _T:
+        future = self._post(factory, during_shutdown=during_shutdown)
+        return self._result(future)
+
+    @staticmethod
+    def _result(future: Future[_T | _Raised]) -> _T:
         try:
             result = future.result()
         except BaseException:
@@ -181,16 +193,56 @@ class ControllerSamplerDispatcher:
             raise
 
     def sample_all(self, requests: Iterable[SamplerRequest]) -> list[SamplerOutcome]:
-        """Collect outcomes in order. Reject overlapping batches on this dispatcher."""
+        """Pull requests on the caller thread as queue and backlog space opens.
+
+        Use finite inputs. The ordered result list retains all requests.
+        If iteration fails, shutdown cancels queued work and waits for running
+        calls. Overlapping batches on this dispatcher are rejected.
+        """
         # The controller has one ordered result stream shared by all collectors.
         if not self._batch_lock.acquire(blocking=False):
             raise RuntimeError("a sampler batch is already active")
         try:
             with self._operation():
-                batch = list(requests)
-                return self._call(lambda: self._controller.sample_all(batch))
+                return self._run_batch(requests)
         finally:
             self._batch_lock.release()
+
+    def _run_batch(self, requests: Iterable[SamplerRequest]) -> list[SamplerOutcome]:
+        # A single outstanding demand lets the caller run arbitrary
+        # iterator code without blocking the loop or its shutdown.
+        demand: SimpleQueue[bool] = SimpleQueue()
+
+        async def pull() -> SamplerRequest | None:
+            self._pending_request = asyncio.get_running_loop().create_future()
+            demand.put(True)
+            try:
+                return await self._pending_request
+            finally:
+                self._pending_request = None
+
+        iterator = _batch_requests(requests)
+        batch = self._post(lambda: self._controller._sample_all(pull))
+        batch.add_done_callback(lambda _: demand.put(False))
+        try:
+            while demand.get():
+                request = next(iterator, None)
+                with self._state_lock:
+                    if self._closed:
+                        if request is not None:
+                            raise RuntimeError("sampler dispatcher is closed")
+                        break
+                    assert self._loop is not None
+                    self._loop.call_soon_threadsafe(self._deliver_request, request)
+        except BaseException:
+            batch.cancel()
+            raise
+        return self._result(batch)
+
+    def _deliver_request(self, request: SamplerRequest | None) -> None:
+        # Only the private loop touches the pending future.
+        if self._pending_request is not None and not self._pending_request.done():
+            self._pending_request.set_result(request)
 
     def record_reward(self, task_id: str, reward: float) -> dict | None:
         """Route a reward to the worker that produced a merged task."""
@@ -211,10 +263,15 @@ class ControllerSamplerDispatcher:
                 return self.controller_report()
             self._start()
             self._closed = True
+
+        async def drain() -> dict[str, Any]:
+            # Finish collecting accepted work even if next() is still blocked.
+            # The caller rejects any further item when the iterator resumes.
+            self._deliver_request(None)
+            return await self._controller.aclose(cancel_pending=cancel_pending)
+
         try:
-            self._final_report = self._call(
-                lambda: self._controller.aclose(cancel_pending=cancel_pending), during_shutdown=True
-            )
+            self._final_report = self._call(drain, during_shutdown=True)
         except BaseException as exc:
             self._close_error = exc
             try:

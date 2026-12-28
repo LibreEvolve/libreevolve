@@ -155,6 +155,52 @@ def test_dispatch_is_deterministic_modulo_worker_count():
     assert [len(llm.call_history) for llm in llms] == [3, 2, 2]
 
 
+@pytest.mark.parametrize(("queue_capacity", "max_backlog"), [(1, 8), (4, 1)])
+def test_sample_all_pulls_requests_only_with_capacity(queue_capacity, max_backlog):
+    async def scenario():
+        llm = FakeLLM("solo")
+        async with AsyncLLMSamplerController(
+            [llm], queue_capacity=queue_capacity, max_backlog=max_backlog
+        ) as controller:
+            loop = asyncio.get_running_loop()
+            loop_thread = threading.current_thread()
+
+            async def report():
+                return controller.snapshot()
+
+            def requests():
+                for i in range(12):
+                    assert threading.current_thread() is not loop_thread
+                    if i == 1:
+                        assert llm.started_event("p0").wait(WAIT)
+                    state = asyncio.run_coroutine_threadsafe(report(), loop).result(WAIT)
+                    assert state["submitted_count"] == i
+                    assert state["queue"]["queued_count"] < queue_capacity
+                    assert state["uncollected_count"] < max_backlog
+                    yield _request(i)
+
+            outcomes = await asyncio.wait_for(controller.sample_all(requests()), WAIT)
+            assert [outcome.sequence for outcome in outcomes] == list(range(12))
+
+    asyncio.run(scenario())
+
+
+def test_sample_all_iteration_failure_releases_ownership_and_preserves_work():
+    async def scenario():
+        async with AsyncLLMSamplerController([FakeLLM("solo")], queue_capacity=1) as controller:
+            def requests():
+                yield _request(0)
+                raise ValueError("iteration failed")
+
+            with pytest.raises(ValueError, match="iteration failed"):
+                await asyncio.wait_for(controller.sample_all(requests()), WAIT)
+            remaining = await controller.collect(wait=True)
+            assert [outcome.sequence for outcome in remaining] == [0]
+            assert await controller.sample_all([]) == []
+
+    asyncio.run(scenario())
+
+
 def test_submit_waits_for_bounded_queue_capacity():
     async def scenario():
         gate = threading.Event()

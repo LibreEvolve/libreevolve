@@ -141,6 +141,7 @@ def test_plugin_roadmap_preserves_diagnostics_and_standalone_tools():
     assert "`GZeroCoevolutionPlugin`" in available
     assert "libreevolve/plugins/ttt_discover.py" in available
     assert "libreevolve/plugins/coral_kb.py" in available
+    assert "libreevolve/plugins/adaptive_reward_shaping.py" in available
     assert "fictional duplicate-admission replay" in available
     assert "not a plugin adapter" in available
     assert "no registry activation" in available

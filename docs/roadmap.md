@@ -497,6 +497,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: the standalone [CoralKB repository](../libreevolve/plugins/coral_kb.py)
   lets islands share caller-distilled training notes in bounded, process-local
   memory. Persistence and plugin integration remain outside its scope.
+- Available today: the offline reward shaping gate
+  (`libreevolve/plugins/adaptive_reward_shaping.py`) checks supplied paired
+  observations before promoting a rule. It rolls back on a later loss of
+  validity or strict primary ordering. It does not execute rules, train
+  models or change archive fitness.
 - Planned: separately installed ThetaEvolve-style extensions.
 
 ### 10. Observability & Provenance

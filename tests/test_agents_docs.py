@@ -710,6 +710,56 @@ def test_math_roadmap_keeps_both_certificate_and_sign_checks():
     assert "subdivision budget" in available
 
 
+def test_roadmap_lists_each_standalone_tool_once_in_its_epic():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    for heading, tool in (
+        ("5. Population/QD", "population/lexicase.py"),
+        ("5. Population/QD", "population/novelty_archive.py"),
+        ("7. Math & Systems Benchmarks", "cache-policy simulator"),
+        ("7. Math & Systems Benchmarks", "binpacking_distributions.py"),
+        ("9. Optional Plugins/ThetaEvolve", "evox_meta.advise"),
+    ):
+        section = roadmap.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
+        available = section.split("- Planned:", 1)[0]
+        assert available.count(tool) == 1, tool
+
+
+def test_roadmap_lists_offline_advisor_under_available_plugins():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    assert not any(marker in plugins for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+    available = plugins.split("- Planned:", 1)[0]
+    entries = [" ".join(item.split()) for item in available.split("- Available today:")[1:]]
+    advisor, = [item for item in entries if "`libreevolve.plugins.evox_meta.advise`" in item]
+    diagnostics, = [item for item in entries if "`GZeroCoevolutionPlugin`" in item]
+    assert advisor != diagnostics
+    assert "training summaries" in advisor
+    assert "bounded policy proposals" in advisor
+    assert "does not apply or persist" in advisor
+    assert "live models" in advisor
+    assert "leaves evaluator scores unchanged" in diagnostics
+
+
+def test_roadmap_lists_advisor_and_standalone_graph_and_cyclic_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    benchmarks = _available_today_section(roadmap)
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    assert "`erdos_szekeres_points`" in benchmarks
+    assert "`unit_distance_graph`" in benchmarks
+    assert "`cyclic_difference_set`" in benchmarks
+    assert "evox_meta.advise" in plugins.split("- Planned:", 1)[0]
+
+
+def test_roadmap_keeps_advisor_and_ttt_selector_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    available = plugins.split("- Planned:", 1)[0]
+    assert "evox_meta.advise" in available
+    assert "ttt_discover.py" in available
+    assert "entropic reward weighting" in available
+    assert "model-update-contract.md" in available
+
+
 def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]

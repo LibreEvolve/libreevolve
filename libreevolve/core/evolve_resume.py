@@ -44,6 +44,8 @@ from libreevolve.core.controller_checkpoint import (
     JOURNAL_PROPOSAL,
     JOURNAL_PROPOSAL_INTENT,
     JOURNAL_SEED,
+    STEP_STATUS_LLM_MUTATION_FAILED,
+    STEP_STATUS_PROMPT_GUARD_BLOCKED,
     ControllerCheckpoint,
     ControllerCursor,
     controller_checkpoint_path,
@@ -63,10 +65,6 @@ EVOLVE_RESUME_RUNTIME_SCHEMA = "libreevolve.evolve_resume.v1"
 EVOLVE_CONTROLLER_CHECKPOINT_RUNTIME_SCHEMA = "libreevolve.evolve_controller_checkpoint.v1"
 EVOLVE_DISPATCH_INTENT_SCHEMA = "libreevolve.evolve_dispatch_intent.v1"
 EVOLVE_DISPATCH_INTENT_FILENAME = "evolve_dispatch_intents.jsonl"
-
-#: Admission statuses for proposal steps that never reached the evaluator.
-STEP_STATUS_LLM_MUTATION_FAILED = "llm_mutation_failed"
-STEP_STATUS_PROMPT_GUARD_BLOCKED = "prompt_guard_blocked"
 
 #: Config fields that name where a run is written, not what it computes.
 #: A resumed run must write to a new run directory, so these may differ.

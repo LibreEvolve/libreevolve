@@ -221,6 +221,11 @@ offline tests and the "Available today" lists are updated.
 
 ### 5. Population/QD
 
+- Available today: `core/seed_expander.py` provides a standalone bounded seed
+  expansion helper with injected proposals, candidate edit validation,
+  workspace deduplication, `simple_baseline` origins and
+  `automated_baseline_generator` contribution roles. It does not call models, evaluate
+  seeds or assign islands; loop integration remains planned.
 - Available today (standalone, not wired into prompt selection): offline failed
   proposal retrieval using bounded Python AST bigrams and normalized exception
   signatures, with held-out filtering (`population/semantic_failure_retrieval.py`).

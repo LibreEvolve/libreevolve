@@ -1453,12 +1453,15 @@ def _apply_workspace_mutation_unchecked(
         marker_error = validate_workspace_evolve_blocks(files)
         if marker_error is not None:
             return workspace, marker_error
-        return CandidateWorkspace(
-            files,
-            workspace.primary_file,
-            allowed_reserved_paths=workspace.allowed_reserved_paths,
-            static_files=workspace.static_files,
-        ), None
+        try:
+            return CandidateWorkspace(
+                files,
+                workspace.primary_file,
+                allowed_reserved_paths=workspace.allowed_reserved_paths,
+                static_files=workspace.static_files,
+            ), None
+        except ValueError as exc:
+            return workspace, f"candidate_workspace_error:{exc}"
 
     parsed_sections: list[tuple[dict, str]] = []
     for header, body in sections:

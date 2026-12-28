@@ -280,6 +280,7 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
     assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
+    assert any("offline register-allocation scoring kernel" in entry and entry != packing for entry in entries)
     assert any("FHE NTT scheduling microbenchmark" in entry and entry != packing for entry in entries)
     assert any("graph_layout.py" in entry and entry != packing for entry in entries)
     assert any("online knapsack simulator" in entry and entry != packing for entry in entries)

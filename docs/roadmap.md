@@ -439,6 +439,10 @@ offline tests and the "Available today" lists are updated.
   is exhausted. The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: the offline register-allocation scoring kernel validates explicit
+  synthetic interference graphs and allocations, and reports weighted spill costs
+  and move savings with a deterministic greedy baseline. CFG extraction, packaged
+  tasks, and held-out generation are still planned.
 - Available today: the standalone DNA consensus scorer reports exact edit
   distance, bounded accuracy and a capped Phred-like score. Separate synthetic
   training and held-out fixtures provide aligned reads and quality scores.

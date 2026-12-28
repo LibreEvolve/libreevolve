@@ -8,3 +8,5 @@ def test_roadmap_keeps_standalone_benchmarks():
     assert "problems/benchmarks/cvar_portfolio.py" in benchmarks
     assert "problems/benchmarks/graph_layout.py" in benchmarks
     assert "binary codebook verifier" in benchmarks
+    assert "offline register-allocation scoring kernel" in benchmarks
+    assert "offline FHE NTT scheduling microbenchmark" in benchmarks

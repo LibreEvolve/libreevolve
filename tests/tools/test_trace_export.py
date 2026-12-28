@@ -194,3 +194,31 @@ def test_large_integer_fitness_round_trips(fitness):
     records = [json.loads(line) for line in export_history_jsonl(
         [row("root", fitness=fitness), row("child", "root", fitness=fitness)]).splitlines()]
     assert all(record["fitness"] == fitness for record in records)
+
+
+@pytest.mark.parametrize("mode", ["derived", "recorded", "recorded_only"])
+def test_duplicate_call_ids_rejected(mode):
+    from libreevolve.core.proposal_lineage import build_proposal_lineage
+
+    metadata = {"llm_calls": [{"id": "same", "model": "gpt-5.6-luna"},
+                              {"id": "same", "model": "private-model"}]}
+    if mode != "derived":
+        metadata["proposal_lineage"] = build_proposal_lineage(
+            program_id="child", generation=0, parent_id="root", lineage=["root"],
+            metadata=metadata)
+    if mode == "recorded_only":
+        del metadata["llm_calls"]
+    with pytest.raises(TraceExportError, match="duplicate.*call"):
+        export_history_jsonl([row("root"), row("child", "root", metadata=metadata)])
+
+
+@pytest.mark.parametrize("fitness", [10**400, -(10**400)])
+def test_large_integer_fitness_keeps_validity_for_edit_class(fitness):
+    records = [json.loads(line) for line in export_history_jsonl([
+        row("root", fitness=fitness, evaluation={"is_valid": True}, code="x = 1\n"),
+        row("child", "root", fitness=1, evaluation={"is_valid": True}, code="x = 2\n"),
+    ]).splitlines()]
+    root = next(record for record in records if record["parent_id"] is None)
+    child = next(record for record in records if record["parent_id"] is not None)
+    assert root["fitness"] == fitness
+    assert child["edit_class"] == "hyperparameter_tweak"

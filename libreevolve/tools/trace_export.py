@@ -55,6 +55,10 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
             lineage = lineage_from_history_record(row)
         except (ValueError, TypeError) as exc:
             raise TraceExportError("invalid proposal lineage") from exc
+        call_ids = [call.call_id for call in lineage.calls if call.call_id is not None]
+        if (len(call_ids) != len(set(call_ids)) or
+                len(lineage.llm_call_ids) != len(set(lineage.llm_call_ids))):
+            raise TraceExportError("duplicate LLM call id")
         metadata = row.get("metadata")
         metadata = metadata if isinstance(metadata, Mapping) else {}
         stored = metadata.get("proposal_lineage")
@@ -140,7 +144,9 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
             try:
                 float(fitness)
             except OverflowError:
-                row = {**row, "fitness": None}
+                # EvoTrace requires finite fitness to preserve evaluation validity.
+                # Its outcome and delta are not included in this projection.
+                row = {**row, "fitness": 0.0}
         ordered.append(row)
     analysis = analyze_history_rows(ordered)
     if analysis.report["issues"]:

@@ -602,6 +602,7 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     kissing, = [entry for entry in entries if "local kissing-numbers task" in entry]
     allocation, = [entry for entry in entries if "offline register-allocation scoring kernel" in entry]
     sqlite, = [entry for entry in entries if "internal SQLite scorer" in entry]
+    covering, = [entry for entry in entries if "standalone online bin-covering helper" in entry]
     consensus, = [entry for entry in entries if "standalone DNA consensus scorer" in entry]
     circle, = [entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry]
     assert "cooperative elapsed-time budget" in " ".join(circle.split())
@@ -614,10 +615,13 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     hexagons = next(entry for entry in entries if "verify_hexagon_packing" in entry)
     assert len({
         packing, sqlite, kissing, consensus, schur, kuhn, ramsey, circle, job_shop,
-        allocation, scorer, hexagons,
-    }) == 12
+        allocation, scorer, hexagons, covering,
+    }) == 13
+    assert "exact volume-bound score" in " ".join(covering.split())
+    assert "independently verifies angles" in " ".join(kissing.split())
     assert "forbidden cliques" in ramsey
     assert "typed result multisets" in sqlite
+    assert "not a registered benchmark or a held-out evaluator" in " ".join(covering.split())
     assert "CLI registration remain planned" in sqlite
     assert "bundled CLI integration remain planned" in schur
     assert "negative RMSE and inverse node count" in " ".join(scorer.split())

@@ -468,6 +468,9 @@ offline tests and the "Available today" lists are updated.
   [docs](README.md#research) are documentation only.
 - Available today: the local kissing-numbers task checks strict integer
   separation and independently verifies angles, with a dimension-11 seed.
+- Available today: a standalone online bin-covering helper simulates causal
+  placement and reports an exact volume-bound score. It is not a registered
+  benchmark or a held-out evaluator.
 - Available today: an internal SQLite scorer compares typed result multisets
   across three fixtures and measures query execution. Candidate packaging and
   CLI registration remain planned.

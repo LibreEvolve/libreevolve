@@ -319,6 +319,9 @@ offline tests and the "Available today" lists are updated.
   fraction, distinguishing conservative spectral bounds from exact eigenvalues.
   This is not a registered benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: a bounded online knapsack simulator and exact offline integer
+  oracle can score caller-supplied streams; the example task and held-out
+  evaluator are still planned.
 - Available today: `problems/benchmarks/graph_layout.py` scores supplied
   vertex orderings exactly for bandwidth and profile and provides a
   deterministic Cuthill–McKee baseline. Graph generation, held-out

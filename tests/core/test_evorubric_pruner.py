@@ -197,3 +197,20 @@ def test_adjacent_large_integers_keep_their_order():
         assert diagnostic.variance == 0.25
         assert diagnostic.primary_pairs == diagnostic.peer_pairs == 4
         assert diagnostic.primary_agreement == diagnostic.peer_agreement == 1
+
+
+@pytest.mark.parametrize("values, cutoff, rounded, pairs", [
+    ([-(2**27), 2**27, 1 - 2**27, 1 + 2**27], 2**54, 2**54, 6),
+    ([0, 1e-200, 0, 1e-200], 0, 0.0, 4),
+])
+def test_exact_variance_above_cutoff_is_retained(values, cutoff, rounded, pairs):
+    pool = CriterionPool(["x", "y"])
+    rows = scores(values)
+    pool.add_batch(batch("b", rows, [("x", rows), ("y", rows)]))
+    result = pool.prune(PruningPolicy(min_variance=cutoff))
+    assert result.retained == ("x", "y")
+    for diagnostic in result.diagnostics:
+        assert diagnostic.variance == rounded
+        assert diagnostic.reason == "retained"
+        assert diagnostic.primary_pairs == diagnostic.peer_pairs == pairs
+        assert diagnostic.primary_agreement == diagnostic.peer_agreement == 1

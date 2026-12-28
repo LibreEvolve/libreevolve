@@ -125,7 +125,8 @@ class CriterionPool:
     Pruning uses all other criteria for peer votes, including those marked
     for exclusion in the same pass. Within-batch population variance is averaged
     weighted by candidate count, excluding single-candidate batches and avoiding
-    artificial variance between batches.
+    artificial variance between batches. The cutoff uses exact variance; the
+    diagnostic float may round to the cutoff or underflow to zero.
     For each candidate pair, peers vote on ordering; tied or absent votes are
     omitted. Comparisons never cross batch boundaries.
     """
@@ -192,13 +193,14 @@ class CriterionPool:
                     if own and votes:
                         peer_count += 1
                         peer_matches += own == (1 if votes > 0 else -1)
-            variance = (float(weighted_variance / variance_observations)
-                        if variance_observations else None)
+            exact_variance = (weighted_variance / variance_observations
+                              if variance_observations else None)
+            variance = float(exact_variance) if exact_variance is not None else None
             primary_agreement = primary_matches / primary_count if primary_count else None
             peer_agreement = peer_matches / peer_count if peer_count else None
             if variance_observations < policy.min_observations:
                 reason = "insufficient_observations"
-            elif variance is not None and variance <= policy.min_variance:
+            elif exact_variance is not None and exact_variance <= policy.min_variance:
                 reason = "low_variance"
             elif primary_count < policy.min_pairs:
                 reason = "insufficient_primary_evidence"

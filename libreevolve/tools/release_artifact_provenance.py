@@ -198,7 +198,12 @@ def _run_io_error() -> None:
 
 def _receipt_outside_run(root: str | Path, receipt: str | Path) -> None:
     try:
-        if Path(receipt).resolve().is_relative_to(Path(root).resolve()):
+        run_path = Path(root).resolve()
+        receipt_path = Path(receipt).resolve()
+        # A case-insensitive filesystem can preserve different spellings on resolve.
+        if receipt_path.is_relative_to(run_path) or any(
+            parent.samefile(run_path) for parent in receipt_path.parents
+        ):
             raise ValueError("Receipt must be outside the run directory")
     except (OSError, RuntimeError):
         raise ValueError("Unable to locate receipt") from None

@@ -152,6 +152,31 @@ def test_receipt_must_stay_outside_run(run):
     assert not receipt.exists()
 
 
+@pytest.mark.parametrize('relative', ['receipt.json', 'nested/receipt.json'])
+def test_receipt_rejected_through_mixed_case_alias(run, relative, monkeypatch):
+    alias = run.with_name('Run')
+    receipt = alias / relative
+    if not alias.exists():
+        # Simulate a case-preserving volume where resolve retains the alias.
+        alias.symlink_to(run, target_is_directory=True)
+        resolve = Path.resolve
+
+        def preserve_alias(path, *args, **kwargs):
+            if path == receipt:
+                return resolve(run.parent) / alias.name / relative
+            return resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'resolve', preserve_alias)
+
+    assert alias.samefile(run)
+    with pytest.raises(ValueError, match='Receipt must be outside the run directory'):
+        provenance.write_run_output_attestation(run, receipt)
+    assert not (run / relative).exists()
+
+    receipt.write_text('{}')
+    assert provenance.verify_run_output_attestation(run, receipt) == ['Unable to verify run receipt']
+
+
 def test_cli_inventory_and_verification(run, tmp_path, capsys):
     receipt = tmp_path / 'receipt.json'
     assert provenance.main(['run-inventory', str(run), str(receipt)]) == 0

@@ -1,12 +1,42 @@
 """Offline correctness and cost checks for the tiling example."""
 
 from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
 
 import numpy as np
 import pytest
 
 from libreevolve.problems.examples.kernel_tiling import validate
 from libreevolve.problems.loader import load_problem
+
+
+def test_sdist_contains_both_benchmark_assets(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    project = tmp_path / "project"
+    project.mkdir()
+    shutil.copy(root / "MANIFEST.in", project)
+    for directory in ("examples/kernel_tiling", "benchmarks/sums_differences"):
+        relative = Path("libreevolve/problems") / directory
+        shutil.copytree(root / relative, project / relative, ignore=shutil.ignore_patterns("__pycache__"))
+    (project / "setup.py").write_text(
+        "from setuptools import setup, find_namespace_packages\n"
+        "setup(name='manifest-check', version='1', packages=find_namespace_packages())\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "dist"
+    subprocess.run(
+        [sys.executable, "-m", "build", "--sdist", "--no-isolation", "--outdir", str(output)],
+        cwd=project, check=True, capture_output=True, text=True,
+    )
+    with tarfile.open(next(output.glob("*.tar.gz"))) as archive:
+        members = {name.split("/", 1)[1] for name in archive.getnames() if "/" in name}
+    for directory in ("examples/kernel_tiling", "benchmarks/sums_differences"):
+        prefix = f"libreevolve/problems/{directory}"
+        for asset in ("validate.py", "metrics.yaml", "task_description.txt", "initial_programs/seed.py"):
+            assert f"{prefix}/{asset}" in members
 
 
 def test_seed_loads_and_scores_repeatably():

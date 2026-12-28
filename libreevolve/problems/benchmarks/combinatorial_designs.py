@@ -70,7 +70,7 @@ def verify_mols(squares: Any, order: int) -> MOLSVerification:
         except TypeError:
             return reject(f"square {index} must be a collection of rows")
         if len(square) != order:
-            return reject(f"square {index} must have {order} rows")
+            return reject(f"square {index} has the wrong number of rows")
         rows: list[list[int]] = []
         for row in square:
             if _is_unordered(row):

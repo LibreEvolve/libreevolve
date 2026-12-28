@@ -143,6 +143,7 @@ def test_numpy_durations_are_not_integers(squares, order):
     ([[[0, True], [1, 0]]], 2),
     ([[[0, 1.0], [1, 0]]], 2),
     ([[[0, '1'], [1, 0]]], 2),
+    pytest.param([[[0]]], 10**4300, id="order-exceeds-decimal-digit-limit"),
     ([[[0]]], 0),
     ([[[0]]], True),
     ([[[0]]], 1.0),

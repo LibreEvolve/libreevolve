@@ -122,6 +122,10 @@ offline tests and the "Available today" lists are updated.
   type; Codex entries keep the `gpt-5.6-luna`/high lane, Ollama entries need
   an explicit loopback `host`, and `custom` entries still need the caller's
   allowlist, which config cannot supply.
+- Available today: `llm/model_metadata.py` offers an opt-in metadata-only
+  lookup for OpenAI, Anthropic, Gemini and loopback Ollama, with bounded
+  waiting and offline fake-client tests. Doctor does not yet invoke it; no
+  live model availability or capability is claimed.
 - Planned: a config-level custom-backend opt-in, and fast/strong model mixes
   in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.

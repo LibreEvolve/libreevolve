@@ -2362,7 +2362,7 @@ def _validate_journal_record(record: dict[str, Any]) -> None:
     if record.get("schema") != JSONL_WRITER_SCHEMA:
         raise JsonlWriterError("unsupported JSONL writer journal schema")
     event = record.get("event")
-    if event not in {_STARTED, _COMMITTED, _ABORTED}:
+    if not isinstance(event, str) or event not in {_STARTED, _COMMITTED, _ABORTED}:
         raise JsonlWriterError(f"unsupported JSONL writer journal event {event!r}")
     transaction_id = record.get("transaction_id")
     if not isinstance(transaction_id, str) or not _OPERATION_ID.fullmatch(transaction_id):
@@ -2371,7 +2371,10 @@ def _validate_journal_record(record: dict[str, Any]) -> None:
     if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
         raise JsonlWriterError("journal sequence must be a positive integer")
     if event == _STARTED:
-        if record.get("operation") not in {"append", "quarantine", "repair"}:
+        operation = record.get("operation")
+        if not isinstance(operation, str) or operation not in {
+            "append", "quarantine", "repair"
+        }:
             raise JsonlWriterError(
                 "journal operation must be append, quarantine, or repair"
             )

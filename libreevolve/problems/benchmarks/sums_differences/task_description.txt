@@ -1,0 +1,9 @@
+Construct a finite set U of distinct nonnegative Python integers containing 0
+and at least one positive integer. Return it as a list or tuple from solve(),
+with between 2 and 512 elements inclusive. Maximize
+
+  theta = 1 + log(|U-U| / |U+U|) / log(2 * max(U) + 1).
+
+U+U and U-U include all ordered pairs, including pairs of an element with
+itself. The validator computes the two cardinalities independently using exact
+integer arithmetic; the logarithms are floating-point approximations.

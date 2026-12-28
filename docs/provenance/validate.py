@@ -1,14 +1,50 @@
 #!/usr/bin/env python3
 """Validate a small, offline evidence graph: python validate.py graph.json."""
+from ipaddress import IPv6Address
 import json
 import re
 import sys
 from urllib.parse import urlparse
 
+import idna
+
 KINDS = {'source', 'interpretation', 'requirement', 'work', 'validation'}
 EDGES = {'interpretation': 'source', 'requirement': 'interpretation',
          'work': 'requirement', 'validation': 'work'}
+USERINFO = re.compile(r"(?:[a-zA-Z0-9._~!$&'()*+,;=:-]|%[0-9a-fA-F]{2})*")
 ID = re.compile(r'^[a-z][a-z0-9-]*$')
+
+
+def valid_source_url(url):
+    # urlparse silently strips tabs and line breaks, even inside a host.
+    if not isinstance(url, str) or re.search(r'[\x00-\x1f\x7f]', url):
+        return False
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+        if parsed.scheme != 'https' or not hostname or re.search(r'\s', parsed.netloc):
+            return False
+        if '\\' in parsed.netloc:
+            return False
+        if '@' in parsed.netloc:
+            userinfo, host_port = parsed.netloc.rsplit('@', 1)
+            if not USERINFO.fullmatch(userinfo):
+                return False
+        else:
+            host_port = parsed.netloc
+        parsed.port  # Access validates numeric form and range, when present.
+        if host_port.endswith(':'):
+            return False
+        if host_port.startswith('['):
+            if not re.fullmatch(r'\[[0-9a-fA-F:.]+\](?::[0-9]+)?', host_port):
+                return False
+            IPv6Address(hostname)
+            return True
+        # Nontransitional UTS #46 preserves ß and validates existing A-labels.
+        idna.encode(hostname, uts46=True)
+        return True
+    except ValueError:
+        return False
 
 
 def validate(graph):
@@ -35,7 +71,7 @@ def validate(graph):
             errors.append(f'{ident}: description required')
         if kind == 'source':
             url = record.get('url')
-            if not isinstance(url, str) or urlparse(url).scheme != 'https' or not urlparse(url).netloc:
+            if not valid_source_url(url):
                 errors.append(f'{ident}: HTTPS source URL required')
             for field in ('version', 'locator'):
                 if not isinstance(record.get(field), str) or not record[field].strip():

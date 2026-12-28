@@ -34,7 +34,10 @@ import threading
 import time
 from collections.abc import Mapping
 from ctypes import wintypes
-from typing import Any
+from enum import Enum
+from typing import Any, Callable, TypeVar
+
+from libreevolve.core.evidence_partition import HeldOutIsolationError, require_public_paths
 
 
 EXTERNAL_COMMAND_POLICY_SCHEMA = "libreevolve.external_command_policy.v1"
@@ -135,6 +138,83 @@ class ExternalCommandBlocked(PermissionError):
             f"api={api}; reason={reason}; executable={executable}"
         )
 
+
+
+class ArtifactRole(Enum):
+    CANDIDATE = "candidate"
+    VERIFIER = "verifier"
+    CONTROLLER = "controller"
+
+
+class ArtifactKind(Enum):
+    EDITABLE = "editable_workspace"
+    VERIFIER_INPUT = "verifier_input"
+    BUDGET = "budget_state"
+    SEALED_EVIDENCE = "sealed_evidence"
+
+
+class ArtifactOperation(Enum):
+    READ = "read"
+    WRITE = "write"
+
+
+class ArtifactAccessDenied(PermissionError):
+    """A mediated artifact request was refused without exposing its inputs."""
+
+
+_ARTIFACT_ACCESS = {
+    ArtifactRole.CANDIDATE: frozenset({
+        (ArtifactKind.EDITABLE, ArtifactOperation.READ),
+        (ArtifactKind.EDITABLE, ArtifactOperation.WRITE),
+    }),
+    ArtifactRole.VERIFIER: frozenset({
+        (ArtifactKind.EDITABLE, ArtifactOperation.READ),
+        (ArtifactKind.VERIFIER_INPUT, ArtifactOperation.READ),
+        (ArtifactKind.BUDGET, ArtifactOperation.READ),
+        (ArtifactKind.SEALED_EVIDENCE, ArtifactOperation.READ),
+    }),
+    ArtifactRole.CONTROLLER: frozenset({
+        (kind, operation)
+        for kind in ArtifactKind
+        for operation in ArtifactOperation
+        if (kind, operation) != (ArtifactKind.SEALED_EVIDENCE, ArtifactOperation.WRITE)
+    }),
+}
+
+_ArtifactResult = TypeVar("_ArtifactResult")
+
+
+def dispatch_artifact_operation(
+    role: ArtifactRole,
+    kind: ArtifactKind,
+    operation: ArtifactOperation,
+    path: str | os.PathLike[str],
+    problem_dir: str | os.PathLike[str],
+    callback: Callable[[], _ArtifactResult],
+) -> _ArtifactResult:
+    """Authorize trusted classifications, then invoke one mediated operation.
+
+    The caller must bind role, kind, path, problem directory and callback to
+    the actual operation; none may come from an untrusted worker. This is not
+    filesystem interposition or protection against concurrent path changes.
+    """
+    if (
+        type(role) is not ArtifactRole
+        or type(kind) is not ArtifactKind
+        or type(operation) is not ArtifactOperation
+        or (kind, operation) not in _ARTIFACT_ACCESS[role]
+        or not isinstance(path, (str, os.PathLike))
+        or not isinstance(problem_dir, (str, os.PathLike))
+    ):
+        raise ArtifactAccessDenied("artifact operation denied")
+    if role is ArtifactRole.CANDIDATE:
+        try:
+            require_public_paths(
+                problem_dir, [path], label="artifact", reject_resolution_errors=True
+            )
+        except (HeldOutIsolationError, OSError, ValueError, TypeError, RuntimeError):
+            raise ArtifactAccessDenied("artifact operation denied") from None
+    return callback()
 
 def default_external_command_policy() -> dict[str, object]:
     """Return the backwards-compatible, explicitly observable default.

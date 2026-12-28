@@ -5,10 +5,10 @@ caller supplies that provenance and a token counter for the exact concatenation
 of example texts (joined with a newline). Rendering must budget its own wrapper,
 register the returned copy examples, and run the leak guard on the final prompt.
 The caller must reserve guard capacity for any other configured examples.
-Changed Python statements, reordered sibling sequences within replaced runs,
-and changed text runs are also fingerprinted. Non-Python files and their changed
-runs use only token matching. Edits exceeding the guard limits are skipped.
-Fingerprints cover complete regions and can miss fragments of a region.
+Changed Python statements and reordered sibling sequences are fingerprinted
+across line diff boundaries. Uncovered text runs (including trailing comments)
+and non-Python files use token matching only. Edits exceeding guard limits
+are skipped. Fingerprints cover complete regions and can miss fragments.
 """
 
 from __future__ import annotations
@@ -98,6 +98,7 @@ class _Region:
     text: str
     nodes: ast.stmt | list[ast.stmt] | None = None
     preserve_docstrings: bool = False
+    token_only: bool = False
 
 
 def _statement_start(lines: list[str], node: ast.stmt) -> int:
@@ -119,6 +120,74 @@ def _statement_text(lines: list[str], first: ast.stmt, last: ast.stmt) -> str:
     return ''.join(rows)
 
 
+_Owner = ast.stmt | ast.ExceptHandler | ast.match_case
+
+
+def _match_statements(
+    modules: list[list[ast.stmt]], sources: dict[ast.stmt, str],
+    lines: list[list[str]], runs: list[dict[int, int]],
+) -> dict[ast.stmt, ast.stmt]:
+    """Pair identical siblings in occurrence order across the entire suite."""
+    matches: dict[ast.stmt, ast.stmt] = {}
+
+    def owners(nodes: Sequence[_Owner]) -> dict[_Owner, int]:
+        rows = {}
+        for node in nodes:
+            if node in matches:
+                continue
+            if isinstance(node, ast.match_case):
+                rows[node] = node.pattern.lineno - 1
+            elif isinstance(node, ast.Match) or hasattr(node, 'body'):
+                rows[node] = node.lineno - 1
+        return rows
+
+    def paired_owners(
+        before: Sequence[_Owner], after: Sequence[_Owner],
+    ) -> Iterator[tuple[_Owner, _Owner]]:
+        # Changed compound statements may still contain unchanged siblings.
+        # Pair moving headers by text first, then edited headers by diff run.
+        left, right = owners(before), owners(after)
+        for keys in (lines, runs):
+            candidates = defaultdict(deque)
+            for new, row in right.items():
+                candidates[type(new), keys[1][row]].append(new)
+            for old, row in list(left.items()):
+                options = candidates.get((type(old), keys[0][row]))
+                if options:
+                    new = options.popleft()
+                    del left[old], right[new]
+                    yield old, new
+
+    pending = [(modules[0], modules[1])]
+    while pending:
+        left, right = pending.pop()
+        by_text = defaultdict(deque)
+        for node in right:
+            by_text[sources[node]].append(node)
+        pairs = []
+        for node in left:
+            candidates = by_text.get(sources[node])
+            if candidates:
+                other = candidates.popleft()
+                matches[node] = other
+                matches[other] = node
+                pairs.append((node, other))
+
+        pairs.extend(paired_owners(left, right))
+        for old, new in pairs:
+            for name in ('body', 'orelse', 'finalbody'):
+                a, b = getattr(old, name, None), getattr(new, name, None)
+                if a and b:
+                    pending.append((a, b))
+            # Each handler and match case is a separate suite. An insertion
+            # can shift the branch index without changing its header.
+            for name in ('handlers', 'cases'):
+                a, b = getattr(old, name, None), getattr(new, name, None)
+                if a and b:
+                    pending.extend((x.body, y.body) for x, y in paired_owners(a, b))
+    return matches
+
+
 def _reordered_sequences(
     body: list[ast.stmt], positions: dict[ast.stmt, int],
 ) -> Iterator[list[ast.stmt]]:
@@ -137,12 +206,46 @@ def _reordered_sequences(
             start = i + 1
 
 
+def _uncovered_runs(
+    lines: list[str], other_lines: list[str], spans: list[tuple[int, int]],
+    suites: list[list[ast.stmt]], matches: dict[ast.stmt, ast.stmt],
+) -> Iterator[tuple[int, int]]:
+    """Keep changed lines with text beyond the innermost statements' byte spans."""
+    ends = {}
+    # Suites are visited outside in. A nested statement can end before a
+    # trailing comment even when the enclosing definition continues past it.
+    for body in suites:
+        for node in body:
+            for row in range(_statement_start(lines, node), node.end_lineno - 1):
+                ends[row] = None
+            ends[node.end_lineno - 1] = node
+
+    def tail(rows: list[str], node: ast.stmt) -> bytes:
+        return rows[node.end_lineno - 1].encode('utf-8')[node.end_col_offset:].strip()
+
+    for start, stop in spans:
+        for row in range(start, stop):
+            if row not in ends:
+                continue
+            if start < row:
+                yield start, row
+            node = ends[row]
+            if node is not None:
+                suffix = tail(lines, node)
+                # A move may carry the same trailing comment on both sides.
+                if suffix and (node not in matches or suffix != tail(other_lines, matches[node])):
+                    yield row, row + 1
+            start = row + 1
+        if start < stop:
+            yield start, stop
+
+
 def _changed_regions(
     before: str | None, after: str | None, *, is_python: bool,
 ) -> Iterator[_Region]:
     """Yield whole files and their changed statements or line runs."""
     sides = (before or '', after or '')
-    files = [_Region(text) for text in sides]
+    files = [_Region(text, token_only=not is_python) for text in sides]
     regions = []
     # Python AST rows count only universal newlines, even inside comments.
     if is_python:
@@ -153,48 +256,27 @@ def _changed_regions(
     spans = [[(op[i], op[i + 1]) for op in opcodes if op[0] != 'equal' and op[i] < op[i + 1]]
              for i in (1, 3)]
     if is_python:
-        # Align unchanged starts by row and byte column. Within a replaced
-        # run align by individual statement text, since an earlier sibling
-        # can change width or disappear.
-        anchors = [{}, {}]
-        for i, (tag, a, b, c, d) in enumerate(opcodes):
-            for side, rows in enumerate((range(a, b), range(c, d))):
-                for offset, row in enumerate(rows):
-                    anchors[side][row] = (i, offset if tag == 'equal' else None)
-
+        runs = [{row: index for index, op in enumerate(opcodes)
+                 for row in range(op[i], op[i + 1])} for i in (1, 3)]
         bodies = [_statement_bodies(text) or [] for text in sides]
-        statements = [{}, {}]
+        modules = [suites[0] if suites else [] for suites in bodies]
+        sources = {node: _statement_text(lines[side], node, node)
+                   for side, suites in enumerate(bodies) for body in suites for node in body}
+        matches = _match_statements(modules, sources, lines, runs)
+        positions = {matches[node]: i for suites in bodies for body in suites
+                     for i, node in enumerate(body) if node in matches}
         for side, suites in enumerate(bodies):
-            nodes = sorted((node for body in suites for node in body),
-                           key=lambda node: (node.lineno, node.col_offset))
-            for node in nodes:
-                run, offset = anchors[side][node.lineno - 1]
-                column = node.col_offset if offset is not None else None
-                source = _statement_text(lines[side], node, node)
-                statements[side][node] = (run, offset, column, source)
-
-        for side, suites in enumerate(bodies):
-            # Pair repeated statements in source order. The run in each key
-            # keeps matches from crossing an unchanged line.
-            other = defaultdict(deque)
-            for position, key in enumerate(statements[1 - side].values()):
-                other[key].append(position)
-            positions = {}
-            covered = set()
+            changed_rows = {row for a, b in spans[side] for row in range(a, b)}
             changed = []
-            for node, key in statements[side].items():
-                start = _statement_start(lines[side], node)
-                overlaps = {i for i, (a, b) in enumerate(spans[side])
-                            if start < b and a < node.end_lineno}
-                covered.update(overlaps)
-                if other[key]:
-                    positions[node] = other[key].popleft()
-                # A deletion can leave no changed rows on the shorter side,
-                # even at a compound statement's end. Compare both complete
-                # statements when both files parsed, falling back to line
-                # overlap when the opposite file has no usable statements.
-                elif overlaps or statements[1 - side]:
-                    changed.append(node)
+            for body in suites:
+                for node in body:
+                    if node in matches:
+                        continue
+                    # Deletions can leave no changed rows on the shorter side.
+                    # Use row overlap only if the other file has no statements.
+                    rows = range(_statement_start(lines[side], node), node.end_lineno)
+                    if bodies[1 - side] or not changed_rows.isdisjoint(rows):
+                        changed.append(node)
 
             groups = [group for body in suites for group in _reordered_sequences(body, positions)]
             # Stripping a reordered docstring from an enclosing fingerprint
@@ -202,20 +284,22 @@ def _changed_regions(
             moved_strings = {group[0] for group in groups if _is_string_expression(group[0])}
             affected = {node for node in changed
                         if isinstance(node, _DEFINITIONS) and node.body[0] in moved_strings}
-            module = suites[0] if suites else []
+            module = modules[side]
             if module and (module[0] in moved_strings or affected.intersection(module)):
                 files[side] = _Region(sides[side], preserve_docstrings=True)
             for node in changed:
-                regions.append(_Region(statements[side][node][-1], node, node in affected))
+                regions.append(_Region(sources[node], node, node in affected))
             for group in groups:
                 text = _statement_text(lines[side], group[0], group[-1])
                 regions.append(_Region(text, group, any(node in affected for node in group)))
-            spans[side] = [span for i, span in enumerate(spans[side]) if i not in covered]
+            spans[side] = list(_uncovered_runs(
+                lines[side], lines[1 - side], spans[side], suites, matches,
+            ))
     yield from files
     yield from regions
-    for side, runs in enumerate(spans):
-        for start, end in runs:
-            yield _Region(dedent(''.join(lines[side][start:end])))
+    for side, changes in enumerate(spans):
+        for start, end in changes:
+            yield _Region(dedent(''.join(lines[side][start:end])), token_only=True)
 
 
 def select_exemplars(
@@ -291,7 +375,8 @@ def select_exemplars(
                         continue
                     example = PromptExample.from_text(
                         f'exemplar_{digest}_{i}_{j}', region.text, parsed_statement=region.nodes,
-                        token_only=not is_python, preserve_docstrings=region.preserve_docstrings,
+                        token_only=region.token_only,
+                        preserve_docstrings=region.preserve_docstrings,
                     )
                     fingerprint = (example.tokens, example.statements)
                     if fingerprint not in fingerprints:

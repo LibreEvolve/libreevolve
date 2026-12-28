@@ -381,3 +381,88 @@ def test_non_python_files_and_changed_runs_only_match_verbatim():
         assert guard.check({}, {'other.py': f'retries = {value}\n'})['action'] == 'rejected'
         assert guard.check({}, {'other.py': f'count = {value}\n'}) is None
         assert guard.check({}, {'other.py': f'limit = 10\ncount = {value}\n'}) is None
+
+
+@pytest.mark.parametrize('prefix, indent', [
+    ('', ''),
+    ('def run():\n', '    '),
+    ('if ready:\n    wait()\nelse:\n', '    '),
+])
+@pytest.mark.parametrize('repeat', [False, True])
+def test_guard_groups_multiline_reorders_across_diff_runs(prefix, indent, repeat):
+    context = 'import math\n' + prefix
+    if repeat:
+        context += indent + 'start(1)\n'
+    orders = [('start(1)', 'finish(2)'), ('finish(2)', 'start(1)')]
+    before, after = [context + ''.join(indent + call + '\n' for call in order)
+                     for order in orders]
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    for first, second in orders:
+        candidate = f'import random\n{first}\n{second}\n'
+        assert guard.check({}, {'other.py': candidate})['action'] == 'rejected'
+        renamed = candidate.replace('start', 'begin').replace('finish', 'end')
+        assert guard.check({}, {'other.py': renamed})['reasons'] == ['example_copy_renamed']
+        assert guard.check({}, {'other.py': first}) is None
+    for single in ('begin(1)', 'end(2)'):
+        assert guard.check({}, {'other.py': single}) is None
+
+
+def test_guard_keeps_moves_between_suites_as_individual_edits():
+    before = 'if ready:\n    start(1)\n    wait()\nelse:\n    finish(2)\n'
+    after = 'if ready:\n    wait()\nelse:\n    finish(2)\n    start(1)\n'
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    assert guard.check({}, {'other.py': 'begin(1)'})['reasons'] == ['example_copy_renamed']
+    assert guard.check({}, {'other.py': 'finish(2)'}) is None
+
+
+@pytest.mark.parametrize('prefix, suffix', [
+    ('', ''),
+    ('def run():\n    ', '    return é\n'),
+])
+@pytest.mark.parametrize('adjacent', [False, True])
+def test_guard_keeps_trailing_comment_edit_as_tokens(prefix, suffix, adjacent):
+    before = 'import math\n' + prefix
+    if adjacent:
+        before += 'limit = 3\n' + ('    ' if prefix else '')
+    before += 'é = 1  # old guidance\n' + suffix
+    after = before.replace('old', 'new').replace('limit = 3', 'limit = 7')
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    for label in ('old', 'new'):
+        copied = f'import random\né = 1  # {label} guidance\n'
+        assert guard.check({}, {'other.py': copied})['reasons'] == ['example_copy_verbatim']
+        assert guard.check({}, {'other.py': copied.replace('é', 'unrelated')}) is None
+    assert guard.check({}, {'other.py': 'é = 1'}) is None
+    assert guard.check({}, {'other.py': 'é = 1  # different guidance'}) is None
+
+
+@pytest.mark.parametrize('old_prefix, new_prefix, suffix', [
+    ('def run():\n', 'def extra():\n    other(3)\ndef run():\n',
+     'def extra():\n    other(3)\n'),
+    ('try:\n    work()\nexcept Error:\n',
+     'try:\n    work()\nexcept ValueError:\n    other(3)\nexcept Error:\n', ''),
+    ('match value:\n    case 1:\n',
+     'match value:\n    case 2:\n        other(3)\n    case 1:\n', ''),
+])
+def test_guard_follows_reordered_suite_when_its_header_shifts(old_prefix, new_prefix, suffix):
+    before = old_prefix + '        start(1)\n        finish(2)\n' + suffix
+    after = new_prefix + '        finish(2)\n        start(1)\n'
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    for candidate in ('begin(1)\nend(2)', 'end(2)\nbegin(1)'):
+        assert guard.check({}, {'other.py': candidate})['reasons'] == ['example_copy_renamed']
+    for candidate in ('begin(1)', 'end(2)'):
+        assert guard.check({}, {'other.py': candidate}) is None
+
+
+@pytest.mark.parametrize('tail', [';', '  # guidance'])
+def test_guard_does_not_register_unchanged_trailing_text_on_a_move(tail):
+    first, second = 'start(1)' + tail, 'finish(2)' + tail
+    before = f'import math\n{first}\n{second}\n'
+    after = f'import math\n{second}\n{first}\n'
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    for single in (first, second):
+        assert guard.check({}, {'other.py': single}) is None

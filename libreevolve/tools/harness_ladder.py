@@ -45,6 +45,9 @@ def _validate_object_keys(data: Any) -> None:
     while pending:
         value = pending.pop()
         if isinstance(value, (dict, list, tuple)):
+            # Validation and the JSON encoder must see the same container contents.
+            if type(value) not in (dict, list, tuple):
+                raise ValueError('JSON containers must be plain dicts, lists or tuples')
             if id(value) in seen:
                 continue
             seen.add(id(value))
@@ -151,7 +154,8 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
     invalid episodes; if a count is unavailable the rate is unknown.
     Task and repository are decoded from a matched JSON baseline for each arm.
     Guidance, memory and verification also round-trip through JSON before
-    callbacks. Arrays become lists and numbers must be finite. All JSON
+    callbacks. Containers must be plain dicts, lists or tuples; arrays become
+    lists and numbers must be finite. All JSON
     object keys, including assessment keys, must be plain strings without surrogate
     code points. Invalid assessments fail only for that level. Malformed
     episodes are not assessed.

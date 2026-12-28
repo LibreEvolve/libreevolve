@@ -189,6 +189,51 @@ def test_string_subclass_keys_only_fail_affected_assessment():
     assert all(row['outcome'] == 'unverified_success' for row in report['episodes'].values())
 
 
+class HiddenKeys(dict):
+    def __iter__(self):
+        return iter(['1'])
+
+
+class HiddenItems(list):
+    def __iter__(self):
+        return iter([])
+
+
+class HiddenTuple(tuple):
+    def __iter__(self):
+        return iter([])
+
+
+@pytest.mark.parametrize('field', ['task', 'repository', 'guidance', 'memory', 'verification'])
+@pytest.mark.parametrize('container', [lambda: HiddenKeys({1: False, '1': True}),
+                                       lambda: HiddenItems([HiddenKeys({1: False, '1': True})]),
+                                       lambda: HiddenTuple([HiddenKeys({1: False, '1': True})])])
+def test_container_subclasses_rejected_in_contexts(field, container):
+    nested = {'nested': [container()]}
+    configs = arms()
+    options = {}
+    if field in ('task', 'repository'):
+        configs = [replace(a, **{field: nested}) for a in configs]
+    else:
+        options[field] = nested
+    called = []
+    with pytest.raises(ValueError, match='JSON data'):
+        run_ladder(configs, lambda context: called.append(context), **options)
+    assert not called
+
+
+@pytest.mark.parametrize('container', [lambda: HiddenKeys({1: False, '1': True}),
+                                       lambda: HiddenItems([HiddenKeys({1: False, '1': True})]),
+                                       lambda: HiddenTuple([HiddenKeys({1: False, '1': True})])])
+def test_container_subclasses_only_fail_affected_assessment(container):
+    report = run_ladder(arms(), lambda _: Episode(True, 1),
+                        assess=lambda level, episode: {'checks': container() if level == 'H0'
+                                                       else {'1': False}})
+    assert report['post_run_assessment']['H0'] == {'error': 'assessment failed'}
+    assert report['post_run_assessment']['H1'] == {'checks': {'1': False}}
+    assert all(row['outcome'] == 'unverified_success' for row in report['episodes'].values())
+
+
 @pytest.mark.parametrize('with_assessment', [False, True])
 def test_malformed_episode_does_not_interrupt_later_arms(with_assessment):
     seen = []
@@ -300,11 +345,7 @@ def test_invalid_progressive_json_rejected_before_callbacks(invalid):
 
 
 def test_reverse_run_detaches_progressive_containers_from_fixture_and_each_arm():
-    class SharedList(list):
-        def __deepcopy__(self, memo):
-            return self
-
-    memory = SharedList()
+    memory = []
     observed = []
 
     def agent(context):

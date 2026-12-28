@@ -86,6 +86,43 @@ def test_late_solver_return_does_not_verify_or_score_improvement(monkeypatch):
     assert len(verified) == 1
 
 
+@pytest.mark.parametrize('stage', ['seed', 'callback', 'result'])
+def test_verification_crossing_deadline_cannot_update_score(monkeypatch, stage):
+    import scipy.optimize
+
+    now = 0.0
+    verify = validate.verify
+
+    def timed_verify(circles):
+        nonlocal now
+        verdict = verify(circles)
+        if stage == 'seed' or now > 0:
+            now = 2.0
+        return verdict
+
+    def fake_minimize(fun, x0, **kwargs):
+        nonlocal now
+        now = 0.99
+        improved = [(0.083 + (i % 6) / 6, 0.083 + (i // 6) / 6, 0.083)
+                    for i in range(26)]
+        vector = [v for circle in improved for v in circle]
+        if stage == 'callback':
+            kwargs['callback'](vector)
+            pytest.fail('late verification did not interrupt the solver')
+        return SimpleNamespace(success=True, status=0, message='OK', x=vector)
+
+    monkeypatch.setattr(validate, 'verify', timed_verify)
+    monkeypatch.setattr(scipy.optimize, 'minimize', fake_minimize)
+    row = baseline.run_circle_packing(seed=3, budget_seconds=1, max_starts=1,
+                                      clock=lambda: now)['runs'][0]
+    assert row['status'] == 'budget_exhausted'
+    assert row['elapsed_seconds'] == 2.0
+    if stage == 'seed':
+        assert row['best_public_score'] is None
+    else:
+        assert row['best_public_score'] == pytest.approx(2.08)
+
+
 def test_seed_preparation_expiring_budget_does_not_verify(monkeypatch):
     import scipy.optimize
 

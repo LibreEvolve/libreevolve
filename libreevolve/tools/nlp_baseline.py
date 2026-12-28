@@ -36,7 +36,8 @@ def run_circle_packing(*, seed: int, budget_seconds: float, max_starts: int,
     result sets ``solver_failed`` but still undergoes verification and allows
     further starts. Exceptions stop the run with ``solver_failed``. A deadline
     takes precedence as ``budget_exhausted``. Only runs where all requested
-    starts succeed are ``completed``. All outcomes retain verified incumbents.
+    starts succeed are ``completed``. Only scores verified before
+    the deadline count toward the incumbent.
     """
     if (type(seed) is not int or seed < 0 or type(max_starts) is not int
             or max_starts < 1 or type(maxiter) is not int or maxiter < 1
@@ -65,6 +66,7 @@ def run_circle_packing(*, seed: int, budget_seconds: float, max_starts: int,
         circles = [tuple(float(v) for v in triple) for triple in np.asarray(vector).reshape(-1, 3)]
         check_deadline()
         verdict = validate.verify(circles)
+        check_deadline()
         if verdict['is_valid']:
             score = verdict['sum_radii']
             if best is None or score > best:

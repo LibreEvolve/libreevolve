@@ -14,7 +14,7 @@ import random
 import threading
 from collections import namedtuple
 from collections.abc import Callable
-from typing import NamedTuple
+from typing import NamedTuple, Never
 
 
 class Task(namedtuple("TaskBase", "identity instructions examples")):
@@ -118,6 +118,10 @@ class Gym:
         self._proposals: dict[int, Proposal] = {}
         self._results: dict[int, Verification] = {}
         self._next = 0
+
+    def __copy__(self) -> Never:
+        """A shallow copy would share the archive but fork the index counter."""
+        raise TypeError("Gym cannot be shallow-copied")
 
     @property
     def verifier_identity(self) -> str:

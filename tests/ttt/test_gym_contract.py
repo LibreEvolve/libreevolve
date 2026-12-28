@@ -1,3 +1,4 @@
+import copy
 from threading import Event, Thread
 
 import pytest
@@ -200,6 +201,20 @@ def test_verifier_failure_and_invalid_score_fail_closed():
         with pytest.raises(ValueError):
             g.verify(p)
     assert len(g.archive) == 1
+
+
+def test_active_gym_rejects_shallow_copy_without_disrupting_pending_work():
+    g = gym()
+    parent = g.reset(task(), 1, "seed")
+    result = g.verify(g.propose(parent, "one"))
+
+    with pytest.raises(TypeError):
+        copy.copy(g)
+
+    first = g.insert(result)
+    second = g.insert(g.verify(g.propose(first, "two")))
+    assert [entry.index for entry in g.archive] == [0, 1, 2]
+    assert second.parent_index == first.index
 
 
 def test_foreign_records_and_invalid_reset_do_not_change_episode():

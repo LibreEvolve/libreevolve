@@ -183,8 +183,20 @@ def test_destination_creation_race_is_refused(tmp_path, monkeypatch):
     ("metadata", "candidate_type", "seed"),
     ("root", "candidate_type", "mutation"),
     ("root_stored", "candidate_type", "mutation"),
+    ("root_stored", "parent_id", 42),
+    ("metadata", "parent_selection", {"selected_program_id": "other"}),
+    ("metadata", "causal_reward_baseline", {"parent_id": "other"}),
+    ("metadata", "parent_selection", []),
+    ("metadata", "causal_reward_baseline", "middle"),
+    ("duplicate", "attempt", None),
+    ("attempt", "program_id", "other"),
+    ("attempt", "parent_id", "other"),
+    ("attempt", "lineage", ["seed", "other"]),
+    ("attempt", "generation", 2.0),
+    ("attempt", "generation", 1),
 ])
 def test_checks_each_lineage_copy_against_chain(tmp_path, location, key, value):
+    from libreevolve.core.database import DUPLICATE_WORK_LINEAGE_SCHEMA
     from libreevolve.core.proposal_lineage import PROPOSAL_LINEAGE_SCHEMA
 
     seed = row("seed", None, 0, {"a": "a"})
@@ -198,14 +210,26 @@ def test_checks_each_lineage_copy_against_chain(tmp_path, location, key, value):
             "ancestor_ids": item.get("lineage", []), "root_seed_id": "seed",
             "candidate_type": "seed" if item is seed else "mutation",
         }
+    attempt = {"program_id": "win", "generation": 2, "parent_id": "middle",
+               "lineage": ["seed", "middle"]}
+    duplicate = {"schema": DUPLICATE_WORK_LINEAGE_SCHEMA, "attempt": attempt,
+                 "original_evaluation": {"parent_id": "other", "lineage": ["seed", "other"]}}
+    winner["metadata"].update(parent_selection={"selected_program_id": "middle"},
+                              causal_reward_baseline={"parent_id": "middle"},
+                              duplicate_work_lineage=duplicate)
     rows = [seed, middle, winner]
-    assert build_export(saved(tmp_path, rows))["lineage"] == ["seed", "middle", "win"]
-    targets = {"row": winner, "metadata": winner["metadata"],
+    run = tmp_path / "run"
+    run.mkdir()
+    assert build_export(saved(run, rows))["lineage"] == ["seed", "middle", "win"]
+    targets = {"attempt": attempt, "duplicate": duplicate,
+               "row": winner, "metadata": winner["metadata"],
                "stored": winner["metadata"]["proposal_lineage"],
                "root": seed["metadata"], "root_stored": seed["metadata"]["proposal_lineage"]}
     targets[location][key] = value
+    out = tmp_path / "private"
     with pytest.raises(LineageExportError):
-        build_export(saved(tmp_path, rows))
+        write_export(saved(run, rows), out)
+    assert not out.exists()
 
 
 @pytest.mark.parametrize("damage", ["missing", "empty", "null", "no_primary", "null_primary"])
@@ -264,3 +288,19 @@ def test_markdown_fences_all_record_text(tmp_path):
         elif line == fence:
             fence = None
     assert fence is None
+
+
+def test_mixed_numeric_deltas(tmp_path):
+    n = 2**53
+    rows = [row("seed", None, 0, {"x": "a"}, n + 1,
+                {"down": n + 1, "up": float(n), "fraction": 1}),
+            row("win", "seed", 1, {"x": "b"}, float(n),
+                {"down": float(n), "up": n + 1, "fraction": 1.1234567894})]
+    report = build_export(saved(tmp_path, rows))
+    step = json.loads(render_json(report))["steps"][0]
+    expected = {"down": -1, "fraction": 0.123456789, "up": 1}
+    assert step["metric_deltas"] == expected
+    assert step["fitness_delta"] == -1
+    markdown = render_markdown(report)
+    assert f'Metric deltas: {json.dumps(step["metric_deltas"])}' in markdown
+    assert f'Fitness delta: {step["fitness_delta"]}' in markdown

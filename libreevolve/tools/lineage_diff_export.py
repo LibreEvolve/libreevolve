@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+from fractions import Fraction
 from io import StringIO
 import json
 import math
@@ -18,6 +19,9 @@ import re
 import shutil
 import sys
 
+from libreevolve.core.database import (
+    DUPLICATE_WORK_LINEAGE_METADATA_KEY, DUPLICATE_WORK_LINEAGE_SCHEMA,
+)
 from libreevolve.core.jsonl import iter_strict_jsonl_objects, load_strict_json_object
 from libreevolve.core.proposal_lineage import lineage_from_history_record
 from libreevolve.tools.evotrace import EDIT_TAXONOMY_VERSION, classify_edit
@@ -55,23 +59,22 @@ def _sources(row: dict) -> dict[str, str]:
     raise LineageExportError(f"unavailable source for {row['id']!r}")
 
 
-def _number(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        number = float(value)
-    except OverflowError:
-        return None
-    return number if math.isfinite(number) else None
-
-
 def _delta(a: object, b: object) -> int | float | None:
+    for operand in (a, b):
+        if type(operand) is not int and (type(operand) is not float or not math.isfinite(operand)):
+            return None
     if type(a) is int and type(b) is int:
         return b - a
-    left, right = _number(a), _number(b)
-    if left is None or right is None:
-        return None
-    value = right - left
+    if type(a) is not type(b):
+        # Fraction uses the float's exact ratio, keeping large integers intact.
+        difference = round(Fraction(b) - Fraction(a), 9)
+        if difference.denominator == 1:
+            return difference.numerator
+        try:
+            return float(difference)
+        except OverflowError:
+            return None
+    value = b - a
     return round(value, 9) if math.isfinite(value) else None
 
 
@@ -112,11 +115,35 @@ def _check_lineage(row: dict, ancestors: list[str]) -> None:
     stored = metadata.get("proposal_lineage")
     if stored is not None and (not isinstance(stored, dict) or stored.get("program_id") != pid):
         raise LineageExportError(f"ambiguous program id for {pid!r}")
+    parent = row.get("parent_id")
+    for field, key in (("proposal_lineage", "parent_id"),
+                       ("parent_selection", "selected_program_id"),
+                       ("causal_reward_baseline", "parent_id")):
+        evidence = metadata.get(field)
+        if evidence is None:
+            continue
+        if not isinstance(evidence, dict) or evidence.get(key, parent) != parent:
+            raise LineageExportError(f"conflicting parent in {field} for {pid!r}")
+
+    # Only the attempt belongs to this chain. The original evaluation may
+    # have been cached on a different branch or in another run.
+    duplicate = _object(metadata.get(DUPLICATE_WORK_LINEAGE_METADATA_KEY))
+    if duplicate.get("schema") == DUPLICATE_WORK_LINEAGE_SCHEMA:
+        attempt = duplicate.get("attempt", {})
+        if not isinstance(attempt, dict):
+            raise LineageExportError(f"invalid cache attempt for {pid!r}")
+        generation = attempt.get("generation", row["generation"])
+        if (attempt.get("program_id", pid) != pid
+                or attempt.get("parent_id", parent) != parent
+                or attempt.get("lineage", ancestors) != ancestors
+                or type(generation) is not int or generation != row["generation"]):
+            raise LineageExportError(f"conflicting cache attempt for {pid!r}")
+
     try:
         lineage = lineage_from_history_record(row)
     except (TypeError, ValueError) as exc:
         raise LineageExportError(f"unreadable lineage for {pid!r}: {exc}") from exc
-    if lineage.parent_id != row.get("parent_id") or lineage.generation != row["generation"]:
+    if lineage.parent_id != parent or lineage.generation != row["generation"]:
         raise LineageExportError(f"ambiguous parent or generation for {pid!r}")
 
     # Check raw values separately so parser defaults cannot hide a conflict.

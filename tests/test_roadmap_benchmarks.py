@@ -50,3 +50,14 @@ def test_roadmap_lists_bin_covering_and_rtl_as_separate_available_entries():
     rtl = next(entry for entry in entries if "verilog_rtl_harness.py" in entry)
     assert covering != rtl
     assert not any(line.startswith(("<<<<<<<", "=======", ">>>>>>>")) for line in benchmarks.splitlines())
+
+
+def test_roadmap_lists_bin_covering_and_circle_packing_separately():
+    roadmap = (Path(__file__).resolve().parents[1] / "docs" / "roadmap.md").read_text(encoding="utf-8")
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    available = benchmarks.split("- Planned:", 1)[0]
+    assert not any(line.startswith(("<<<<<<<", "=======", ">>>>>>>")) for line in available.splitlines())
+    entries = available.split("\n- Available today:")[1:]
+    covering = next(entry for entry in entries if "standalone online bin-covering helper" in entry)
+    circle = next(entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry)
+    assert covering != circle

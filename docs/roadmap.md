@@ -24,6 +24,10 @@ on `main`.
   and caller timestamp, and distinguishes repeats from new decisions. The
   loop does not yet poll or apply these decisions or record them in artifacts.
 - Bounded Python bin-packing initialization and local offline preflight.
+- `tools/budget_estimator.py` provides offline Python budget scenarios using
+  caller-supplied role, token, timing and pricing assumptions; subscription
+  costs remain unknown. Enabled meta-prompt evolution is rejected because its
+  calls are not modeled. CLI support remains planned.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
   access and explicit subscription authorization. Built-in backends: `codex`
   (the only lane with documented live evidence), plus the optional

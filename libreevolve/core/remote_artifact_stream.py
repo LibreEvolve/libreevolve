@@ -45,12 +45,29 @@ def _limits(max_files: int, max_bytes: int, max_chunks: int) -> None:
 def _text_size(value: str) -> int:
     # Count before encoding so an oversized input is not copied into bytes.
     size = 0
-    for char in value:
+    for char in str.__iter__(value):
         point = ord(char)
         if 0xD800 <= point <= 0xDFFF:
             raise ValueError("text must be valid UTF-8")
         size += 1 if point < 0x80 else 2 if point < 0x800 else 3 if point < 0x10000 else 4
     return size
+
+
+def _snapshot(content: str | bytes | bytearray, limit: int) -> bytes:
+    # Measure and copy the same storage, bypassing subclass conversion hooks.
+    if type(content) is bytes:
+        if len(content) <= limit:
+            return content
+    elif isinstance(content, str):
+        if _text_size(content) <= limit:
+            return str.encode(content, "utf-8")
+    elif isinstance(content, (bytes, bytearray)):
+        with memoryview(content) as view:
+            if view.nbytes <= limit:
+                return view.tobytes()
+    else:
+        raise ValueError("file content must be text or bytes")
+    raise ValueError("workspace exceeds manifest limits")
 
 
 @dataclass(frozen=True)
@@ -91,28 +108,15 @@ class WorkspaceBlobManifest:
             path = normalize_candidate_path(raw_path)
             if path in normalized:
                 raise ValueError("duplicate normalized path")
-            if isinstance(content, str):
-                size = _text_size(content)
-            elif isinstance(content, (bytes, bytearray)):
-                size = len(content)
-                if (size > max_bytes - total
-                        or (size + chunk_size - 1) // chunk_size > max_chunks - chunks):
-                    raise ValueError("workspace exceeds manifest limits")
-                if isinstance(content, bytearray):
-                    content = bytes(content)
-                    size = len(content)
-            else:
-                raise ValueError("file content must be text or bytes")
-            total += size
-            chunks += (size + chunk_size - 1) // chunk_size
-            if total > max_bytes or chunks > max_chunks:
-                raise ValueError("workspace exceeds manifest limits")
-            normalized[path] = content
+            limit = min(max_bytes - total, (max_chunks - chunks) * chunk_size)
+            data = _snapshot(content, limit)
+            total += len(data)
+            chunks += (len(data) + chunk_size - 1) // chunk_size
+            normalized[path] = data
         if find_candidate_path_collision(normalized) is not None:
             raise ValueError("candidate paths collide")
         entries = []
-        for path, content in sorted(normalized.items()):
-            data = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+        for path, data in sorted(normalized.items()):
             entries.append(_File(path, len(data), hashlib.sha256(data).hexdigest(),
                                  tuple(hashlib.sha256(data[i:i + chunk_size]).hexdigest()
                                        for i in range(0, len(data), chunk_size))))

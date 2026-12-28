@@ -172,3 +172,52 @@ def test_identical_chunks_require_same_file_digest():
     record["files"][1]["chunks"] = record["files"][0]["chunks"].copy()
     with pytest.raises(ValueError):
         WorkspaceBlobManifest.from_dict(record)
+
+
+@pytest.mark.parametrize("base", [bytes, bytearray])
+def test_binary_subclass_uses_underlying_buffer(base):
+    class MisleadingBuffer(base):
+        def __len__(self):
+            return 1
+
+        def __bytes__(self):
+            return b"ab"
+
+    limits = dict(max_bytes=1, max_chunks=1)
+    manifest = WorkspaceBlobManifest.from_files(
+        {"a": MisleadingBuffer(b"a")}, chunk_size=1, **limits
+    )
+    assert manifest == WorkspaceBlobManifest.from_files({"a": b"a"}, chunk_size=1)
+    assert WorkspaceBlobManifest.from_dict(manifest.to_dict(), **limits) == manifest
+
+
+@pytest.mark.parametrize("base", [bytes, bytearray])
+@pytest.mark.parametrize("limit", [{"max_bytes": 2}, {"max_chunks": 2}])
+def test_binary_subclass_cannot_hide_excess_bytes(base, limit):
+    class UnderreportedBuffer(base):
+        def __len__(self):
+            return 1
+
+        def __bytes__(self):
+            return b"a"
+
+    with pytest.raises(ValueError, match="manifest limits"):
+        WorkspaceBlobManifest.from_files(
+            {"a": b"x", "b": UnderreportedBuffer(b"ab")}, chunk_size=1, **limit
+        )
+
+
+def test_text_subclass_uses_underlying_utf8():
+    class MisleadingText(str):
+        def __iter__(self):
+            return iter("a")
+
+        def encode(self, encoding):
+            return b"ab"
+
+    files = {"a": MisleadingText("€")}
+    with pytest.raises(ValueError, match="manifest limits"):
+        WorkspaceBlobManifest.from_files(files, max_bytes=2)
+    manifest = WorkspaceBlobManifest.from_files(files, chunk_size=1)
+    assert manifest == WorkspaceBlobManifest.from_files({"a": "€"}, chunk_size=1)
+    assert WorkspaceBlobManifest.from_dict(manifest.to_dict()) == manifest

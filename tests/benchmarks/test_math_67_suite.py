@@ -53,6 +53,22 @@ def test_all_rows_preserve_audit_fields() -> None:
         catalog.lookup("ae-math-68")
 
 
+def test_null_notebook_preserves_unknown_fields(tmp_path) -> None:
+    raw = audit.load_audit()
+    source = raw["problems"][0]
+    source["sources"]["notebook"] = None
+    assert audit.check_audit(raw).valid
+    path = tmp_path / "audit.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    catalog = registry.load_registry(path)
+    assert len(catalog.problems) == 67
+    row = catalog.lookup(source["id"])
+    assert row.notebook_url is None
+    assert row.notebook_repository_path is None
+    assert row.notebook_present_at_commit is None
+
+
 @pytest.mark.parametrize("mutation", ["duplicate", "missing"])
 def test_invalid_audit_is_rejected(tmp_path, mutation: str) -> None:
     raw = copy.deepcopy(audit.load_audit())

@@ -70,7 +70,7 @@ class Problem:
     paper_problem: str
     paper_section: str
     page_url: str
-    notebook_url: str
+    notebook_url: str | None
     notebook_repository_path: str | None
     notebook_present_at_commit: bool | None
     objective: Objective
@@ -123,9 +123,9 @@ def _problem(raw: dict[str, Any]) -> Problem:
     return Problem(
         id=raw["id"], page=raw["page"], title=raw["title"],
         paper_problem=raw["paper"]["problem"], paper_section=raw["paper"]["section"],
-        page_url=raw["sources"]["page_url"], notebook_url=notebook["url"],
-        notebook_repository_path=notebook["repository_path"],
-        notebook_present_at_commit=notebook["present_at_commit"],
+        page_url=raw["sources"]["page_url"], notebook_url=notebook["url"] if notebook is not None else None,
+        notebook_repository_path=notebook["repository_path"] if notebook is not None else None,
+        notebook_present_at_commit=notebook["present_at_commit"] if notebook is not None else None,
         objective=Objective(**raw["objective"]), contract=Contract(**raw["contract"]),
         reported=Reported(
             outcome=reported["outcome"], repository_status=reported["repository_status"],

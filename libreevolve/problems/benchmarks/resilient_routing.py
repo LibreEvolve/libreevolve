@@ -1,7 +1,8 @@
 """Bounded, offline routing experiments on explicit undirected networks.
 
 Allocations are offered rates, not capacity-feasible flows. Each connected
-commodity must allocate its entire demand over simple, live paths. An
+commodity must allocate its entire demand over simple, live paths. Totals
+must match exactly using the supplied integer or binary float values. An
 unreachable commodity must allocate nothing. For each path, delivery is its
 offered rate multiplied by the smallest capacity/load ratio on that path,
 capped at one. This deterministic proportional bottleneck model is an
@@ -79,11 +80,9 @@ class Network:
         if len({x.name for x in self.demands}) != len(self.demands):
             raise ValueError('duplicate demand name')
         try:
-            total = math.fsum(x.amount for x in self.demands)
+            float(sum(Fraction(x.amount) for x in self.demands))
         except OverflowError as exc:
             raise ValueError('total demand is too large') from exc
-        if not math.isfinite(total):
-            raise ValueError('total demand is too large')
 
 
 @dataclass(frozen=True)
@@ -146,11 +145,13 @@ def equal_cost(network: Network, failed: frozenset[str]) -> tuple[Allocation, ..
 
         visit(demand.source, ())
         path_count += len(paths)
-        # The demand is an exact multiple of the float spacing at the
-        # share size. Split those units, giving earlier paths the extras.
-        amount = float(demand.amount)
-        unit = math.ulp(amount / len(paths))
-        share, extra = divmod(int(amount / unit), len(paths))
+        # Distribute the remainder in units of the share's float spacing.
+        # Keep integer units when float spacing would lose whole units.
+        unit = math.ulp(demand.amount / len(paths))
+        if isinstance(demand.amount, int):
+            unit = min(1, unit)
+        units_total = Fraction(demand.amount) // Fraction(unit)
+        share, extra = divmod(units_total, len(paths))
         for index, path in enumerate(paths):
             units = share + (index < extra)
             if units:
@@ -169,7 +170,7 @@ def evaluate_state(network: Network, allocations: tuple[Allocation, ...],
     if len(allocations) > MAX_PATHS:
         raise ValueError('too many allocations')
     loads = {name: Fraction() for name in links}
-    totals: dict[str, list[float]] = {name: [] for name in demands}
+    totals = {name: Fraction() for name in demands}
     for allocation in allocations:
         if (not isinstance(allocation, Allocation) or allocation.demand not in demands
                 or not _positive(allocation.amount) or not isinstance(allocation.path, tuple)
@@ -195,13 +196,12 @@ def evaluate_state(network: Network, allocations: tuple[Allocation, ...],
             loads[name] += amount
         if node != demand.target:
             raise ValueError('wrong path endpoint')
-        totals[demand.name].append(allocation.amount)
+        totals[demand.name] += amount
+    for demand in network.demands:
+        expected = 0 if demand.name in disconnected else Fraction(demand.amount)
+        if totals[demand.name] != expected:
+            raise ValueError('demand is not conserved')
     try:
-        for demand in network.demands:
-            total = math.fsum(totals[demand.name])
-            expected = 0 if demand.name in disconnected else demand.amount
-            if not math.isclose(total, expected, rel_tol=1e-9, abs_tol=0.0):
-                raise ValueError('demand is not conserved')
         # Rounding either a load or a bottleneck ratio can change the final sum.
         utilization = {name: load / Fraction(links[name].capacity)
                        for name, load in loads.items() if load}

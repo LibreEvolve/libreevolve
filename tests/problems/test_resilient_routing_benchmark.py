@@ -182,3 +182,34 @@ def test_link_load_preserves_half_ulp_before_division():
     result = evaluate_state(net, equal_cost(net, frozenset()))
     assert result.delivered_throughput == 0.75
     assert result.max_utilization == float((1 + Fraction(extra)) / Fraction(0.75))
+
+
+@pytest.mark.parametrize('amounts', [
+    (10**12 + 500,),
+    (10**12 - 500,),
+    (10**12, math.ulp(0.0)),
+    (10**12 - 1, math.nextafter(1.0, 0.0)),
+])
+def test_conservation_requires_exact_total(amounts):
+    net = Network((Link('x', 's', 't', 2 * 10**12),),
+                  (Demand('d', 's', 't', 10**12),))
+    with pytest.raises(ValueError, match='demand is not conserved'):
+        evaluate_state(net, tuple(Allocation('d', ('x',), a) for a in amounts))
+
+
+@pytest.mark.parametrize('paths', [1, 2, 3])
+def test_equal_cost_preserves_large_integer_demands(paths):
+    net = Network(tuple(Link(str(i), 's', 't', 2**54) for i in range(paths)),
+                  (Demand('large', 's', 't', 2**53 + 1), Demand('small', 's', 't', 1)))
+    allocations = equal_cost(net, frozenset())
+    shares = [a.amount for a in allocations if a.demand == 'large']
+    assert sum(map(Fraction, shares)) == 2**53 + 1
+    assert max(shares) - min(shares) <= math.ulp((2**53 + 1) / paths)
+    assert evaluate_state(net, allocations).delivered_throughput == 2**53 + 2
+
+
+def test_total_demand_rounds_only_after_adding_integers():
+    largest = float.fromhex('0x1.fffffffffffffp1023')
+    net = Network((Link('x', 's', 't', largest),),
+                  (Demand('a', 's', 't', largest), Demand('b', 's', 't', 2**970 - 1)))
+    assert evaluate_state(net, equal_cost(net, frozenset())).delivered_throughput == largest

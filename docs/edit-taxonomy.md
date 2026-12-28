@@ -81,15 +81,18 @@ snapshots and crossover records must agree with the reconstructed chain.
 When both are recorded, the proposal seed digest must match the pinned
 workspace digest. Versioned rows must include a saved file map and identify
 its primary file. Only unversioned rows can fall back to `code` alone.
-The exporter never reads the current workspace as a replacement and does
-not execute candidate code.
+The seed's recorded file list, file count and primary file must agree with
+the saved source whenever supplied. The exporter never reads the current
+workspace as a replacement and does not execute candidate code.
 
 Each chronological step contains unified file diffs, the existing rule-based
 edit classification, a fitness delta, and deltas for finite numeric metrics
 present on both sides. Deltas subtract the parent value from the child value.
 Integer pairs retain exact differences. Floating-point differences are rounded
-to nine decimal places. Matching names alone do not establish matching units, evaluator
-versions, or optimization direction. Missing or nonnumeric values are omitted.
+to nine decimal places. If float subtraction overflows, the exporter computes
+the exact difference and writes it as an integer. Matching names alone do not
+establish matching units, evaluator versions, or optimization direction.
+Missing or nonnumeric values are omitted.
 The exhibit is observational and does not independently verify acceptance,
 fitness, or source provenance.
 

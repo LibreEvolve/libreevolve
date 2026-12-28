@@ -412,3 +412,55 @@ def test_mixed_numeric_deltas(tmp_path):
     markdown = render_markdown(report)
     assert f'Metric deltas: {json.dumps(step["metric_deltas"])}' in markdown
     assert f'Fitness delta: {step["fitness_delta"]}' in markdown
+
+
+@pytest.mark.parametrize("damage", [
+    "missing_helper", "wrong_path", "duplicate", "count", "boolean_count",
+    "primary", "legacy_code",
+])
+def test_seed_inventory_must_match_saved_source(tmp_path, damage):
+    run = tmp_path / "run"
+    run.mkdir()
+    out = tmp_path / "private"
+    files = {"main.py": "import helper", "helper.py": "x = 1"}
+    seed = row("seed", None, 0, dict(files))
+    seed.update(primary_file="main.py", code=files["main.py"])
+    metadata = seed["metadata"]
+    metadata.update(files=list(files), file_count=2, primary_file="main.py")
+    rows = [seed, row("win", "seed", 1, files)]
+    assert build_export(saved(run, rows))["steps"][0]["files"] == []
+
+    if damage == "missing_helper":
+        del seed["files"]["helper.py"]
+    elif damage == "wrong_path":
+        metadata["files"][1] = "other.py"
+    elif damage == "duplicate":
+        metadata["files"].append("main.py")
+    elif damage == "count":
+        metadata["file_count"] = 1
+    elif damage == "boolean_count":
+        del seed["files"]["helper.py"]
+        seed["metadata"] = {"file_count": True}
+    elif damage == "primary":
+        metadata["primary_file"] = "helper.py"
+    else:
+        del seed["files"]
+        del metadata["file_count"]
+
+    with pytest.raises(LineageExportError, match="source"):
+        write_export(saved(run, rows), out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("end", [1e308, -1e308])
+def test_overflowing_float_deltas(tmp_path, end):
+    rows = [row("seed", None, 0, {"x": "a"}, -end, {"score": -end}),
+            row("win", "seed", 1, {"x": "b"}, end, {"score": end})]
+    report = build_export(saved(tmp_path, rows))
+    expected = 2 * int(end)
+    step = json.loads(render_json(report))["steps"][0]
+    assert step["metric_deltas"] == {"score": expected}
+    assert step["fitness_delta"] == expected
+    markdown = render_markdown(report)
+    assert f'Metric deltas: {{"score": {expected}}}' in markdown
+    assert f"Fitness delta: {expected}" in markdown

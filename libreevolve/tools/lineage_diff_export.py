@@ -63,23 +63,43 @@ def _sources(row: dict) -> dict[str, str]:
     raise LineageExportError(f"unavailable source for {row['id']!r}")
 
 
+def _check_seed_inventory(seed: dict, files: dict[str, str]) -> None:
+    metadata = _object(seed.get("metadata"))
+    if "files" in metadata:
+        paths = metadata["files"]
+        if (not isinstance(paths, list) or not all(isinstance(path, str) for path in paths)
+                or sorted(paths) != sorted(files)):
+            raise LineageExportError(f"conflicting source inventory for {seed['id']!r}")
+    if "file_count" in metadata:
+        count = metadata["file_count"]
+        if type(count) is not int or count != len(files):
+            raise LineageExportError(f"conflicting source file count for {seed['id']!r}")
+    if "primary_file" in metadata:
+        primary = metadata["primary_file"]
+        saved_primary = seed.get("primary_file")
+        if (not isinstance(primary, str) or primary not in files
+                or (saved_primary is not None and primary != saved_primary)):
+            raise LineageExportError(f"conflicting primary source file for {seed['id']!r}")
+
+
 def _delta(a: object, b: object) -> int | float | None:
     for operand in (a, b):
         if type(operand) is not int and (type(operand) is not float or not math.isfinite(operand)):
             return None
     if type(a) is int and type(b) is int:
         return b - a
-    if type(a) is not type(b):
-        # Fraction uses the float's exact ratio, keeping large integers intact.
-        difference = round(Fraction(b) - Fraction(a), 9)
-        if difference.denominator == 1:
-            return difference.numerator
-        try:
-            return float(difference)
-        except OverflowError:
-            return None
-    value = b - a
-    return round(value, 9) if math.isfinite(value) else None
+    if type(a) is float and type(b) is float:
+        value = b - a
+        if math.isfinite(value):
+            return round(value, 9)
+    # Exact ratios preserve mixed integer precision and avoid float overflow.
+    difference = round(Fraction(b) - Fraction(a), 9)
+    if difference.denominator == 1:
+        return difference.numerator
+    try:
+        return float(difference)
+    except OverflowError:
+        return None
 
 
 def _metric_deltas(parent: dict, child: dict) -> dict:
@@ -247,6 +267,7 @@ def build_export(run_dir: str | Path) -> dict:
         _check_lineage(row, ids)
         ids.append(row["id"])
     sources = [_sources(row) for row in chain]
+    _check_seed_inventory(chain[0], sources[0])
     steps = []
     for i in range(1, len(chain)):
         parent, child = chain[i - 1], chain[i]

@@ -1,6 +1,8 @@
 """Single-pass online bin covering with exact, unit-capacity arithmetic.
 
-A policy sees only the current item and a tuple of open loads, in index order.
+A policy sees detached, read-only Fraction values for the current item and a
+tuple of open loads, in index order. Python-level guards can be bypassed, but
+mutating a callback value cannot change the simulator's own values.
 It returns an existing index or None to open a bin. Covered bins are removed
 immediately, with their full load (including overshoot) retained in the result.
 This in-process callback interface is not a sandbox for untrusted code: callers
@@ -15,6 +17,25 @@ import math
 
 Item = int | float | Fraction
 Policy = Callable[[Fraction, tuple[Fraction, ...]], int | None]
+
+
+class _SnapshotFraction(Fraction):
+    """A detached Fraction that rejects ordinary attribute changes."""
+
+    __slots__ = ()
+
+    def __new__(cls, *args: object, **kwargs: object) -> _SnapshotFraction:
+        value = Fraction(*args, **kwargs)
+        result = object.__new__(cls)
+        object.__setattr__(result, '_numerator', value.numerator)
+        object.__setattr__(result, '_denominator', value.denominator)
+        return result
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError('snapshot values are read-only')
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError('snapshot values are read-only')
 
 
 @dataclass(frozen=True)
@@ -75,7 +96,7 @@ def simulate(items: Iterable[Item], place_item: Policy) -> CoveringResult:
     total = Fraction(0)
     for raw_item in items:
         item = _item_fraction(raw_item)
-        index = place_item(item, tuple(open_loads))
+        index = place_item(_SnapshotFraction(item), tuple(_SnapshotFraction(load) for load in open_loads))
         if index is not None and (type(index) is not int or not 0 <= index < len(open_loads)):
             raise ValueError("decision must be None or an index into open loads")
         total += item

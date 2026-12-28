@@ -109,6 +109,43 @@ def test_snapshot_and_its_values_are_immutable_and_detached():
     assert result.covered_loads == (Fraction(6, 5),)
 
 
+def test_callback_values_reject_assignment_and_cannot_corrupt_simulation():
+    def place(item, loads):
+        for value in (item, *loads):
+            with pytest.raises(AttributeError):
+                value._numerator = 9
+            with pytest.raises(AttributeError):
+                value._denominator = 1
+            with pytest.raises(AttributeError):
+                del value._numerator
+        # Even bypassing the normal attribute guard must only alter copies.
+        object.__setattr__(item, '_numerator', 9)
+        if loads:
+            object.__setattr__(loads[0], '_numerator', 9)
+        return 0 if loads else None
+
+    result = simulate([0.4, 0.4, 0.4], place)
+    assert result.covered_loads == (Fraction(6, 5),)
+    assert result.open_loads == ()
+    assert result.total_volume == Fraction(6, 5)
+    assert result.volume_bound == 1
+    assert result.ratio == 1
+
+
+def test_mutated_callback_copies_do_not_change_open_loads_or_volume():
+    def place(item, loads):
+        object.__setattr__(item, '_denominator', 1)
+        if loads:
+            object.__setattr__(loads[0], '_numerator', 9)
+        return 0 if loads else None
+
+    result = simulate([0.4, 0.4], place)
+    assert result.covered_loads == ()
+    assert result.open_loads == (Fraction(4, 5),)
+    assert result.total_volume == Fraction(4, 5)
+    assert result.volume_bound == 0
+
+
 def test_identical_prefixes_give_identical_observations_without_reading_future():
     def run(future):
         consumed = []

@@ -346,6 +346,22 @@ def test_inventory_does_not_overwrite_existing_destination(run, tmp_path, destin
         assert (target.read_bytes() if target.exists() else None) == original
 
 
+@pytest.mark.parametrize('target_exists', [True, False])
+def test_receipt_link_rejected_before_open(run, tmp_path, monkeypatch, target_exists):
+    receipt = tmp_path / 'receipt.json'
+    target = tmp_path / 'target.json'
+    if target_exists:
+        target.write_bytes(b'protected evidence')
+    receipt.symlink_to(target)
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail('attempted to open a linked receipt')
+
+    monkeypatch.setattr(Path, 'open', unexpected_open)
+    with pytest.raises(ValueError, match='^Unable to write receipt$'):
+        provenance.write_run_output_attestation(run, receipt)
+
+
 def test_receipt_must_stay_outside_run(run):
     receipt = run / 'receipt.json'
     with pytest.raises(ValueError):

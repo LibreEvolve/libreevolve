@@ -282,7 +282,11 @@ def write_run_output_attestation(root: str | Path, output: str | Path) -> dict[s
     _receipt_outside_run(root, output)
     record = collect_run_output_attestation(root)
     try:
-        with Path(output).open("x", encoding="utf-8", newline="\n") as handle:
+        receipt = Path(output)
+        # On Windows, exclusive creation can follow a dangling symlink.
+        if is_path_link(receipt):
+            raise ValueError("Unable to write receipt")
+        with receipt.open("x", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
     except (OSError, UnicodeError):
         raise ValueError("Unable to write receipt") from None

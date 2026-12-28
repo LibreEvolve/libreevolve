@@ -16,6 +16,7 @@ from libreevolve.core.async_coordinator import (
 )
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.evaluator import EvaluationResult, EvaluationStageResult
+from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.population.program import validate_program_identity
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
@@ -135,14 +136,16 @@ def encode_result(receipt: EvaluationReceipt) -> bytes:
             raise ValueError()
         ticket = _ticket({key: getattr(receipt, key) for key in _TICKET_FIELDS})
         if (not isinstance(receipt.worker_id, str) or
-                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}", receipt.worker_id)):
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}", receipt.worker_id) or
+                redact_sensitive_text(receipt.worker_id) != receipt.worker_id):
             raise ValueError()
         if receipt.status == "evaluated" and receipt.error_type is None:
             result = _result_record(receipt.result)
             _parse_result(result)
         elif (receipt.status == "failed" and receipt.result is None and
               (receipt.error_type is None or (isinstance(receipt.error_type, str) and
-               re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,191}", receipt.error_type)))):
+               re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,191}", receipt.error_type) and
+               redact_sensitive_text(receipt.error_type) == receipt.error_type))):
             result = None
         else:
             raise ValueError()

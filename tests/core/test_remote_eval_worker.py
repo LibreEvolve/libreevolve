@@ -125,3 +125,25 @@ def test_rejects_bad_status_shapes_and_nested_duplicate_keys():
     obj['result']['metrics']['score'] = 1e999
     with pytest.raises(ValueError):
         decode_result(pack(obj), ticket)
+
+
+@pytest.mark.parametrize('operation', ['encode', 'decode'])
+@pytest.mark.parametrize('field', ['worker_id', 'error_type'])
+@pytest.mark.parametrize('label', [
+    'ghp_' + 'a' * 20,
+    'prefix.gho_' + 'b' * 20,
+    'AKIA' + 'A' * 16,
+])
+def test_result_rejects_redactable_labels_on_encode_and_decode(operation, field, label):
+    _, ticket, receipt = fixture()
+    if field == 'error_type':
+        receipt = replace(receipt, status='failed', result=None, error_type='ValueError')
+        # Periods are not valid in error types; use an underscore separator.
+        label = label.replace('.', '_')
+    wire = json.loads(encode_result(receipt))
+    wire[field] = label
+    with pytest.raises(ValueError, match='^invalid result message$'):
+        if operation == 'encode':
+            encode_result(replace(receipt, **{field: label}))
+        else:
+            decode_result(pack(wire), ticket)

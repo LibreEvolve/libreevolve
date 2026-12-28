@@ -8,6 +8,7 @@ def test_roadmap_keeps_standalone_benchmarks():
     assert "problems/benchmarks/cvar_portfolio.py" in benchmarks
     assert "problems/benchmarks/graph_layout.py" in benchmarks
     assert "binary codebook verifier" in benchmarks
+    assert "\n- Available today: the standalone Schur partition checker" in benchmarks
 
 
 def test_roadmap_lists_bin_covering_and_packing_distributions_separately():

@@ -17,6 +17,8 @@ def test_roadmap_preserves_standalone_benchmark_descriptions():
     assert 'Exact graph crossing utilities count adjacent-layer inversions' in text
     assert 'models do not establish graph crossing-number optima' in text
     assert 'They do not include a runnable graph crossing task' in text
+    assert 'offline three-tier storage simulator scores caller-supplied synthetic traces' in text
+    assert 'it is not a registered example or a measurement of real devices' in text
     assert "exact rational 2D star-discrepancy utility supports up to 64 points" in text
     assert "a runnable low-discrepancy example is not yet bundled" in text
     assert 'standalone cache-policy simulator supports set-associative traces' in text

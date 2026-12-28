@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 import math
+from types import MappingProxyType
 
 from libreevolve.llm.bandit_policies import FAST_LANE, STRONG_LANE, LaneTelemetry
 
@@ -26,16 +27,20 @@ class Budget:
     compute_limits: Mapping[str, int | float]
 
     def __post_init__(self) -> None:
-        if not self.seeds or any(type(seed) is not int for seed in self.seeds):
+        seeds = tuple(self.seeds)
+        limits = dict(self.compute_limits)
+        if not seeds or any(type(seed) is not int for seed in seeds):
             raise ValueError("budget requires integer fixture seeds")
-        if len(set(self.seeds)) != len(self.seeds):
+        if len(set(seeds)) != len(seeds):
             raise ValueError("budget seeds must be unique")
-        if not self.compute_limits or any(
+        if not limits or any(
             not isinstance(k, str) or not k or isinstance(v, bool)
             or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0
-            for k, v in self.compute_limits.items()
+            for k, v in limits.items()
         ):
             raise ValueError("budget requires positive finite compute limits")
+        object.__setattr__(self, "seeds", seeds)
+        object.__setattr__(self, "compute_limits", MappingProxyType(limits))
 
 
 @dataclass(frozen=True)

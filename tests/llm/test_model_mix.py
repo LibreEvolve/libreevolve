@@ -74,6 +74,23 @@ def test_rejects_incomparable_or_missing_fixtures_before_observation():
                           {1: {FAST_LANE: {}}, 2: {FAST_LANE: {}}})
 
 
+def test_budget_snapshots_mutable_inputs():
+    seeds = [1, 2]
+    limits = {"steps": 4}
+    first = Budget(seeds, limits)
+    limits["steps"] = 5
+    seeds.append(3)
+    second = Budget((1, 2), limits)
+
+    assert first.compute_limits == {"steps": 4}
+    assert first.seeds == (1, 2)
+    with pytest.raises(TypeError):
+        first.compute_limits["steps"] = 5
+    shares = {FAST_LANE: 1, STRONG_LANE: 0}
+    with pytest.raises(ValueError, match="incomparable budgets"):
+        compare_schedules([Schedule("a", first, shares), Schedule("b", second, shares)], {})
+
+
 @pytest.mark.parametrize("shares", [
     {FAST_LANE: -1, STRONG_LANE: 2}, {FAST_LANE: float('nan'), STRONG_LANE: 0},
     {FAST_LANE: 1}, {FAST_LANE: True, STRONG_LANE: 0},

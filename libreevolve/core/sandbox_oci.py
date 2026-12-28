@@ -118,6 +118,7 @@ class OciSandboxConfig:
     """Isolation settings for one OCI candidate runner.
 
     ``cpu_quota`` is a number of CPUs passed as ``--cpus`` (CFS quota).
+    Core and optional open-file limits set equal soft and hard ulimits.
     ``tmpfs_noexec`` defaults to True; set it False for compiled-language
     candidates that must build and run binaries in the scratch mount.
     """
@@ -135,6 +136,8 @@ class OciSandboxConfig:
     user: str = "65534:65534"
     workspace_writable: bool = False
     env: tuple[tuple[str, str], ...] = ()
+    ulimit_core: int = 0
+    ulimit_nofile: int | None = None
 
     def __post_init__(self) -> None:
         validate_image_reference(self.image, strict_image_digest=self.strict_image_digest)
@@ -147,6 +150,14 @@ class OciSandboxConfig:
                 raise ValueError(f"{name} must be a boolean")
         _require_positive_int("memory_limit_mb", self.memory_limit_mb)
         _require_positive_int("pids_limit", self.pids_limit)
+        if (
+            isinstance(self.ulimit_core, bool)
+            or not isinstance(self.ulimit_core, int)
+            or self.ulimit_core < 0
+        ):
+            raise ValueError("ulimit_core must be a non-negative integer")
+        if self.ulimit_nofile is not None:
+            _require_positive_int("ulimit_nofile", self.ulimit_nofile)
         _require_positive_int("tmpfs_size_mb", self.tmpfs_size_mb)
         if (
             isinstance(self.cpu_quota, bool)
@@ -301,6 +312,11 @@ def required_isolation_options(config: OciSandboxConfig) -> tuple[str, ...]:
         f"--memory-swap={config.memory_limit_mb}m",
         f"--cpus={_format_cpus(config.cpu_quota)}",
         f"--pids-limit={config.pids_limit}",
+        f"--ulimit=core={config.ulimit_core}:{config.ulimit_core}",
+        *(
+            (f"--ulimit=nofile={config.ulimit_nofile}:{config.ulimit_nofile}",)
+            if config.ulimit_nofile is not None else ()
+        ),
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         f"--user={config.user}",

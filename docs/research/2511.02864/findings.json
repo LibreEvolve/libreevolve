@@ -1,0 +1,60 @@
+{
+  "schema": "libreevolve.followon_findings.v1",
+  "reproduction": "not_reproduced",
+  "findings": [
+    {
+      "id": "search-mode",
+      "claim": "The authors describe evolving search heuristics, scored by the best construction found within a fixed time budget, with the best construction potentially passed forward.",
+      "evidence": "author_reported",
+      "assumptions": "The evaluator and time limit define what counts as a good construction; a score depends on the particular task and run.",
+      "unresolved_checks": "Check per-problem evaluator, time accounting, seeds, hardware and candidate artifacts before comparing individual runs.",
+      "reproduction": "not_reproduced",
+      "citations": [
+        {"source": "arXiv:2511.02864v3", "locator": "§1.3", "url": "https://arxiv.org/html/2511.02864v3#S1"},
+        {"source": "arXiv:2511.02864v3", "locator": "§2", "url": "https://arxiv.org/html/2511.02864v3#S2"}
+      ],
+      "catalog_links": []
+    },
+    {
+      "id": "generalizer-mode",
+      "claim": "The authors describe evaluating a program over a range of input sizes in generalizer mode, rather than scoring only the best construction produced by a time-bounded search heuristic.",
+      "evidence": "author_reported",
+      "assumptions": "The tested sizes and aggregation are representative only of the evaluation actually performed.",
+      "unresolved_checks": "Identify tested sizes, aggregation, candidate code and independent mathematical proof before claiming generalization to all sizes.",
+      "reproduction": "not_reproduced",
+      "citations": [
+        {"source": "arXiv:2511.02864v3", "locator": "§1.4", "url": "https://arxiv.org/html/2511.02864v3#S1"},
+        {"source": "arXiv:2511.02864v3", "locator": "§2", "url": "https://arxiv.org/html/2511.02864v3#S2"}
+      ],
+      "catalog_links": []
+    },
+    {
+      "id": "numerical-evaluation",
+      "claim": "The authors report that highly irregular functions exploited numerical integration and received impossibly high scores on the autocorrelation problem. Their discussion suggests bounded fixed-width step functions as a future search-mode approach; this is not a verified remedy.",
+      "evidence": "author_reported",
+      "assumptions": "The objective requires an integrable function and compares its minimum autocorrelation over shifts in [0,1] with its squared L1 norm; numerical integration must accurately evaluate the candidate.",
+      "unresolved_checks": "Independently check candidate integrability, integration accuracy, the minimum over shifts and any proposed restricted representation; the catalog records no LibreEvolve verifier and no sourced best value.",
+      "reproduction": "not_reproduced",
+      "citations": [
+        {"source": "arXiv:2511.02864v3", "locator": "§4", "url": "https://arxiv.org/html/2511.02864v3#S4"},
+        {"source": "arXiv:2511.02864v3", "locator": "Problem 6.6", "url": "https://arxiv.org/html/2511.02864v3#S6.SS2"}
+      ],
+      "catalog_links": [{"id": "ae-math-06", "problem": "6.6", "section": "6.2", "page": 6}]
+    },
+    {
+      "id": "comparison-limits",
+      "claim": "The follow-on study's task-dependent resource comparisons and 67-problem outcomes cannot be equated to AlphaEvolve v1's figures for a curated collection of over 50 problems. A per-heuristic time limit is not by itself a matched total search budget, and matching or improving a known result is not the same measure as generalization across sizes.",
+      "evidence": "inference",
+      "assumptions": "Comparable rates or cost would require matched tasks, baselines, success definitions, evaluator validity, compute accounting, model access and run protocols.",
+      "unresolved_checks": "Reconcile the two papers' problem sets and denominators, per-run and total budgets, hardware, models, seeds, stopping rules and verification standards before any quantitative comparison.",
+      "reproduction": "not_reproduced",
+      "citations": [
+        {"source": "arXiv:2511.02864v3", "locator": "§3", "url": "https://arxiv.org/html/2511.02864v3#S3"},
+        {"source": "arXiv:2511.02864v3", "locator": "§6", "url": "https://arxiv.org/html/2511.02864v3#S6"},
+        {"source": "arXiv:2506.13131v1", "locator": "§3.2", "url": "https://arxiv.org/html/2506.13131v1#S3.SS2"},
+        {"source": "arXiv:2506.13131v1", "locator": "§2.1", "url": "https://arxiv.org/html/2506.13131v1#S2.SS1"}
+      ],
+      "catalog_links": []
+    }
+  ]
+}

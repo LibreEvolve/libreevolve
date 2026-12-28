@@ -119,6 +119,13 @@ offline tests and the "Available today" lists are updated.
 
 ### 2. LLM Ensemble
 
+- Available today: the SDK-independent compatible-server policy validates
+  explicit endpoints and the `generic`, `vllm`, `sglang`, and `llamacpp`
+  flavors. HTTP and placeholder credentials require a syntactic loopback
+  endpoint; the placeholder requires explicit opt-in and ignores ambient keys.
+  If the credential variable is also `OPENAI_BASE_URL`, `OPENAI_ORG_ID`, or
+  `OPENAI_PROJECT_ID`, the corresponding public setting must be explicit.
+  This policy is standalone and is not yet connected to a backend or config.
 - Available today: direct Anthropic backend callers can opt into ephemeral
   caching for an exact supplied prompt prefix. This is tested with a fake SDK;
   prompt boundary discovery and configuration integration remain planned.

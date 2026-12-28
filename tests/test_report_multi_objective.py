@@ -82,9 +82,30 @@ def test_lineage_missing_parent_and_cycles_do_not_invent_ancestry():
             {"id": "orphan", "parent_id": "absent"}, {"id": "loop", "parent_id": "loop"}]
     html = render_lineage(rows)
     assert html.count('<path ') == 2
-    assert 'absent (missing)' in html
+    assert '<td>absent</td><td>Missing</td>' in html
     assert '<table>' in html and 'root' in html
     assert html == render_lineage(rows)
+
+
+def test_lineage_keeps_literal_parent_ids_separate_from_status():
+    rows = [
+        {"id": "None", "parent_id": None},
+        {"id": "child", "parent_id": "None"},
+        {"id": "A (missing)"},
+        {"id": "linked", "parent_id": "A (missing)"},
+        {"id": "orphan", "parent_id": "A"},
+    ]
+    table = ET.fromstring(render_lineage(rows)).find("table")
+    assert [th.text for th in table.findall('thead/tr/th[@scope="col"]')] == [
+        "Program", "Parent ID", "Parent status",
+    ]
+    assert [[td.text for td in tr] for tr in table.findall("tbody/tr")] == [
+        ["None", None, "Root"],
+        ["child", "None", "Resolved"],
+        ["A (missing)", None, "Root"],
+        ["linked", "A (missing)", "Resolved"],
+        ["orphan", "A", "Missing"],
+    ]
 
 
 def test_lineage_routes_skips_branches_and_self_links_with_arrows():

@@ -151,10 +151,15 @@ def render_lineage(rows: Sequence[Mapping[str, object]]) -> str:
         out.append(f'<circle cx="250" cy="{positions[pid]}" r="4" '
                    f'fill="#176b42" aria-label="{_text(pid)}"/>')
     out.append('</svg><table><caption>Recorded direct parents</caption><thead><tr>'
-               '<th scope="col">Program</th><th scope="col">Parent</th></tr></thead><tbody>')
+               '<th scope="col">Program</th><th scope="col">Parent ID</th>'
+               '<th scope="col">Parent status</th></tr></thead><tbody>')
     for pid, parent in nodes:
-        display = 'None' if parent is None else _text(parent) + ('' if parent in positions else ' (missing)')
-        out.append(f'<tr><td>{_text(pid)}</td><td>{display}</td></tr>')
+        if parent is None:
+            parent_id, status = '', 'Root'
+        else:
+            parent_id = _text(parent)
+            status = 'Resolved' if parent in positions else 'Missing'
+        out.append(f'<tr><td>{_text(pid)}</td><td>{parent_id}</td><td>{status}</td></tr>')
     out.append('</tbody></table></section>')
     return ''.join(out)
 

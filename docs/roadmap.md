@@ -265,6 +265,10 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: a standalone snapshot diversity monitor reports cell occupancy
+  entropy, token diversity and cell churn, with a finite collapse rescue signal
+  (`population/diversity_monitor.py`). Island sampling and persistent events
+  are not connected to this monitor.
 - Available today: `population/descriptors.py` provides a standalone, fixed
   Python AST structural descriptor. It is not connected to archive selection
   or configuration; its coordinates and normalization are documented in the module.

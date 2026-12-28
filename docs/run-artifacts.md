@@ -42,6 +42,8 @@ included, but all file contents are hashed exactly as stored. Links and
 non-regular files are rejected. Paths use forward slashes between components;
 on POSIX, names may contain colons, backslashes, control characters, and
 non-UTF-8 bytes (represented using JSON-escaped surrogateescape characters).
+Verification compares these names exactly, so a receipt need not match a copy
+whose filesystem has changed the names.
 Receipt creation requires a new destination and
 does not overwrite an existing file or link. Keep the run unchanged during
 inventory or verification, and keep the receipt in a trusted location: a hash detects changes

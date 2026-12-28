@@ -12,6 +12,7 @@ from libreevolve.core.controller_checkpoint import controller_checkpoint_path
 from libreevolve.core.evolve_resume import (
     EvolveResumeError,
     dispatch_intent_path,
+    load_dispatch_intent_charges,
     load_evolve_resume_bundle,
 )
 from tests.core.test_evolve_resume import (
@@ -139,8 +140,16 @@ def test_completed_work_needs_its_own_reservations(partial, damage):
             assert rows[0]["step"] == 3
             rows[0]["step"] = 5
         else:
+            # Isolate the missing reservation from sequence corruption.
+            first_sequence = rows[0]["sequence"]
             rows = [row for row in rows if row["kind"] != "evaluation"]
+            for sequence, row in enumerate(rows, start=first_sequence):
+                row["sequence"] = sequence
         path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        if damage == "missing_evaluation":
+            assert load_dispatch_intent_charges(path) == {
+                "llm_calls": 2, "llm_provider_attempts": 2, "evaluations": 0,
+            }
     _refused(partial)
 
 

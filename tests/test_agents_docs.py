@@ -79,6 +79,17 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_unit_distance_graph_roadmap_describes_standalone_scope():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entries = [item for item in available.split("\n- ") if "`unit_distance_graph`" in item]
+    assert len(entries) == 1
+    entry = " ".join(entries[0].split())
+    assert "`cyclic_difference_set`" not in entry
+    assert "standalone verifier" in entry
+    assert "bounded coloring search" in entry
+    assert "benchmark registration remains planned" in entry
+
+
 def test_roadmap_lists_both_standalone_benchmark_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]

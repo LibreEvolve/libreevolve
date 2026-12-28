@@ -44,6 +44,8 @@ on `main`.
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
+- The `unit_distance_graph` standalone verifier checks approximate finite
+  unit-distance graphs with bounded coloring search. Its benchmark registration remains planned.
 - The `cyclic_difference_set` standalone scorer checks candidate lists for five
   parameter sets. It reports exact matches and the negative L1 deviation of
   ordered difference counts. The runnable benchmark is pending.

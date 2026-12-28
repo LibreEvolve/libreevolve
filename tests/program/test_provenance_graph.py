@@ -144,6 +144,17 @@ def test_source_url_requires_hostname_and_valid_port(graph, url):
     assert "s: HTTPS source URL required" in result.diagnostics
 
 
+@pytest.mark.parametrize("suffix", [
+    "/<paper>", "/a\\b", "/paper;version={1}", "?q=[paper]",
+    '/paper?q="title"', "#section|2", "#one#two",
+])
+def test_source_url_rejects_illegal_raw_characters(graph, suffix):
+    source = replace(graph.sources[0], url="https://example.org" + suffix)
+    result = validate_graph(replace(graph, sources=(source,)))
+    assert result.diagnostics == ("s: HTTPS source URL required",)
+    assert result.paths == ()
+
+
 def test_conflicting_duplicate_records_do_not_depend_on_order(graph):
     findings = graph.findings + (Finding("draft", True), Finding("draft", "yes"))
     sources = graph.sources + (replace(graph.sources[0], version=""),)
@@ -166,12 +177,16 @@ def test_duplicate_promotion_does_not_change_traversal_with_order(graph):
 
 
 @pytest.mark.parametrize("url", [
+    "https://example.org/%3Cpaper%3E",
+    "https://example.org/論文;版=一:2@a?q=é/%5B1%5D?x#節/2?%23",
     "https://example.org:443/paper", "https://[2001:db8::1]:443/paper",
     "https://%65xample.org/a%20paper", "https://bücher.example/paper",
 ])
 def test_source_url_accepts_valid_locators(graph, url):
     source = replace(graph.sources[0], url=url)
-    assert validate_graph(replace(graph, sources=(source,))).diagnostics == ()
+    result = validate_graph(replace(graph, sources=(source,)))
+    assert result.diagnostics == ()
+    assert [path.source for path in result.paths] == [source, source]
 
 
 @pytest.mark.parametrize("bad_edge", [Edge("f", "missing"), Edge("c", "incomplete")])

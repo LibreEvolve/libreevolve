@@ -18,7 +18,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from unicodedata import category
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -97,20 +97,31 @@ _AUTHORITY = re.compile(
 )
 
 
+# RFC 3986 sections 3.3–3.5. urlsplit keeps semicolon parameters in the path.
+_PATH = re.compile(rf"(?:{_NAME_CHAR}|[:@/])*")
+_QUERY_OR_FRAGMENT = re.compile(rf"(?:{_NAME_CHAR}|[:@/?])*")
+
+
 def _https_url(value: object) -> bool:
     if not isinstance(value, str):
         return False
-    # urlparse silently strips some controls, but paths retain the original URL.
+    # urlsplit silently strips some controls, but paths retain the original URL.
     if any(char.isspace() or category(char) == "Cc" for char in value):
         return False
     if re.search(r"%(?![0-9a-fA-F]{2})", value):
         return False
     try:
-        parsed = urlparse(value)  # Also checks bracketed IP literals.
+        parsed = urlsplit(value)  # Also checks bracketed IP literals.
         _ = parsed.port  # Check the port range.
     except ValueError:
         return False
-    return parsed.scheme == "https" and _AUTHORITY.fullmatch(parsed.netloc) is not None
+    return (
+        parsed.scheme == "https"
+        and _AUTHORITY.fullmatch(parsed.netloc) is not None
+        and _PATH.fullmatch(parsed.path) is not None
+        and _QUERY_OR_FRAGMENT.fullmatch(parsed.query) is not None
+        and _QUERY_OR_FRAGMENT.fullmatch(parsed.fragment) is not None
+    )
 
 
 def validate_graph(graph: Graph) -> Result:

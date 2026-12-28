@@ -25,13 +25,16 @@ Each entry records:
 | Status | Meaning | Count |
 |---|---|---|
 | `bundled_verified` | A bundled problem registered as a `libreevolve benchmark`, with named tests | 1 |
-| `verifier_only` | An offline verifier for an instance of the problem, with named tests | 4 |
-| `contract_only` | Contract recorded from the source; no LibreEvolve verifier | 56 |
+| `verifier_only` | An offline verifier for an instance of the problem, with named tests | 5 |
+| `contract_only` | Contract recorded from the source; no LibreEvolve verifier | 55 |
 | `not_attempted` | No verifier, and the source declares no scoring rule to implement | 6 |
 
 - `bundled_verified`: circle packing in the unit square, n = 26 (`circle_packing`).
 - `verifier_only`: kissing number in dimension 11, the Tammes problem (spherical
-  codes), and Heilbronn in a fixed box and in a convex region.
+  codes), shape packing, and Heilbronn in a fixed box and in a convex region.
+  For shape packing (`ae-math-35`), the [verifier](../hexagon_packing.py)
+  checks only exact packings of 11 or 12 unit regular hexagons inside a
+  regular hexagon of the claimed side length.
 
 A linked verifier covers an instance of the problem. It does **not** mean
 LibreEvolve reproduced or checked any reported value. Only simple baselines

@@ -151,6 +151,13 @@ def _smoke_circle_packing() -> bool:
     return gv.verify_circle_packing_benchmark("circle_packing_square_n26", circles).valid
 
 
+def _smoke_hexagon_packing() -> bool:
+    from libreevolve.problems.benchmarks.hexagon_packing import Hexagon, verify_hexagon_packing
+
+    grid = [Hexagon((x, y)) for x in (-6, -2, 2, 6) for y in (-4, 0, 4)]
+    return verify_hexagon_packing(grid, 20).valid
+
+
 def _smoke_heilbronn() -> bool:
     from libreevolve.problems.benchmarks import combinatorial_geometry as cg
 
@@ -170,6 +177,7 @@ def _smoke_spherical_code() -> bool:
 SMOKE_CHECKS: Mapping[str, Callable[[], bool]] = {
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_kissing_benchmark": _smoke_kissing,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_circle_packing_benchmark": _smoke_circle_packing,
+    "libreevolve/problems/benchmarks/hexagon_packing.py::verify_hexagon_packing": _smoke_hexagon_packing,
     "libreevolve/problems/benchmarks/combinatorial_geometry.py::verify_heilbronn": _smoke_heilbronn,
     "libreevolve/problems/benchmarks/combinatorial_geometry.py::verify_spherical_code": _smoke_spherical_code,
 }

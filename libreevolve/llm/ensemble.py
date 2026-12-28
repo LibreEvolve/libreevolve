@@ -805,6 +805,14 @@ class LLMEnsemble:
             state,
             len(self.backends),
         )
+        routing_state = state.get("role_routing_state")
+        if routing_state is not None:
+            if self._role_router is None:
+                raise RoleRoutingStateError(
+                    "scheduler role_routing_state cannot restore into an ensemble "
+                    "without role routes"
+                )
+            self._role_router.validate_state(routing_state)
         self._counts = counts
         self._wins = wins
         self._total = total
@@ -831,13 +839,8 @@ class LLMEnsemble:
             self._bandit_policy.restore_selection_state(bandit_state)
             if "lane_telemetry" in bandit_state:
                 self._lane_telemetry.restore_counters(bandit_state["lane_telemetry"])
-        routing_state = state.get("role_routing_state")
         if routing_state is not None:
-            if self._role_router is None:
-                raise RoleRoutingStateError(
-                    "scheduler role_routing_state cannot restore into an ensemble "
-                    "without role routes"
-                )
+            assert self._role_router is not None
             self._role_router.restore(routing_state)
 
     def set_call_record_sink(self, sink: Callable[[dict], None] | None) -> None:

@@ -94,7 +94,8 @@ def _observations(items: Iterable[ScoreObservation]) -> dict[str, _Number]:
     return result
 
 
-def _ranks(values: dict[str, _Number], direction: Direction) -> dict[str, float]:
+def _centered_ranks(values: dict[str, _Number], direction: Direction) -> dict[str, int]:
+    """Return twice each centered average rank so half-ranks stay exact."""
     ordered = sorted(values, key=values.__getitem__, reverse=direction == "maximize")
     ranks = {}
     start = 0
@@ -102,7 +103,7 @@ def _ranks(values: dict[str, _Number], direction: Direction) -> dict[str, float]
         end = start + 1
         while end < len(ordered) and values[ordered[end]] == values[ordered[start]]:
             end += 1
-        rank = (start + 1 + end) / 2
+        rank = start + end - len(ordered)
         for candidate_id in ordered[start:end]:
             ranks[candidate_id] = rank
         start = end
@@ -116,10 +117,14 @@ def _top(values: dict[str, _Number], direction: Direction, k: int) -> set[str]:
     return set(ordered[:k])
 
 
-def _meets_threshold(correlation: float, threshold: _Number,
-                     x: list[float], y: list[float]) -> bool:
-    # A rounded correlation of 1 does not prove exact rank agreement.
-    return x == y if threshold == 1 else correlation >= threshold
+def _meets_threshold(dot: int, norm_product_squared: int, threshold: _Number) -> bool:
+    num, den = threshold.as_integer_ratio()
+    if (dot < 0) != (num < 0):
+        return dot >= 0
+    # Squaring reverses the ordering when both sides are negative.
+    left = (dot * den) ** 2
+    right = num ** 2 * norm_product_squared
+    return left <= right if dot < 0 else left >= right
 
 
 def evaluate_proxy(
@@ -131,10 +136,10 @@ def evaluate_proxy(
     proxy_direction: Direction = "maximize",
     full_direction: Direction = "maximize",
 ) -> ProxyDiagnostic:
-    """Evaluate matched scores; threshold 1 requires identical ranks.
+    """Compare the exact rank correlation with the supplied threshold.
 
-    A displayed correlation of 1 can still fall below that threshold when
-    floating-point rounding hides a difference in the ranks.
+    The returned Spearman value is rounded for display. Use a Fraction for
+    an exact rational threshold such as 7/10.
     """
     _direction(proxy_direction)
     _direction(full_direction)
@@ -150,22 +155,19 @@ def evaluate_proxy(
     recall = len(_top(cheap, proxy_direction, k) & _top(expensive, full_direction, k)) / k
     if n < 2 or len(set(cheap.values())) < 2 or len(set(expensive.values())) < 2:
         return ProxyDiagnostic(n, None, recall, "insufficient_evidence")
-    a, b = _ranks(cheap, proxy_direction), _ranks(expensive, full_direction)
-    ids = sorted(cheap)
-    mean = (n + 1) / 2
-    x = [a[i] - mean for i in ids]
-    y = [b[i] - mean for i in ids]
-    numerator = sum(p * q for p, q in zip(x, y))
-    xx = sum(p * p for p in x)
-    yy = sum(q * q for q in y)
-    # Avoid roundoff at the endpoints, especially for a threshold of 1.
-    correlation = numerator / math.sqrt(xx * yy)
-    if x == y:
-        correlation = 1.0
-    elif all(p == -q for p, q in zip(x, y)):
-        correlation = -1.0
+    x = _centered_ranks(cheap, proxy_direction)
+    y = _centered_ranks(expensive, full_direction)
+    dot = sum(x[i] * y[i] for i in cheap)
+    xx = sum(p * p for p in x.values())
+    yy = sum(q * q for q in y.values())
+    norm_product_squared = xx * yy
+    if dot * dot == norm_product_squared:
+        correlation = 1.0 if dot > 0 else -1.0
+    else:
+        correlation = dot / math.sqrt(norm_product_squared)
     correlation = max(-1.0, min(1.0, correlation))
-    status = "meets_threshold" if _meets_threshold(correlation, threshold, x, y) else "below_threshold"
+    meets = _meets_threshold(dot, norm_product_squared, threshold)
+    status = "meets_threshold" if meets else "below_threshold"
     return ProxyDiagnostic(n, correlation, recall, status)
 
 

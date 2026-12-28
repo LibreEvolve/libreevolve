@@ -18,12 +18,26 @@ def scores(values):
     return [ScoreObservation(str(i), value) for i, value in enumerate(values)]
 
 
+@pytest.mark.parametrize("direction,threshold,expected", [
+    ("maximize", Fraction(7, 10), "meets_threshold"),
+    ("maximize", Fraction(7, 10) + Fraction(1, 10**20), "below_threshold"),
+    ("minimize", Fraction(-7, 10), "meets_threshold"),
+    ("minimize", -0.7, "below_threshold"),  # This float is just above -7/10.
+])
+def test_exact_threshold_with_rounded_correlation(direction, threshold, expected):
+    result = evaluate_proxy(scores([1, 2, 3, 4, 5]), scores([2, 3, 1, 4, 5]),
+                            k=1, threshold=threshold, full_direction=direction)
+    assert result.spearman == (0.7 if direction == "maximize" else -0.7)
+    assert result.status == expected
+
+
 def test_maximum_threshold_requires_identical_ranks_despite_rounding():
-    decision = proxy_calibration._meets_threshold
-    assert not decision(1.0, 1, [1, 2], [2, 1])
-    assert decision(1.0, 1, [1, 2], [1, 2])
-    assert decision(1.0, 0.99, [1, 2], [2, 1])
-    assert not decision(0.5, 0.75, [1, 2], [2, 1])
+    norm = 10**20
+    dot = norm - 1
+    assert dot / math.sqrt(norm ** 2) == 1.0
+    assert not proxy_calibration._meets_threshold(dot, norm ** 2, 1)
+    assert proxy_calibration._meets_threshold(norm, norm ** 2, 1)
+    assert proxy_calibration._meets_threshold(dot, norm ** 2, 0.99)
 
 
 def test_agreement_reversal_directions_and_threshold():

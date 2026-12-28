@@ -25,7 +25,7 @@ TOPICS = {
 }
 
 
-# Only inputs needed to exercise these two MANIFEST.in entries.  In particular,
+# Only inputs needed to exercise these MANIFEST.in entries.  In particular,
 # do not copy a contributor's checkout or follow links into unrelated trees.
 PACKAGING_INPUTS = (
     "pyproject.toml",
@@ -35,6 +35,7 @@ PACKAGING_INPUTS = (
     "libreevolve/__init__.py",
     "docs/research/2602.15951/comparison.json",
     "docs/research/2506.13131/SHA256SUMS",
+    "docs/research/thetaevolve/verifier-cases.json",
 )
 
 
@@ -63,6 +64,7 @@ def test_sdist_contains_comparison_data(tmp_path):
     assert {
         "docs/research/2602.15951/comparison.json",
         "docs/research/2506.13131/SHA256SUMS",
+        "docs/research/thetaevolve/verifier-cases.json",
     } <= names
 
 

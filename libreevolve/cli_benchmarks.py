@@ -32,6 +32,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 from typing import Any
 
@@ -403,14 +404,33 @@ def candidate_workspace(path: Path, primary_file: str | None = None) -> Candidat
     if not path.is_dir():
         raise CliProblemError("candidate must be a file or a directory")
     contents: dict[str, str | bytes] = {}
-    for current, dirs, names in os.walk(path, followlinks=False):
+    def scan_error(exc: OSError) -> None:
+        raise CliProblemError(f"could not scan candidate directory: {exc}") from exc
+
+    for current, dirs, names in os.walk(path, followlinks=False, onerror=scan_error):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for directory in dirs:
+            directory_path = Path(current) / directory
+            try:
+                mode = directory_path.lstat().st_mode
+            except OSError as exc:
+                raise CliProblemError(f"could not inspect candidate directory: {exc}") from exc
+            if stat.S_ISLNK(mode):
+                raise CliProblemError("candidate directory must not contain links")
+            if not stat.S_ISDIR(mode):
+                raise CliProblemError("candidate directory entry must be a directory")
         for name in sorted(names):
             if name.endswith((".pyc", ".pyo")):
                 continue
             file_path = Path(current) / name
-            if file_path.is_symlink():
+            try:
+                mode = file_path.lstat().st_mode
+            except OSError as exc:
+                raise CliProblemError(f"could not inspect candidate file: {exc}") from exc
+            if stat.S_ISLNK(mode):
                 raise CliProblemError("candidate directory must not contain links")
+            if not stat.S_ISREG(mode):
+                raise CliProblemError("candidate directory entry must be a regular file")
             rel = file_path.relative_to(path).as_posix()
             try:
                 raw = file_path.read_bytes()

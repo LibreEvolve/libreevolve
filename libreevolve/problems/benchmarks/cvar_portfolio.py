@@ -23,6 +23,8 @@ def _is_real(value: object) -> bool:
 
 def _has_masked_or_temporal_data(value: object) -> bool:
     # Object conversion can discard a row's mask or turn timestamps into ints.
+    if isinstance(value, np.flatiter):
+        value = value.base
     if isinstance(value, (np.ndarray, np.generic)):
         return value.dtype.kind in "mM" or np.ma.is_masked(value)
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, memoryview)):

@@ -200,7 +200,9 @@ def test_projections_preserve_cancellation_in_every_asset_order(in_scenarios):
     np.array([1, 0], dtype="datetime64[ns]"),
     np.array([1, 0], dtype="timedelta64[ns]"),
     np.ma.array([1, 0], mask=[True, False]),
-], ids=["datetime", "duration", "masked"])
+    np.array([1, 0], dtype="datetime64[ns]").flat,
+    np.array([1, 0], dtype="timedelta64[ns]").flat,
+], ids=["datetime", "duration", "masked", "flat-datetime", "flat-duration"])
 @pytest.mark.parametrize("field", ["weights", "prev_weights", "expected_returns",
                                    "scenarios", "portfolio_returns"])
 def test_temporal_and_masked_arrays_rejected(data, field):
@@ -214,7 +216,14 @@ def test_temporal_and_masked_arrays_rejected(data, field):
         elif field == "expected_returns":
             score_allocation([1, 0], data, [[0, 0]], [1, 0], 0)
         else:
-            score_allocation([1, 0], [0, 0], data[None, :], [1, 0], 0)
+            rows = [data] if isinstance(data, np.flatiter) else data[None, :]
+            score_allocation([1, 0], [0, 0], rows, [1, 0], 0)
+
+
+def test_numeric_flat_iterators_remain_valid():
+    values = np.array([1, 0])
+    assert score_allocation(values.flat, values.flat, [values.flat], values.flat, 0) == 2
+    assert empirical_cvar(values.flat) == 0
 
 
 @pytest.mark.skipif(np.finfo(np.longdouble).nmant <= np.finfo(float).nmant,

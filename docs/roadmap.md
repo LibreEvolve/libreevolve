@@ -466,6 +466,9 @@ offline tests and the "Available today" lists are updated.
   is exhausted. The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: a standalone online bin-covering helper simulates causal
+  placement and reports an exact volume-bound score. It is not a registered
+  benchmark or a held-out evaluator.
 - Available today: an internal SQLite scorer compares typed result multisets
   across three fixtures and measures query execution. Candidate packaging and
   CLI registration remain planned.

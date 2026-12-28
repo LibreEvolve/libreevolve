@@ -235,6 +235,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Not planned: this stays a quickstart fixture.",
     ),
     _scope(
+        "kernel_tiling",
+        "toy",
+        "cpu_modeled_tile_efficiency_control",
+        "Small deterministic matrix products with a modeled traffic and padding score; "
+        "this is not hardware performance evidence.",
+        "Add independent hardware measurements and representative workloads before performance claims.",
+        "Record repeated-seed, equal-budget runs with independent verification.",
+    ),
+    _scope(
         "matrix_4x4_complex",
         "benchmark",
         "tensor_decomposition_benchmark_candidate",

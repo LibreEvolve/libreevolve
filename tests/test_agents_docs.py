@@ -79,6 +79,14 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")
@@ -281,3 +289,14 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
         "libreevolve/core/evaluator.py"
     ).read_text(encoding="utf-8")
+
+
+def test_merge_keeps_benchmark_manifest_and_roadmap_entries():
+    manifest = Path('MANIFEST.in').read_text(encoding='utf-8').splitlines()
+    for benchmark in ('fhe_ntt_scheduling', 'sums_differences'):
+        assert (f'recursive-include libreevolve/problems/benchmarks/{benchmark} '
+                '*.md *.txt *.yaml *.py') in manifest
+
+    roadmap = Path('docs/roadmap.md').read_text(encoding='utf-8')
+    assert 'offline FHE NTT scheduling microbenchmark' in roadmap
+    assert 'problems/benchmarks/graph_layout.py' in roadmap

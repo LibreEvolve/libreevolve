@@ -162,3 +162,23 @@ def test_zero_shares_still_count_toward_path_limit(monkeypatch):
                   tuple(Demand(name, 's', 't', math.ulp(0.0)) for name in 'xy'))
     with pytest.raises(ValueError, match='too many shortest paths'):
         equal_cost(net, frozenset())
+
+
+def test_shared_bottlenecks_round_only_the_final_subnormal_delivery():
+    unit = math.ulp(0.0)
+    net = Network((Link('ab', 'a', 'b', unit), Link('bc', 'b', 'c', unit)),
+                  (Demand('ab', 'a', 'b', 3 * unit), Demand('bc', 'b', 'c', 3 * unit),
+                   Demand('ac', 'a', 'c', 3 * unit)))
+    result = evaluate_state(net, equal_cost(net, frozenset()))
+    assert result.max_utilization == 6
+    # Each path delivers half a unit, so the sum rounds to the even neighbor.
+    assert result.delivered_throughput == 2 * unit
+
+
+def test_link_load_preserves_half_ulp_before_division():
+    extra = math.ulp(1.0) / 2
+    net = Network((Link('ab', 'a', 'b', 0.75),),
+                  (Demand('large', 'a', 'b', 1.0), Demand('small', 'a', 'b', extra)))
+    result = evaluate_state(net, equal_cost(net, frozenset()))
+    assert result.delivered_throughput == 0.75
+    assert result.max_utilization == float((1 + Fraction(extra)) / Fraction(0.75))

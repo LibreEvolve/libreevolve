@@ -168,7 +168,7 @@ def evaluate_state(network: Network, allocations: tuple[Allocation, ...],
                          if d.target not in _distances(graph, d.source))
     if len(allocations) > MAX_PATHS:
         raise ValueError('too many allocations')
-    loads: dict[str, list[float]] = {name: [] for name in links}
+    loads = {name: Fraction() for name in links}
     totals: dict[str, list[float]] = {name: [] for name in demands}
     for allocation in allocations:
         if (not isinstance(allocation, Allocation) or allocation.demand not in demands
@@ -176,6 +176,7 @@ def evaluate_state(network: Network, allocations: tuple[Allocation, ...],
                 or not allocation.path or len(allocation.path) > MAX_LINKS):
             raise ValueError('invalid allocation')
         demand = demands[allocation.demand]
+        amount = Fraction(allocation.amount)
         node = demand.source
         visited = {node}
         for name in allocation.path:
@@ -191,7 +192,7 @@ def evaluate_state(network: Network, allocations: tuple[Allocation, ...],
             if node in visited:
                 raise ValueError('path contains a cycle')
             visited.add(node)
-            loads[name].append(allocation.amount)
+            loads[name] += amount
         if node != demand.target:
             raise ValueError('wrong path endpoint')
         totals[demand.name].append(allocation.amount)
@@ -201,18 +202,17 @@ def evaluate_state(network: Network, allocations: tuple[Allocation, ...],
             expected = 0 if demand.name in disconnected else demand.amount
             if not math.isclose(total, expected, rel_tol=1e-9, abs_tol=0.0):
                 raise ValueError('demand is not conserved')
-        link_loads = {name: math.fsum(values) for name, values in loads.items()}
-        utilization = {name: load / links[name].capacity for name, load in link_loads.items()}
-        if any(not math.isfinite(value) for value in utilization.values()):
-            raise ValueError('utilization is too large')
-        # Keep products exact until the final rounding, including subnormal flows.
-        delivered = float(sum((Fraction(a.amount) * Fraction(min(
-            1.0, *(links[name].capacity / link_loads[name]
-                   if link_loads[name] > links[name].capacity else 1.0
-                   for name in a.path))) for a in allocations), Fraction()))
+        # Rounding either a load or a bottleneck ratio can change the final sum.
+        utilization = {name: load / Fraction(links[name].capacity)
+                       for name, load in loads.items() if load}
+        max_utilization = float(max(utilization.values(), default=0))
+        ratios = {name: 1 / value if value > 1 else Fraction(1)
+                  for name, value in utilization.items()}
+        delivered = float(sum(Fraction(a.amount) * min(ratios[name] for name in a.path)
+                              for a in allocations))
     except OverflowError as exc:
         raise ValueError('flow is too large') from exc
-    return StateResult(max(utilization.values(), default=0.0), delivered, disconnected)
+    return StateResult(max_utilization, delivered, disconnected)
 
 
 def failure_scenarios(network: Network, double_samples: int = 0,

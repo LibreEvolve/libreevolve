@@ -28,7 +28,7 @@ until they are contributed with tests.
 | Evaluation & Sandboxing | `core/evaluator.py`, `alpha_verify_worker.py` | Optional isolation runners |
 | Math & Systems Benchmarks | `problems/examples/bin_packing/` | New tasks under `problems/examples/` |
 | Multi-Language Runners | Python seeds and validators via `problems/loader.py` | Language runners behind the evaluator contract |
-| Optional Plugins/ThetaEvolve | none | Separately installed, optional plugins |
+| Optional Plugins/ThetaEvolve | Python-only synthetic hint diagnostics in `plugins/gzero_coevolution.py` | Separately installed, optional plugins |
 | Observability & Provenance | `core/provenance.py`, `alpha_report.py`, run artifacts | Lineage and comparison views over the same artifacts |
 
 New providers, benchmarks and runners must be optional, keep provider SDKs out

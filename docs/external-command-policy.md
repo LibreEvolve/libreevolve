@@ -77,6 +77,9 @@ are denied before the callback. The matrix is:
 
 Candidate requests also use `require_public_paths()` to reject paths resolving
 into the problem's `held_out/` directory, including symlink and `..` aliases.
+Missing components are allowed so candidates can create public files. A symlink
+loop or other resolution error on either the requested path or the held-out
+root denies the request before the callback runs.
 Denial messages contain no path or protected content. Callers must classify
 artifacts correctly and keep the operation bound to the checked path. Hard links,
 copies and concurrent path changes are not detected by this path check. Other

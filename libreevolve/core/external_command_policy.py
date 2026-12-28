@@ -209,7 +209,9 @@ def dispatch_artifact_operation(
         raise ArtifactAccessDenied("artifact operation denied")
     if role is ArtifactRole.CANDIDATE:
         try:
-            require_public_paths(problem_dir, [path], label="artifact")
+            require_public_paths(
+                problem_dir, [path], label="artifact", reject_resolution_errors=True
+            )
         except (HeldOutIsolationError, OSError, ValueError, TypeError, RuntimeError):
             raise ArtifactAccessDenied("artifact operation denied") from None
     return callback()

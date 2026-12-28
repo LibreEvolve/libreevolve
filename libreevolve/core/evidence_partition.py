@@ -45,6 +45,7 @@ import re
 
 from libreevolve.core.path_utils import is_path_link
 
+_ALLOW_MISSING = getattr(os.path, "ALLOW_MISSING", None)
 HELD_OUT_DIRNAME = "held_out"
 # Held-out text shorter than this (after stripping) is too generic to treat a
 # substring match in prompt material as a leak.
@@ -261,15 +262,18 @@ def require_public_paths(
     paths: Iterable[str | os.PathLike[str]],
     *,
     label: str,
+    reject_resolution_errors: bool = False,
 ) -> None:
     """Fail closed when a search-time dependency resolves into held-out data.
 
     The check is on canonical paths, so it holds whether or not the held-out
-    directory exists yet and needs no hashing per evaluation.
+    directory exists yet and needs no hashing per evaluation. With
+    reject_resolution_errors, only missing components are tolerated.
     """
-    root = held_out_root(problem_dir)
+    canonical = _canonical_allow_missing if reject_resolution_errors else _canonical
+    root = canonical(Path(problem_dir) / HELD_OUT_DIRNAME)
     for path in paths:
-        if _within(_canonical(Path(path)), root):
+        if _within(canonical(Path(path)), root):
             raise HeldOutIsolationError(
                 "held_out_dependency",
                 f"{label} must not resolve into the held-out partition: "
@@ -474,6 +478,49 @@ def _content_digest_match(content: object, digests: Mapping[str, str]) -> str | 
 
 def _normalize_newlines(raw: bytes) -> bytes:
     return raw.replace(b"\r\n", b"\n")
+
+
+def _canonical_allow_missing(path: Path) -> Path:
+    """Resolve aliases without suppressing loops, access errors or invalid parents."""
+    if _ALLOW_MISSING is not None:
+        resolved = os.path.realpath(path, strict=_ALLOW_MISSING)
+    else:
+        resolved = _resolve_allow_missing(path)
+    name = os.path.normcase(resolved)
+    # Windows readlink can introduce an extended path prefix on only one
+    # side of the comparison, particularly for a dangling directory link.
+    if os.name == "nt":
+        if name.startswith("\\\\?\\unc\\"):
+            name = "\\\\" + name[8:]
+        else:
+            name = name.removeprefix("\\\\?\\")
+    return Path(name)
+
+
+def _resolve_allow_missing(path: Path) -> Path:
+    """Compatibility for Python releases before the ALLOW_MISSING backport."""
+    # Windows collapses parent components before following links. POSIX must
+    # preserve them until the preceding link has been resolved.
+    if os.name == "nt":
+        path = Path(os.path.abspath(path))
+    try:
+        return Path(os.path.realpath(path, strict=True))
+    except FileNotFoundError:
+        if path == path.parent:
+            raise
+
+    parent = _resolve_allow_missing(path.parent)
+    if path.name == "..":
+        return parent.parent
+    child = parent / path.name
+    try:
+        child.lstat()
+    except FileNotFoundError:
+        return child
+    # A dangling link can point to a yet-to-be-created held-out file.
+    if is_path_link(child):
+        return _resolve_allow_missing(parent / child.readlink())
+    return child
 
 
 def _canonical(path: Path) -> Path:

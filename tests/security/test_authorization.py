@@ -108,6 +108,56 @@ def test_callback_failure_propagates(tmp_path):
         dispatch_artifact_operation(ArtifactRole.CONTROLLER, ArtifactKind.BUDGET, ArtifactOperation.WRITE, tmp_path / "budget", tmp_path, callback)
 
 
+@pytest.fixture(params=["native", "compatibility"])
+def candidate_resolution(request, monkeypatch):
+    if request.param == "compatibility":
+        monkeypatch.setattr("libreevolve.core.evidence_partition._ALLOW_MISSING", None)
+
+
+@pytest.mark.parametrize("operation", list(ArtifactOperation))
+@pytest.mark.parametrize("loop_name", ["workspace", "held_out"])
+def test_candidate_symlink_loop_denied_before_callback(
+    tmp_path, make_symlink, operation, loop_name, candidate_resolution
+):
+    loop = tmp_path / loop_name
+    make_symlink(loop, loop)
+    calls = []
+    with pytest.raises(ArtifactAccessDenied, match="^artifact operation denied$"):
+        dispatch_artifact_operation(
+            ArtifactRole.CANDIDATE, ArtifactKind.EDITABLE, operation,
+            tmp_path / "workspace" / "artifact", tmp_path, lambda: calls.append(1),
+        )
+    assert not calls
+
+
+def test_candidate_can_create_missing_public_path(tmp_path, candidate_resolution):
+    artifact = tmp_path / "workspace" / "new" / "artifact"
+
+    def write():
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text("public")
+
+    dispatch_artifact_operation(
+        ArtifactRole.CANDIDATE, ArtifactKind.EDITABLE, ArtifactOperation.WRITE,
+        artifact, tmp_path, write,
+    )
+    assert artifact.read_text() == "public"
+
+
+def test_candidate_cannot_create_through_dangling_held_out_alias(
+    tmp_path, make_symlink, candidate_resolution
+):
+    alias = tmp_path / "alias"
+    make_symlink(alias, tmp_path / "held_out" / "new")
+    calls = []
+    with pytest.raises(ArtifactAccessDenied):
+        dispatch_artifact_operation(
+            ArtifactRole.CANDIDATE, ArtifactKind.EDITABLE, ArtifactOperation.WRITE,
+            alias / "artifact", tmp_path, lambda: calls.append(1),
+        )
+    assert not calls
+
+
 def test_unresolvable_path_denied_without_callback(tmp_path, monkeypatch):
     artifact = tmp_path / "protected"
     realpath = os.path.realpath

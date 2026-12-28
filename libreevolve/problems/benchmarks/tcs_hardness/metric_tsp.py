@@ -1,7 +1,8 @@
 """Exact metric-closure TSP oracle for small undirected multigraphs.
 
 Vertices are integers 0..n-1. Edges are [u, v] or [u, v, weight],
-with a default weight of one. Weight inputs use the neighboring MAX-k-CUT
+with a default weight of one. NumPy record rows are unsupported.
+Weight inputs use the neighboring MAX-k-CUT
 verifier's exact rational conventions (including exact binary floats), subject
 to the bounds below. Weight strings are at most 256 characters including
 whitespace, and scientific exponents have magnitude at most 300. Each parsed
@@ -53,6 +54,9 @@ def _bounded_items(value: object, limit: int, where: str) -> Iterator[object]:
     for index, item in enumerate(islice(value, limit + 1)):
         if index == limit:
             raise MetricTSPInputError(f"{where} exceeds the limit of {limit}")
+        # item() unpacks every record field and can turn dates into integers.
+        if isinstance(item, np.void):
+            raise MetricTSPInputError(f"{where}[{index}] must not be a NumPy record")
         if isinstance(item, (np.datetime64, np.timedelta64)):
             raise MetricTSPInputError(f"{where}[{index}] must not be a date or duration")
         yield item.item() if isinstance(item, np.generic) else item
@@ -75,11 +79,11 @@ def _bounded_weight(value: object, where: str) -> Fraction:
     if isinstance(value, numbers.Integral) and int(value).bit_length() > MAX_WEIGHT_BITS:
         raise MetricTSPInputError(f"{where}: weight numerator is too large")
     weight = _parse_rational(value, where)
-    weight = Fraction(int(weight.numerator), int(weight.denominator))
-    if (weight.numerator.bit_length() > MAX_WEIGHT_BITS
-            or weight.denominator.bit_length() > MAX_WEIGHT_BITS):
+    numerator = int(weight.numerator)
+    denominator = int(weight.denominator)
+    if numerator.bit_length() > MAX_WEIGHT_BITS or denominator.bit_length() > MAX_WEIGHT_BITS:
         raise MetricTSPInputError(f"{where}: weight numerator or denominator is too large")
-    return weight
+    return Fraction(numerator, denominator)
 
 
 def solve_metric_tsp(n: object, edges: object) -> MetricTour:

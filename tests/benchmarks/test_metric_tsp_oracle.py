@@ -6,6 +6,7 @@ from itertools import permutations, product
 import pytest
 import numpy as np
 
+from libreevolve.problems.benchmarks.tcs_hardness import metric_tsp
 from libreevolve.problems.benchmarks.tcs_hardness.metric_tsp import (
     MAX_EDGES,
     MAX_VERTICES,
@@ -123,6 +124,23 @@ def test_numpy_temporal_scalars_rejected(value, position):
         solve_metric_tsp(2, [edge])
 
 
+@pytest.mark.parametrize('dtype', ['M8[ns],i8,i8', 'i8,i8,m8[ns]'])
+def test_numpy_temporal_record_fields_rejected(dtype):
+    edges = np.array([(0, 1, 2)], dtype=dtype)
+    with pytest.raises(MetricTSPInputError):
+        solve_metric_tsp(2, edges)
+
+
+def test_oversized_numpy_record_is_never_unpacked():
+    class NoUnpack(np.record):
+        def item(self):
+            pytest.fail("unpacked the entire record")
+
+    row = np.zeros(1, dtype=(NoUnpack, 'i8,i8,i8,i8'))[0]
+    with pytest.raises(MetricTSPInputError):
+        solve_metric_tsp(2, [row])
+
+
 @pytest.mark.parametrize('value', [np.datetime64(2, 'ns'), np.timedelta64(2, 'ns')])
 def test_numpy_temporal_vertex_count_rejected(value):
     with pytest.raises(MetricTSPInputError):
@@ -137,6 +155,16 @@ def test_numpy_temporal_vertex_count_rejected(value):
 ])
 def test_weight_bounds_reject_oversized_inputs(weight):
     with pytest.raises(MetricTSPInputError):
+        solve_metric_tsp(2, [(0, 1, weight)])
+
+
+@pytest.mark.parametrize('weight', [Fraction(1 << 2048, 3), Fraction(3, 1 << 2048)])
+def test_oversized_fraction_rejected_before_reconstruction(weight, monkeypatch):
+    def forbidden(*args):
+        pytest.fail("rebuilt an oversized fraction")
+
+    monkeypatch.setattr(metric_tsp, "Fraction", forbidden)
+    with pytest.raises(MetricTSPInputError, match="too large"):
         solve_metric_tsp(2, [(0, 1, weight)])
 
 

@@ -102,6 +102,43 @@ def test_request_rejects_source_copy_without_leaking_path(tmp_path, embedded, op
     assert str(source) not in str(exc.value)
 
 
+def static_workspace(source_path, embedded):
+    payload = b'fixture'
+    record = {'path': 'fixtures/input.bin', 'kind': 'binary',
+              'sha256': hashlib.sha256(payload).hexdigest(), 'bytes': len(payload),
+              'source_path': source_path}
+    if embedded:
+        record['content_b64'] = base64.b64encode(payload).decode('ascii')
+    ws = CandidateWorkspace(files={'main.py': 'x = 1\n'}, static_files=[record])
+    return ws, EvaluationTicket(0, 'fictional-1', workspace_digest(ws), 'a' * 32)
+
+
+@pytest.mark.parametrize('embedded', [False, True])
+@pytest.mark.parametrize('operation', ['encode', 'decode'])
+@pytest.mark.parametrize('source_path', [
+    '/private-fixture/input.bin', r'C:\private-fixture\input.bin',
+    r'\\example.invalid\private-fixture\input.bin', '../private-fixture/input.bin',
+    '~/private-fixture/input.bin', 'file:///private-fixture/input.bin',
+])
+def test_request_rejects_local_source_path(source_path, embedded, operation):
+    ws, ticket = static_workspace(source_path, embedded)
+    wire = pack({'schema': 'libreevolve.remote_evaluation_request.v1',
+                 'ticket': vars(ticket), 'workspace': ws.to_dict()})
+    with pytest.raises(ValueError, match='^invalid request$'):
+        if operation == 'encode':
+            encode_request(ticket, ws)
+        else:
+            decode_request(wire)
+
+
+@pytest.mark.parametrize('embedded', [False, True])
+def test_request_preserves_relative_source_path(embedded):
+    ws, ticket = static_workspace('assets/input.bin', embedded)
+    received_ticket, received = decode_request(encode_request(ticket, ws))
+    assert received_ticket == ticket
+    assert received.to_dict() == ws.to_dict()
+
+
 def test_request_round_trip_embedded_binary_materializes(tmp_path):
     payload = b'\xff\x00portable fixture'
     ws = CandidateWorkspace(files={'main.py': 'x = 1\n', 'fixtures/input.bin': payload})

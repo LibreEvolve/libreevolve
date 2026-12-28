@@ -14,7 +14,7 @@ import re
 from libreevolve.core.async_coordinator import (
     EvaluationReceipt, EvaluationTicket, workspace_digest,
 )
-from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.candidate import CandidateWorkspace, normalize_candidate_path
 from libreevolve.core.evaluator import EvaluationResult, EvaluationStageResult
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.population.program import validate_program_identity
@@ -107,8 +107,15 @@ def _parse_result(value: object) -> EvaluationResult:
 
 def _request_workspace_record(workspace: CandidateWorkspace) -> dict:
     record = workspace.to_dict()
-    if any('source_copy_path' in item for item in record.get('static_files', ())):
-        raise ValueError("source-backed static files are not portable")
+    for item in record.get("static_files", ()):
+        if "source_copy_path" in item:
+            raise ValueError("source-backed static files are not portable")
+        source = item.get("source_path")
+        # The ticket covers the original label, so reject rather than rewrite it.
+        if source is not None and (
+            source.startswith("~") or normalize_candidate_path(source) != source
+        ):
+            raise ValueError("nonportable static file source path")
     return record
 
 

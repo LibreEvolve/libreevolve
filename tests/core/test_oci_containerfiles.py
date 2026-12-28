@@ -12,11 +12,25 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 RECIPES = {
     "Containerfile.python": {
-        "python_sci": {"python3": "PYTHON_VERSION", "python3-numpy": "NUMPY_VERSION", "python3-scipy": "SCIPY_VERSION", "python3-sklearn": "SKLEARN_VERSION"},
+        "python_sci": {
+            "python3": "LIBREEVOLVE_APT_PYTHON3_VERSION",
+            "python3-numpy": "LIBREEVOLVE_APT_PYTHON3_NUMPY_VERSION",
+            "python3-scipy": "LIBREEVOLVE_APT_PYTHON3_SCIPY_VERSION",
+            "python3-sklearn": "LIBREEVOLVE_APT_PYTHON3_SKLEARN_VERSION",
+        },
     },
     "Containerfile.systems": {
-        "systems_cpp_rust": {"gcc": "GCC_VERSION", "g++": "GXX_VERSION", "make": "MAKE_VERSION", "rustc": "RUSTC_VERSION", "cargo": "CARGO_VERSION"},
-        "rtl_verilog": {"iverilog": "IVERILOG_VERSION", "yosys": "YOSYS_VERSION"},
+        "systems_cpp_rust": {
+            "gcc": "LIBREEVOLVE_APT_GCC_VERSION",
+            "g++": "LIBREEVOLVE_APT_GXX_VERSION",
+            "make": "LIBREEVOLVE_APT_MAKE_VERSION",
+            "rustc": "LIBREEVOLVE_APT_RUSTC_VERSION",
+            "cargo": "LIBREEVOLVE_APT_CARGO_VERSION",
+        },
+        "rtl_verilog": {
+            "iverilog": "LIBREEVOLVE_APT_IVERILOG_VERSION",
+            "yosys": "LIBREEVOLVE_APT_YOSYS_VERSION",
+        },
     },
 }
 
@@ -128,23 +142,48 @@ def test_version_guards_run_before_apt(filename, stage, packages, tmp_path):
     block = text.split(f"FROM ${{BASE_IMAGE}} AS {stage}", 1)[1].split("\nFROM ", 1)[0]
     run = next(line[4:] for line in block.splitlines() if line.startswith("RUN "))
     marker = tmp_path / "apt-called"
-    for command in ("apt-get", "rm"):
+    apt_stub = """#!/bin/sh
+touch "$APT_MARKER"
+if [ "$1" = install ]; then
+    printf '%s\\n' "$@" > "$APT_MARKER"
+fi
+"""
+    for command, script in (("apt-get", apt_stub), ("rm", "#!/bin/sh\nexit 0\n")):
         stub = tmp_path / command
-        stub.write_text('#!/bin/sh\n' + ('touch "$APT_MARKER"\n' if command == "apt-get" else 'exit 0\n'))
+        stub.write_text(script)
         stub.chmod(0o755)
-    env = os.environ.copy()
-    env.update(PATH=f"{tmp_path}:{env['PATH']}", APT_MARKER=str(marker),
-               BASE_IMAGE="debian@sha256:" + "a" * 64)
-    env.update({version: "1:2.3-4~deb12u1" for version in packages.values()})
 
-    result = subprocess.run(["sh", "-c", run], env=env, capture_output=True, text=True)
+    # Classic Docker gives inherited ENV precedence over declared build args.
+    inherited = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "APT_MARKER": str(marker),
+        "PYTHON_VERSION": "3.12.16",
+        "GCC_VERSION": "13.2.0",
+        "YOSYS_VERSION": "0.33",
+    }
+    declared = set(re.findall(r"^ARG (\w+)$", block, re.MULTILINE))
+
+    def run_stage(pins):
+        marker.unlink(missing_ok=True)
+        args = {"BASE_IMAGE": "debian@sha256:" + "a" * 64, **pins}
+        env = {key: value for key, value in args.items() if key in declared}
+        env.update(inherited)
+        return subprocess.run(["sh", "-c", run], env=env, capture_output=True, text=True)
+
+    pins = {name: f"1:2.{i}-4~deb12u1" for i, name in enumerate(packages.values())}
+    result = run_stage(pins)
     assert result.returncode == 0, result.stderr
-    assert marker.exists()
+    installed = marker.read_text().splitlines()
+    assert installed == ["install", "-y", "--no-install-recommends"] + [
+        f"{package}={pins[name]}" for package, name in packages.items()
+    ]
     for version in packages.values():
+        incomplete = pins.copy()
+        del incomplete[version]
+        assert run_stage(incomplete).returncode != 0, version
+        assert not marker.exists(), version
         for invalid in ("*", "1.*", "1?2", "1[23]", "", "1 2", "1\n2"):
-            marker.unlink(missing_ok=True)
-            result = subprocess.run(["sh", "-c", run], env={**env, version: invalid},
-                                    capture_output=True, text=True)
+            result = run_stage({**pins, version: invalid})
             assert result.returncode != 0, (version, invalid)
             assert not marker.exists(), (version, invalid)
 

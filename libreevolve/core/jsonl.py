@@ -42,6 +42,10 @@ class DuplicateJsonObjectNameError(ValueError):
     """Raised when JSON input contains duplicate names in one object."""
 
 
+class _NonFiniteJsonNumberError(ValueError):
+    """Raised when a JSON number cannot be represented as a finite float."""
+
+
 _MAX_JSON_ERROR_MESSAGE_CHARS = 1000
 _MAX_RECORD_REPR_CHARS = 4000
 _QUARANTINE_RETENTION_MODES = frozenset({"full", "redacted", "hash_only", "off"})
@@ -100,12 +104,27 @@ def reject_duplicate_json_object_names(pairs: list[tuple[str, Any]]) -> dict[str
     return result
 
 
+def _parse_finite_json_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise _NonFiniteJsonNumberError
+    return number
+
+
+def _reject_nonfinite_json_constant(value: str) -> None:
+    raise _NonFiniteJsonNumberError
+
+
 def strict_json_loads_object(text: str, *, source: str = "JSON") -> dict[str, Any]:
     try:
         record = json.loads(
             text,
             object_pairs_hook=reject_duplicate_json_object_names,
+            parse_float=_parse_finite_json_float,
+            parse_constant=_reject_nonfinite_json_constant,
         )
+    except _NonFiniteJsonNumberError as exc:
+        raise StrictJsonlError(f"Malformed {source}: non-finite JSON number") from exc
     except DuplicateJsonObjectNameError as exc:
         raise StrictJsonlError(f"Malformed {source}: {exc}") from exc
     except json.JSONDecodeError as exc:

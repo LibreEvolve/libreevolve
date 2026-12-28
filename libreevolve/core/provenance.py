@@ -1229,7 +1229,7 @@ def _safe_pip_freeze_line(line: str) -> str:
     # Freeze's ordinary pins contain no locations. Everything else is opaque:
     # URLs, editable sources, comments and malformed lines may contain paths.
     match = re.fullmatch(
-        r"([A-Za-z0-9][A-Za-z0-9._-]*)(===?)([A-Za-z0-9][A-Za-z0-9.!+_-]*)",
+        r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(===?)([A-Za-z0-9][A-Za-z0-9.!+_-]*)",
         line,
     )
     if match:

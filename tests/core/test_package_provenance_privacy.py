@@ -66,6 +66,26 @@ def test_freeze_snapshot_masks_version_exceeding_integer_limit(monkeypatch):
     assert normal["line"] == "normal==1.2.3"
 
 
+def test_freeze_snapshot_masks_invalid_name_endings(monkeypatch):
+    invalid = [f"internal.example{ending}==1.0" for ending in (".", "_", "-")]
+    valid = ["a==1.0", "Z===2.0", "a._-z==1.0"]
+    raw = "\n".join(invalid + valid) + "\n"
+    result = SimpleNamespace(returncode=0, stdout=raw, stderr="")
+    monkeypatch.setattr(provenance.subprocess, "run", lambda *a, **kw: result)
+
+    snapshot = provenance._pip_freeze_snapshot()
+
+    assert snapshot["stdout_sha256"] == digest(raw)
+    for line, record in zip(invalid, snapshot["lines"][:len(invalid)]):
+        assert record["line"] == "[REDACTED]"
+        assert record["line_redacted"] and record["line_private_redacted"]
+        assert record["line_hash"] == digest(line)
+    for line, record in zip(valid, snapshot["lines"][len(invalid):]):
+        assert record["line"] == line
+        assert not record["line_redacted"]
+        assert record["line_hash"] == digest(line)
+
+
 def test_config_snapshot_hides_index_values_and_paths(monkeypatch):
     raw = "\n".join([
         "global.index-url='https://private.example/simple'",

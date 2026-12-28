@@ -564,21 +564,65 @@ def validate_worker_pool_report(report: Mapping[str, Any]) -> None:
     """Raise ValueError unless the report's accounting invariants hold."""
     if not isinstance(report, Mapping) or report.get("schema") != WORKER_POOL_REPORT_SCHEMA:
         raise ValueError("not a worker lease pool report")
+    counters = (
+        "work_items", "physical_dispatches", "completed",
+        "uncertain_evaluations_charged", "active_leases", "lost",
+        "fenced_results", "fenced_heartbeats", "heartbeats_accepted",
+        "admitted_sequences",
+    )
+    for name in counters:
+        value = report.get(name)
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{name} must be a non-negative int")
+    for name in ("max_dispatches", "max_attempts_per_item"):
+        _positive_int(name, report.get(name))
+
+    states = report.get("states")
+    state_names = {STATE_PENDING, STATE_LEASED, STATE_COMPLETED, STATE_LOST}
+    if (not isinstance(states, Mapping) or set(states) != state_names
+            or any(type(value) is not int or value < 0 for value in states.values())):
+        raise ValueError("invalid item states")
+    attempts = report.get("attempts")
+    if not isinstance(attempts, Mapping):
+        raise ValueError("invalid attempts map")
+    for work_id, count in attempts.items():
+        _identifier("work_id", work_id)
+        if type(count) is not int or count < 0:
+            raise ValueError("attempt counts must be non-negative ints")
+        if count > report["max_attempts_per_item"]:
+            raise ValueError("an item exceeded max_attempts_per_item")
+    lost_reasons = report.get("lost_reasons")
+    if not isinstance(lost_reasons, Mapping):
+        raise ValueError("invalid lost reasons map")
+    for work_id, reason in lost_reasons.items():
+        _identifier("work_id", work_id)
+        if work_id not in attempts or reason not in (LOST_MAX_ATTEMPTS, LOST_DISPATCH_BUDGET):
+            raise ValueError("invalid lost work or reason")
+    recoveries = report.get("recoveries")
+    if (not isinstance(recoveries, Mapping)
+            or set(recoveries) != {RECOVERY_LEASE_EXPIRED, RECOVERY_WORKER_DEAD}
+            or any(type(value) is not int or value < 0 for value in recoveries.values())):
+        raise ValueError("invalid recovery counts")
+
     dispatches = report["physical_dispatches"]
     if dispatches > report["max_dispatches"]:
         raise ValueError("physical dispatches exceed max_dispatches")
     if dispatches != (report["completed"] + report["uncertain_evaluations_charged"]
                       + report["active_leases"]):
         raise ValueError("dispatch accounting does not balance")
-    if any(count > report["max_attempts_per_item"] for count in report["attempts"].values()):
-        raise ValueError("an item exceeded max_attempts_per_item")
+    if sum(attempts.values()) != dispatches:
+        raise ValueError("attempts do not match physical dispatches")
+    if sum(states.values()) != report["work_items"] or len(attempts) != report["work_items"]:
+        raise ValueError("work item counts do not match states and attempts")
+    if states[STATE_LEASED] != report["active_leases"]:
+        raise ValueError("active lease count does not match item states")
     if report["admitted_sequences"] != report["completed"]:
         raise ValueError("admission sequence numbers are not contiguous")
-    if report["states"][STATE_COMPLETED] != report["completed"]:
+    if states[STATE_COMPLETED] != report["completed"]:
         raise ValueError("completed count does not match item states")
-    if report["states"][STATE_LOST] != report["lost"]:
-        raise ValueError("lost count does not match item states")
-    if sum(report["recoveries"].values()) != report["uncertain_evaluations_charged"]:
+    if states[STATE_LOST] != report["lost"] or len(lost_reasons) != report["lost"]:
+        raise ValueError("lost count does not match item states and reasons")
+    if sum(recoveries.values()) != report["uncertain_evaluations_charged"]:
         raise ValueError("recoveries do not match uncertain charges")
 
 

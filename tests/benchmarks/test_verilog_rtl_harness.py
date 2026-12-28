@@ -20,6 +20,10 @@ def test_roadmap_lists_offline_rtl_reference_and_future_execution():
     roadmap = (Path(__file__).resolve().parents[2] / "docs" / "roadmap.md").read_text()
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
     available, planned = section.split("- Planned:", 1)
+    assert not any(
+        line.startswith(("<<<<<<<", "=======", ">>>>>>>")) for line in section.splitlines()
+    )
+    assert "graph_layout.py" in available
     assert "offline unsigned multiply and multiply-accumulate" in " ".join(available.split())
     assert "vector generation and result comparison" in " ".join(available.split())
     assert "simulator execution and synthesis" in " ".join(planned.split())

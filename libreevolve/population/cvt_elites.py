@@ -490,10 +490,39 @@ class CVTArchive:
         """
         if not isinstance(snapshot, Mapping) or snapshot.get("schema") != CVT_ARCHIVE_SCHEMA:
             raise ValueError("CVT archive snapshot schema is unsupported")
-        if snapshot.get("descriptor_space") != self._space.to_dict():
+        space = snapshot.get("descriptor_space")
+        try:
+            if not isinstance(space, Mapping) or set(space) != {"schema", "axes"}:
+                raise ValueError("invalid descriptor space shape")
+            axes = space["axes"]
+            if not isinstance(axes, list):
+                raise ValueError("axes must be a list")
+            for axis in axes:
+                if not isinstance(axis, Mapping) or set(axis) != {"name", "bounds"}:
+                    raise ValueError("invalid axis shape")
+                if not isinstance(axis["bounds"], list):
+                    raise ValueError("axis bounds must be a list")
+            DescriptorSpace.from_config(axes)
+        except ValueError as exc:
+            raise ValueError(f"CVT archive snapshot descriptor_space is invalid: {exc}") from exc
+        if space != self._space.to_dict():
             raise ValueError("CVT archive snapshot descriptor_space must match archive")
         centroids = snapshot.get("centroids")
         expected = self.state_snapshot()["centroids"]
+        try:
+            if not isinstance(centroids, Mapping) or set(centroids) != set(expected):
+                raise ValueError("invalid centroid settings shape")
+            if not isinstance(centroids["algorithm"], str) or not isinstance(
+                centroids["sha256"], str
+            ):
+                raise ValueError("algorithm and digest must be strings")
+            _bounded_int("CVT seed", centroids["seed"], 0, 2**63 - 1)
+            count = _bounded_int("CVT n_centroids", centroids["n_centroids"], 1, MAX_CVT_CENTROIDS)
+            _bounded_int("CVT iterations", centroids["iterations"], 0, 1_000)
+            if centroids["samples"] is not None:
+                _bounded_int("CVT samples", centroids["samples"], count, MAX_CVT_SAMPLES)
+        except ValueError as exc:
+            raise ValueError(f"CVT archive snapshot centroids are invalid: {exc}") from exc
         if centroids != expected:
             raise ValueError("CVT archive snapshot centroids must match archive")
         cells = snapshot.get("cells")

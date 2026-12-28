@@ -79,43 +79,60 @@ def _sources(row: dict) -> dict[str, str]:
     raise LineageExportError(f"unavailable source for {row['id']!r}")
 
 
-def _check_seed_inventory(seed: dict, files: dict[str, str]) -> None:
-    metadata = _object(seed.get("metadata"))
-    if "files" in metadata:
-        paths = metadata["files"]
-        if (not isinstance(paths, list) or not all(isinstance(path, str) for path in paths)
-                or sorted(paths) != sorted(files)):
-            raise LineageExportError(f"conflicting source inventory for {seed['id']!r}")
-    if "file_count" in metadata:
-        count = metadata["file_count"]
-        if type(count) is not int or count != len(files):
-            raise LineageExportError(f"conflicting source file count for {seed['id']!r}")
-    if "primary_file" in metadata:
-        primary = metadata["primary_file"]
-        saved_primary = _effective_primary(seed)
-        if (not isinstance(primary, str) or primary not in files
-                or (saved_primary is not None and primary != saved_primary)):
-            raise LineageExportError(f"conflicting primary source file for {seed['id']!r}")
+def _check_seed_inventory(seed: dict, files: dict[str, str], manifest_source: dict) -> str | None:
+    """Validate both inventories and resolve the primary path for digest checks."""
+    primary = _effective_primary(seed)
+    for record in (_object(seed.get("metadata")), manifest_source):
+        if "files" in record:
+            paths = record["files"]
+            if (not isinstance(paths, list) or not all(isinstance(path, str) for path in paths)
+                    or sorted(paths) != sorted(files)):
+                raise LineageExportError(f"conflicting source inventory for {seed['id']!r}")
+        if "file_count" in record:
+            count = record["file_count"]
+            if type(count) is not int or count != len(files):
+                raise LineageExportError(f"conflicting source file count for {seed['id']!r}")
+        if "primary_file" in record:
+            recorded = record["primary_file"]
+            if (not isinstance(recorded, str) or recorded not in files
+                    or (primary is not None and recorded != primary)):
+                raise LineageExportError(f"conflicting primary source file for {seed['id']!r}")
+            primary = recorded
+    return primary
 
 
 def _manifest_seed_source(seed: dict, manifest: dict) -> dict:
-    sources = _object(manifest.get("problem")).get("seed_sources")
     metadata = _object(seed.get("metadata"))
     validation = _object(metadata.get("seed_validation"))
-    index = metadata.get("seed_index", validation.get("seed_index"))
-    if not isinstance(sources, list) or not sources or index is None:
-        return {}
-    if type(index) is not int or not 0 <= index < len(sources):
-        raise LineageExportError(f"invalid seed index for {seed['id']!r}")
-    source = _object(sources[index])
-    for record in (validation, source):
-        recorded = record.get("seed_index", index)
-        if type(recorded) is not int or recorded != index:
+    index = None
+    for record in (metadata, validation):
+        if "seed_index" not in record:
+            continue
+        recorded = record["seed_index"]
+        if type(recorded) is not int or recorded < 0:
+            raise LineageExportError(f"invalid seed index for {seed['id']!r}")
+        if index is not None and recorded != index:
             raise LineageExportError(f"conflicting seed index for {seed['id']!r}")
+        index = recorded
+
+    problem = _object(manifest.get("problem"))
+    if index is None or "seed_sources" not in problem:
+        return {}
+    sources = problem["seed_sources"]
+    if not isinstance(sources, list):
+        raise LineageExportError(f"invalid seed sources for {seed['id']!r}")
+    if index >= len(sources):
+        raise LineageExportError(f"invalid seed index for {seed['id']!r}")
+    source = sources[index]
+    if not isinstance(source, dict):
+        raise LineageExportError(f"invalid seed source for {seed['id']!r}")
+    recorded = source.get("seed_index", index)
+    if type(recorded) is not int or recorded != index:
+        raise LineageExportError(f"conflicting seed index for {seed['id']!r}")
     return source
 
 
-def _seed_workspace_digests(seed: dict, manifest: dict) -> list[str]:
+def _seed_workspace_digests(seed: dict, manifest_source: dict) -> list[str]:
     metadata = _object(seed.get("metadata"))
     validation = _object(metadata.get("seed_validation"))
     proposal = _object(metadata.get("proposal_lineage"))
@@ -125,7 +142,7 @@ def _seed_workspace_digests(seed: dict, manifest: dict) -> list[str]:
     if proposal.get("seed_digest") is not None:
         pins.append(proposal["seed_digest"])
     # A seed policy can also record the load-time pin in both source records.
-    for source in (metadata, _manifest_seed_source(seed, manifest)):
+    for source in (metadata, manifest_source):
         if "seed_sha256" in source:
             pins.append(source["seed_sha256"])
 
@@ -147,7 +164,13 @@ def _seed_workspace_digests(seed: dict, manifest: dict) -> list[str]:
 def _check_workspace(row: dict, files: dict[str, str], manifest: dict) -> None:
     metadata = _object(row.get("metadata"))
     evaluation_metadata = _object(_object(row.get("evaluation")).get("metadata"))
-    digests = _seed_workspace_digests(row, manifest) if row.get("parent_id") is None else []
+    digests = []
+    if row.get("parent_id") is None:
+        source = _manifest_seed_source(row, manifest)
+        primary = _check_seed_inventory(row, files, source)
+        digests = _seed_workspace_digests(row, source)
+    else:
+        primary = _effective_primary(row)
     for container in (metadata, evaluation_metadata):
         cache = _object(container.get("evaluation_cache"))
         if (cache.get("schema") == "libreevolve.evaluation_cache_record.v1"
@@ -167,7 +190,7 @@ def _check_workspace(row: dict, files: dict[str, str], manifest: dict) -> None:
         raise LineageExportError(f"invalid static workspace metadata for {row['id']!r}")
     # Match core.loop._workspace_sha256 without normalizing saved paths or contents.
     payload = {
-        "primary_file": _effective_primary(row) or "main.py",
+        "primary_file": primary or "main.py",
         "files": [[path, files[path]] for path in sorted(files)],
         "static_files": static,
     }
@@ -210,8 +233,8 @@ def _delta(a: object, b: object) -> int | float | None:
         return difference.numerator
     try:
         return float(difference)
-    except OverflowError:
-        return None
+    except OverflowError as exc:
+        raise LineageExportError("fractional delta exceeds floating-point range") from exc
 
 
 def _metric_deltas(parent: dict, child: dict) -> dict:
@@ -383,7 +406,6 @@ def build_export(run_dir: str | Path) -> dict:
         _check_workspace(row, files, manifest)
         _check_scores(row)
         sources.append(files)
-    _check_seed_inventory(chain[0], sources[0])
     try:
         computed = compute_validator_boundary_binding(root, manifest, rows, winner)
         require_matching_binding(binding, computed)

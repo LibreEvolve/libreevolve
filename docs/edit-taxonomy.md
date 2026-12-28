@@ -94,9 +94,17 @@ Versioned rows must include a saved file map and identify its primary file.
 When both `code` and a file map are saved, `code` must
 match the primary file (defaulting to `main.py` for unversioned rows without
 a primary). Only unversioned rows can fall back to `code` alone.
-The seed's recorded file list, file count and primary file must agree with
-the saved source whenever supplied, including the legacy primary default
-when checking `code`. Each supplied v1 evaluation cache or duplicate-work
+Seed indices in history metadata and `seed_validation` must be nonnegative
+integers and agree when both are present. Either index selects the entry in
+`problem.seed_sources` when the manifest supplies that list. The selected
+entry's index must agree if present. The exporter checks the file list,
+file count and primary file in both history metadata and that entry against
+the saved seed, even without digests. Primary files must agree across records,
+including the legacy default when checking `code`. For legacy file maps
+without `code` or a top-level primary path, digest checks use the primary
+path from the inventories when available.
+
+Each supplied v1 evaluation cache or duplicate-work
 attempt digest must match the current row's primary path, text files and
 static file metadata. A cache hit's `stored_workspace_sha256` describes the
 original evaluation and may differ. The exporter never reads the current
@@ -110,9 +118,12 @@ and history may include additional derived metrics. Deltas subtract the
 parent value from the child value.
 Integer pairs retain exact differences. Floating-point differences are rounded
 to nine decimal places. If float subtraction overflows, the exporter computes
-the exact difference and writes it as an integer. Matching names alone do not
-establish matching units, evaluator versions, or optimization direction.
-Missing or nonnumeric values are omitted.
+the exact difference and writes it as an integer. For mixed integer and
+floating-point operands, the exporter subtracts exactly before rounding.
+If a rounded fractional delta exceeds floating-point range, the export
+fails before writing either exhibit. Missing or nonnumeric metrics are
+omitted. Matching names alone do not establish matching units, evaluator
+versions, or optimization direction.
 The exhibit is observational and does not independently verify acceptance,
 fitness, or source provenance.
 

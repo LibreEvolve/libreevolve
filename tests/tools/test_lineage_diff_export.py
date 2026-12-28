@@ -250,6 +250,46 @@ def test_seed_pin_requires_consistent_index(tmp_path, location):
         build_export(saved(tmp_path, [seed], seed_sources=[source]))
 
 
+def test_null_seed_index_cannot_hide_manifest_pin(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    original = CandidateWorkspace({"main.py": "x = 1"})
+    source = {"seed_index": 0, "seed_sha256": workspace_sha256(original)}
+    seed = row("seed", None, 0, {"main.py": "x = 2"})
+    seed["metadata"]["seed_validation"] = {"seed_index": 0}
+    rows = [seed, row("win", "seed", 1, original.files)]
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="workspace"):
+        write_export(saved(run, rows, seed_sources=[source]), out)
+    seed["metadata"]["seed_index"] = None
+    with pytest.raises(LineageExportError, match="seed index"):
+        write_export(saved(run, rows, seed_sources=[source]), out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("metadata", [
+    {"seed_index": None},
+    {"seed_validation": {"seed_index": None}},
+    {"seed_index": -1},
+    {"seed_index": False, "seed_validation": {"seed_index": 0}},
+    {"seed_index": 0, "seed_validation": {"seed_index": 0.0}},
+    {"seed_index": 0, "seed_validation": {"seed_index": 1}},
+])
+def test_seed_indices_must_agree_even_without_manifest_sources(tmp_path, metadata):
+    seed = row("win", None, 0, {"main.py": "ok"})
+    seed["metadata"] = metadata
+    with pytest.raises(LineageExportError, match="seed index"):
+        build_export(saved(tmp_path, [seed]))
+
+
+@pytest.mark.parametrize("sources", [{"seed_index": 0}, [], [None], ["invalid"]])
+def test_invalid_indexed_seed_source(tmp_path, sources):
+    seed = row("win", None, 0, {"main.py": "ok"})
+    seed["metadata"]["seed_index"] = 0
+    with pytest.raises(LineageExportError, match="seed (source|index)"):
+        build_export(saved(tmp_path, [seed], seed_sources=sources))
+
+
 @pytest.mark.parametrize("damage", [
     "source", "missing_observation", "same_pin", "unmarked", "cache", "conflicting_pin", "malformed_pin",
 ])
@@ -570,6 +610,72 @@ def test_seed_inventory_must_match_saved_source(tmp_path, damage):
         del metadata["file_count"]
 
     with pytest.raises(LineageExportError, match="source"):
+        write_export(saved(run, rows), out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("damage", ["missing_helper", "paths", "count", "primary", "legacy_primary"])
+def test_manifest_seed_inventory_must_match_saved_source(tmp_path, damage):
+    run = tmp_path / "run"
+    run.mkdir()
+    files = {"main.py": "import helper", "helper.py": "x = 1"}
+    seed = row("seed", None, 0, dict(files))
+    seed["metadata"]["seed_index"] = 1
+    seed["primary_file"] = "main.py"
+    source = {"seed_index": 1, "files": sorted(files), "file_count": 2, "primary_file": "main.py"}
+    sources = [{"seed_index": 0, "files": ["other.py"]}, source]
+    rows = [seed, row("win", "seed", 1, files)]
+    assert build_export(saved(run, rows, seed_sources=sources))["steps"][0]["files"] == []
+
+    if damage == "missing_helper":
+        del seed["files"]["helper.py"]
+    elif damage == "paths":
+        source["files"] = ["main.py", "other.py"]
+    elif damage == "count":
+        source["file_count"] = 1
+    else:
+        source["primary_file"] = "helper.py"
+        if damage == "legacy_primary":
+            del seed["primary_file"]
+            seed["metadata"]["primary_file"] = "main.py"
+
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="source"):
+        write_export(saved(run, rows, seed_sources=sources), out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("location", ["metadata", "manifest"])
+def test_legacy_seed_digest_uses_inventory_primary(tmp_path, location):
+    files = {"main.py": "x = 1", "app.py": "x = 2"}
+    seed = row("win", None, 0, files)
+    seed["metadata"]["seed_index"] = 0
+    source = {"seed_index": 0}
+    inventory = source if location == "manifest" else seed["metadata"]
+    inventory["primary_file"] = "app.py"
+    source["seed_sha256"] = workspace_sha256(CandidateWorkspace(files, primary_file="main.py"))
+    with pytest.raises(LineageExportError, match="workspace"):
+        build_export(saved(tmp_path, [seed], seed_sources=[source]))
+    source["seed_sha256"] = workspace_sha256(CandidateWorkspace(files, primary_file="app.py"))
+    assert build_export(saved(tmp_path, [seed], seed_sources=[source]))["lineage"] == ["win"]
+
+
+@pytest.mark.parametrize("before, after", [(0.5, 10**310), (10**310, 0.5)], ids=["up", "down"])
+@pytest.mark.parametrize("field", ["metric", "fitness"])
+def test_overflowing_fractional_delta_stops_export(tmp_path, before, after, field):
+    run = tmp_path / "run"
+    run.mkdir()
+    seed = row("seed", None, 0, {"x": "a"})
+    middle = row("middle", "seed", 1, {"x": "b"})
+    if field == "metric":
+        seed["metrics"]["score"] = before
+        middle["metrics"]["score"] = after
+    else:
+        seed["fitness"] = before
+        middle["fitness"] = after
+    rows = [seed, middle, row("win", "middle", 2, {"x": "c"})]
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="fractional delta"):
         write_export(saved(run, rows), out)
     assert not out.exists()
 

@@ -163,3 +163,13 @@ def test_small_exploration_bonus_at_large_reward(reverse):
     if reverse:
         items.reverse()
     assert select_state(dict(items), c_puct=1) == "z"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mean_selection_distinguishes_equal_rounded_means(reverse):
+    first = StateStats(0.5).record(2**54)
+    a = first.record(2**54)
+    z = first.record(2**54 + 4)
+    assert a.mean_reward == z.mean_reward == 2**54
+    states = {"z": z, "a": a} if reverse else {"a": a, "z": z}
+    assert select_state(states, c_puct=0, value="mean") == "z"

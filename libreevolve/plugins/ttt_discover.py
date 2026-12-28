@@ -108,9 +108,16 @@ def select_state(
     best_score: Fraction | None = None
     for state_id in sorted(states):
         state = states[state_id]
-        q = (state.max_reward if value == "max" else state.mean_reward)
+        if not state.visits:
+            q = Fraction(0)
+        elif value == "mean":
+            # Distinct exact means can round to the same public float.
+            q = state._reward_sum / state.visits
+        else:
+            assert state.max_reward is not None
+            q = Fraction(state.max_reward)
         ratio = Fraction(state.prior) / (1 + state.visits)
-        score = Fraction(q if q is not None else 0.0) + scale * ratio
+        score = q + scale * ratio
         try:
             float(score)  # Retain the finite-range check without rounding comparisons.
         except OverflowError as exc:

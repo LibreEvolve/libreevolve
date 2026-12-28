@@ -210,6 +210,10 @@ offline tests and the "Available today" lists are updated.
   bounds above that cutoff. It does not provide spectral scoring or a registered
   benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: the standalone DNA consensus scorer reports exact edit
+  distance, bounded accuracy and a capped Phred-like score. Separate synthetic
+  training and held-out fixtures provide aligned reads and quality scores.
+- Planned: register the DNA consensus example and integrate it with search.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

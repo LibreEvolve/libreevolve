@@ -281,3 +281,19 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
         "libreevolve/core/evaluator.py"
     ).read_text(encoding="utf-8")
+
+
+def test_roadmap_distinguishes_dna_consensus_tools_from_planned_integration():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    entries = [" ".join(item.lower().split()) for item in section.split("\n- ")]
+    assert any(
+        entry.startswith("available today:")
+        and all(term in entry for term in ("standalone", "dna consensus", "scorer", "synthetic", "fixtures"))
+        for entry in entries
+    )
+    assert any(
+        entry.startswith("planned:")
+        and all(term in entry for term in ("dna consensus", "example", "search"))
+        for entry in entries
+    )

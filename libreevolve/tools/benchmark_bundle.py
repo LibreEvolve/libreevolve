@@ -50,7 +50,7 @@ def _markdown(value: object) -> str:
     return ''.join(
         f'&#{ord(char)};' if char in string.punctuation or char in '\r\n'
         else html.escape(char, quote=True)
-        for char in str(value)
+        for char in (value if isinstance(value, str) else str(value))
     )
 
 

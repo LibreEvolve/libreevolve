@@ -1,5 +1,6 @@
 import csv
 from dataclasses import replace
+from enum import Enum
 import hashlib
 import io
 import json
@@ -68,6 +69,21 @@ def test_deterministic_bundle_inventory_and_paired_statistics():
     assert float(row['exact_sign_flip_p_value']) == expected.exact_sign_flip_p_value
     assert 'held-out' in first['report.md'].decode().lower()
     assert 'ranking' not in first['summary.json'].decode().lower()
+
+
+def test_string_enum_problem_matches_csv_in_either_input_order():
+    class Problem(str, Enum):
+        ONE = 'p1'
+
+    data = [
+        (Problem.ONE if run.seed == 3 else problem, run)
+        for problem, run in records() if problem == 'p1' and run.arm != 'third'
+    ]
+    bundle = build_bundle(data, baseline_arm='base', bootstrap_resamples=100)
+    assert build_bundle(reversed(data), baseline_arm='base', bootstrap_resamples=100) == bundle
+    problem = rows(bundle, 'paired_stats.csv')[0]['problem']
+    assert problem == 'p1'
+    assert bundle['report.md'].decode().splitlines()[-1].startswith(f'| {problem} |')
 
 
 @pytest.mark.parametrize('change,code', [

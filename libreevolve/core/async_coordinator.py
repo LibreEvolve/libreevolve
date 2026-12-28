@@ -238,24 +238,47 @@ class BoundedEvaluationCoordinator:
     # ------------------------------------------------------------------ lifecycle
 
     def start(self) -> None:
-        with self._cv:
-            if self._closed or self._stopping:
-                raise CoordinatorClosed("evaluation coordinator is closed")
-            if self._started:
-                return
-            self._started = True
-            for index in range(self._worker_count):
-                worker_id = f"evaluator:local:{index:03d}"
-                self._worker_completed[worker_id] = 0
-                thread = threading.Thread(
-                    target=self._worker_main,
-                    args=(worker_id,),
-                    name=f"libreevolve-eval-worker-{index:03d}",
-                    daemon=True,
-                )
-                self._threads.append(thread)
-        for thread in self._threads:
-            thread.start()
+        cleanup_needed = False
+        try:
+            with self._cv:
+                if self._closed or self._stopping:
+                    raise CoordinatorClosed("evaluation coordinator is closed")
+                if self._started:
+                    return
+                try:
+                    for index in range(self._worker_count):
+                        worker_id = f"evaluator:local:{index:03d}"
+                        self._worker_completed[worker_id] = 0
+                        thread = threading.Thread(
+                            target=self._worker_main,
+                            args=(worker_id,),
+                            name=f"libreevolve-eval-worker-{index:03d}",
+                            daemon=True,
+                        )
+                        try:
+                            thread.start()
+                        except BaseException:
+                            # A custom start implementation may raise after starting.
+                            if thread.ident is not None:
+                                self._threads.append(thread)
+                            raise
+                        self._threads.append(thread)
+                    self._started = True
+                except BaseException:
+                    cleanup_needed = True
+                    self._stopping = True
+                    self._cv.notify_all()
+                    raise
+        except BaseException:
+            # Workers need the condition to observe stopping and exit. Do not
+            # mask the startup exception if cleanup itself fails.
+            if cleanup_needed:
+                for thread in self._threads:
+                    try:
+                        thread.join()
+                    except BaseException:
+                        pass
+            raise
 
     def __enter__(self) -> "BoundedEvaluationCoordinator":
         self.start()

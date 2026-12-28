@@ -38,7 +38,10 @@ compares the result with `runtime.history.archive_state`. It also checks
 `runtime.history.archive_admission_stream_commitment`: the count, the first and
 last `admission_sequence` and a SHA-256 over the admission rows, which
 `ProgramDatabase` records as it writes them. The status is `verified` only when
-both match. Descriptor drift, a changed outcome, a missing migration round or a
+both match. Missing manifest files or absent optional evidence yield a diagnostic
+result. Duplicate JSON object names and non-object manifest, runtime or history
+containers raise `ArchiveEventReplayError` with code `manifest_unreadable`.
+Descriptor drift, a changed outcome, a missing migration round or a
 truncated or edited admission stream raises `ArchiveEventReplayMismatchError`.
 
 Migration rounds follow `config.migration_topology`: `ring` (the default,

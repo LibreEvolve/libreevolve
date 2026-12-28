@@ -60,6 +60,35 @@ def test_scorer_ignores_workspace_libreevolve_module(example, tmp_path):
     (workspace / "libreevolve.py").write_text(
         "from pathlib import Path\nPath('imported').touch()\n", encoding="utf-8"
     )
+    result = _run_scorer(tmp_path, entrypoint, primary, record)
+    assert not (workspace / "imported").exists()
+    assert result == {"ok": True, "result": {"score": 1.0, "is_valid": True}}
+
+
+def test_custom_scorer_imports_workspace_libreevolve_module(example, tmp_path):
+    validator, record = example
+    # Even a custom problem with the same directory name owns its imports.
+    problem = tmp_path / Path(validator.__file__).parent.name
+    problem.mkdir()
+    entrypoint = problem / "validate.py"
+    entrypoint.write_text(
+        "from libreevolve import score\n"
+        "def evaluate(code, workspace, stage):\n"
+        "    return {'score': score(), 'is_valid': True}\n",
+        encoding="utf-8",
+    )
+    workspace = tmp_path / "candidate"
+    workspace.mkdir()
+    primary = workspace / "solution.py"
+    primary.write_text("", encoding="utf-8")
+    (workspace / "libreevolve.py").write_text("def score(): return 0.75\n", encoding="utf-8")
+
+    result = _run_scorer(tmp_path, entrypoint, primary, record)
+    assert result == {"ok": True, "result": {"score": 0.75, "is_valid": True}}
+
+
+def _run_scorer(tmp_path, entrypoint, primary, record):
+    workspace = primary.parent
     runner = tmp_path / "runner.py"
     runner.write_text(_RUNNER, encoding="utf-8")
     stage = tmp_path / "stage.json"
@@ -71,11 +100,8 @@ def test_scorer_ignores_workspace_libreevolve_module(example, tmp_path):
          entrypoint.parent, "[]"],
         cwd=workspace, env=_validator_env([]), capture_output=True, text=True, timeout=30,
     )
-    assert not (workspace / "imported").exists()
     assert process.returncode == 0, process.stderr
-    assert json.loads(result.read_text(encoding="utf-8")) == {
-        "ok": True, "result": {"score": 1.0, "is_valid": True},
-    }
+    return json.loads(result.read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("paths", [

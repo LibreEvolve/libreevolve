@@ -1,4 +1,5 @@
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
 
 import pytest
@@ -183,6 +184,41 @@ def test_inflight_verification_cannot_cross_reset():
     assert not thread.is_alive()
     assert len(failures) == 1
     assert [entry.code for entry in g.archive] == ["next"]
+
+
+def test_reinitialization_during_verification_cannot_reuse_an_episode():
+    started, release = Event(), Event()
+
+    def slow(task, code):
+        if code == "old child":
+            started.set()
+            assert release.wait(5)
+        return verifier(task, code)
+
+    g = Gym("v1", slow)
+    seed = g.reset(task(), 1, "seed")
+    old = g.propose(seed, "old child")
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(g.verify, old)
+        try:
+            assert started.wait(5)
+            with pytest.raises(TypeError, match="cannot be reinitialized"):
+                g.__init__("v2", lambda task, code: Evaluation(False, 0))
+            assert g.verifier_identity == "v1"
+            assert g.archive == (seed,)
+
+            new_seed = g.reset(Task("second", "new", ()), 2, "next")
+            new = g.propose(new_seed, "new child")
+            assert new.index == old.index
+            result = g.verify(new)
+        finally:
+            release.set()
+        with pytest.raises(ValueError, match="episode was reset"):
+            pending.result(timeout=5)
+
+    child = g.insert(result)
+    assert g.archive == (new_seed, child)
+    assert child.code == "new child"
 
 
 def test_verifier_failure_and_invalid_score_fail_closed():

@@ -98,14 +98,18 @@ Verifier = Callable[[Task, str], Evaluation]
 
 
 class Gym:
-    """One active episode. Verifier calls run outside the state lock.
+    """One active episode. The verifier is fixed for the lifetime of the gym.
 
+    Verifier calls run outside the state lock. Use reset to start a new episode.
     Reset immediately invalidates all previous work, even when verification of
     the new initial program fails. Failed or duplicate verification attempts
     consume their proposal. Concurrent admissions are serialized.
     """
 
     def __init__(self, verifier_identity: str, verifier: Verifier) -> None:
+        # In-flight calls rely on the same lock and a monotonic episode counter.
+        if hasattr(self, "_lock"):
+            raise TypeError("Gym cannot be reinitialized")
         if type(verifier_identity) is not str or not verifier_identity or not callable(verifier):
             raise ValueError("a verifier identity and callable are required")
         self.__identity = verifier_identity

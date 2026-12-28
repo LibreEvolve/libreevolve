@@ -76,6 +76,8 @@ def score_hoffman_bound(
         raise ValueError("spectral lower bound must be an exact rational")
     try:
         lower = Fraction(spectral_lower_bound)
+        # Fraction copies can retain fixed-width integers that overflow during elimination.
+        lower = Fraction(int(lower.numerator), int(lower.denominator))
     except (ValueError, ZeroDivisionError, OverflowError) as exc:
         raise ValueError("spectral lower bound must be an exact rational") from exc
     n = len(adjacency)

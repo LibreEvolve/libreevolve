@@ -2,6 +2,7 @@
 
 from fractions import Fraction
 
+import numpy as np
 import pytest
 
 from libreevolve.problems.benchmarks.hoffman_bound import score_hoffman_bound
@@ -38,6 +39,14 @@ def test_bipartite_singular_certificate():
     assert result.spectral_kind == "exact"
     assert result.hoffman_bound == result.verification.fraction == Fraction(1, 2)
     assert result.margin == 0
+
+
+@pytest.mark.parametrize("integer", [int, np.int64])
+def test_bipartite_rejects_bound_just_above_least_eigenvalue(integer):
+    # K3,3 has least eigenvalue -3. Fixed-width products can overflow during elimination.
+    bound = Fraction(integer(-29989), integer(10000))
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        score_hoffman_bound(bipartite(3), 3, bound)
 
 
 def test_row_membership_override_cannot_change_certified_graph():

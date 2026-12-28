@@ -6,9 +6,15 @@ The exporter appends this file to the dependency-free tensor verifier source.
 import json
 from pathlib import Path
 import sys
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from libreevolve.problems.benchmarks.tensor_rank_witness import WitnessVerification
 
 
-def check_bundle(data, verify):
+def check_bundle(
+    data: object, verify: Callable[[Any, Any], "WitnessVerification"]
+) -> "WitnessVerification":
     """Check both the witness and the field, shape and rank in its claim."""
     if not isinstance(data, dict) or set(data) != {"claim", "witness"}:
         raise ValueError("bundle must contain claim and witness")
@@ -31,7 +37,7 @@ def check_bundle(data, verify):
     return result
 
 
-def main(verify):
+def main(verify: Callable[[Any, Any], "WitnessVerification"]) -> int:
     """Verify witness.json beside the script, independent of the working directory."""
     try:
         data = json.loads((Path(__file__).resolve().parent / "witness.json").read_text(encoding="utf-8"))

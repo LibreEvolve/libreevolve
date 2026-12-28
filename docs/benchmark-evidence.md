@@ -61,7 +61,8 @@ accepts a supplied tensor witness record and a claim with `field`,
 `expected_shape` (`[n, m, p]`), and `claimed_rank`. It rechecks the exact
 identity and requires the claim to match before creating a new destination.
 The output contains canonical `witness.json`, a standard-library-only
-`verify.py`, and `SHA256SUMS` for those two files. Run `python -I verify.py`
+`verify.py`, and `SHA256SUMS` for those two files. Before execution, check the digest of `verify.py` against a trusted digest
+obtained independently of the bundle. Run `python -I /path/to/bundle/verify.py`
 from any directory to recheck the bundle. The result is a rank upper bound,
 not a proof of optimality. Hashes help detect changes when compared with a
 trusted copy; they do not establish authorship. No executable candidate is

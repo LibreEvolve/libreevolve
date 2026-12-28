@@ -125,3 +125,37 @@ def test_existing_file_and_symlink_are_preserved(tmp_path):
         with pytest.raises(FileExistsError):
             export_witness(witness(), claim(), dest)
         assert target.read_text() == 'keep'
+
+
+def test_export_includes_full_license_and_hashes_it(tmp_path):
+    out = export_witness(witness(), claim(), tmp_path / 'bundle')
+    license_text = (Path(__file__).resolve().parents[2] / 'LICENSE').read_text()
+    verifier = (out / 'verify.py').read_text()
+    notice = ''.join('# ' + line if line.strip() else '#' + line
+                     for line in license_text.splitlines(keepends=True))
+    assert verifier.startswith(notice)
+    sums = (out / 'SHA256SUMS').read_text()
+    assert hashlib.sha256(verifier.encode()).hexdigest() + '  verify.py' in sums
+
+
+def test_public_interfaces_are_annotated():
+    import inspect
+    from libreevolve.tools import witness_check, witness_export
+
+    for function in (witness_export.export_witness, witness_check.check_bundle,
+                     witness_check.main):
+        signature = inspect.signature(function)
+        assert signature.return_annotation is not inspect.Signature.empty
+        assert all(p.annotation is not inspect.Parameter.empty
+                   for p in signature.parameters.values())
+
+
+def test_documented_invocation_and_roadmap():
+    root = Path(__file__).resolve().parents[2]
+    guide = (root / 'docs/benchmark-evidence.md').read_text()
+    roadmap = (root / 'docs/roadmap.md').read_text()
+    assert 'python -I /path/to/bundle/verify.py' in guide
+    assert 'trusted digest' in guide
+    math_section = roadmap.split('### 7. Math & Systems Benchmarks')[1].split('### 8.')[0]
+    assert 'tools.witness_export.export_witness' in math_section
+    assert 'Saved-run witness discovery and CLI integration remain planned' in math_section

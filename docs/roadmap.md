@@ -539,7 +539,8 @@ offline tests and the "Available today" lists are updated.
 - Available today: run artifacts (`manifest.json`, history, failure and
   quarantine streams, `archive_events.jsonl`, `llm_calls.jsonl`,
   `best_workspace/`), git and runtime provenance, the HTML report, verified
-  export, sanitized share export and release-artifact provenance checks. See
+  export, sanitized share export, release-artifact provenance checks and offline
+  run-output inventories. See
   the [artifact contract](run-artifacts.md).
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.

@@ -27,6 +27,38 @@ unfinished exports are not proof of success. Inspection rejects required-state
 errors. A forced termination or persistence failure can leave only partial
 state.
 
+## Offline run inventory
+
+For a completed run, write a receipt outside the run directory and verify it later:
+
+```bash
+python -m libreevolve.tools.release_artifact_provenance run-inventory RUN_DIR RECEIPT.json
+python -m libreevolve.tools.release_artifact_provenance run-verify RUN_DIR RECEIPT.json
+```
+
+On POSIX, both commands require Python's UTF-8 or ASCII filesystem encoding
+with `surrogateescape` to preserve the bytes of both command-line paths.
+Other encodings such as Big5 can map distinct paths to the same name.
+If the command rejects the encoding, run it with `python -X utf8 -m` in place
+of `python -m`.
+
+The receipt records sorted relative file paths, byte sizes and SHA-256 hashes;
+its aggregate hashes the canonical JSON file list. File timestamps are not
+included, but all file contents are hashed exactly as stored. Links and
+non-regular files are rejected. Paths use forward slashes between components;
+on POSIX, names may contain colons, backslashes, control characters, and
+non-UTF-8 bytes. Receipts decode POSIX path bytes as UTF-8 regardless of the
+process locale, preserving undecodable bytes as JSON-escaped surrogateescape
+characters.
+Verification compares these names exactly, so a receipt need not match a copy
+whose filesystem has changed the names.
+Receipt creation requires a new destination and
+does not overwrite an existing file or link. Keep the run unchanged during
+inventory or verification, and keep the receipt in a trusted location: a hash detects changes
+against a trusted receipt but does not authenticate it. File paths in the receipt
+may themselves be sensitive; diagnostics do not print paths or file contents.
+Environment capture is separate from this receipt.
+
 ## Archive event replay
 
 `libreevolve.core.archive_event_replay` rebuilds archive state from

@@ -56,8 +56,10 @@ from libreevolve.core.controller_checkpoint import (
     write_controller_checkpoint,
 )
 from libreevolve.core.evaluator import EvaluationResult
+from libreevolve.core.jsonl import StrictJsonlError, strict_json_loads_object
 from libreevolve.core.prompt_guards import PROMPT_HOLDOUT_LEAK_ERROR
 from libreevolve.population.program import Program
+from libreevolve.llm.prompt_roles import validate_prompt_role_label
 
 EVOLVE_RESUME_FINGERPRINT_SCHEMA = "libreevolve.evolve_resume_fingerprint.v1"
 EVOLVE_RESUME_BUNDLE_SCHEMA = "libreevolve.evolve_resume_bundle.v1"
@@ -279,30 +281,52 @@ def _read_dispatch_intents(path: Path, *, required: bool) -> tuple[dict[str, int
         raise _bundle_error("dispatch intent log is unreadable", "intent_log_corrupt") from exc
     lines = text.split("\n")
     complete = lines[:-1]  # the last element is "" or a torn row
+    previous_sequence: int | None = None
     for number, line in enumerate(complete, start=1):
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise _bundle_error(
-                f"dispatch intent line {number} is not JSON", "intent_log_corrupt"
-            ) from exc
-        if not isinstance(row, dict) or row.get("schema") != EVOLVE_DISPATCH_INTENT_SCHEMA:
-            raise _bundle_error(
-                f"dispatch intent line {number} has an unsupported schema", "intent_log_corrupt"
+        def corrupt(detail: str) -> EvolveResumeError:
+            return _bundle_error(
+                f"dispatch intent line {number} {detail}", "intent_log_corrupt"
             )
-        for key in charges:
-            value = row.get(key, 0)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise _bundle_error(
-                    f"dispatch intent line {number} has an invalid {key}", "intent_log_corrupt"
-                )
-            charges[key] += value
-        if row.get("kind") == "llm_request" and row.get("role") == "mutation":
-            step = row.get("step")
+
+        try:
+            row = strict_json_loads_object(line, source="dispatch intent")
+        except StrictJsonlError as exc:
+            raise corrupt("is not a valid JSON object") from exc
+        if row.get("schema") != EVOLVE_DISPATCH_INTENT_SCHEMA:
+            raise corrupt("has an unsupported schema")
+        sequence = row.get("sequence")
+        if (type(sequence) is not int or sequence < 1 or
+                (previous_sequence is not None and sequence != previous_sequence + 1)):
+            raise corrupt("has an invalid sequence")
+        previous_sequence = sequence
+        kind = row.get("kind")
+        if kind == "llm_request":
+            if set(row) != {
+                "schema", "sequence", "kind", "step", "role",
+                "llm_calls", "llm_provider_attempts",
+            }:
+                raise corrupt("has invalid request fields")
+            step, calls, attempts = row["step"], row["llm_calls"], row["llm_provider_attempts"]
             if type(step) is not int or step < 0:
-                raise _bundle_error(f"invalid intent step on line {number}", "intent_log_corrupt")
-            if row.get("llm_calls", 0) and row.get("llm_provider_attempts", 0):
+                raise corrupt("has an invalid step")
+            try:
+                validate_prompt_role_label(row["role"])
+            except ValueError as exc:
+                raise corrupt("has an invalid role") from exc
+            if (type(calls) is not int or type(attempts) is not int or
+                    calls <= 0 or calls != attempts):
+                raise corrupt("has invalid request reservations")
+            charges["llm_calls"] += calls
+            charges["llm_provider_attempts"] += attempts
+            if row["role"] == "mutation":
                 mutation_steps.add(step)
+        elif kind == "evaluation":
+            if (set(row) != {"schema", "sequence", "kind", "evaluations"} or
+                    type(row["evaluations"]) is not int or row["evaluations"] != 1):
+                raise corrupt("has invalid evaluation fields")
+            charges["evaluations"] += 1
+        else:
+            raise corrupt("has an unsupported kind")
     return charges, mutation_steps
 
 

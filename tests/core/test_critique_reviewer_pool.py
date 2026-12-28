@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 import pytest
 
@@ -114,6 +115,23 @@ def test_configuration_rejected_before_callbacks():
                 await review_proposal("original", reviewers, lambda _: True, **kwargs)
         assert not calls
     run(scenario())
+
+
+def test_sensitive_identity_rejected_without_running_or_logging(caplog):
+    token = "ghp_" + "A" * 36
+    calls = []
+
+    async def reviewer(_):
+        calls.append(True)
+        return "revision"
+
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+    with pytest.raises(ValueError) as error:
+        run(review_proposal("original", [Reviewer("safe", reviewer), Reviewer(token, reviewer)],
+                            lambda _: True))
+    assert not calls
+    assert token not in str(error.value)
+    assert token not in caplog.text
 
 
 def test_rankings_override_input_order_and_empty_pool_falls_back():

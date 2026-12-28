@@ -19,6 +19,8 @@ import re
 import time
 from typing import Literal
 
+from libreevolve.core.redaction import redact_sensitive_text
+
 
 MAX_REVIEWERS = 32
 logger = logging.getLogger(__name__)
@@ -71,6 +73,7 @@ async def review_proposal(
     for reviewer in reviewers:
         if (not isinstance(reviewer, Reviewer) or not isinstance(reviewer.identity, str)
                 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", reviewer.identity)
+                or redact_sensitive_text(reviewer.identity) != reviewer.identity
                 or not callable(reviewer.callback) or reviewer.identity in identities):
             raise ValueError("invalid or duplicate reviewer")
         identities.add(reviewer.identity)

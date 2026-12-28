@@ -97,6 +97,16 @@ def test_charter_docs_cover_every_epic_with_available_and_planned_split():
         assert "Planned:" in section, epic
 
 
+def test_roadmap_describes_quantum_recovery_checker_and_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    text = " ".join(section.lower().split())
+    assert "`quantum_decoder.py`" in text
+    assert "x component of pauli errors" in text
+    assert "repetition and rotated planar surface codes" in text
+    assert "candidate execution, scoring and held-out evaluation remain planned" in text
+
+
 def test_charter_docs_keep_honest_boundaries_and_avoid_win_claims():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = " ".join(Path(path).read_text(encoding="utf-8").split())

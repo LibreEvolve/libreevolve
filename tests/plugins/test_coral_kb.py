@@ -60,6 +60,25 @@ def test_guard_redaction_and_markers():
     assert "SYSTEM:" not in text
 
 
+@pytest.mark.parametrize("guarded", [False, True])
+@pytest.mark.parametrize(("program", "title", "insight"), [
+    ("p1", "Fast search", "the held out accuracy = .5"),
+    ("p1", "the held", "out accuracy = .5"),
+    ("p1", "the held\nout accuracy = .5", "Cache prefixes"),
+    ("p1", "the held", "out\naccuracy = .5"),
+    ("the held out accuracy = .5", "Fast search", "Cache prefixes"),
+])
+def test_rejects_held_out_scores_without_evicting_notes(guarded, program, title, insight):
+    guard = HoldoutLeakGuard(text_fragments=(("x", "unrelated benchmark"),)) if guarded else None
+    kb = CoralKB(capacity=1, holdout_guard=guard)
+    assert kb.publish(draft())
+    before = kb.snapshot()
+
+    assert not kb.publish(draft(program=program, title=title, insight=insight))
+    assert kb.snapshot() == before
+    assert kb.retrieve("accuracy", island_id=2, token_limit=1000) == ()
+
+
 @pytest.mark.parametrize(("title", "insight", "query"), [
     ("Cache password=", "examplevalue", "examplevalue"),
     ("Cache password='first", "second'", "second"),

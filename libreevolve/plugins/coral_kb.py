@@ -22,6 +22,7 @@ from threading import Lock
 
 from libreevolve.core.evidence_partition import count_held_out_labels
 from libreevolve.core.prompt import neutralize_prompt_injection_markers
+from libreevolve.core.prompt_context_snapshot import text_held_out_score_labels
 from libreevolve.core.prompt_guards import HoldoutLeakGuard
 from libreevolve.core.redaction import redact_sensitive_text
 
@@ -114,10 +115,13 @@ class CoralKB:
     def _blocked(self, fields: tuple[str, str, str]) -> bool:
         if count_held_out_labels(fields):
             return True
+        _, title, insight = fields
+        texts = (*fields, _note_text(title, insight))
+        if any(text_held_out_score_labels(text) for text in texts):
+            return True
         if self._guard is None:
             return False
-        _, title, insight = fields
-        return any(self._guard.scan(text) for text in (*fields, _note_text(title, insight)))
+        return any(self._guard.scan(text) for text in texts)
 
     def publish(self, draft: NoteDraft) -> bool:
         """Admit one short structured note; refused drafts leave the store unchanged."""

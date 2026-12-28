@@ -88,7 +88,10 @@ def test_benchmark_roadmap_keeps_both_standalone_tools_and_limits():
     assert "training and holdout splits" in section
     assert "standalone regular graph verifier" in section
     assert "exact independence fractions up to 24 vertices" in section
-    assert "does not provide spectral scoring or a registered benchmark" in section
+    assert "Exact rational Hoffman certificates" in section
+    assert "distinguishing conservative spectral bounds from exact eigenvalues" in section
+    assert "This is not a registered benchmark" in section
+    assert "does not provide spectral scoring" not in section
 
 
 def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():

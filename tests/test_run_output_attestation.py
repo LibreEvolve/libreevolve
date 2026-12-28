@@ -1,6 +1,8 @@
 import copy
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -225,4 +227,33 @@ def test_io_failure_does_not_expose_path(run, tmp_path, monkeypatch):
     with pytest.raises(ValueError) as error:
         provenance.write_run_output_attestation(run, receipt)
     assert 'private' not in str(error.value)
+    assert not receipt.exists()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Requires POSIX FIFOs')
+def test_cli_verify_rejects_fifo_without_writer(run, tmp_path):
+    receipt = tmp_path / 'receipt.json'
+    os.mkfifo(receipt)
+    result = subprocess.run(
+        [sys.executable, '-m', provenance.__name__, 'run-verify', str(run), str(receipt)],
+        capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 1
+    assert result.stdout == ''
+    assert result.stderr == 'Unable to verify run receipt\n'
+
+
+def test_cli_inventory_walk_recursion_error(run, tmp_path, monkeypatch, capsys):
+    receipt = tmp_path / 'receipt.json'
+
+    def fail(*args, **kwargs):
+        raise RecursionError('private directory')
+
+    monkeypatch.setattr(provenance.os, 'walk', fail)
+    with pytest.raises(SystemExit) as error:
+        provenance.main(['run-inventory', str(run), str(receipt)])
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert captured.err == 'Unable to inventory run files\n'
     assert not receipt.exists()

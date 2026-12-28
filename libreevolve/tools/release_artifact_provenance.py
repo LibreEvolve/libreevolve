@@ -188,7 +188,7 @@ def collect_run_output_attestation(root: str | Path) -> dict[str, Any]:
             files.append({"path": relative, "size_bytes": size, "sha256": digest.hexdigest()})
         return {"schema": RUN_OUTPUT_ATTESTATION_SCHEMA, "files": files,
                 "aggregate_sha256": _run_aggregate(files)}
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, RecursionError):
         raise ValueError("Unable to inventory run files") from None
 
 
@@ -258,7 +258,10 @@ def verify_run_output_attestation(root: str | Path, receipt: str | Path) -> list
     """Compare a run to a trusted receipt; an empty list means it matches."""
     try:
         _receipt_outside_run(root, receipt)
-        record = json.loads(Path(receipt).read_text(encoding="utf-8"),
+        receipt_path = Path(receipt)
+        if not receipt_path.is_file():
+            return ["Unable to verify run receipt"]
+        record = json.loads(receipt_path.read_text(encoding="utf-8"),
                             object_pairs_hook=_unique_json_object)
         if not _valid_run_receipt(record):
             return ["Invalid run receipt"]

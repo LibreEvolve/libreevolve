@@ -18,6 +18,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from fractions import Fraction
 import hashlib
 from io import StringIO
 import json
@@ -29,6 +30,7 @@ from textwrap import dedent
 from libreevolve.core.candidate import extract_evolve_blocks, validate_evolve_blocks
 from libreevolve.core.prompt_guards import (
     MAX_EXAMPLE_CHARS, MAX_EXAMPLES, HoldoutLeakGuard, PromptExample,
+    _is_string_expression, _statement_bodies,
 )
 
 
@@ -91,14 +93,11 @@ def _valid(record: HistoricalRecord) -> bool:
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
-def _python_bodies(text: str) -> list[list[ast.stmt]]:
-    """Keep each statement list together, including nested suites."""
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return []
-    return [body for parent in ast.walk(tree) for _, body in ast.iter_fields(parent)
-            if isinstance(body, list) and body and isinstance(body[0], ast.stmt)]
+@dataclass(frozen=True)
+class _Region:
+    text: str
+    nodes: ast.stmt | list[ast.stmt] | None = None
+    preserve_docstrings: bool = False
 
 
 def _statement_start(lines: list[str], node: ast.stmt) -> int:
@@ -140,9 +139,11 @@ def _reordered_sequences(
 
 def _changed_regions(
     before: str | None, after: str | None, *, is_python: bool,
-) -> Iterator[tuple[str, ast.stmt | list[ast.stmt] | None]]:
-    """Yield changed statements for Python and changed line runs otherwise."""
+) -> Iterator[_Region]:
+    """Yield whole files and their changed statements or line runs."""
     sides = (before or '', after or '')
+    files = [_Region(text) for text in sides]
+    regions = []
     # Python AST rows count only universal newlines, even inside comments.
     if is_python:
         lines = [StringIO(side, newline=None).readlines() for side in sides]
@@ -161,7 +162,7 @@ def _changed_regions(
                 for offset, row in enumerate(rows):
                     anchors[side][row] = (i, offset if tag == 'equal' else None)
 
-        bodies = [_python_bodies(text) for text in sides]
+        bodies = [_statement_bodies(text) or [] for text in sides]
         statements = [{}, {}]
         for side, suites in enumerate(bodies):
             nodes = sorted((node for body in suites for node in body),
@@ -180,6 +181,7 @@ def _changed_regions(
                 other[key].append(position)
             positions = {}
             covered = set()
+            changed = []
             for node, key in statements[side].items():
                 start = _statement_start(lines[side], node)
                 overlaps = {i for i, (a, b) in enumerate(spans[side])
@@ -192,14 +194,28 @@ def _changed_regions(
                 # statements when both files parsed, falling back to line
                 # overlap when the opposite file has no usable statements.
                 elif overlaps or statements[1 - side]:
-                    yield key[-1], node
-            for body in suites:
-                for group in _reordered_sequences(body, positions):
-                    yield _statement_text(lines[side], group[0], group[-1]), group
+                    changed.append(node)
+
+            groups = [group for body in suites for group in _reordered_sequences(body, positions)]
+            # Stripping a reordered docstring from an enclosing fingerprint
+            # would also register the remaining siblings as a separate copy.
+            moved_strings = {group[0] for group in groups if _is_string_expression(group[0])}
+            affected = {node for node in changed
+                        if isinstance(node, _DEFINITIONS) and node.body[0] in moved_strings}
+            module = suites[0] if suites else []
+            if module and (module[0] in moved_strings or affected.intersection(module)):
+                files[side] = _Region(sides[side], preserve_docstrings=True)
+            for node in changed:
+                regions.append(_Region(statements[side][node][-1], node, node in affected))
+            for group in groups:
+                text = _statement_text(lines[side], group[0], group[-1])
+                regions.append(_Region(text, group, any(node in affected for node in group)))
             spans[side] = [span for i, span in enumerate(spans[side]) if i not in covered]
+    yield from files
+    yield from regions
     for side, runs in enumerate(spans):
         for start, end in runs:
-            yield dedent(''.join(lines[side][start:end])), None
+            yield _Region(dedent(''.join(lines[side][start:end])))
 
 
 def select_exemplars(
@@ -235,7 +251,10 @@ def select_exemplars(
         parent, parent_score = by_id[child.parent_id]
         if parent.score_key != child.score_key:
             continue
-        gain = _finite_number(child_score - parent_score)
+        # Fraction uses the exact integer ratio of each float. Keep that
+        # precision through ranking even if the reported gain rounds.
+        exact_gain = Fraction(child_score) - Fraction(parent_score)
+        gain = _finite_number(exact_gain.numerator if exact_gain.denominator == 1 else exact_gain)
         if gain is None or gain <= 0:
             continue
         changes = [(path, parent.files.get(path), child.files.get(path))
@@ -266,14 +285,13 @@ def select_exemplars(
             fingerprints = set()
             for i, (path, before_text, after_text) in enumerate(changes):
                 is_python = path.lower().endswith('.py')
-                regions = ((before_text, None), (after_text, None),
-                           *_changed_regions(before_text, after_text, is_python=is_python))
-                for j, (content, nodes) in enumerate(regions):
-                    if content is None or not content.strip():
+                regions = _changed_regions(before_text, after_text, is_python=is_python)
+                for j, region in enumerate(regions):
+                    if not region.text.strip():
                         continue
                     example = PromptExample.from_text(
-                        f'exemplar_{digest}_{i}_{j}', content, parsed_statement=nodes,
-                        token_only=not is_python,
+                        f'exemplar_{digest}_{i}_{j}', region.text, parsed_statement=region.nodes,
+                        token_only=not is_python, preserve_docstrings=region.preserve_docstrings,
                     )
                     fingerprint = (example.tokens, example.statements)
                     if fingerprint not in fingerprints:
@@ -284,7 +302,7 @@ def select_exemplars(
             examples = tuple(examples_list)
         except (ValueError, RecursionError):
             continue
-        ranked.append((-overlap, -gain, parent.id, child.id, edit,
+        ranked.append((-overlap, -exact_gain, parent.id, child.id, edit,
                        SelectedExemplar(parent.id, child.id, gain, overlap, text, examples)))
     ranked.sort(key=lambda item: item[:4])
     selected = []

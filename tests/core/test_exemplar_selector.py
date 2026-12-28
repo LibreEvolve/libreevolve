@@ -69,9 +69,28 @@ def test_unsigned_scores_cannot_wrap_in_gain_or_ranking():
 
 
 @pytest.mark.parametrize('low, high', [
+    (float(2**53), 2**53 + 1),
+    (2**53 + 3, float(2**53 + 4)),
+])
+def test_mixed_scores_keep_unit_gain_at_float_precision_boundary(low, high):
+    records = [record('p', low, code('target', 0)),
+               record('better', high, code('target', 1), 'p'),
+               record('worse', low, code('target', 2), 'better')]
+    assert [(e.child_id, e.gain) for e in choose(records)] == [('better', 1)]
+
+
+def test_mixed_scores_rank_by_gain_before_rounding():
+    records = [record('p', 0.5, code('target', 0)),
+               record('a', 2**54 + 1, code('target', 1), 'p'),
+               record('z', 2**54 + 2, code('target', 2), 'p')]
+    assert [e.child_id for e in choose(records)] == ['z', 'a']
+
+
+@pytest.mark.parametrize('low, high', [
     pytest.param(0, 10**400, id='child'),
     pytest.param(-10**400, 0, id='parent'),
     pytest.param(-10**308, 10**308, id='gain'),
+    pytest.param(-1e308, 10**308, id='mixed_gain'),
 ])
 def test_unrepresentable_score_or_gain_skips_only_its_pair(low, high):
     records = [record('p', low, code('target', 0)),
@@ -300,14 +319,31 @@ def test_guard_detects_reordered_siblings_as_a_sequence(prefix, before, after):
         assert guard.check({}, {'other.py': single}) is None
 
 
-def test_guard_keeps_string_expression_in_reordered_sequence():
+@pytest.mark.parametrize('prefix', ['import random\n', '', 'if ready:\n    ', 'def run():\n    '])
+def test_guard_keeps_string_expression_in_reordered_sequence(prefix):
     before = 'import math\n"label"; tick(4)'
     after = 'import math\ntick(4); "label"'
     example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
     guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
     for sequence in ('"label"; next_tick(4)', 'next_tick(4); "label"'):
-        assert guard.check({}, {'other.py': 'import random\n' + sequence})['action'] == 'rejected'
-    assert guard.check({}, {'other.py': 'tick(4)'}) is None
+        assert guard.check({}, {'other.py': prefix + sequence})['reasons'] == ['example_copy_renamed']
+    assert guard.check({}, {'other.py': prefix + 'tick(4)'}) is None
+    assert guard.check({}, {'other.py': prefix + 'unrelated(4)'}) is None
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('prefix', ['', 'def run():\n    ', 'class Engine:\n    '])
+def test_reordered_docstring_does_not_guard_a_lone_call(prefix, reverse):
+    before = prefix + '"label"; tick(4)'
+    after = prefix + 'tick(4); "label"'
+    if reverse:
+        before, after = after, before
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    assert guard.check({}, {'other.py': prefix + 'unrelated(4)'}) is None
+    assert guard.check({}, {'other.py': prefix + '"different"; unrelated(4)'}) is None
+    for sequence in ('"label"; next_tick(4)', 'next_tick(4); "label"'):
+        assert guard.check({}, {'other.py': sequence})['reasons'] == ['example_copy_renamed']
 
 
 @pytest.mark.parametrize('assignment', ['result = x * 7', 'answer = y * 7'])

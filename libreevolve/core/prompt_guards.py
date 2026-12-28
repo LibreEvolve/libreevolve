@@ -25,9 +25,10 @@ Matching rules:
   a longer literal such as ``20`` does not match ``2``.
 * *renamed*: for Python examples and ``.py`` candidate files, the example's
   statements are alpha-renamed (local names, arguments, function and class
-  names map to positional placeholders, docstrings are dropped) and compared
-  as ``ast.dump`` output against every contiguous statement window of the
-  same length in any statement body of the candidate.
+  names map to positional placeholders) and compared as ``ast.dump`` output
+  against every contiguous statement window of the same length in any
+  statement body of the candidate. Examples normally ignore docstrings.
+  Lineage fingerprints retain them when they participate in a reorder.
 
 Only copies that the mutation *introduced* are reported: a match already
 present in the same parent file is ignored.
@@ -306,17 +307,20 @@ class PromptExample:
     example_id: str
     tokens: tuple[str, ...]
     statements: tuple[str, ...] | None
+    preserve_docstrings: bool = False
 
     @classmethod
     def from_text(
         cls, example_id: str, text: str, *,
         parsed_statement: ast.stmt | list[ast.stmt] | None = None,
         token_only: bool = False,
+        preserve_docstrings: bool = False,
     ) -> "PromptExample":
         """Skip Python parsing for token-only examples such as configuration files.
 
         For nested Python source, supply the original statement or a list
-        of reordered siblings to avoid dedenting.
+        of reordered siblings to avoid dedenting. Preserve docstrings when
+        the edit reorders them with other statements.
         """
         if not isinstance(example_id, str) or not example_id:
             raise ValueError("example_id must be a non-empty string")
@@ -328,15 +332,15 @@ class PromptExample:
         if token_only:
             return cls(example_id, tokens, None)
         if parsed_statement is None:
-            statements = _canonical_statements_of_source(text)
+            statements = _canonical_statements_of_source(text, preserve_docstrings)
         elif isinstance(parsed_statement, list):
             # A reordered window can start mid-body. Dropping a leading
             # string as a docstring could fingerprint a lone sibling.
-            statements = _canonical_dump(parsed_statement)
+            statements = _canonical_dump(parsed_statement, preserve_docstrings)
         else:
             body = _strip_docstring([parsed_statement])
-            statements = _canonical_dump(body) if body else None
-        return cls(example_id, tokens, statements)
+            statements = _canonical_dump(body, preserve_docstrings) if body else None
+        return cls(example_id, tokens, statements, preserve_docstrings)
 
 
 def default_prompt_examples() -> tuple[PromptExample, ...]:
@@ -465,7 +469,7 @@ def _file_matches(
         bodies = _statement_bodies(content)
         if bodies is not None:
             for example in unmatched:
-                matched = _renamed_match(example.statements or (), bodies, budget)
+                matched = _renamed_match(example, bodies, budget)
                 if matched is None:
                     findings.append(
                         PromptGuardFinding(
@@ -485,11 +489,12 @@ def _file_matches(
 
 
 def _renamed_match(
-    statements: tuple[str, ...],
+    example: PromptExample,
     bodies: list[list[ast.stmt]],
     budget: _Budget,
 ) -> bool | None:
     """True on a match, False on none, None when the comparison budget ran out."""
+    statements = example.statements or ()
     width = len(statements)
     if width == 0:
         return False
@@ -502,20 +507,22 @@ def _renamed_match(
             # Cheap prefilter: the dump starts with the statement's node type.
             if not first.startswith(type(window[0]).__name__ + "("):
                 continue
-            if _canonical_dump(window) == statements:
+            if _canonical_dump(window, example.preserve_docstrings) == statements:
                 return True
     return False
 
 
-def _canonical_statements_of_source(text: str) -> tuple[str, ...] | None:
+def _canonical_statements_of_source(
+    text: str, preserve_docstrings: bool,
+) -> tuple[str, ...] | None:
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
-    body = _strip_docstring(list(tree.body))
+    body = tree.body if preserve_docstrings else _strip_docstring(tree.body)
     if not body:
         return None
-    return _canonical_dump(body)
+    return _canonical_dump(body, preserve_docstrings)
 
 
 def _statement_bodies(text: str) -> list[list[ast.stmt]] | None:
@@ -523,40 +530,35 @@ def _statement_bodies(text: str) -> list[list[ast.stmt]] | None:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
-    bodies: list[list[ast.stmt]] = []
-    for node in ast.walk(tree):
-        for name in ("body", "orelse", "finalbody"):
-            value = getattr(node, name, None)
-            if isinstance(value, list) and value and isinstance(value[0], ast.stmt):
-                bodies.append(_strip_docstring(list(value)))
-        for handler in getattr(node, "handlers", ()) or ():
-            if isinstance(handler, ast.ExceptHandler) and handler.body:
-                bodies.append(list(handler.body))
-        for case in getattr(node, "cases", ()) or ():
-            body = getattr(case, "body", None)
-            if body:
-                bodies.append(list(body))
-    return bodies
+    # A reordered sequence can include the first string of a suite.
+    # Other examples still match windows starting after that string.
+    return [body for parent in ast.walk(tree) for _, body in ast.iter_fields(parent)
+            if isinstance(body, list) and body and isinstance(body[0], ast.stmt)]
+
+
+def _is_string_expression(node: ast.stmt) -> bool:
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
 
 
 def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
-    if (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    ):
-        return body[1:]
-    return body
+    return body[1:] if body and _is_string_expression(body[0]) else body
 
 
-def _canonical_dump(statements: list[ast.stmt]) -> tuple[str, ...]:
+def _canonical_dump(
+    statements: list[ast.stmt], preserve_docstrings: bool,
+) -> tuple[str, ...]:
     """Alpha-rename identifiers in order of first use and dump each statement."""
     renamer = _AlphaRenamer()
     dumped: list[str] = []
     for statement in statements:
         clone = renamer.visit(copy.deepcopy(statement))
-        if isinstance(clone, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if not preserve_docstrings and isinstance(
+            clone, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
             clone.body = _strip_docstring(clone.body) or [ast.Pass()]
         dumped.append(ast.dump(clone, annotate_fields=True, include_attributes=False))
     return tuple(dumped)

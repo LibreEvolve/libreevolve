@@ -4,6 +4,7 @@ from fractions import Fraction
 from itertools import permutations, product
 
 import pytest
+import numpy as np
 
 from libreevolve.problems.benchmarks.tcs_hardness.metric_tsp import (
     MAX_EDGES,
@@ -77,3 +78,29 @@ def test_size_checked_before_consuming_edges():
         yield
     with pytest.raises(MetricTSPInputError):
         solve_metric_tsp(MAX_VERTICES + 1, forbidden())
+
+
+@pytest.mark.parametrize('level', ['edges', 'row'])
+def test_numpy_limits_do_not_convert_whole_arrays(level):
+    class NoToList(np.ndarray):
+        def tolist(self):
+            raise AssertionError('whole array was converted')
+
+    oversized_edges = np.broadcast_to([0, 1], (100_000_000, 2)).view(NoToList)
+    oversized_row = np.broadcast_to(0, (100_000_000,)).view(NoToList)
+    if level == 'edges':
+        with pytest.raises(MetricTSPInputError, match='edges exceeds the limit'):
+            solve_metric_tsp(2, oversized_edges)
+    else:
+        with pytest.raises(MetricTSPInputError, match=r'edges\[0\] exceeds the limit'):
+            solve_metric_tsp(2, [oversized_row])
+
+
+def test_numpy_values_and_scalar_arrays():
+    result = solve_metric_tsp(2, np.array([[0, 1, 0.1]], dtype=object))
+    assert result.edges == ((0, 1, Fraction(0.1)),)
+    result = solve_metric_tsp(2, [np.array([0, 1, np.float32(0.1)], dtype=object)])
+    assert result.edges[0][2] == Fraction(float(np.float32(0.1)))
+    for edges in (np.array(1), [np.array(1)]):
+        with pytest.raises(MetricTSPInputError, match='must be a sequence'):
+            solve_metric_tsp(2, edges)

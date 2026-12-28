@@ -16,6 +16,8 @@ from fractions import Fraction
 from itertools import islice
 from typing import Iterable, Mapping
 
+import numpy as np
+
 from .gadget_verifier import GadgetInputError, _as_int, _parse_rational
 
 MAX_VERTICES = 10
@@ -37,15 +39,14 @@ class MetricTour:
 
 
 def _bounded_list(value: object, limit: int, where: str) -> list:
-    tolist = getattr(value, "tolist", None)
-    if callable(tolist):
-        value = tolist()
-    if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Iterable):
+    if (isinstance(value, (str, bytes, Mapping))
+            or isinstance(value, np.ndarray) and value.ndim == 0
+            or not isinstance(value, Iterable)):
         raise MetricTSPInputError(f"{where} must be a sequence")
     items = list(islice(value, limit + 1))
     if len(items) > limit:
         raise MetricTSPInputError(f"{where} exceeds the limit of {limit}")
-    return items
+    return [item.item() if isinstance(item, np.generic) else item for item in items]
 
 
 def solve_metric_tsp(n: object, edges: object) -> MetricTour:

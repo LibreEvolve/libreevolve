@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 import math
+import sys
 
 
 @dataclass(frozen=True)
@@ -94,7 +95,7 @@ def _number(value: object, *, nonnegative: bool = False) -> bool:
         return False
 
 
-def _index(items: Sequence, kind: type) -> dict:
+def _index(items: tuple, kind: type) -> dict:
     result = {}
     for item in items:
         if not isinstance(item, kind) or type(item.id) is not str or not item.id:
@@ -108,12 +109,11 @@ def _index(items: Sequence, kind: type) -> dict:
 def _validate_map(case: RoutingMap) -> tuple[dict, dict, dict]:
     if not isinstance(case, RoutingMap):
         raise ValueError("invalid map")
-    try:
-        depots = _index(case.depots, Depot)
-        customers = _index(case.customers, Customer)
-        vehicles = _index(case.vehicles, Vehicle)
-    except TypeError as exc:
-        raise ValueError("invalid map collections") from exc
+    if any(type(items) is not tuple for items in (case.depots, case.customers, case.vehicles)):
+        raise ValueError("invalid map collections")
+    depots = _index(case.depots, Depot)
+    customers = _index(case.customers, Customer)
+    vehicles = _index(case.vehicles, Vehicle)
     for depot in depots.values():
         if not all(_number(v) for v in (depot.x, depot.y)):
             raise ValueError("invalid depot coordinates")
@@ -131,11 +131,25 @@ def _validate_map(case: RoutingMap) -> tuple[dict, dict, dict]:
 
 
 def _distance(x1: float, y1: float, x2: float, y2: float) -> Fraction:
-    """Subtract coordinates exactly before rounding the displacement for hypot."""
-    dx = float(Fraction(x1) - Fraction(x2))
-    dy = float(Fraction(y1) - Fraction(y2))
-    # Fraction preserves the rounded leg and raises OverflowError for infinity.
-    return Fraction(math.hypot(dx, dy))
+    """Round the exact Euclidean length once, breaking ties to even."""
+    dx = Fraction(x1) - Fraction(x2)
+    dy = Fraction(y1) - Fraction(y2)
+    squared = dx * dx + dy * dy
+    if not squared:
+        return Fraction(0)
+
+    # The denominator is a power of two, so bit lengths give floor(log2(length)).
+    exponent = (squared.numerator.bit_length() - squared.denominator.bit_length()) // 2
+    # Subnormals share the spacing of the smallest normal float.
+    exponent = max(exponent, sys.float_info.min_exp - 1)
+    spacing = Fraction(2) ** (exponent + 1 - sys.float_info.mant_dig)
+    scaled = squared / (spacing * spacing)
+    lower = math.isqrt(scaled.numerator // scaled.denominator)
+    # Compare against the squared midpoint in units of the local float spacing.
+    delta = 4 * scaled.numerator - (2 * lower + 1) ** 2 * scaled.denominator
+    if delta > 0 or (delta == 0 and lower % 2):
+        lower += 1
+    return Fraction(float(lower * spacing))  # Raise OverflowError for an unrepresentable leg.
 
 
 def check_tours(case: RoutingMap, tours: Sequence[Route]) -> TourResult:
@@ -150,14 +164,16 @@ def check_tours(case: RoutingMap, tours: Sequence[Route]) -> TourResult:
     snapshot = []
     seen_vehicles: set[str] = set()
     seen_customers: set[str] = set()
-    for route in tours:
+    # Slice the underlying sequences so a single-pass iterator on a list
+    # or tuple subclass is left untouched for subsequent checks.
+    for route in tours[:]:
         if not isinstance(route, Route):
             return invalid("invalid_route")
         vehicle_id, depot_id, stops = route.vehicle_id, route.depot_id, route.stops
         if (type(vehicle_id) is not str or type(depot_id) is not str
                 or not isinstance(stops, (list, tuple))):
             return invalid("invalid_route")
-        route = Route(vehicle_id, depot_id, tuple(stops))
+        route = Route(vehicle_id, depot_id, tuple(stops[:]))
         snapshot.append(route)
         if route.depot_id not in depots:
             return invalid("unknown_depot")

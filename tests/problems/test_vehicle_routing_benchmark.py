@@ -133,6 +133,7 @@ def test_tours_and_stops_are_snapshotted(case, tours):
     assert result.valid
     assert result.total_distance == 18 and result.used_vehicles == 2
     assert [len(route.stops) for route in result.routes] == [2, 1]
+    assert check_tours(case, routes) == result
 
 
 def test_large_service_and_fractional_travel_preserve_deadline():
@@ -196,3 +197,41 @@ def test_fleet_overflow_is_independent_of_route_order(longest_first):
     assert not result.valid and result.issue == "non_finite_simulation"
     assert result.total_distance is None and result.used_vehicles is None
     assert result.routes == ()
+
+
+@pytest.mark.parametrize("field", ["depots", "customers", "vehicles"])
+def test_map_collections_must_be_tuples_before_iteration(case, field):
+    records = getattr(case, field)
+    iterator = iter(records)
+    for value in (iterator, "", list(records)):
+        invalid = replace(case, **{field: value})
+        with pytest.raises(ValueError, match="invalid map collections"):
+            check_tours(invalid, [])
+    assert tuple(iterator) == records
+
+
+def test_round_diagonal_once_before_checking_deadline(case):
+    n = 2**53
+    customer = Customer("a", n + 1, 2**26, 0, 0, n, 0)
+    case = replace(case, customers=(customer,))
+    tours = [Route("v1", "west", ("a",))]
+    rejected = check_tours(case, tours)
+    assert rejected.issue == "time_window" and rejected.total_distance is None
+
+    # The diagonal is just above the midpoint between n and n + 2.
+    allowed = replace(case, customers=(replace(customer, due=n + 2),))
+    result = check_tours(allowed, tours)
+    assert result.valid and result.routes[0].stops[0].arrival == n + 2
+    assert result.total_distance == result.routes[0].return_time == 2 * (n + 2)
+
+
+@pytest.mark.parametrize("x,y,expected", [
+    (2**53 + 1, 0, 2**53),
+    (2**53 + 3, 0, 2**53 + 4),
+    (5e-324, 5e-324, 5e-324),
+])
+def test_midpoint_and_subnormal_leg_rounding(case, x, y, expected):
+    customer = Customer("a", x, y, 0, 0, expected, 0)
+    result = check_tours(replace(case, customers=(customer,)), [Route("v1", "west", ("a",))])
+    assert result.valid and result.routes[0].stops[0].arrival == expected
+    assert result.total_distance == 2 * expected

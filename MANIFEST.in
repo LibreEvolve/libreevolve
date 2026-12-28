@@ -35,6 +35,7 @@ include AGENTS.md
 include docs/research/2506.13131/edit-budget/fictional.json
 include docs/research/2506.13131/budget-comparability/fictional.json
 include docs/research/2511.02864/findings.json
+include docs/research/thetaevolve/verifier-cases.json
 recursive-include libreevolve/problems/benchmarks/followon_67 *.md *.json
 include libreevolve/problems/benchmarks/erdos_overlap/metrics.yaml
 include libreevolve/problems/benchmarks/erdos_overlap/task_description.txt

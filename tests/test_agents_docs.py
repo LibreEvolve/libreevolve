@@ -93,6 +93,18 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_roadmap_lists_kuhn_oracle_and_its_limits_in_both_available_sections():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    for section in (_available_today_section(roadmap), epic):
+        text = " ".join(section.lower().split())
+        for phrase in (
+            "kuhn", "supplied strategies", "best-response values", "nashconv",
+            "exploitability", "training", "task registration", "planned",
+        ):
+            assert phrase in text, phrase
+
+
 def test_roadmap_lists_both_offline_comparison_tools():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     assert not re.search(r"^(?:<<<<<<< |=======$|>>>>>>> )", available, re.MULTILINE)
@@ -145,6 +157,30 @@ def test_plugin_roadmap_preserves_diagnostics_and_standalone_tools():
     assert "fictional duplicate-admission replay" in available
     assert "not a plugin adapter" in available
     assert "no registry activation" in available
+
+
+def test_roadmap_keeps_router_alongside_other_standalone_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 1. Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
+    available = section.split("- Planned:", 1)[0]
+    assert "`core/hardware_tiers.py`" in available
+    assert "`core/evaluation_patience.py`" in available
+    assert "`distributed/throughput_benchmark.py`" in available
+    population = roadmap.split("### 5. Population/QD", 1)[1].split("- Planned:", 1)[0]
+    assert "`population/lexicase.py`" in population
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available_benchmarks = benchmarks.split("- Planned:", 1)[0]
+    assert "binpacking_distributions.py" in available_benchmarks
+    assert "`problems/benchmarks/cuda_ptx_occupancy.py`" in available_benchmarks
+    assert "Kuhn poker oracle scores supplied strategies" in available_benchmarks
+
+
+def test_roadmap_keeps_router_and_hadamard_available_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    core = roadmap.split("### 1. Core Loop & Async Distributed", 1)[1].split("- Planned:", 1)[0]
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert "`core/hardware_tiers.py`" in core
+    assert "Hadamard verifier" in math
 
 
 def test_shard_simulator_roadmap_distinguishes_planned_work():
@@ -244,19 +280,18 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
-def test_roadmap_keeps_router_alongside_other_standalone_tools():
+def test_math_roadmap_lists_available_benchmarks_before_planned_work():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
-    section = roadmap.split("### 1. Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
-    available = section.split("- Planned:", 1)[0]
-    assert "`core/hardware_tiers.py`" in available
-    assert "`core/evaluation_patience.py`" in available
-    assert "`distributed/throughput_benchmark.py`" in available
-    population = roadmap.split("### 5. Population/QD", 1)[1].split("- Planned:", 1)[0]
-    assert "`population/lexicase.py`" in population
-    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
-    available_benchmarks = benchmarks.split("- Planned:", 1)[0]
-    assert "binpacking_distributions.py" in available_benchmarks
-    assert "`problems/benchmarks/cuda_ptx_occupancy.py`" in available_benchmarks
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available, planned = epic.split("- Planned:", 1)
+    text = " ".join(available.lower().split())
+    assert "online knapsack simulator and exact offline integer oracle" in text
+    assert "kuhn poker oracle scores supplied strategies" in text
+    assert "graph_layout.py` scores supplied vertex orderings" in text
+    assert "cuthill–mckee baseline" in text
+    assert "offline fhe ntt scheduling microbenchmark" in text
+    assert "cvar_portfolio.py" in text
+    assert "kuhn poker training and task registration" in planned.lower()
 
 
 def test_benchmark_roadmap_keeps_occupancy_matrix_and_witness_capabilities():
@@ -274,7 +309,6 @@ def test_benchmark_roadmap_keeps_occupancy_matrix_and_witness_capabilities():
     assert "`tools.witness_export.export_witness`" in section
     assert "`problems/benchmarks/cvar_portfolio.py`" in section
 
-
 def test_math_roadmap_retains_standalone_verifiers():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -288,22 +322,22 @@ def test_math_roadmap_retains_standalone_verifiers():
     assert "a runnable cache benchmark is still planned" in text
 
 
-def test_roadmap_keeps_router_and_hadamard_available_after_merge():
-    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
-    core = roadmap.split("### 1. Core Loop & Async Distributed", 1)[1].split("- Planned:", 1)[0]
-    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
-    assert "`core/hardware_tiers.py`" in core
-    assert "Hadamard verifier" in math
-
-
 def test_roadmap_lists_offline_benchmark_tools_separately():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
     assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", benchmarks, re.MULTILINE)
-    entries = benchmarks.split("\n- Available today:")[1:]
+    available, *planned = benchmarks.split("\n- Planned:")
+    entries = available.split("\n- Available today:")[1:]
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
     assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
+    kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
+    schur = next(entry for entry in entries if "Schur partition checker" in entry)
+    consensus = next(entry for entry in entries if "DNA consensus scorer" in entry)
+    assert len({kuhn, consensus, schur, packing}) == 4
+    training = next(entry for entry in planned if "Kuhn poker training" in entry)
+    registration = next(entry for entry in planned if "DNA consensus example" in entry)
+    assert training != registration
     assert any("FHE NTT scheduling microbenchmark" in entry and entry != packing for entry in entries)
     assert any("graph_layout.py" in entry and entry != packing for entry in entries)
     assert any("online knapsack simulator" in entry and entry != packing for entry in entries)

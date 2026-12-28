@@ -81,7 +81,7 @@ def test_reject_bad_manifest_paths_before_scan(run, tmp_path, monkeypatch, bad_p
 def test_posix_nonportable_names_round_trip(run, tmp_path):
     names = ['notes:final.txt', 'back\\slash', 'line\nbreak', 'control\x01', 'C:', 'é']
     for index, name in enumerate(names):
-        (run / name).write_bytes(str(index).encode())
+        (run / os.fsdecode(name.encode('utf-8'))).write_bytes(str(index).encode())
     (run / 'dir:with\\characters').mkdir()
     (run / 'dir:with\\characters' / 'child\tname').write_bytes(b'nested')
     # POSIX filenames may contain bytes that are not valid UTF-8.
@@ -94,11 +94,36 @@ def test_posix_nonportable_names_round_trip(run, tmp_path):
     paths = [entry['path'] for entry in record['files']]
     assert set(names).issubset(paths)
     assert 'dir:with\\characters/child\tname' in paths
-    assert os.fsdecode(raw_name) in paths
+    assert raw_name.decode('utf-8', 'surrogateescape') in paths
     assert json.loads(receipt.read_text(encoding='utf-8')) == record
     assert provenance.verify_run_output_attestation(run, receipt) == []
     (run / names[0]).write_bytes(b'changed')
     assert provenance.verify_run_output_attestation(run, receipt) == ['Run inventory does not match receipt']
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX filename semantics required')
+def test_cli_receipt_across_locales(run, tmp_path):
+    folder = run / os.fsdecode(b'\xc3\xa9')
+    folder.mkdir()
+    (folder / os.fsdecode(b'\xc3\xa9-\xff')).write_bytes(b'evidence')
+
+    def invoke(action, receipt, locale):
+        env = dict(os.environ, LC_ALL=locale, PYTHONCOERCECLOCALE='0',
+                   PYTHONUTF8='0' if locale == 'C' else '1')
+        subprocess.run(
+            [sys.executable, '-m', provenance.__name__, action, str(run), str(receipt)],
+            env=env, check=True, timeout=10,
+        )
+
+    utf8 = tmp_path / 'utf8.json'
+    ascii_locale = tmp_path / 'ascii.json'
+    invoke('run-inventory', utf8, 'C.UTF-8')
+    invoke('run-inventory', ascii_locale, 'C')
+    assert utf8.read_bytes() == ascii_locale.read_bytes()
+    record = json.loads(utf8.read_bytes())
+    assert record['files'][-1]['path'] == 'é/é-\udcff'
+    invoke('run-verify', utf8, 'C')
+    invoke('run-verify', ascii_locale, 'C.UTF-8')
 
 
 @pytest.mark.parametrize('mutation', ['duplicate', 'digest', 'size', 'schema', 'order', 'extra'])

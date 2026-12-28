@@ -172,6 +172,9 @@ def collect_run_output_attestation(root: str | Path) -> dict[str, Any]:
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise ValueError("Run contains a link or non-regular file")
                 relative = path.relative_to(root_path).as_posix()
+                if os.name == "posix":
+                    # Undo locale decoding for the receipt only. Keep path for file access.
+                    relative = os.fsencode(relative).decode("utf-8", "surrogateescape")
                 if not _run_path_valid(relative):
                     raise ValueError("Run contains an invalid path")
                 paths.append((relative, path))

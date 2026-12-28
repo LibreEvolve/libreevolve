@@ -4,6 +4,7 @@ import math
 
 import pytest
 
+from libreevolve.tools import proxy_calibration
 from libreevolve.tools.proxy_calibration import (
     ModelConfiguration,
     ScoreObservation,
@@ -14,6 +15,14 @@ from libreevolve.tools.proxy_calibration import (
 
 def scores(values):
     return [ScoreObservation(str(i), value) for i, value in enumerate(values)]
+
+
+def test_maximum_threshold_requires_identical_ranks_despite_rounding():
+    decision = proxy_calibration._meets_threshold
+    assert not decision(1.0, 1, [1, 2], [2, 1])
+    assert decision(1.0, 1, [1, 2], [1, 2])
+    assert decision(1.0, 0.99, [1, 2], [2, 1])
+    assert not decision(0.5, 0.75, [1, 2], [2, 1])
 
 
 def test_agreement_reversal_directions_and_threshold():

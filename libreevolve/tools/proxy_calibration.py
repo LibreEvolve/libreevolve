@@ -109,6 +109,12 @@ def _top(values: dict[str, float], direction: Direction, k: int) -> set[str]:
     return set(ordered[:k])
 
 
+def _meets_threshold(correlation: float, threshold: float,
+                     x: list[float], y: list[float]) -> bool:
+    # A rounded correlation of 1 does not prove exact rank agreement.
+    return x == y if threshold == 1 else correlation >= threshold
+
+
 def evaluate_proxy(
     proxy: Iterable[ScoreObservation],
     full: Iterable[ScoreObservation],
@@ -118,7 +124,11 @@ def evaluate_proxy(
     proxy_direction: Direction = "maximize",
     full_direction: Direction = "maximize",
 ) -> ProxyDiagnostic:
-    """Evaluate matched scores; equality with the correlation threshold passes."""
+    """Evaluate matched scores; threshold 1 requires identical ranks.
+
+    A displayed correlation of 1 can still fall below that threshold when
+    floating-point rounding hides a difference in the ranks.
+    """
     _direction(proxy_direction)
     _direction(full_direction)
     threshold = _number(threshold, "threshold")
@@ -148,7 +158,7 @@ def evaluate_proxy(
     elif all(p == -q for p, q in zip(x, y)):
         correlation = -1.0
     correlation = max(-1.0, min(1.0, correlation))
-    status = "below_threshold" if correlation < threshold else "meets_threshold"
+    status = "meets_threshold" if _meets_threshold(correlation, threshold, x, y) else "below_threshold"
     return ProxyDiagnostic(n, correlation, recall, status)
 
 

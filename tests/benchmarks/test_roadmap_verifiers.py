@@ -29,7 +29,7 @@ def test_standalone_tools_have_separate_roadmap_entries() -> None:
         "the standalone DNA consensus scorer",
         "the standalone Schur partition checker",
         "the offline register-allocation scoring kernel",
-        "the standalone DNA consensus scorer",
+        "the standalone job-shop simulator",
         "opt-in offline bin-packing distribution comparisons",
         "the offline FHE NTT scheduling microbenchmark",
     ):

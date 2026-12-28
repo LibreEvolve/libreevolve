@@ -28,6 +28,8 @@ def test_standalone_tools_have_separate_roadmap_entries() -> None:
         "`problems/benchmarks/vehicle_routing.py`",
         "the standalone DNA consensus scorer",
         "the standalone Schur partition checker",
+        "the offline register-allocation scoring kernel",
+        "the standalone job-shop simulator",
         "opt-in offline bin-packing distribution comparisons",
         "the offline FHE NTT scheduling microbenchmark",
     ):
@@ -43,3 +45,17 @@ def test_circle_packing_and_vehicle_routing_descriptions_survive_merge() -> None
     assert "detects SCIP availability" in circle
     assert "capacity, time windows and one visit per customer" in routing
     assert "Search, scoring and holdout maps remain planned" in routing
+
+
+def test_circle_packing_and_register_allocation_survive_merge() -> None:
+    path = Path(__file__).resolve().parents[2] / "docs" / "roadmap.md"
+    entries = path.read_text(encoding="utf-8").split("- Available today: ")
+    circle = next(entry for entry in entries if entry.startswith("`libreevolve.tools.nlp_baseline.run_circle_packing`"))
+    allocation = next(entry for entry in entries if entry.startswith("the offline register-allocation scoring kernel"))
+    assert "cooperative elapsed-time budget" in circle
+    assert "detects SCIP availability" in circle
+    assert "weighted spill costs" in allocation
+    assert "held-out generation are still planned" in allocation
+    assert "<<<<<<<" not in circle + allocation
+    assert ">>>>>>>" not in circle + allocation
+    assert "=======" not in circle + allocation

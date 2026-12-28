@@ -9,6 +9,7 @@ def test_roadmap_keeps_standalone_benchmarks():
     assert "problems/benchmarks/graph_layout.py" in benchmarks
     assert "binary codebook verifier" in benchmarks
     available = benchmarks.split("- Planned:", 1)[0]
+    assert "offline register-allocation scoring kernel" in available
     assert "verilog_rtl_harness.py" in available
     assert "quantum_decoder.py" in available
     assert "offline Kuhn poker oracle" in available

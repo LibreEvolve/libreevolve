@@ -326,6 +326,17 @@ def test_lattice_verifier_is_listed_with_its_standalone_scope():
     assert "not a registered benchmark" in entry
 
 
+def test_gym_and_lattice_verifier_remain_separate_after_merge():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entries = [" ".join(entry.split()) for entry in available.split("\n- ")]
+    gym = [entry for entry in entries if "`ttt/gym_contract.py`" in entry]
+    lattice = [entry for entry in entries if "`erdos_szekeres_points`" in entry]
+    assert len(gym) == len(lattice) == 1
+    assert gym[0] != lattice[0]
+    assert "injected trusted verifier" in gym[0]
+    assert "standalone" in lattice[0] and "not a registered benchmark" in lattice[0]
+
+
 def test_unit_distance_graph_roadmap_describes_standalone_scope():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entries = [item for item in available.split("\n- ") if "`unit_distance_graph`" in item]
@@ -428,6 +439,15 @@ def test_lattice_verifier_coexists_with_main_benchmark_tools():
         assert capability in benchmarks
 
 
+def test_gym_and_benchmark_roadmap_entries_survive_integration():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    assert "`ttt/gym_contract.py`" in available
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    for capability in ("cache-policy simulator", "van der Waerden coloring verifier", "binary codebook verifier"):
+        assert capability in benchmarks
+
+
 def test_shard_and_cache_simulators_remain_documented_after_merge():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     available = _available_today_section(roadmap)
@@ -511,6 +531,7 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
     assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
+    allocation, = [entry for entry in entries if "offline register-allocation scoring kernel" in entry]
     sqlite, = [entry for entry in entries if "internal SQLite scorer" in entry]
     consensus, = [entry for entry in entries if "standalone DNA consensus scorer" in entry]
     circle, = [entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry]
@@ -520,7 +541,7 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     kuhn, = [entry for entry in entries if "Kuhn poker oracle" in entry]
     ramsey, = [entry for entry in entries if "standalone offline Ramsey verifier" in entry]
     job_shop, = [entry for entry in entries if "job-shop simulator" in entry]
-    assert len({packing, sqlite, consensus, schur, kuhn, ramsey, circle, job_shop}) == 8
+    assert len({packing, sqlite, consensus, schur, kuhn, ramsey, circle, job_shop, allocation}) == 9
     assert "forbidden cliques" in ramsey
     assert "typed result multisets" in sqlite
     assert "CLI registration remain planned" in sqlite
@@ -1079,8 +1100,50 @@ def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():
     assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
 
 
+def test_roadmap_has_no_unresolved_merge_markers():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert not re.search(r"^(?:<<<<<<< |=======$|>>>>>>> )", roadmap, re.MULTILINE)
+
+
+def test_roadmap_lists_gym_and_steering_as_separate_available_helpers():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entries = available.split("\n- ")
+    gym = [entry for entry in entries if "`ttt/gym_contract.py`" in entry]
+    steering = [entry for entry in entries if "`core/human_steering.py`" in entry]
+    diagnostics = [entry for entry in entries if "[synthetic hint diagnostics]" in entry]
+    assert len(gym) == len(steering) == len(diagnostics) == 1
+    assert len({gym[0], steering[0], diagnostics[0]}) == 3
+
+
+def test_roadmap_distinguishes_gym_verification_from_graph_verification():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entries = [" ".join(entry.split()) for entry in available.split("\n- ")]
+    gym = next(entry for entry in entries if "`ttt/gym_contract.py`" in entry)
+    graph = next(entry for entry in entries if "`unit_distance_graph`" in entry)
+    assert gym != graph
+    assert "injected trusted verifier" in gym
+    assert "bounded coloring search" in graph
+
+
+def test_gym_and_main_offline_tools_remain_documented_together():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    for entry in ("`ttt/gym_contract.py`", "`tools/harness_attribution.py`", "`consistent_hashing_lb`"):
+        assert entry in available
+
+
+def test_roadmap_distinguishes_gym_training_material_from_planned_kuhn_training():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entries = [" ".join(entry.split()) for entry in available.split("\n- ")]
+    gym = next(entry for entry in entries if "`ttt/gym_contract.py`" in entry)
+    kuhn = next(entry for entry in entries if "kuhn_poker.score`" in entry)
+    assert gym != kuhn
+    assert "caller-supplied training material" in gym
+    assert "Training and task registration are planned" in kuhn
+
+
 def test_roadmap_preserves_routing_and_main_tools_after_merge():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert "`ttt/gym_contract.py`" in _available_today_section(roadmap)
     for heading, name in (
         ("7. Math & Systems Benchmarks", "resilient_routing.py"),
         ("7. Math & Systems Benchmarks", "quantum_decoder.py"),

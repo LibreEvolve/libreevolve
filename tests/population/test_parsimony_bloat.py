@@ -1,9 +1,22 @@
 import ast
+import warnings
 
 import pytest
 
 from libreevolve.population.parsimony import MAX_SOURCE_CHARS, measure_program_size
 from libreevolve.population.program import Program
+
+
+def test_measurement_does_not_depend_on_warning_filters():
+    program = Program(files={"main.py": "x = 1 is 1\n", "other.py": "y = 2 is 2\n"})
+    with warnings.catch_warnings():
+        warnings.simplefilter("default")
+        expected = measure_program_size(program)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        actual = measure_program_size(program)
+    assert expected is not None
+    assert actual == expected
 
 
 def test_smaller_equivalent_functions_have_smaller_measurements():

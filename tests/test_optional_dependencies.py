@@ -26,6 +26,12 @@ def _project() -> dict:
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
 
 
+def test_dev_extra_includes_backend_for_offline_sdist_build():
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dev = config["project"]["optional-dependencies"]["dev"]
+    assert set(config["build-system"]["requires"]) <= set(dev)
+
+
 def test_extras_declare_bounded_provider_requirements():
     extras = _project()["optional-dependencies"]
     for extra, expected in EXPECTED_EXTRAS.items():

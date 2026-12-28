@@ -79,8 +79,9 @@ def compare_schedules(
     """Replay schedules over identical seeds and declared compute limits.
 
     Each fixture record has status, optional latency_sec, reward, usage and
-    cost_estimate in LaneTelemetry's format. Unknown usage is tracked separately
-    from observed zero; totals are None unless every call reports that field.
+    cost_estimate in LaneTelemetry's format. Rewards must be in [0, 1].
+    Error records may only have zero or missing rewards. Usage totals are
+    None unless every call reports that field, including observed zeros.
     """
     if not schedules:
         raise ValueError("at least one schedule is required")
@@ -117,9 +118,12 @@ def compare_schedules(
             if not isinstance(record, Mapping) or record.get("status") not in ("ok", "error"):
                 raise ValueError("fixture status must be ok or error")
             reward = record.get("reward")
-            if reward is not None and (isinstance(reward, bool)
-                    or not isinstance(reward, (int, float)) or not math.isfinite(reward)):
-                raise ValueError("fixture reward must be finite")
+            if reward is not None:
+                if (isinstance(reward, bool) or not isinstance(reward, (int, float))
+                        or not 0 <= reward <= 1):
+                    raise ValueError("fixture reward must be a finite number in [0, 1]")
+                if record["status"] == "error" and reward > 0:
+                    raise ValueError("error fixture cannot have a positive reward")
 
     results = {}
     for schedule, quotas, lanes in plans:

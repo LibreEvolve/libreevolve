@@ -1,5 +1,6 @@
 import pytest
 
+from libreevolve.llm import model_mix
 from libreevolve.llm.bandit_policies import FAST_LANE, STRONG_LANE
 from libreevolve.llm.model_mix import Budget, Schedule, allocate_calls, compare_schedules
 
@@ -126,3 +127,32 @@ def test_invalid_inputs_and_equal_budgets():
         compare_schedules([s], {1: {FAST_LANE: {}}})
     with pytest.raises(ValueError, match="reward"):
         compare_schedules([s], {1: {FAST_LANE: {"status": "ok", "reward": float("nan")}}})
+
+
+@pytest.mark.parametrize("status,reward", [
+    ("ok", -0.1), ("ok", 2), ("error", 0.1), ("error", 1),
+])
+def test_rejects_invalid_fixture_rewards_before_replay(status, reward, mocker):
+    budget = Budget((1, 2), {"steps": 1})
+    schedule = Schedule("fast", budget, {FAST_LANE: 1, STRONG_LANE: 0})
+    fixtures = {
+        1: {FAST_LANE: {"status": "ok", "reward": 1}},
+        2: {FAST_LANE: {"status": status, "reward": reward}},
+    }
+    observe = mocker.spy(model_mix.LaneTelemetry, "observe_call_record")
+    with pytest.raises(ValueError, match="reward"):
+        compare_schedules([schedule], fixtures)
+    observe.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["ok", "error"])
+def test_zero_reward_is_counted_and_missing_reward_is_skipped(status):
+    budget = Budget((1, 2), {"steps": 1})
+    schedule = Schedule("strong", budget, {FAST_LANE: 0, STRONG_LANE: 1})
+    fixtures = {
+        1: {STRONG_LANE: {"status": status}},
+        2: {STRONG_LANE: {"status": status, "reward": 0}},
+    }
+    lane = compare_schedules([schedule], fixtures)["strong"]["lanes"][STRONG_LANE]
+    assert lane["rewarded_calls"] == 1
+    assert lane["mean_reward"] == lane["admissions"] == lane["breakthroughs"] == 0

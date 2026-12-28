@@ -1,11 +1,13 @@
 import asyncio
 import logging
+import threading
 
 import pytest
 
 from libreevolve.core.critique_pool import Reviewer, review_proposal
 from libreevolve.core.diff import validate_diff_payload_shape
 from libreevolve.llm.anthropic import AnthropicCancelledError
+from libreevolve.llm.codex_cli import CodexCLIBackend, CodexCallCancelledError
 from libreevolve.llm.live_cancellation import ProviderCallCancelled, ProviderCancelToken
 from libreevolve.llm.ollama import OllamaCallCancelledError
 
@@ -208,4 +210,41 @@ def test_provider_cancellation_propagates_and_stops_sibling(kind, origin):
                 "original", [Reviewer("a", reviewer), Reviewer("b", waiting)], validate), 1)
         assert error.value is cancellation
         assert stopped.is_set()
+    run(scenario())
+
+
+@pytest.mark.parametrize("origin", ["reviewer", "validator"])
+def test_codex_cancellation_stops_waiting_sibling(origin, tmp_path):
+    backend = CodexCLIBackend(cwd=str(tmp_path), codex_home=str(tmp_path / "auth"))
+    event = threading.Event()
+    event.set()
+
+    async def scenario():
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def waiting(_):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        async def reviewer(original):
+            await started.wait()
+            if origin == "reviewer":
+                return await asyncio.to_thread(
+                    backend.generate_cancellable, original, cancel_event=event,
+                )
+            return "revision"
+
+        def validate(revision):
+            backend.generate_cancellable(revision, cancel_event=event)
+            return True
+
+        with pytest.raises(CodexCallCancelledError, match="before process launch"):
+            await asyncio.wait_for(review_proposal(
+                "original", [Reviewer("a", reviewer), Reviewer("b", waiting)], validate), 2)
+        assert stopped.is_set()
+
     run(scenario())

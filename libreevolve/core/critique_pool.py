@@ -21,6 +21,7 @@ from typing import Literal
 
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.llm.anthropic import AnthropicCancelledError
+from libreevolve.llm.codex_cli import CodexCallCancelledError
 from libreevolve.llm.live_cancellation import ProviderCallCancelled
 from libreevolve.llm.ollama import OllamaCallCancelledError
 
@@ -28,7 +29,9 @@ from libreevolve.llm.ollama import OllamaCallCancelledError
 MAX_REVIEWERS = 32
 logger = logging.getLogger(__name__)
 Policy = Literal["first_valid", "consensus", "best_ranked"]
-_PROVIDER_CANCELLATIONS = (ProviderCallCancelled, AnthropicCancelledError, OllamaCallCancelledError)
+_PROVIDER_CANCELLATIONS = (
+    ProviderCallCancelled, AnthropicCancelledError, CodexCallCancelledError, OllamaCallCancelledError,
+)
 
 
 @dataclass(frozen=True)

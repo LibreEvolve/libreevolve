@@ -151,15 +151,15 @@ def test_source_link_inspection_failure_has_portable_diagnostics(
     source.write_bytes(b"original")
     workspace = _workspace(source)
     evaluator, marker = _evaluator(root)
-    original_lstat = Path.lstat
+    original_is_symlink = Path.is_symlink
     inaccessible = source if failure_at == "source" else private
 
-    def fail_lstat(path, *args, **kwargs):
+    def fail_is_symlink(path):
         if path == inaccessible:
             raise PermissionError(13, "Permission denied", str(path))
-        return original_lstat(path, *args, **kwargs)
+        return original_is_symlink(path)
 
-    monkeypatch.setattr(Path, "lstat", fail_lstat)
+    monkeypatch.setattr(Path, "is_symlink", fail_is_symlink)
     with pytest.raises(CandidateMaterializationError) as caught:
         workspace.materialize(root / "candidate")
     assert caught.value.reason == "static_source_copy_read_failed"

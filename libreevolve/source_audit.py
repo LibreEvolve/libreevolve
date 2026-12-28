@@ -1,7 +1,10 @@
 """Offline byte audit and separate bibliography comparison.
 
 ``bibliography(expected, records, base, expected_count=None)`` accepts a
-nonempty list of unique, trimmed expected IDs and exactly one record per ID.
+nonempty mapping of expected IDs to independently prepared DOI and edition
+objects (with exactly ``doi`` and ``edition``), and exactly one record per ID.
+DOI and edition must match the verified candidate exactly. The mapping must
+come from the intended bibliography, independently of the records being checked.
 Each record has exactly ``id``, ``identity`` and ``license``. Each of the
 latter is either ``{"status": "unresolved", "reason": nonempty_string}``,
 or a verified assertion. A verified identity has ``status``, ``candidate``,
@@ -101,10 +104,14 @@ def bibliography(expected, records, base, expected_count=None):
     def valid_string(value):
         return isinstance(value, str) and bool(value) and value.strip() == value
 
-    if (not isinstance(expected, list) or not expected
-            or any(not valid_string(ident) for ident in expected)
-            or len(set(expected)) != len(expected)):
-        raise ValueError("expected IDs must be a nonempty unique string array")
+    if (not isinstance(expected, dict) or not expected
+            or any(not valid_string(ident) or not isinstance(pin, dict)
+                   or set(pin) != {"doi", "edition"}
+                   or not valid_string(pin["doi"])
+                   or not re.fullmatch(r"10\.\d{4,9}/\S+", pin["doi"], re.I)
+                   or not valid_string(pin["edition"])
+                   for ident, pin in expected.items())):
+        raise ValueError("expected identities must map IDs to DOI and edition")
     if not isinstance(records, list):
         raise ValueError("records must be an array")
     found = {}
@@ -145,6 +152,8 @@ def bibliography(expected, records, base, expected_count=None):
                     result = check(part["candidate"], part["receipt"], (Path(base) / part["path"]).read_bytes())
                     if not result["ok"]:
                         raise ValueError(", ".join(result["errors"]))
+                    if any(part["candidate"][key] != expected[ident][key] for key in ("doi", "edition")):
+                        raise ValueError("expected identity mismatch")
                 elif part.get("status") == "verified" and field == "license":
                     if (set(part) != {"status", "declared", "evidence"}
                             or not valid_string(part["declared"]) or not valid_string(part["evidence"])):

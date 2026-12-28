@@ -1,0 +1,5 @@
+metrics:
+  - name: vertex_count
+    direction: maximize
+    primary: true
+    bounds: [1, 64]

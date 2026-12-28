@@ -26,7 +26,12 @@ Section 2 and Table 2 classify generated searches by initialization: random/stoc
 
 The original [AlphaEvolve paper, Novikov et al., arXiv:2506.13131v1](https://arxiv.org/html/2506.13131v1) (§§2.1–2.5) describes task-specified evaluation, prompt sampling, code mutations, scoring and an evolving program database. Its HTML states CC BY-NC-ND 4.0; this dossier links and summarizes rather than copying its material. Ramsey's Algorithm 1 specializes that general pattern with graph validity and a prospect score.
 
-LibreEvolve's [loop](../../../libreevolve/core/loop.py), [evaluator](../../../libreevolve/core/evaluator.py), and [island archive](../../../libreevolve/population/islands.py) are analogous engineering components, not evidence of identical selection, scoring, model, infrastructure or results. The maintained [preview documentation](../../README.md) scopes the supported product to bounded Python bin packing. It does not provide the Ramsey task, witness verifier, or a reproduction of the paper. Implementing a graph evaluator and search adapter would require separate work and validation.
+LibreEvolve's [loop](../../../libreevolve/core/loop.py), [evaluator](../../../libreevolve/core/evaluator.py), and [island archive](../../../libreevolve/population/islands.py) are analogous engineering components, not evidence of identical selection, scoring, model, infrastructure or results. The maintained [preview documentation](../../README.md) scopes the supported product to bounded Python bin packing.
+
+The repository also includes a [standalone offline Ramsey witness verifier](../../../libreevolve/problems/benchmarks/ramsey_numbers/README.md).
+It checks both colors for forbidden cliques in graphs with up to 64 vertices.
+Of the nine improved bounds above, only the 60-vertex witness for R(3,13) fits this limit.
+Integrated search for Ramsey witnesses and reproduction of the paper's experiments remain outside the preview.
 
 ## Reproducibility gaps and next checks
 

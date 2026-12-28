@@ -531,12 +531,13 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
     assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
+    allocation = next(entry for entry in entries if "offline register-allocation scoring kernel" in entry)
     ramsey = next(entry for entry in entries if "standalone offline Ramsey verifier" in entry)
     kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
     schur = next(entry for entry in entries if "Schur partition checker" in entry)
     consensus = next(entry for entry in entries if "DNA consensus scorer" in entry)
     job_shop = next(entry for entry in entries if "job-shop simulator" in entry)
-    assert len({ramsey, kuhn, consensus, schur, packing, job_shop}) == 6
+    assert len({allocation, ramsey, kuhn, consensus, schur, packing, job_shop}) == 7
     training = next(entry for entry in planned if "Kuhn poker training" in entry)
     registration = next(entry for entry in planned if "DNA consensus example" in entry)
     assert training != registration

@@ -32,7 +32,19 @@ When a budget is set, the sampler:
 
 Every build records `last_metadata["section_budget"]`
 (`libreevolve.prompt_section_budget.v1`): per-section characters, estimated
-or provider token counts, SHA-256 digests and each packing decision.
+or provider token counts, SHA-256 digests and each packing decision. Section
+`chars` and token counts describe the unformatted value once;
+`formatted_occurrence_chars` records the length of each rendered occurrence,
+including precision, conversion and padding. The parallel `plain_occurrences`
+flags identify direct fields such as `{task}` whose lengths must equal `chars`.
+`formatted_occurrence_deltas` records each rendered length minus `chars`,
+including negative differences from precision; validation checks every length
+against its raw length and signed difference. Reports without these differences
+retain their earlier validation rules.
+Validation also checks the token estimate against the raw character count.
+`rendered_estimate_chars` is the sum of the occurrence lengths. Template
+overhead counts only literal characters. Older reports without
+occurrence lengths retain their original validation rules.
 `validate_prompt_section_budget_report()` re-checks a persisted report and
 returns stable issue codes, for example
 `packing_decision_omits_required_section`.

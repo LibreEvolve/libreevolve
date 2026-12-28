@@ -60,3 +60,108 @@ then deleted again.
   paper's multi-label LLM-judge labels (arXiv:2605.20086), and nothing here
   is comparable with that paper's reported numbers.
 - A `libreevolve show` integration and a CLI subcommand are follow-ups.
+
+## Portable trace projection
+
+`libreevolve.tools.trace_export.export_run_jsonl(run_dir)` returns a JSONL
+string without writing files; `export_history_jsonl(rows)` accepts history rows
+in memory. Each `libreevolve.trace_projection.v1` row represents one program,
+including roots. Program IDs, root IDs, parent IDs, file IDs and metric IDs are
+opaque, deterministic labels local to the complete input. Sorting by original
+identity assigns these labels; adding a program, file or metric can renumber
+them. They are not cross-run identities.
+
+The file reader rejects repeated JSON field names, including in nested objects,
+and non-finite JSON numbers.
+Before returning any rows, the exporter checks the complete graph for duplicate
+identities, invalid or absent parents, cycles and conflicting lineage evidence.
+It derives missing legacy ancestry from the primary parent graph. When both
+are present, a seed's recorded `seed_digest` must match
+`metadata.seed_validation.pinned_workspace_sha256`.
+
+Parent IDs supplied in `metadata.parent_selection.selected_program_id` and
+`metadata.causal_reward_baseline.parent_id` must match the history parent.
+This also applies to every parent-role ID in a v1
+`metadata.prompt_diagnostics.prompt_context_snapshot` and to
+`primary_parent_id` in a v1 `metadata.prompt_diagnostics.crossover_context` or
+`metadata.crossover_decision`. If supplied, `metadata.archive_admission.program_id`
+must match the history row ID. Recorded parent and inspiration selection
+strategies must agree with the corresponding selection metadata when both
+are supplied. This includes the inspiration strategy in v1 metric diversity
+records and v1 inspiration provenance. Overlapping recorded and derived
+template choices and policy digests must agree.
+
+A v1 crossover must identify exactly one partner and the same partner across the decision, prompt
+context, `metadata.secondary_parent_ids` and any `secondary_parent` roles
+that name it. Secondary parents must be distinct from the primary parent
+and child and belong to the same or an earlier generation. Point-mutation
+fallbacks have no secondary parent. Only the primary parent determines the
+exported `parent_id` and `root_id`.
+
+For a cache hit, the v1 `metadata.duplicate_work_lineage.attempt` describes
+the current proposal. Its supplied program ID, parent, full ancestor chain
+and generation must match the history graph. The cached
+`original_evaluation` can come from a different parent or run. Supplied source
+identities, source generations and current workspace digests must agree across
+records. The original workspace digest must match the stored digest, or the
+current digest if the stored digest is absent. The stored and current workspaces
+may differ. Resolved local sources participate in cycle checks, must belong to
+the same or an earlier generation, and must match the supplied source generation
+and ancestry. External sources do not create local edges.
+
+Supplied generations must be non-negative integers. A call ID may appear
+only once per proposal. Across proposals it must identify the same normalized
+call. Backend indices must be non-negative integers and agree across history
+metadata, including `backend_reward.backend_idx`, recorded lineage, cache
+attempts and the last mutation or unlabelled call wherever supplied.
+This includes proposals sharing a producing call ID even when the call omits
+its backend.
+
+Each inspiration must identify another program from the same or an earlier
+generation, regardless of input row order. Recorded positions must count
+from zero in sequence. All full `selected_program_ids` lists in the selection
+and both v1 metric diversity records must agree in order with each other and
+with recorded inspirations, including an explicit empty list. Legacy histories
+may omit the list. A `visible_program_ids` list may include only a
+subset of the selection. Both copies must agree on the visible set when
+supplied. Metric records must refer to visible programs, or to selected
+programs when only the selection is available. Any recorded generation
+must match the referenced program. Snapshot inspirations and provenance roles
+must belong to the final selection when supplied. The loop retains sampler
+roles for the pre-filter pool and lists up to 20 filtered IDs. Filtered sampler
+roles and metric leaders still require valid references and participate in
+cycle checks.
+
+For each inspiration, a known recorded `prompt_visible` must agree with the
+v1 prompt snapshot. Any `included: true` entry for that inspiration counts
+as visible. A truncated snapshot leaves visibility unknown for missing IDs.
+The cycle check combines primary and secondary parents with all inspiration
+references, including those found only in roles, metric diversity records
+or snapshots, even when omitted from the rendered prompt. It also checks
+prior edits identified by v1 `semantic_delta_child` snapshot entries and
+`semantic_delta_context.rendered_child_ids`. Each must reference another
+program from the same or an earlier generation, even with a truncated snapshot.
+Snapshot delta IDs must match supplied rendered-child positions.
+
+Recorded `prompt_program_id` and `prompt_sha256` must agree with
+`metadata.prompt_program_id` and `metadata.prompt_diagnostics.prompt_sha256`
+where supplied, even without call records. The same checks cover the prompt
+program on cache attempts and rendered prompt digests in retention and v1
+metric diversity records. Individual calls may have distinct request digests.
+Legacy histories may omit prompt evidence.
+
+The projection maps EvoTrace edge `edit_class` and `unclassifiable_reason` to
+child rows, with null on roots. Source workspaces follow EvoTrace's `files` or
+`code` selection. Changed files carry only opaque IDs, added/deleted line counts
+and added/deleted/modified status; missing source yields null changes. Metric
+names become opaque IDs and only finite numeric values are retained; integer
+values are preserved exactly, while fitness is finite or null. Island IDs come from the same admission/metadata precedence as
+EvoTrace. Model attribution comes from recorded or derived proposal lineage:
+only the explicitly recognized public model `gpt-5.6-luna` is named and all
+other model names become `unknown`. No prompts, source, paths or arbitrary
+metadata are emitted. Numeric values and structural counts still reveal
+information about a run, so review a projection before sharing it.
+
+This is a LibreEvolve-specific schema inspired by existing EvoTrace fields; it
+has not been validated against an external schema or dataset. Command
+registration and output path handling remain separate work.

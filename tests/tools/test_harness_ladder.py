@@ -244,3 +244,53 @@ def test_maximum_episode_counts_have_exact_total_and_rate():
     report = run_ladder(configs, lambda _: Episode(True, maximum, True, maximum))
     assert report['outcome_counts']['assisted_verified_success'] == 4
     assert report['interventions'] == {'count': maximum * 4, 'episodes': 4, 'rate': maximum}
+
+
+@pytest.mark.parametrize('field', ['guidance', 'memory', 'verification'])
+def test_progressive_bound_methods_rejected_before_reverse_run(field):
+    shared = []
+    called = []
+    value = {'nested': [{'write': shared.append, 'read': shared.copy}]}
+    with pytest.raises(ValueError, match=field):
+        run_ladder(arms()[::-1], lambda ctx: called.append(ctx), **{field: value})
+    assert not called
+
+
+@pytest.mark.parametrize('invalid', [{1: 'value'}, {'\ud800': 1}, float('nan')])
+def test_invalid_progressive_json_rejected_before_callbacks(invalid):
+    called = []
+    with pytest.raises(ValueError, match='memory'):
+        run_ladder(arms(), lambda ctx: called.append(ctx), memory=[invalid])
+    assert not called
+
+
+def test_reverse_run_detaches_progressive_containers_from_fixture_and_each_arm():
+    class SharedList(list):
+        def __deepcopy__(self, memo):
+            return self
+
+    memory = SharedList()
+    observed = []
+
+    def agent(context):
+        if context['level'] == 'H3':
+            context['memory'].append(context['verification'])
+        if context['level'] == 'H2':
+            observed.append(context['memory'])
+        return Episode(True, 1)
+
+    run_ladder(arms()[::-1], agent, memory=memory, verification='H3 only')
+    assert observed == [[]]
+    assert memory == []
+
+
+def test_level_cannot_carry_shared_state():
+    class Level(str):
+        def __deepcopy__(self, memo):
+            return self
+
+    called = []
+    configs = [replace(a, level=Level(a.level)) for a in arms()]
+    with pytest.raises(ValueError, match='level'):
+        run_ladder(configs, lambda ctx: called.append(ctx))
+    assert not called

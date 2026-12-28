@@ -62,6 +62,8 @@ def _validate_object_keys(data: Any) -> None:
 def _validate_arms(arms: Sequence[Arm]) -> tuple[dict[str, Arm], str]:
     if len(arms) != 4 or any(not isinstance(a, Arm) for a in arms):
         raise ValueError('exactly four arms are required')
+    if any(type(a.level) is not str for a in arms):
+        raise ValueError('arm level must be a plain string')
     by_level = {a.level: a for a in arms}
     if len(by_level) != 4 or set(by_level) != set(LEVELS):
         raise ValueError('each level H0 through H3 must appear once')
@@ -80,6 +82,15 @@ def _validate_arms(arms: Sequence[Arm]) -> tuple[dict[str, Arm], str]:
     if len(set(identities)) != 1:
         raise ValueError('task, repository, seed and call budget must match')
     return by_level, identities[0]
+
+
+def _snapshot(name: str, value: Any) -> str:
+    # deepcopy can retain methods bound to mutable fixture state.
+    try:
+        _validate_object_keys(value)
+        return json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError(f'{name} must be JSON data') from exc
 
 
 def _episode_count(value: Any) -> int | None:
@@ -121,23 +132,28 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
     Intervention rate counts interventions per attempted episode, including
     invalid episodes; if a count is unavailable the rate is unknown.
     Task and repository are decoded from a matched JSON baseline for each arm.
-    Task, repository and assessment keys must be strings without surrogate
+    Guidance, memory and verification also round-trip through JSON before
+    callbacks. Arrays become lists and numbers must be finite. All JSON
+    object keys, including assessment keys, must be strings without surrogate
     code points. Invalid assessments fail only for that level. Malformed
     episodes are not assessed.
     """
     by_level, baseline = _validate_arms(arms)
+    guidance_json = _snapshot('guidance', guidance)
+    memory_json = _snapshot('memory', memory)
+    verification_json = _snapshot('verification', verification)
     contexts = {}
-    for level, arm in by_level.items():
+    for level in by_level:
         task, repository, seed, call_budget = json.loads(baseline)
         context = {'level': level, 'task': task, 'repository': repository,
                    'seed': seed, 'call_budget': call_budget}
         if level in LEVELS[1:]:
-            context['guidance'] = guidance
+            context['guidance'] = json.loads(guidance_json)
         if level in LEVELS[2:]:
-            context['memory'] = memory
+            context['memory'] = json.loads(memory_json)
         if level == 'H3':
-            context['verification'] = verification
-        contexts[level] = deepcopy(context)
+            context['verification'] = json.loads(verification_json)
+        contexts[level] = context
 
     rows: dict[str, Any] = {}
     episodes: dict[str, Episode] = {}

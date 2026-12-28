@@ -1,5 +1,6 @@
 import hashlib
 
+import numpy as np
 import pytest
 
 from libreevolve.tools.harness_observability import (
@@ -87,6 +88,31 @@ def test_integer_scores_keep_exact_value(minimum, observation, passed):
     assert type(result.observation) is type(observation)
     assert result.observation == observation
     assert result.passed is passed
+
+
+@pytest.mark.parametrize('minimum,observation', [
+    (2**54 + 1, np.float64(2**54)),
+    (np.float64(2**54), 2**54 - 1),
+])
+def test_float_subclasses_do_not_round_integer_comparisons(minimum, observation):
+    plan = prepare_edit(TRACE, b'original', b'edited', minimum=minimum)
+    result = review_edit(plan, TRACE, b'original', b'edited', observation=observation)
+    assert type(plan.minimum) in (int, float)
+    assert type(result.observation) in (int, float)
+    assert result.passed is False
+
+
+def test_integer_subclasses_are_normalized_without_losing_precision():
+    class IntegerScore(int):
+        pass
+
+    minimum = IntegerScore(10**400)
+    observation = IntegerScore(10**400 - 1)
+    plan = prepare_edit(TRACE, b'original', b'edited', minimum=minimum)
+    result = review_edit(plan, TRACE, b'original', b'edited', observation=observation)
+    assert type(plan.minimum) is int and plan.minimum == 10**400
+    assert type(result.observation) is int and result.observation == 10**400 - 1
+    assert result.passed is False
 
 
 @pytest.mark.parametrize('trace', [TRACE.replace(b'secret', b'changed', 1), b''.join(reversed(TRACE.splitlines(keepends=True)))])

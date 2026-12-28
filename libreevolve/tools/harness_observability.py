@@ -114,7 +114,10 @@ def index_trace(trace: bytes) -> Trajectory:
 def _number(value) -> int | float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("observation and minimum must be finite numbers")
-    if isinstance(value, float) and not math.isfinite(value):
+    if isinstance(value, int):
+        return int(value)
+    value = float(value)
+    if not math.isfinite(value):
         raise ValueError("observation and minimum must be finite numbers")
     return value
 

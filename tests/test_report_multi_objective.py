@@ -1,4 +1,5 @@
 import math
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -40,14 +41,39 @@ def test_pareto_missing_invalid_constant_and_extreme_values():
         render_pareto(rows, ("x", "sideways"), ("y", "minimize"))
 
 
+@pytest.mark.parametrize(('low', 'high'), [(2**53, 2**53 + 1), (1.0000001, 1.0000002)])
+def test_pareto_preserves_exact_large_integers_and_close_floats(low, high):
+    rows = [{"id": "low", "metrics": {"quality": low, "cost": 1}},
+            {"id": "high", "metrics": {"quality": high, "cost": 1}}]
+    html = render_pareto(rows, ("quality", "maximize"), ("cost", "minimize"))
+    assert f'<td>low</td><td>{low}</td><td>1</td><td>Dominated</td>' in html
+    assert f'<td>high</td><td>{high}</td><td>1</td><td>Pareto</td>' in html
+    circles = ET.fromstring(html).findall('.//circle')
+    assert [circle.get('cx') for circle in circles] == ['30.000', '370.000']
+
+
 def test_lineage_missing_parent_and_cycles_do_not_invent_ancestry():
     rows = [{"id": "root", "parent_id": None}, {"id": "child", "parent_id": "root"},
             {"id": "orphan", "parent_id": "absent"}, {"id": "loop", "parent_id": "loop"}]
     html = render_lineage(rows)
-    assert html.count('<line ') == 2
+    assert html.count('<path ') == 2
     assert 'absent (missing)' in html
     assert '<table>' in html and 'root' in html
     assert html == render_lineage(rows)
+
+
+def test_lineage_routes_skips_branches_and_self_links_with_arrows():
+    rows = [{"id": "A"}, {"id": "B"}, {"id": "C", "parent_id": "A"},
+            {"id": "D", "parent_id": "A"}, {"id": "E", "parent_id": "E"}]
+    svg = ET.fromstring(render_lineage(rows)).find('svg')
+    paths = [path.get('d') for path in svg.findall('path')]
+    assert paths == ['M 254 25 H 271.2 V 73 H 258',
+                     'M 254 25 H 271.8 V 97 H 258',
+                     'M 254 119 H 272.4 V 129 H 258 V 121']
+    arrows = [polygon.get('points') for polygon in svg.findall('polygon')]
+    assert arrows == ['254,73 260,70 260,76', '254,97 260,94 260,100',
+                      '254,121 260,118 260,124']
+    assert all('250' not in path for path in paths)
 
 
 def test_evo_counts_and_untrusted_fields_are_escaped_and_ignored():

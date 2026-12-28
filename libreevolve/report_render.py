@@ -9,6 +9,7 @@ must choose labels that are appropriate to disclose in a local report.
 
 from collections.abc import Mapping, Sequence
 from html import escape
+from fractions import Fraction
 import math
 
 MAX_ROWS = 200
@@ -44,24 +45,22 @@ def _objective(objective: tuple[str, str]) -> tuple[str, str]:
     return name, direction
 
 
-def _number(value: object) -> float | None:
+def _number(value: object) -> int | float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
         result = float(value)
     except OverflowError:
         return None
-    return result if math.isfinite(result) else None
+    return value if math.isfinite(result) else None
 
 
-def _position(value: float, low: float, high: float) -> float:
+def _position(value: int | float, low: int | float, high: int | float) -> float:
     if low == high:
         return 0.5
-    span = high - low
-    if math.isfinite(span):
-        return (value - low) / span
-    # Halving prevents overflow for ranges spanning both float extremes.
-    return (value / 2 - low / 2) / (high / 2 - low / 2)
+    # Exact ratios avoid both float overflow and rounding adjacent integers
+    # together before scaling the plot.
+    return float((Fraction(value) - Fraction(low)) / (Fraction(high) - Fraction(low)))
 
 
 def render_pareto(
@@ -96,7 +95,7 @@ def render_pareto(
     out.append('<line x1="30" y1="30" x2="30" y2="210" stroke="currentColor"/>')
     table = []
     for pid, x, y in points:
-        def dominates(other: tuple[str, float, float]) -> bool:
+        def dominates(other: tuple[str, int | float, int | float]) -> bool:
             _, ox, oy = other
             x_good = ox >= x if x_direction == 'maximize' else ox <= x
             y_good = oy >= y if y_direction == 'maximize' else oy <= y
@@ -109,7 +108,7 @@ def render_pareto(
         status = 'Pareto' if frontier else 'Dominated'
         out.append(f'<circle cx="{cx:.3f}" cy="{cy:.3f}" r="4" '
                    f'fill="{"#176b42" if frontier else "#777"}" aria-label="{label}: {status}"/>')
-        table.append(f'<tr><td>{label}</td><td>{x:g}</td><td>{y:g}</td><td>{status}</td></tr>')
+        table.append(f'<tr><td>{label}</td><td>{x}</td><td>{y}</td><td>{status}</td></tr>')
     out.extend(['</svg><table><caption>Objective values and Pareto membership</caption>',
                 f'<thead><tr><th scope="col">Program</th><th scope="col">{heading[0]}</th>'
                 f'<th scope="col">{heading[1]}</th><th scope="col">Status</th></tr></thead><tbody>',
@@ -131,10 +130,18 @@ def render_lineage(rows: Sequence[Mapping[str, object]]) -> str:
     height = max(50, 25 + len(nodes) * 24)
     out = ['<section><h2>Parent lineage</h2>',
            f'<svg viewBox="0 0 400 {height}" role="img" aria-label="Recorded parent links">']
-    for pid, parent in nodes:
+    for i, (pid, parent) in enumerate(nodes):
         if parent in positions:
-            out.append(f'<line x1="250" y1="{positions[parent]}" x2="250" '
-                       f'y2="{positions[pid]}" stroke="currentColor"/>')
+            start, end = positions[parent], positions[pid]
+            lane = 270 + i * 0.6
+            if parent == pid:
+                path = (f'M 254 {start - 2} H {lane:.1f} V {end + 8} '
+                        f'H 258 V {end}')
+            else:
+                path = f'M 254 {start} H {lane:.1f} V {end} H 258'
+            out.append(f'<path d="{path}" fill="none" stroke="currentColor"/>')
+            out.append(f'<polygon points="254,{end} 260,{end - 3} 260,{end + 3}" '
+                       f'fill="currentColor"/>')
     for pid, _ in nodes:
         out.append(f'<circle cx="250" cy="{positions[pid]}" r="4" '
                    f'fill="#176b42" aria-label="{_text(pid)}"/>')

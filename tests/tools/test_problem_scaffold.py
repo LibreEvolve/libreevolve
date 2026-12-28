@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,35 @@ from libreevolve.core.candidate import validate_skeleton_preserved
 from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.problems.loader import load_problem
 from libreevolve.tools import problem_scaffold
+
+
+def _run_generated_tests(root):
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--rootdir=.", "test_template.py"],
+        cwd=root, env=env, check=True, capture_output=True, text=True,
+    )
+
+
+def test_generated_pytest_collection_is_isolated(tmp_path, monkeypatch):
+    root = tmp_path / "problem"
+    root.mkdir()
+    monkeypatch.setenv("PYTHONPATH", "inherited-path")
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    _run_generated_tests(root)
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args == [sys.executable, "-m", "pytest", "-q", "--rootdir=.", "test_template.py"]
+    assert kwargs["cwd"] == root
+    assert kwargs["check"] is True
+    assert "PYTHONPATH" not in kwargs["env"]
+    assert kwargs["env"].get("PATH") == os.environ.get("PATH")
 
 
 @pytest.mark.parametrize("multi", [False, True])
@@ -29,7 +59,7 @@ def test_generated_problem_offline(tmp_path, multi):
     assert validate_skeleton_preserved(seed, broken, path="seed.py") is None
     assert not evaluator.evaluate(broken, None).is_valid
     assert validate_skeleton_preserved(seed, seed.replace('"""Seed', '"""Changed'), path="seed.py").startswith("skeleton_violation:")
-    subprocess.run([sys.executable, "-m", "pytest", "-q", str(root / "test_template.py")], check=True)
+    assert "1 passed" in _run_generated_tests(root).stdout
 
 
 @pytest.mark.parametrize("multi", [False, True])

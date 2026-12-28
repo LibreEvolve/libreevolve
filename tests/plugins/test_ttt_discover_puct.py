@@ -296,3 +296,37 @@ def test_selection_beyond_float_range_preserves_exact_rewards(base):
     assert states["z"].mean_reward == base + Fraction(1, 2)
     assert select_state(states, value="max") == "z"
     assert select_state(states, value="mean") == "z"
+
+
+def test_numpy_fraction_repeated_update_matches_integer():
+    reward = 2**62
+    fraction = Fraction(np.int64(reward))
+    assert StateStats(1).record(fraction).record(fraction) == (
+        StateStats(1).record(reward).record(reward)
+    )
+
+
+@pytest.mark.parametrize("value", ["max", "mean"])
+def test_numpy_fraction_selection_matches_integers(value):
+    reward = 2**62 + 1
+    fraction = Fraction(np.int64(reward))
+
+    def choose(r):
+        states = {"a": StateStats(0, 1, -r, -r), "z": StateStats(0, 1, r, r)}
+        return select_state(states, value=value)
+
+    assert choose(fraction) == choose(reward) == "z"
+
+
+def test_numpy_fraction_weights_match_integers():
+    reward = 2**62 + 1
+    fraction = Fraction(np.int64(reward))
+    assert entropic_weights([-fraction, fraction], temperature=2**62) == (
+        entropic_weights([-reward, reward], temperature=2**62)
+    )
+
+
+def test_numpy_fraction_denominator_preserves_exact_mean():
+    reward = Fraction(1, np.int64(2**62 + 1))
+    state = StateStats(1).record(reward).record(0)
+    assert state.mean_reward == Fraction(1, 2**63 + 2)

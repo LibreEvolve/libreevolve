@@ -67,6 +67,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 1. Core Loop & Async Distributed
 
+- Available today: `core/exploration_schedule.py` provides standalone,
+  deterministic constant, linear decay, cosine annealing and plateau boost
+  exploration policies with offline tests. The loop and run artifacts do not
+  yet use this policy.
 - Available today: `core/loop.py` runs a serial, bounded loop that samples a
   parent, builds a prompt, requests one proposal, evaluates it and offers it to
   the program database. Local call, evaluation and runtime limits, cancellation

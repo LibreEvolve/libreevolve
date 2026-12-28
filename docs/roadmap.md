@@ -44,6 +44,7 @@ on `main`.
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
+- `erdos_szekeres_points`: standalone bounded exact lattice polygon verifier, not a registered benchmark or search task.
 - The `unit_distance_graph` standalone verifier checks approximate finite
   unit-distance graphs with bounded coloring search. Its benchmark registration remains planned.
 - The `cyclic_difference_set` standalone scorer checks candidate lists for five
@@ -262,6 +263,9 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: `population/descriptors.py` provides a standalone, fixed
+  Python AST structural descriptor. It is not connected to archive selection
+  or configuration; its coordinates and normalization are documented in the module.
 - Available today (standalone, not yet wired into parent selection):
   `population/lexicase.py` provides epsilon-lexicase selection over normalized
   objectives or explicit training cases, with caller-owned randomness and
@@ -343,10 +347,14 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  An offline three-tier storage simulator scores caller-supplied synthetic traces;
+  it is not a registered example or a measurement of real devices.
   An exact rational 2D star-discrepancy utility supports up to 64 points;
   a runnable low-discrepancy example is not yet bundled.
   A standalone cache-policy simulator supports set-associative traces and a
   reference LRU policy. A runnable cache benchmark is still planned.
+  The standalone MOLS verifier checks Latin squares and pairwise orthogonality
+  exactly and reports pair coverage. A bundled MOLS task is still planned.
   The standalone binary codebook verifier checks exact Hamming distances and
   optional constant weight; it is not a runnable benchmark example.
   A standalone integer van der Waerden coloring verifier checks supplied
@@ -371,6 +379,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: a standalone online bin-covering helper simulates causal
   placement and reports an exact volume-bound score. It is not a registered
   benchmark or a held-out evaluator.
+- Available today: opt-in offline bin-packing distribution comparisons in
+  `problems/benchmarks/binpacking_distributions.py` generate separate seeded
+  training and reporting cases and compare verified packings to L1/L2 bounds.
+  They do not change onboarding scores or supply search feedback; see the
+  [distribution comparison notes](binpacking-distributions.md).
 - Available today: the offline FHE NTT scheduling microbenchmark checks small
   cyclic and negacyclic modular transforms and products against independent
   references and scores a documented simulated cycle and spill model. It is not

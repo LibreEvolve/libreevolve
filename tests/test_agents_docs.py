@@ -98,6 +98,34 @@ def test_roadmap_distinguishes_gym_verification_from_graph_verification():
     assert "bounded coloring search" in graph
 
 
+def test_standalone_verifier_and_scorer_have_separate_roadmap_entries():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    names = ("erdos_szekeres_points", "cyclic_difference_set", "unit_distance_graph")
+    entries = available.split("\n- ")
+    for name in names:
+        matches = [entry for entry in entries if f"`{name}`" in entry]
+        assert len(matches) == 1, name
+        assert sum(f"`{other}`" in matches[0] for other in names) == 1
+
+
+def test_lattice_verifier_is_listed_with_its_standalone_scope():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next(line for line in available.splitlines() if "`erdos_szekeres_points`" in line)
+    assert "standalone" in entry
+    assert "not a registered benchmark" in entry
+
+
+def test_gym_and_lattice_verifier_remain_separate_after_merge():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entries = [" ".join(entry.split()) for entry in available.split("\n- ")]
+    gym = [entry for entry in entries if "`ttt/gym_contract.py`" in entry]
+    lattice = [entry for entry in entries if "`erdos_szekeres_points`" in entry]
+    assert len(gym) == len(lattice) == 1
+    assert gym[0] != lattice[0]
+    assert "injected trusted verifier" in gym[0]
+    assert "standalone" in lattice[0] and "not a registered benchmark" in lattice[0]
+
+
 def test_unit_distance_graph_roadmap_describes_standalone_scope():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entries = [item for item in available.split("\n- ") if "`unit_distance_graph`" in item]
@@ -109,13 +137,27 @@ def test_unit_distance_graph_roadmap_describes_standalone_scope():
     assert "benchmark registration remains planned" in entry
 
 
-def test_roadmap_lists_both_standalone_benchmark_tools():
+def test_roadmap_lists_standalone_benchmark_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
     assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
     assert "cache-policy simulator" in section and "LRU" in section
     assert "van der Waerden coloring verifier" in section
-    assert "binary codebook verifier" in section
+    assert "standalone binary codebook verifier" in section
+
+    assert (
+        "standalone MOLS verifier checks Latin squares and pairwise orthogonality "
+        "exactly and reports pair coverage. A bundled MOLS task is still planned."
+    ) in " ".join(section.split())
+
+
+def test_lattice_verifier_coexists_with_main_benchmark_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert "`erdos_szekeres_points`" in available
+    for capability in ("cache-policy simulator", "van der Waerden coloring verifier", "binary codebook verifier"):
+        assert capability in benchmarks
 
 
 def test_gym_and_benchmark_roadmap_entries_survive_integration():
@@ -135,6 +177,18 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
+def test_roadmap_lists_offline_benchmark_tools_separately():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", benchmarks, re.MULTILINE)
+    entries = benchmarks.split("\n- Available today:")[1:]
+    packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
+    assert "(binpacking-distributions.md)" in packing
+    assert any("FHE NTT scheduling microbenchmark" in entry and entry != packing for entry in entries)
+    assert any("graph_layout.py" in entry and entry != packing for entry in entries)
+    assert any("online knapsack simulator" in entry and entry != packing for entry in entries)
+
+
 def test_population_roadmap_keeps_standalone_components():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
@@ -147,6 +201,16 @@ def test_population_roadmap_keeps_standalone_components():
     assert "not yet wired into parent selection" in lexicase
     assert "training evidence" in novelty and "not wired" in novelty
     assert "not connected to mutation execution" in graph and "archive sampling" in graph
+
+
+def test_population_roadmap_lists_ast_and_lexicase_separately():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
+    entries = section.split("\n- ")
+    ast, = [entry for entry in entries if "`population/descriptors.py`" in entry]
+    lexicase, = [entry for entry in entries if "`population/lexicase.py`" in entry]
+    assert ast != lexicase
+    assert "AST structural descriptor" in ast and "not connected" in ast
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
@@ -351,6 +415,17 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
         "libreevolve/core/evaluator.py"
     ).read_text(encoding="utf-8")
+
+
+def test_roadmap_keeps_standalone_benchmarks_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert "three-tier storage simulator" in section
+    assert "exact rational 2D star-discrepancy utility" in section
+    assert "cache-policy simulator" in section
+    assert "binary codebook verifier" in section
+    assert "van der Waerden coloring verifier" in section
+    assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
 
 
 def test_merge_keeps_benchmark_manifest_and_roadmap_entries():

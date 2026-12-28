@@ -376,6 +376,10 @@ offline tests and the "Available today" lists are updated.
   vertex orderings exactly for bandwidth and profile and provides a
   deterministic Cuthill–McKee baseline. Graph generation, held-out
   evaluation and runnable graph benchmark packaging remain planned.
+- Available today: `problems/benchmarks/cvar_portfolio.py` provides synthetic
+  correlated training and stress returns using distinct seeds, allocation
+  validation and empirical CVaR scoring offline. The executable problem
+  and candidate seed are still planned.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

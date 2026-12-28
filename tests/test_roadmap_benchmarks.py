@@ -8,5 +8,13 @@ def test_roadmap_keeps_standalone_benchmarks():
     assert "problems/benchmarks/cvar_portfolio.py" in benchmarks
     assert "problems/benchmarks/graph_layout.py" in benchmarks
     assert "binary codebook verifier" in benchmarks
-    assert "offline register-allocation scoring kernel" in benchmarks
-    assert "offline FHE NTT scheduling microbenchmark" in benchmarks
+    available = benchmarks.split("- Planned:", 1)[0]
+    assert "offline register-allocation scoring kernel" in available
+    assert "verilog_rtl_harness.py" in available
+    assert "quantum_decoder.py" in available
+    assert "offline Kuhn poker oracle" in available
+    assert "standalone DNA consensus scorer" in available
+    assert "standalone Schur partition checker" in available
+    assert "binpacking_distributions.py" in available
+    assert "offline FHE NTT scheduling microbenchmark" in available
+    assert not any(line.startswith(("<<<<<<<", "=======", ">>>>>>>")) for line in benchmarks.splitlines())

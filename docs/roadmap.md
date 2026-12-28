@@ -472,6 +472,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: the standalone `quantum_decoder.py` recovery checker checks
   the X component of Pauli errors for repetition and rotated planar surface codes.
   Candidate execution, scoring and held-out evaluation remain planned.
+- Available today: offline unsigned multiply and multiply-accumulate vector
+  generation and result comparison (`libreevolve/problems/benchmarks/verilog_rtl_harness.py`),
+  with exhaustive or sampled coverage and explicit output truncation.
 - Available today: the standalone Schur partition checker verifies exact
   coverage and sum-free classes for three, four or five classes; seed
   generation and bundled CLI integration remain planned.
@@ -499,6 +502,7 @@ offline tests and the "Available today" lists are updated.
 - Planned: register the DNA consensus example and integrate it with search.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
+  RTL simulator execution and synthesis remain future work.
 
 ### 8. Multi-Language Runners
 

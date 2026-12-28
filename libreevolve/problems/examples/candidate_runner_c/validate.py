@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import decimal
 import re
-import unicodedata
+
+from libreevolve.core.candidate import normalize_candidate_path
 
 _LOCK = "toolchain.lock"
 
@@ -36,12 +37,15 @@ def _locks_match(execution: dict) -> bool:
         path = entry.get("path")
         expected = entry.get("expected_sha256")
         actual = entry.get("actual_sha256")
+        if not isinstance(path, str):
+            return False
+        try:
+            if normalize_candidate_path(path) != path:
+                return False
+        except ValueError:
+            return False
         if (
-            not isinstance(path, str)
-            or not path
-            or path != unicodedata.normalize("NFC", path.replace("\\", "/"))
-            or any(part in ("", ".", "..") for part in path.split("/"))
-            or path in paths
+            path in paths
             or entry.get("status") != "match"
             or not isinstance(expected, str)
             or re.fullmatch(r"[0-9a-f]{64}", expected) is None

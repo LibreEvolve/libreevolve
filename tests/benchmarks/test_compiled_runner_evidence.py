@@ -62,6 +62,10 @@ def test_duplicate_normalized_lock_paths_are_invalid(example, paths):
 @pytest.mark.parametrize("path", [
     "./toolchain.lock", "deps//other.lock", "/other.lock", "deps/other.lock/",
     "deps/./other.lock", "deps/../other.lock", "../other.lock",
+    "toolchain.lock.", "toolchain.lock ", "deps./other.lock", "deps /other.lock",
+    " deps/other.lock", "C:/other.lock", "aux.lock", "deps/.hidden.lock",
+    "__pycache__/other.lock", "deps/other?.lock", "deps/other\x00.lock",
+    "deps/other\u200b.lock", "deps/\uff41.lock", "a" * 256, "deps/" * 205 + "other.lock",
 ])
 def test_noncanonical_lock_components_are_invalid(example, path):
     validator, record = example

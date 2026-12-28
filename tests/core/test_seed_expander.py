@@ -1,0 +1,102 @@
+import asyncio
+
+import pytest
+
+from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.evaluation_operation import canonical_workspace_sha256
+from libreevolve.core.seed_expander import Proposal, expand_initial_seeds
+
+
+def test_order_rejections_and_seed_preserved():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    before = seed.to_dict()
+    digest = canonical_workspace_sha256(seed)
+    script = iter([
+        Proposal("x = 2\n", "full"),
+        Proposal("x = 2\n", "full"),
+        Proposal("x = 1\n", "full"),
+        Proposal("not a diff", "diff"),
+        Proposal("x = 3\n", "full"),
+    ])
+    calls = []
+
+    def propose(workspace, attempt):
+        calls.append((workspace.code, attempt))
+        workspace.files["main.py"] = "callback changed its copy\n"
+        return next(script)
+
+    result = expand_initial_seeds(seed, 2, 9, propose)
+    assert [item.workspace.code for item in result.variants] == ["x = 2\n", "x = 3\n"]
+    assert all(item.seed_idea_origin == "automated_baseline_generator" for item in result.variants)
+    assert result.rejections == {"invalid": 1, "unchanged": 1, "duplicate": 1}
+    assert result.attempts == 5
+    assert result.stop_reason == "batch_full"
+    assert calls == [("x = 1\n", i) for i in range(1, 6)]
+    assert seed.to_dict() == before
+    assert canonical_workspace_sha256(seed) == digest == result.seed_digest
+
+
+def test_attempt_limit_and_budget_produce_deterministic_partial_results():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+
+    def run(limit, budget):
+        proposals = iter([Proposal("x = 2\n", "full"), Proposal("x = 2\n", "full"), None])
+        return expand_initial_seeds(seed, 3, limit, lambda _seed, _attempt: next(proposals))
+
+    partial = run(2, None)
+    assert partial == run(2, None)
+    assert partial.stop_reason == "attempt_limit"
+    assert partial.attempts == 2
+    assert partial.rejections == {"invalid": 0, "unchanged": 0, "duplicate": 1}
+    exhausted = run(5, None)
+    assert exhausted.stop_reason == "budget_exhausted"
+    assert exhausted.attempts == 3
+    assert [item.workspace.code for item in exhausted.variants] == ["x = 2\n"]
+
+
+def test_edit_validation_and_unchanged_seed_identity():
+    seed = CandidateWorkspace.from_code("outside = 1\n# EVOLVE-BLOCK-START\nx = 1\n# EVOLVE-BLOCK-END\n")
+    script = iter([
+        Proposal("<<<<<<< SEARCH\noutside = 1\n=======\noutside = 2\n>>>>>>> REPLACE", "diff"),
+        Proposal("x = 2", "full"),
+    ])
+    result = expand_initial_seeds(seed, 1, 2, lambda *_: next(script))
+    assert result.rejections["invalid"] == 1
+    assert result.variants[0].workspace.code.startswith("outside = 1\n")
+
+
+def test_zero_bounds_and_bad_arguments():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    def forbidden(*_):
+        pytest.fail("callback should not be called")
+    assert expand_initial_seeds(seed, 0, 3, forbidden).stop_reason == "batch_full"
+    assert expand_initial_seeds(seed, 2, 0, forbidden).stop_reason == "attempt_limit"
+    for requested, limit in [(-1, 1), (1, -1), (True, 1), (1, 1.5)]:
+        with pytest.raises(ValueError):
+            expand_initial_seeds(seed, requested, limit, forbidden)
+
+
+def test_cancellation_and_callback_errors_propagate_without_mutating_seed():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    for error in (asyncio.CancelledError(), RuntimeError("failure")):
+        def fail(workspace, _attempt):
+            workspace.files.clear()
+            raise error
+        with pytest.raises(type(error)):
+            expand_initial_seeds(seed, 1, 1, fail)
+        assert seed.code == "x = 1\n"
+
+
+def test_editable_paths_and_malformed_proposals_are_rejected():
+    seed = CandidateWorkspace({"main.py": "x = 1\n", "helper.py": "y = 1\n"})
+    proposals = iter([
+        object(),
+        Proposal("<<<FILE helper.py\ny = 2\n>>>FILE\n", "full"),
+        Proposal("x = 2\n", "full"),
+    ])
+    result = expand_initial_seeds(
+        seed, 1, 3, lambda *_: next(proposals), editable_paths={"main.py"}
+    )
+    assert result.rejections == {"invalid": 2, "unchanged": 0, "duplicate": 0}
+    assert result.variants[0].workspace.files == {"main.py": "x = 2\n", "helper.py": "y = 1\n"}
+    assert seed.files == {"main.py": "x = 1\n", "helper.py": "y = 1\n"}

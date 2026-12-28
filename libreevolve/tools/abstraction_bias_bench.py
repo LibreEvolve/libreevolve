@@ -9,7 +9,7 @@ per arm and seed; outer verification uses the same evaluation allowance.
 from __future__ import annotations
 
 import math
-from typing import Callable
+from collections.abc import Callable, Mapping
 
 from libreevolve.problems.abstractions import CandidateAbstraction
 
@@ -23,12 +23,12 @@ MODES = tuple(MODE_ABSTRACTIONS)
 
 
 def _matches_evaluator(result, expected: str) -> bool:
-    identity = result.get("evaluator") if isinstance(result, dict) else None
+    identity = result.get("evaluator") if isinstance(result, Mapping) else None
     return isinstance(identity, str) and identity == expected
 
 
 def _well_formed_evaluation(result):
-    if not isinstance(result, dict) or type(result.get("valid")) is not bool:
+    if not isinstance(result, Mapping) or type(result.get("valid")) is not bool:
         return False
     score = result.get("score")
     return type(score) is int or (type(score) is float and math.isfinite(score))
@@ -83,7 +83,7 @@ class TrialAccess:
             raise
         try:
             fields = ({key: result.get(key) for key in ("evaluator", "valid", "score")}
-                      if isinstance(result, dict) else {})
+                      if isinstance(result, Mapping) else {})
             if not _matches_evaluator(fields, self._identity):
                 self.reasons.add("evaluator_identity_mismatch")
             if not _well_formed_evaluation(fields):
@@ -91,7 +91,7 @@ class TrialAccess:
         except Exception:
             self.reasons.add("malformed_evaluation")
             raise
-        return fields if outer else result
+        return fields
 
 
 def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str,
@@ -130,9 +130,11 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
             local = access.reasons
             score = None
             try:
-                result = trial(mode, seed, access)
-                if (not isinstance(result, dict) or set(result) != {"witness", "model_calls", "evaluations"}
-                        or type(result.get("model_calls")) is not int
+                response = trial(mode, seed, access)
+                keys = ("witness", "model_calls", "evaluations")
+                result = ({key: response[key] for key in keys}
+                          if isinstance(response, Mapping) and set(response) == set(keys) else {})
+                if (type(result.get("model_calls")) is not int
                         or type(result.get("evaluations")) is not int
                         or result["model_calls"] != access.model_calls
                         or result["evaluations"] != access.inner_evaluations):

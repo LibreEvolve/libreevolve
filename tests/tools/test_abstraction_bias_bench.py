@@ -1,4 +1,5 @@
 import json
+from types import MappingProxyType
 
 import numpy as np
 import pytest
@@ -30,8 +31,13 @@ def run(callback=trial, verify=evaluator, seeds=(1, 2)):
 
 
 def test_matched_trial_is_deterministic_and_maps_roles():
+    def read_only(mode, seed, access):
+        return MappingProxyType(trial(mode, seed, access))
+
     report = run()
     assert report == run()
+    assert report == run(read_only)
+    assert report == run(verify=lambda w: MappingProxyType(evaluator(w)))
     json.dumps(report, allow_nan=False)
     assert report["schema"] == "libreevolve.abstraction_bias_report.v1"
     assert report["status"] == "comparable"
@@ -39,6 +45,20 @@ def test_matched_trial_is_deterministic_and_maps_roles():
     for arm in report["arms"].values():
         assert arm["consumption"] == {"model_calls": 2, "inner_evaluations": 2, "outer_evaluations": 2}
         assert [x["score"] for x in arm["trials"]] == [1.0, 2.0]
+
+
+def test_trial_fields_are_read_once():
+    class SingleRead(dict):
+        def __getitem__(self, key):
+            return self.pop(key)
+
+        def get(self, key, default=None):
+            return self.pop(key, default)
+
+    def callback(mode, seed, access):
+        return SingleRead(trial(mode, seed, access))
+
+    assert run(callback) == run()
 
 
 def test_missing_seed_cannot_compare():
@@ -144,7 +164,15 @@ def test_verification_reports_the_same_fields_that_were_validated():
                 return float("nan")
             return super().__getitem__(key)
 
-    report = run(verify=lambda w: DivergentResponse(evaluator(w)), seeds=(1,))
+    inner_scores = []
+
+    def callback(mode, seed, access):
+        access.model("proposal")
+        inner_scores.append(access.evaluate(seed)["score"])
+        return {"witness": seed, "model_calls": 1, "evaluations": 1}
+
+    report = run(callback, verify=lambda w: DivergentResponse(evaluator(w)), seeds=(1,))
+    assert inner_scores == [1.0] * len(MODES)
     assert report["status"] == "comparable"
     for mode in MODES:
         assert report["arms"][mode]["trials"][0]["score"] == 1.0

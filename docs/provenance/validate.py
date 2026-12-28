@@ -11,6 +11,18 @@ EDGES = {'interpretation': 'source', 'requirement': 'interpretation',
 ID = re.compile(r'^[a-z][a-z0-9-]*$')
 
 
+def valid_source_url(url):
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+        parsed.port  # Access validates numeric form and range, when present.
+    except ValueError:
+        return False
+    return parsed.scheme == 'https' and bool(hostname)
+
+
 def validate(graph):
     errors = []
     if not isinstance(graph, dict) or not isinstance(graph.get('records'), list):
@@ -35,7 +47,7 @@ def validate(graph):
             errors.append(f'{ident}: description required')
         if kind == 'source':
             url = record.get('url')
-            if not isinstance(url, str) or urlparse(url).scheme != 'https' or not urlparse(url).netloc:
+            if not valid_source_url(url):
                 errors.append(f'{ident}: HTTPS source URL required')
             for field in ('version', 'locator'):
                 if not isinstance(record.get(field), str) or not record[field].strip():

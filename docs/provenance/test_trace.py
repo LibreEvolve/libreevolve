@@ -40,6 +40,28 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(result.stdout, '')
         self.assertIn('parent must reference', result.stderr)
 
+    def test_malformed_source_urls_have_no_report(self):
+        for url in ('https://[::1', 'https://user@', 'https://:443',
+                    'https://example.org:abc', 'https://example.org:65536'):
+            with self.subTest(url=url):
+                graph = json.loads((HERE / 'example.json').read_text())
+                graph['records'][0].update(url=url, version='')
+                result = self.run_trace(graph)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.stderr.splitlines(), [
+                    'source-example: HTTPS source URL required',
+                    'source-example: version required',
+                ])
+
+    def test_versioned_source_fragment_is_preserved(self):
+        graph = json.loads((HERE / 'example.json').read_text())
+        url = 'https://example.org/paper/v2#section-1'
+        graph['records'][0]['url'] = url
+        result = self.run_trace(graph)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)['paths'][0]['url'], url)
+
     def test_unpromoted_incomplete_graph_has_no_paths(self):
         graph = json.loads((HERE / 'example.json').read_text())
         graph['records'] = graph['records'][:2]

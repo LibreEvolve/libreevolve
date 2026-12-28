@@ -118,6 +118,16 @@ def _real_import_solve(workspace: Path) -> tuple[object, object]:
         return helpers.base_value(), solve()
 
 
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject repeated decoded member names in every JSON object."""
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON member name")
+        result[key] = value
+    return result
+
+
 def resources_intact(workspace: Path) -> bool:
     """True when the declared JSON and binary resources are unchanged.
 
@@ -127,9 +137,11 @@ def resources_intact(workspace: Path) -> bool:
     config_path = workspace / "data" / "config.json"
     asset_path = workspace / "assets" / "offset.bin"
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config = json.loads(
+            config_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_object
+        )
         asset = asset_path.read_bytes()
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     if not isinstance(config, dict) or set(config) != set(EXPECTED_CONFIG):
         return False

@@ -152,6 +152,18 @@ def test_number_enum_accepts_equivalent_decimal_and_returns_builtin_floats():
     assert type(result["y"]) is float
 
 
+@pytest.mark.parametrize(("allowed", "token"), [
+    (9007199254740993, '9007199254740993.0'),
+    (100000000000000000001, '100000000000000000001.0'),
+])
+def test_number_enum_rejects_conversion_that_changes_validated_value(allowed, token):
+    schema = validate_schema({"type": "array", "items": {"type": "number", "enum": [allowed]}})
+    assert parse_response('[' + str(allowed) + ']', schema) == [allowed]
+    with pytest.raises(ResponseSchemaError) as err:
+        parse_response('[' + token + ']', schema)
+    assert err.value.category == "schema_mismatch"
+
+
 def test_number_enum_compares_integer_and_decimal_tokens_consistently():
     schema = validate_schema({"type": "number", "enum": [1.0000000000000001e18]})
     assert parse_response('1000000000000000100', schema) == 1000000000000000100

@@ -188,7 +188,8 @@ def parse_response(text: object, schema: ResponseSchema) -> object:
     provider request or retry is performed. JSON whitespace is permitted.
     Number enums compare exact JSON decimals against integer schema values or
     the shortest round-trippable decimal representation of float schema values.
-    Parsed decimal numbers are returned as floats after validation.
+    Parsed decimal numbers are returned as floats after validation. For number
+    enums, conversion must preserve the value in the float's JSON representation.
     """
     if type(text) is not str:
         raise ResponseSchemaError("invalid_json")
@@ -217,6 +218,8 @@ def parse_response(text: object, schema: ResponseSchema) -> object:
                 # as when they are serialized to JSON.
                 number = item.decimal if type(item) is _ParsedFloat else Decimal(item)
                 matches = any(number == Decimal(str(option)) for option in node.enum)
+                if matches and type(item) is _ParsedFloat:
+                    matches = Decimal(str(float(item))) == number
             else:
                 matches = item in node.enum
             if not matches:

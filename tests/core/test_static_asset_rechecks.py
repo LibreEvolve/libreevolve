@@ -54,6 +54,7 @@ def test_copied_asset_is_rechecked_after_each_evaluation_and_round_trip(tmp_path
         }],
     )
     static_record = workspace.to_dict()["static_files"]
+    assert static_record[0]["source_copy_path"] == str(source)
     evaluator = CascadeEvaluator(problem)
 
     def write_source(data):
@@ -76,7 +77,8 @@ def test_copied_asset_is_rechecked_after_each_evaluation_and_round_trip(tmp_path
         error = result.metadata["materialization_error"]
         assert error["exception_type"] == "CandidateMaterializationError"
         assert error["reason"] == "static_source_copy_sha256_mismatch"
-        assert error["paths"] == ["fixtures/input.bin", str(source)]
+        assert error["paths"] == ["fixtures/input.bin"]
+        assert str(root) not in json.dumps(error)
         assert marker.read_text(encoding="utf-8").splitlines() == ["called"] * (previous_calls + 1)
 
         write_source(original)

@@ -334,6 +334,37 @@ def test_restore_refuses_mismatched_routes_and_unrouted_ensembles():
         )
 
 
+@pytest.mark.parametrize("invalid", ["draw", "selection", "seed", "digest", "unrouted"])
+def test_rejected_routing_restore_preserves_scheduler_and_route_limit(invalid):
+    routes = {"mutation": {"backends": [0], "max_calls": 1}}
+    ensemble = LLMEnsemble(_backends(2), selection_seed=9, role_routes=routes)
+    fresh = ensemble.scheduler_state
+    ensemble.generate("first", role="mutation")
+    before = ensemble.scheduler_state
+    routing = fresh["role_routing_state"]
+    if invalid == "draw":
+        routing["draws_by_role"]["mutation"] = 1
+    elif invalid == "selection":
+        routing["selections_by_role"]["mutation"][1] = 1
+    elif invalid == "seed":
+        routing["seed"] = 10
+    elif invalid == "digest":
+        routing["routes_sha256"] = "0" * 64
+    else:
+        fresh["role_routing_state"] = LLMEnsemble(
+            _backends(2), selection_seed=9, role_routes=routes
+        ).scheduler_state["role_routing_state"]
+        ensemble = LLMEnsemble(_backends(2), selection_seed=9, max_calls_by_role={"mutation": 1})
+        ensemble.generate("first", role="mutation")
+        before = ensemble.scheduler_state
+
+    with pytest.raises(RoleRoutingStateError):
+        ensemble.restore_scheduler_state(fresh)
+    assert ensemble.scheduler_state == before
+    with pytest.raises(LLMRoleCallLimitError):
+        ensemble.generate("second", role="mutation")
+
+
 # --- back-compatibility goldens ------------------------------------------------
 
 LEGACY_SCHEDULER_FIELDS = {

@@ -79,6 +79,15 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_standalone_examples_have_separate_roadmap_entries():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    names = ("`consistent_hashing_lb`", "`cyclic_difference_set`")
+    entries = [item for item in available.split("\n- ") if any(name in item for name in names)]
+    assert len(entries) == 2
+    for name in names:
+        assert sum(name in item for item in entries) == 1
+
+
 def test_shard_simulator_roadmap_distinguishes_planned_work():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entry = next(
@@ -87,6 +96,14 @@ def test_shard_simulator_roadmap_distinguishes_planned_work():
     description = " ".join(entry.lower().split())
     assert "standalone synthetic" in description
     assert "cli registration and held-out evaluation remain planned" in description
+
+
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():

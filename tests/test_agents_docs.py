@@ -133,6 +133,16 @@ def test_population_roadmap_keeps_standalone_components():
     assert "not connected to mutation execution" in graph and "archive sampling" in graph
 
 
+def test_population_roadmap_lists_ast_and_lexicase_separately():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
+    entries = section.split("\n- ")
+    ast, = [entry for entry in entries if "`population/descriptors.py`" in entry]
+    lexicase, = [entry for entry in entries if "`population/lexicase.py`" in entry]
+    assert ast != lexicase
+    assert "AST structural descriptor" in ast and "not connected" in ast
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

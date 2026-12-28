@@ -262,6 +262,9 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: `population/descriptors.py` provides a standalone, fixed
+  Python AST structural descriptor. It is not connected to archive selection
+  or configuration; its coordinates and normalization are documented in the module.
 - Available today (standalone, not yet wired into parent selection):
   `population/lexicase.py` provides epsilon-lexicase selection over normalized
   objectives or explicit training cases, with caller-owned randomness and

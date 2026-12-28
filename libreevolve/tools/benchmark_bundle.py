@@ -15,6 +15,7 @@ import hashlib
 import html
 import io
 import json
+import operator
 import string
 
 from libreevolve.problems.benchmarks.scientific_report import (
@@ -35,11 +36,14 @@ def _csv_bytes(fields: Sequence[str], rows: Iterable[Mapping[str, object]]) -> b
                             quoting=csv.QUOTE_ALL)
     writer.writeheader()
     for row in rows:
-        # Spreadsheet applications can interpret text cells as formulas.
         safe = {}
         for field in fields:
             value = row[field]
-            if isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@', "'")):
+            # Integer enums must use the same seed keys as plain integers.
+            if isinstance(value, int) and not isinstance(value, bool):
+                value = operator.index(value)
+            # Spreadsheet applications can interpret text cells as formulas.
+            elif isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@', "'")):
                 value = "'" + value
             safe[field] = value
         writer.writerow(safe)

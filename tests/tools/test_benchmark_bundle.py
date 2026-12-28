@@ -71,6 +71,29 @@ def test_deterministic_bundle_inventory_and_paired_statistics():
     assert 'ranking' not in first['summary.json'].decode().lower()
 
 
+def test_integer_enums_preserve_seed_joins_and_bootstrap_settings():
+    class Setting(int, Enum):
+        FIRST = 1
+        RESAMPLES = 100
+
+    data = [
+        (problem, replace(run, seed=Setting.FIRST)
+         if run.arm == 'other' and run.seed == 1 else run)
+        for problem, run in records() if problem == 'p1' and run.arm != 'third'
+    ]
+    bundle = build_bundle(data, baseline_arm='base', bootstrap_seed=Setting.FIRST,
+                          bootstrap_resamples=Setting.RESAMPLES)
+    stats, = rows(bundle, 'paired_stats.csv')
+    assert int(stats['pairs']) == 3
+    for name in ('runs.csv', 'holdout_summary.csv'):
+        observations = rows(bundle, name)
+        for arm in ('base', 'other'):
+            assert [r['seed'] for r in observations if r['arm'] == arm] == ['1', '2', '3']
+    assert int(stats['bootstrap_seed']) == 1
+    assert int(stats['bootstrap_resamples']) == 100
+    assert stats['ci_excludes_zero'] == 'True'
+
+
 def test_string_enum_problem_matches_csv_in_either_input_order():
     class Problem(str, Enum):
         ONE = 'p1'

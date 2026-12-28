@@ -186,6 +186,10 @@ offline tests and the "Available today" lists are updated.
   `crossover_probability`, default 0.0) that picks a seeded, distant second
   parent from another MAP-Elites cell or island and falls back to point
   mutation with a typed reason.
+- Available today: `problems/benchmarks/mutation_modes.py` compares recorded
+  diff, full and adaptive runs offline by problem and seed under matching
+  identities and compute limits. It reports attempted edits, failures and
+  paired training fitness changes; it does not run models or rank held-out results.
 - Available today (standalone, not wired into the loop): `core/strategic_planner.py`
   builds guarded planner requests and checks, bounds and hashes advisory guidance.
   Model role routing, budget accounting and persistence remain planned.

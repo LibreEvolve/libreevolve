@@ -6,7 +6,13 @@ import threading
 
 import pytest
 
-from libreevolve.llm.codex_cli import CodexCLIBackend, _resolve_codex_auth
+from libreevolve.llm.codex_cli import CodexCLIBackend, CodexCallCancelledError, _resolve_codex_auth
+
+
+def test_codex_cancellation_names_identify_the_same_exception():
+    from libreevolve.llm.codex_cli import CodexCancelledError
+
+    assert CodexCallCancelledError is CodexCancelledError
 
 
 def test_codex_pre_cancelled_call_never_launches_process(tmp_path, monkeypatch):
@@ -17,9 +23,23 @@ def test_codex_pre_cancelled_call_never_launches_process(tmp_path, monkeypatch):
     )
     backend = CodexCLIBackend(cwd=str(tmp_path), codex_home=str(tmp_path / "auth"))
     backend._provider_response_metadata = {"provider_usage": {"total_tokens": 123}}
-    with pytest.raises(RuntimeError, match="cancelled before process launch"):
+    with pytest.raises(CodexCallCancelledError, match="cancelled before process launch"):
         backend.generate_cancellable("prompt", cancel_event=event)
     assert backend.provider_response_metadata == {}
+
+
+def test_codex_cancellation_during_communication():
+    from libreevolve.llm.codex_cli import _communicate_cancellable
+
+    event = threading.Event()
+
+    class Process:
+        def communicate(self, prompt, timeout):
+            event.set()
+            raise subprocess.TimeoutExpired("fake codex", timeout)
+
+    with pytest.raises(CodexCallCancelledError, match="Codex local call cancelled"):
+        _communicate_cancellable(Process(), "prompt", timeout_sec=1, cancel_event=event)
 
 
 def test_codex_cancellable_communicate_retries_without_resending_prompt():

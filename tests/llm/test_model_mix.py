@@ -47,6 +47,16 @@ def test_comparison_tracks_failures_quality_and_partial_coverage():
         Schedule("mixed", budget, {FAST_LANE: 0.6, STRONG_LANE: 0.4}),
     ]
     results = compare_schedules(schedules, fixtures)
+    for report in results.values():
+        assert set(report["lanes"]) == {FAST_LANE, STRONG_LANE}
+        for lane in report["lanes"].values():
+            assert lane["target_calls"] == lane["calls"]
+            assert lane["latency_coverage"]["calls"] == lane["calls"]
+            if lane["calls"] == 0:
+                assert lane["wall_clock_seconds"] is None
+                assert lane["latency_coverage"]["total"] is None
+                for field in ("input_tokens", "output_tokens", "total_tokens", "cost_microusd"):
+                    assert lane[field] is lane["coverage"][field]["total"] is None
     fast = results["fast"]["lanes"][FAST_LANE]
     assert fast["calls"] == fast["successes"] == 5
     assert fast["mean_reward"] == 0.5

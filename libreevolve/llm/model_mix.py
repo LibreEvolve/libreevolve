@@ -78,6 +78,7 @@ def compare_schedules(
 ) -> dict[str, dict]:
     """Replay schedules over identical seeds and declared compute limits.
 
+    Reports include both fast and strong lanes, even with a zero quota.
     Each fixture record has status, optional latency_sec, reward, usage and
     cost_estimate in LaneTelemetry's format. Rewards must be in [0, 1].
     Error records may only have zero or missing rewards. Usage totals are
@@ -152,8 +153,8 @@ def compare_schedules(
                     coverage[lane][field][0] += 1
                     coverage[lane][field][1] += value
         report = telemetry.report(schedule.shares)
-        for lane in _LANES:
-            data = report["lanes"][lane]
+        report["lanes"] = {lane: report["lanes"][lane] for lane in _LANES}
+        for lane, data in report["lanes"].items():
             calls = data["calls"]
             data["target_calls"] = quotas[lane]
             data["coverage"] = {

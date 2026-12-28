@@ -236,6 +236,9 @@ offline tests and the "Available today" lists are updated.
   `depth_refinement` (depth on near-optimal elites), plus a `crossover` variant
   for #839's partner section, and a pure explore/exploit selector,
   `select_mutation_instruction_variant` (#368).
+- Available today (offline only): `core/exemplar_selector.py` selects successful
+  training lineage edits and supplies copy-guard examples. Prompt assembly and
+  loop integration remain pending (#463).
 - Planned: model-written meta-prompt and instruction evolution, logged with the
   same provenance as program candidates.
 

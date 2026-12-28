@@ -118,7 +118,10 @@ def run_circle_packing(*, seed: int, budget_seconds: float, max_starts: int,
     except Exception:
         status = 'solver_failed'
 
-    elapsed = max(0.0, clock() - start)
+    end = clock()
+    if end >= deadline:
+        status = 'budget_exhausted'
+    elapsed = max(0.0, end - start)
     return {
         'kind': 'nlp_baseline_report_v1',
         'runs': [{'arm': 'scipy_slsqp', 'seed': seed, 'budget_seconds': budget_seconds,

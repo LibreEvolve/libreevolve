@@ -164,15 +164,28 @@ def test_unsuccessful_result_keeps_verified_improvement(monkeypatch, successes):
     assert row['best_public_score'] == pytest.approx(26 * 0.083)
 
 
-def test_solver_failure_keeps_verified_incumbent(monkeypatch):
+@pytest.mark.parametrize('failure_time, expected_status', [
+    (0.5, 'solver_failed'),
+    (1.0, 'budget_exhausted'),
+    (2.0, 'budget_exhausted'),
+])
+def test_solver_failure_keeps_verified_incumbent(monkeypatch, failure_time, expected_status):
     import scipy.optimize
 
+    now = 0.0
+
     def fail(*args, **kwargs):
+        nonlocal now
+        now = failure_time
         raise RuntimeError('solver failed')
 
     monkeypatch.setattr(scipy.optimize, 'minimize', fail)
-    row = baseline.run_circle_packing(seed=1, budget_seconds=10, max_starts=2)['runs'][0]
-    assert row['status'] == 'solver_failed' and row['starts'] == 1
+    row = baseline.run_circle_packing(seed=1, budget_seconds=1, max_starts=2,
+                                      clock=lambda: now)['runs'][0]
+    assert row['status'] == expected_status
+    assert row['elapsed_seconds'] == failure_time
+    assert row['starts'] == 1
+    assert row['solver_results'] == []
     assert row['best_public_score'] == pytest.approx(2.08)
 
 

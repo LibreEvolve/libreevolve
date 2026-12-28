@@ -171,3 +171,30 @@ def test_rewrite_during_accumulation_is_detected_on_next_refresh(tmp_path, monke
     monkeypatch.setattr(reader, "_accumulate", rewrite_after_accumulate)
     assert reader.snapshot().backends == {"old": 1}
     assert reader.snapshot().backends == {"new": 1}
+
+
+def test_backend_counts_keep_slot_and_name_across_refreshes(tmp_path):
+    path = tmp_path / "llm_calls.jsonl"
+    reader = WatchReader(tmp_path)
+    name = "ollama:" + "x" * 60
+    append(path, {"backend_idx": 1, "backend_name": name})
+    append(path, {"backend_idx": 0, "backend_name": name})
+    reader.snapshot()
+    append(path, {"backend_idx": 1, "backend_name": name})
+    append(path, {"backend_idx": 1, "backend_name": "other"})
+    append(path, {"backend_name": name})
+    snapshot = reader.snapshot()
+    assert snapshot.backends == {
+        (0, name): 1, (1, name): 2, (1, "other"): 1, name: 1,
+    }
+    lines = render_snapshot(snapshot).splitlines()
+    assert f"  [0] {name[:48]}: 1" in lines
+    assert f"  [1] {name[:48]}: 2" in lines
+    assert f"  {name[:48]}: 1" in lines
+
+
+def test_invalid_backend_indices_fall_back_to_name(tmp_path):
+    path = tmp_path / "llm_calls.jsonl"
+    for index in (None, True, -1, 1.0, "1", [], 1):
+        append(path, {"backend_idx": index, "backend_name": "arm"})
+    assert WatchReader(tmp_path).snapshot().backends == {"arm": 6, (1, "arm"): 1}

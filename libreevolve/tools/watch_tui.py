@@ -55,6 +55,10 @@ def _number(value: object) -> bool:
             and (not isinstance(value, float) or math.isfinite(value)) and value >= 0)
 
 
+# Older call records identify the backend by name alone.
+_BackendKey = tuple[int, str] | str
+
+
 @dataclass
 class _Stream:
     identity: tuple[int, int] | None = None
@@ -65,7 +69,7 @@ class _Stream:
     history_count: int = 0
     valid_count: int = 0
     island_best: dict[int, float] = field(default_factory=dict)
-    backends: dict[str, int] = field(default_factory=dict)
+    backends: dict[_BackendKey, int] = field(default_factory=dict)
     tokens_reported: int | None = None
     calls_without_tokens: int = 0
 
@@ -75,7 +79,7 @@ class WatchSnapshot:
     history_count: int
     valid_count: int
     island_best: dict[int, float]
-    backends: dict[str, int]
+    backends: dict[_BackendKey, int]
     tokens_reported: int | None
     calls_without_tokens: int
     consumed: dict[str, int | float]
@@ -171,7 +175,11 @@ class WatchReader:
         elif row.get("record_type", "call") == "call":
             backend = row.get("backend_name")
             backend = backend if isinstance(backend, str) and backend else "unknown"
-            state.backends[backend] = state.backends.get(backend, 0) + 1
+            index = row.get("backend_idx")
+            key: _BackendKey = backend
+            if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
+                key = (index, backend)
+            state.backends[key] = state.backends.get(key, 0) + 1
             usage = row.get("usage")
             tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
             if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
@@ -186,6 +194,10 @@ def _safe(value: object, limit: int = 48) -> str:
                    for ch in text[:limit])
 
 
+def _backend_order(key: _BackendKey) -> tuple[int, str]:
+    return key if isinstance(key, tuple) else (-1, key)
+
+
 def render_snapshot(snapshot: WatchSnapshot) -> str:
     """Render bounded fields as plain text, without terminal control sequences."""
     lines = ["Run snapshot (independent artifact reads)",
@@ -196,8 +208,13 @@ def render_snapshot(snapshot: WatchSnapshot) -> str:
     if len(snapshot.island_best) > 20:
         lines.append("  ...")
     lines.append("Backend selections (call records):")
-    for backend, count in sorted(snapshot.backends.items())[:20]:
-        lines.append(f"  {_safe(backend)}: {_safe(count)}")
+    for key in sorted(snapshot.backends, key=_backend_order)[:20]:
+        if isinstance(key, tuple):
+            index, name = key
+            label = f"[{_safe(index)}] {_safe(name)}"
+        else:
+            label = _safe(key)
+        lines.append(f"  {label}: {_safe(snapshot.backends[key])}")
     if len(snapshot.backends) > 20:
         lines.append("  ...")
     tokens = "unknown" if snapshot.tokens_reported is None else _safe(snapshot.tokens_reported)

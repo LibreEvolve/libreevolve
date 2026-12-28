@@ -10,7 +10,8 @@ representatives, not the separate elite, metric, or Pareto archives.
 
 The SVG displays axes 0 and 1 at a fixed index of axis 2, with y increasing
 upwards. Empty cells and occupied cells with zero score have distinct fills.
-All functions consume snapshots without modifying them.
+All functions consume snapshots without modifying them. Each occupied cell
+must have a valid program ID unique across the entire grid.
 SVG slices are limited to 10,000 cell rectangles.
 """
 
@@ -22,6 +23,8 @@ import math
 import sys
 from fractions import Fraction
 from typing import Any
+
+from libreevolve.population.program import validate_program_identity
 
 
 def _number(value: object, field: str) -> float:
@@ -66,7 +69,8 @@ def _read(snapshot: object) -> tuple[int, list[str], list[dict[str, Any]]]:
     records = snapshot.get("cells")
     if not isinstance(records, list):
         raise ValueError("cells must be a list")
-    seen: set[tuple[int, ...]] = set()
+    seen_cells: set[tuple[int, ...]] = set()
+    seen_program_ids: set[str] = set()
     cells = []
     for record in records:
         if not isinstance(record, dict):
@@ -76,9 +80,14 @@ def _read(snapshot: object) -> tuple[int, list[str], list[dict[str, Any]]]:
                 or any(type(c) is not int or not 0 <= c < bins for c in coord)):
             raise ValueError("cell coordinates must be three bin indices")
         key = tuple(coord)
-        if key in seen:
+        if key in seen_cells:
             raise ValueError("duplicate cell coordinates")
-        seen.add(key)
+        seen_cells.add(key)
+        program_id = record.get("program_id")
+        validate_program_identity(program_id)
+        if program_id in seen_program_ids:
+            raise ValueError("duplicate program id")
+        seen_program_ids.add(program_id)
         score = _number(record.get("selection_score"), "selection_score")
         # Clamp before subtraction, avoiding overflow on out-of-bound scores.
         clamped = min(hi, max(lo, score))

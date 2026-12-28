@@ -233,6 +233,32 @@ def test_invalid_cells(cells):
         illumination_report(snapshot(cells))
 
 
+@pytest.mark.parametrize("generate", [illumination_report, report_json, render_svg])
+def test_missing_program_id(generate):
+    state = snapshot([((0, 0, 0), 5)])
+    del state["cells"][0]["program_id"]
+    with pytest.raises(ValueError, match="Program id"):
+        generate(state)
+
+
+@pytest.mark.parametrize("generate", [illumination_report, report_json, render_svg])
+@pytest.mark.parametrize("program_id", [None, [], "bad/id", "a" * 129])
+def test_invalid_program_id(generate, program_id):
+    state = snapshot([((0, 0, 0), 5)])
+    state["cells"][0]["program_id"] = program_id
+    with pytest.raises(ValueError, match="Program id"):
+        generate(state)
+
+
+@pytest.mark.parametrize("generate", [illumination_report, report_json, render_svg])
+def test_duplicate_program_id_across_slices(generate):
+    state = snapshot([((0, 0, 0), 5), ((1, 0, 1), 8)])
+    first, second = state["cells"]
+    second["program_id"] = first["program_id"]
+    with pytest.raises(ValueError, match="duplicate program id"):
+        generate(state)
+
+
 @pytest.mark.parametrize('index', [-1, 2, 0.0, True])
 def test_invalid_slice(index):
     with pytest.raises(ValueError):

@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -216,6 +217,8 @@ def test_corrupt_entry_reads_are_bounded(tmp_path, monkeypatch, directory):
             return self
         def __exit__(self, *args):
             return self.stream.__exit__(*args)
+        def fileno(self):
+            return self.stream.fileno()
         def read(self, size=-1):
             read_sizes.append(size)
             return self.stream.read(size)
@@ -282,8 +285,8 @@ def test_linked_store_directory_rejects_reads_and_redirected_writes(tmp_path, di
 
 
 @pytest.mark.parametrize("directory", ["objects", "indexes"])
-@pytest.mark.parametrize("kind", ["matching link", "dangling link", "directory"])
-def test_reject_non_regular_digest_entries(tmp_path, directory, kind):
+@pytest.mark.parametrize("kind", ["matching link", "dangling link", "hard link", "directory"])
+def test_reject_unsafe_digest_entries(tmp_path, directory, kind):
     store = CASWorkspaceStore(tmp_path / "run")
     workspace = CandidateWorkspace.from_code("hello")
     key = store.save(workspace)
@@ -293,6 +296,8 @@ def test_reject_non_regular_digest_entries(tmp_path, directory, kind):
     entry.rename(outside)
     if kind == "directory":
         entry.mkdir()
+    elif kind == "hard link":
+        entry.hardlink_to(outside)
     else:
         if kind == "dangling link":
             outside.unlink()
@@ -310,3 +315,32 @@ def test_reject_junction_before_creating_objects(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="link"):
         store.save(CandidateWorkspace.from_code("hello"))
     assert not list(store.run_dir.iterdir())
+
+
+def test_concurrent_publication_finishes_before_reuse(tmp_path, monkeypatch):
+    store = CASWorkspaceStore(tmp_path)
+    workspace = CandidateWorkspace.from_code("hello")
+    key = store.save(workspace)
+    index = tmp_path / "indexes" / key
+    temporary = index.with_name(".tmp-publisher")
+    temporary.hardlink_to(index)
+
+    # Model the publishing writer removing its temporary name during retry.
+    monkeypatch.setattr("time.sleep", lambda delay: temporary.unlink())
+    assert store.save(workspace) == key
+    assert not temporary.exists()
+
+
+def test_reject_extra_link_created_during_publication(tmp_path, monkeypatch):
+    store = CASWorkspaceStore(tmp_path / "run")
+    link = os.link
+
+    def publish_shared(source, target):
+        link(source, target)
+        link(source, tmp_path / "outside")
+
+    monkeypatch.setattr(os, "link", publish_shared)
+    with pytest.raises(ValueError, match="link"):
+        store.save(CandidateWorkspace.from_code("hello"))
+    assert not (store.run_dir / "indexes").exists()
+    assert not list((store.run_dir / "objects").glob(".tmp-*"))

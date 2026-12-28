@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import time
 
 from libreevolve.core.candidate import (
     CandidateWorkspace,
@@ -58,6 +59,16 @@ class CASWorkspaceStore:
         if not stat.S_ISREG(target.lstat().st_mode):
             raise ValueError(f"CAS entry must be a regular file: {directory}/{digest}")
         with target.open("rb") as stream:
+            # A concurrent publisher briefly owns a second name between
+            # link and unlink. Wait at most 255 ms for that name to go away.
+            info = os.fstat(stream.fileno())
+            for attempt in range(8):
+                if info.st_nlink != 2:
+                    break
+                time.sleep(0.001 * 2**attempt)
+                info = os.fstat(stream.fileno())
+            if info.st_nlink != 1:
+                raise ValueError(f"CAS entry has unexpected hard links: {directory}/{digest}")
             data = stream.read(limit + 1)
         if len(data) > limit or (size is not None and len(data) != size) or _digest(data) != digest:
             raise ValueError(f"Corrupt {directory} entry: {digest}")
@@ -81,9 +92,9 @@ class CASWorkspaceStore:
                 os.link(temp, target)
             except FileExistsError:
                 pass
-            self._read(directory, digest, len(data))
         finally:
             os.unlink(temp)
+        self._read(directory, digest, len(data))
         return digest
 
     def save(self, workspace: CandidateWorkspace) -> str:

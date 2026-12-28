@@ -1,4 +1,5 @@
 """Offline tests for the synthetic portfolio scoring layer."""
+from fractions import Fraction
 from itertools import permutations
 
 import numpy as np
@@ -183,3 +184,74 @@ def test_invalid_scenario_parameters(kwargs):
 def test_invalid_cvar_returns(returns):
     with pytest.raises(ValueError):
         empirical_cvar(returns)
+
+
+@pytest.mark.parametrize("in_scenarios", [True, False])
+def test_projections_preserve_cancellation_in_every_asset_order(in_scenarios):
+    weights = [0.25] * 4
+    constant = [0.125] * 4
+    for row in permutations([1e16, -1, -1e16, 0]):
+        expected, sample = (constant, row) if in_scenarios else (row, constant)
+        assert score_allocation(weights, expected, [sample], weights, 0) == -0.125
+
+
+@pytest.mark.parametrize("dtype", ["datetime64[ns]", "timedelta64[ns]"])
+@pytest.mark.parametrize("field", ["weights", "prev_weights", "expected_returns",
+                                   "scenarios", "portfolio_returns"])
+def test_temporal_arrays_rejected(dtype, field):
+    data = np.array([1, 0], dtype=dtype)
+    with pytest.raises(ValueError, match=field):
+        if field == "portfolio_returns":
+            empirical_cvar(data)
+        elif field == "weights":
+            validate_allocation(data, 2, [1, 0], 0)
+        elif field == "prev_weights":
+            validate_allocation([1, 0], 2, data, 0)
+        elif field == "expected_returns":
+            score_allocation([1, 0], data, [[0, 0]], [1, 0], 0)
+        else:
+            score_allocation([1, 0], [0, 0], data[None, :], [1, 0], 0)
+
+
+@pytest.mark.skipif(np.finfo(np.longdouble).nmant <= np.finfo(float).nmant,
+                    reason="long double has no extra precision")
+def test_longdouble_turnover_boundaries():
+    half = np.longdouble(0.5)
+    below = np.nextafter(half, np.longdouble(0))
+    with pytest.raises(ValueError, match="turnover"):
+        validate_allocation([0.75, 0.25], 2, [half, half], below)
+    delta = np.spacing(half)
+    trade = np.array([half + delta, half - delta])
+    validate_allocation(trade, 2, [half, half], 2 * delta)
+    for current, previous in [(trade, [half, half]), ([half, half], trade)]:
+        with pytest.raises(ValueError, match="turnover"):
+            validate_allocation(current, 2, previous, 0)
+
+
+@pytest.mark.parametrize("dtype", ["datetime64[ns]", "timedelta64[ns]"])
+def test_temporal_rows_rejected_in_mixed_scenarios(dtype):
+    rows = [np.array([1, 0], dtype=dtype), [0.0, 0.0]]
+    with pytest.raises(ValueError, match="scenarios"):
+        score_allocation([1, 0], [0, 0], rows, [1, 0], 0)
+
+
+def test_duration_is_neither_a_cap_nor_an_integer_parameter():
+    duration = np.timedelta64(1, "ns")
+    with pytest.raises(ValueError, match="turnover_limit"):
+        validate_allocation([1], 1, [1], duration)
+    with pytest.raises(ValueError, match="n_assets"):
+        validate_allocation([1], duration, [1], 0)
+    with pytest.raises(ValueError, match="train_seed"):
+        generate_scenario_sets(duration, 2)
+    with pytest.raises(ValueError, match="n_scenarios"):
+        generate_scenario_sets(1, 2, n_scenarios=duration)
+
+
+def test_fractional_constraints_before_float_conversion():
+    tiny = Fraction(1, 2**1100)
+    with pytest.raises(ValueError, match="nonnegative"):
+        validate_allocation([1, -tiny], 2, [1, 0], 1)
+    with pytest.raises(ValueError, match="sum"):
+        validate_allocation([1, Fraction(1e-7) + tiny], 2, [1, 0], 1)
+    with pytest.raises(ValueError, match="turnover"):
+        validate_allocation([0.75, 0.25], 2, [0.5, 0.5], Fraction(1, 2) - tiny)

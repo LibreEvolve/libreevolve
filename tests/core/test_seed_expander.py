@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 
 import pytest
 
@@ -141,3 +142,37 @@ def test_unchanged_file_section_is_counted_as_unchanged():
     result = expand_initial_seeds(seed, 1, 1, lambda *_: proposal)
     assert result.rejections == {"invalid": 0, "unchanged": 1, "duplicate": 0}
     assert not result.variants
+
+
+@pytest.mark.parametrize("rejection", ["unchanged", "duplicate"])
+def test_identical_binary_replacement_does_not_fill_batch(rejection):
+    seed = CandidateWorkspace(
+        files={"main.py": "x = 1\n"},
+        static_files=[{
+            "path": "fixture.bin",
+            "kind": "binary",
+            "sha256": hashlib.sha256(b"old").hexdigest(),
+            "bytes": 3,
+            "source_kind": "direct_workspace_record",
+            "mutation_policy": "llm_editable",
+            "content_b64": "b2xk",
+        }],
+    )
+    digest = canonical_workspace_sha256(seed)
+    text_edit = "<<<FILE main.py\nx = 2\n>>>FILE\n"
+    same_binary = "<<<FILE STATIC fixture.bin\nb2xk\n>>>FILE"
+    new_binary = "<<<FILE STATIC fixture.bin\nbmV3\n>>>FILE"
+    if rejection == "duplicate":
+        edits = [text_edit, text_edit + same_binary, new_binary]
+    else:
+        edits = [same_binary, new_binary]
+
+    result = expand_initial_seeds(
+        seed, len(edits) - 1, len(edits), lambda _, i: Proposal(edits[i - 1], "full")
+    )
+
+    assert result.rejections[rejection] == 1
+    assert result.stop_reason == "batch_full"
+    assert result.attempts == len(edits)
+    assert result.variants[-1].workspace.static_files[0]["content_b64"] == "bmV3"
+    assert result.seed_digest == canonical_workspace_sha256(seed) == digest

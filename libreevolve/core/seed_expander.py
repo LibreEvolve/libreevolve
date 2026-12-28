@@ -10,7 +10,12 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from typing import Literal
 
-from libreevolve.core.candidate import MUTATION_MODES, CandidateWorkspace, apply_workspace_mutation
+from libreevolve.core.candidate import (
+    MUTATION_MODES,
+    CandidateWorkspace,
+    apply_workspace_mutation,
+    workspace_tree_sha256,
+)
 from libreevolve.core.evaluation_operation import canonical_workspace_sha256
 
 
@@ -40,6 +45,11 @@ class SeedExpansionResult:
     stop_reason: Literal["batch_full", "attempt_limit", "budget_exhausted"]
 
 
+def _content_key(workspace: CandidateWorkspace) -> tuple[str, str]:
+    """Compare the entry point and materialized files independently of provenance."""
+    return workspace.primary_file, workspace_tree_sha256(workspace)
+
+
 def expand_initial_seeds(
     seed: CandidateWorkspace,
     requested: int,
@@ -61,7 +71,8 @@ def expand_initial_seeds(
     seed_record = seed.to_dict()
     original = CandidateWorkspace.from_dict(seed_record)
     seed_digest = canonical_workspace_sha256(original)
-    seen = {seed_digest}
+    seed_key = _content_key(original)
+    seen: set[tuple[str, str]] = set()
     variants: list[ExpandedSeed] = []
     rejections = {"invalid": 0, "unchanged": 0, "duplicate": 0}
     attempts = 0
@@ -83,13 +94,13 @@ def expand_initial_seeds(
             unchanged = error == "no_valid_changes" or error.endswith(":no_valid_changes")
             rejections["unchanged" if unchanged else "invalid"] += 1
             continue
-        digest = canonical_workspace_sha256(child)
-        if digest == seed_digest:
+        key = _content_key(child)
+        if key == seed_key:
             rejections["unchanged"] += 1
-        elif digest in seen:
+        elif key in seen:
             rejections["duplicate"] += 1
         else:
-            seen.add(digest)
+            seen.add(key)
             variants.append(ExpandedSeed(child))
     if len(variants) == requested:
         stop_reason = "batch_full"

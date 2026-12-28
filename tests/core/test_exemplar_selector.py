@@ -1,5 +1,6 @@
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from libreevolve.core.exemplar_selector import HistoricalRecord, select_exemplars
@@ -52,6 +53,32 @@ def test_only_valid_comparable_training_pairs_with_recoverable_edits():
     assert [e.child_id for e in choose([p, *candidates])] == ['good']
     assert choose([replace(p, is_valid=False), *candidates]) == ()
     assert choose([replace(p, partition='held_out'), *candidates]) == ()
+
+
+def test_unsigned_scores_cannot_wrap_in_gain_or_ranking():
+    # Keep adjacent integers distinguishable even above float precision.
+    high = 2**64 - 2
+    records = [record('p', np.uint64(5), code('target', 0)),
+               record('worse', np.uint64(4), code('target', 1), 'p'),
+               record('better', np.uint64(8), code('target', 2), 'p'),
+               record('q', np.uint64(high), code('target', 3)),
+               record('close', np.uint64(high + 1), code('target', 4), 'q')]
+    selected = choose(records)
+    assert [(e.child_id, e.gain) for e in selected] == [('better', 3), ('close', 1)]
+    assert all(type(e.gain) in (int, float) for e in selected)
+
+
+@pytest.mark.parametrize('low, high', [
+    pytest.param(0, 10**400, id='child'),
+    pytest.param(-10**400, 0, id='parent'),
+    pytest.param(-10**308, 10**308, id='gain'),
+])
+def test_unrepresentable_score_or_gain_skips_only_its_pair(low, high):
+    records = [record('p', low, code('target', 0)),
+               record('overflow', high, code('target', 1), 'p'),
+               record('q', 1, code('target', 2)),
+               record('good', 2, code('target', 3), 'q')]
+    assert [e.child_id for e in choose(records)] == ['good']
 
 
 def test_guard_blocks_material_and_oversized_examples_are_skipped():
@@ -251,6 +278,36 @@ def test_guard_ignores_unchanged_sibling(prefix, before, after):
     guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
     assert guard.check({}, {'other.py': 'x = 1'}) is None
     assert guard.check({}, {'other.py': 'y = 2'})['action'] == 'rejected'
+
+
+@pytest.mark.parametrize('prefix', ['', 'def run():\n    ', 'if ready: '])
+@pytest.mark.parametrize('before, after', [
+    ('start(1); finish(2)', 'finish(2); start(1)'),
+    ('start(1); start(1); finish(2)', 'start(1); finish(2); start(1)'),
+    ('start(1); finish(2); x = 0', 'finish(2); start(1); x = 7'),
+])
+def test_guard_detects_reordered_siblings_as_a_sequence(prefix, before, after):
+    context = 'import math\n' + prefix
+    example = choose([record('p', 0, context + before),
+                      record('c', 1, context + after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    for sequence in ('start(1); finish(2)', 'finish(2); start(1)'):
+        candidate = 'import random\n' + sequence
+        assert guard.check({}, {'other.py': candidate})['action'] == 'rejected'
+        renamed = candidate.replace('start', 'open_file').replace('finish', 'close_file')
+        assert guard.check({}, {'other.py': renamed})['action'] == 'rejected'
+    for single in ('start(1)', 'finish(2)'):
+        assert guard.check({}, {'other.py': single}) is None
+
+
+def test_guard_keeps_string_expression_in_reordered_sequence():
+    before = 'import math\n"label"; tick(4)'
+    after = 'import math\ntick(4); "label"'
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    for sequence in ('"label"; next_tick(4)', 'next_tick(4); "label"'):
+        assert guard.check({}, {'other.py': 'import random\n' + sequence})['action'] == 'rejected'
+    assert guard.check({}, {'other.py': 'tick(4)'}) is None
 
 
 @pytest.mark.parametrize('assignment', ['result = x * 7', 'answer = y * 7'])

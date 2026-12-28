@@ -5,16 +5,16 @@ caller supplies that provenance and a token counter for the exact concatenation
 of example texts (joined with a newline). Rendering must budget its own wrapper,
 register the returned copy examples, and run the leak guard on the final prompt.
 The caller must reserve guard capacity for any other configured examples.
-Changed Python statements (including nested definitions) and changed text runs
-are also fingerprinted. Non-Python files and their changed runs use only token
-matching. Edits exceeding the guard limits are skipped. These
-fingerprints detect whole regions, not arbitrary fragments of a region.
+Changed Python statements, reordered sibling sequences within replaced runs,
+and changed text runs are also fingerprinted. Non-Python files and their changed
+runs use only token matching. Edits exceeding the guard limits are skipped.
+Fingerprints cover complete regions and can miss fragments of a region.
 """
 
 from __future__ import annotations
 
 import ast
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -23,7 +23,7 @@ from io import StringIO
 import json
 import math
 import re
-from numbers import Real
+from numbers import Integral, Real
 from textwrap import dedent
 
 from libreevolve.core.candidate import extract_evolve_blocks, validate_evolve_blocks
@@ -68,12 +68,21 @@ def _named_blocks(files: Mapping[str, str]) -> dict[tuple[str, str], str]:
     return result
 
 
+def _finite_number(value: object) -> int | float | None:
+    """Use Python arithmetic without rounding adjacent large integers together."""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    try:
+        number = int(value) if isinstance(value, Integral) else float(value)
+        return number if math.isfinite(number) else None
+    except (OverflowError, ValueError):
+        return None
+
+
 def _valid(record: HistoricalRecord) -> bool:
     return (isinstance(record.id, str) and bool(record.id)
             and record.is_valid is True and record.partition == 'training'
             and isinstance(record.score_key, str) and bool(record.score_key)
-            and isinstance(record.score, Real) and not isinstance(record.score, bool)
-            and math.isfinite(record.score)
             and isinstance(record.files, Mapping)
             and all(isinstance(k, str) and isinstance(v, str)
                     for k, v in record.files.items()))
@@ -82,42 +91,56 @@ def _valid(record: HistoricalRecord) -> bool:
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
-def _python_regions(
-    text: str, lines: list[str],
-) -> list[tuple[ast.stmt, int, int]]:
-    """Locate every statement, including nested statements and decorators."""
+def _python_bodies(text: str) -> list[list[ast.stmt]]:
+    """Keep each statement list together, including nested suites."""
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return []
-    regions = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.stmt):
-            continue
-        if node.end_lineno is None or node.end_col_offset is None:
-            continue
-        start = node.lineno - 1
-        if isinstance(node, _DEFINITIONS) and node.decorator_list:
-            # A parenthesized decorator expression can start below its @.
-            start = node.decorator_list[0].lineno - 1
-            while start and not lines[start].lstrip().startswith('@'):
-                start -= 1
-        regions.append((node, start, node.end_lineno))
-    return regions
+    return [body for parent in ast.walk(tree) for _, body in ast.iter_fields(parent)
+            if isinstance(body, list) and body and isinstance(body[0], ast.stmt)]
 
 
-def _statement_text(lines: list[str], node: ast.stmt, start: int, end: int) -> str:
+def _statement_start(lines: list[str], node: ast.stmt) -> int:
+    start = node.lineno - 1
+    if isinstance(node, _DEFINITIONS) and node.decorator_list:
+        # A parenthesized decorator expression can start below its @.
+        start = node.decorator_list[0].lineno - 1
+        while start and not lines[start].lstrip().startswith('@'):
+            start -= 1
+    return start
+
+
+def _statement_text(lines: list[str], first: ast.stmt, last: ast.stmt) -> str:
     # AST columns count UTF-8 bytes. Keep multiline string contents intact.
-    rows = lines[start:end]
-    rows[-1] = rows[-1].encode('utf-8')[:node.end_col_offset].decode('utf-8')
-    if not isinstance(node, _DEFINITIONS):
-        rows[0] = rows[0].encode('utf-8')[node.col_offset:].decode('utf-8')
+    rows = lines[_statement_start(lines, first):last.end_lineno]
+    rows[-1] = rows[-1].encode('utf-8')[:last.end_col_offset].decode('utf-8')
+    if not isinstance(first, _DEFINITIONS):
+        rows[0] = rows[0].encode('utf-8')[first.col_offset:].decode('utf-8')
     return ''.join(rows)
+
+
+def _reordered_sequences(
+    body: list[ast.stmt], positions: dict[ast.stmt, int],
+) -> Iterator[list[ast.stmt]]:
+    """Find the smallest contiguous groups whose matched siblings changed order."""
+    matches = [(i, positions[node]) for i, node in enumerate(body) if node in positions]
+    ordered = sorted(position for _, position in matches)
+    start = 0
+    furthest = -1
+    for i, (index, position) in enumerate(matches):
+        furthest = max(furthest, position)
+        # Once the two prefixes contain the same matches, no later sibling
+        # has moved across this boundary. A singleton stayed in order.
+        if furthest == ordered[i]:
+            if start < i:
+                yield body[matches[start][0]:index + 1]
+            start = i + 1
 
 
 def _changed_regions(
     before: str | None, after: str | None, *, is_python: bool,
-) -> Iterator[tuple[str, ast.stmt | None]]:
+) -> Iterator[tuple[str, ast.stmt | list[ast.stmt] | None]]:
     """Yield changed statements for Python and changed line runs otherwise."""
     sides = (before or '', after or '')
     # Python AST rows count only universal newlines, even inside comments.
@@ -138,31 +161,41 @@ def _changed_regions(
                 for offset, row in enumerate(rows):
                     anchors[side][row] = (i, offset if tag == 'equal' else None)
 
-        regions = [_python_regions(text, lines[i]) for i, text in enumerate(sides)]
+        bodies = [_python_bodies(text) for text in sides]
         statements = [{}, {}]
-        for side, nodes in enumerate(regions):
-            for node, start, end in nodes:
+        for side, suites in enumerate(bodies):
+            nodes = sorted((node for body in suites for node in body),
+                           key=lambda node: (node.lineno, node.col_offset))
+            for node in nodes:
                 run, offset = anchors[side][node.lineno - 1]
                 column = node.col_offset if offset is not None else None
-                source = _statement_text(lines[side], node, start, end)
+                source = _statement_text(lines[side], node, node)
                 statements[side][node] = (run, offset, column, source)
 
-        for side, nodes in enumerate(regions):
-            other = Counter(statements[1 - side].values())
+        for side, suites in enumerate(bodies):
+            # Pair repeated statements in source order. The run in each key
+            # keeps matches from crossing an unchanged line.
+            other = defaultdict(deque)
+            for position, key in enumerate(statements[1 - side].values()):
+                other[key].append(position)
+            positions = {}
             covered = set()
-            for node, start, end in nodes:
-                key = statements[side][node]
-                unchanged = other[key] > 0
-                if unchanged:
-                    other[key] -= 1
-                overlaps = {i for i, (a, b) in enumerate(spans[side]) if start < b and a < end}
+            for node, key in statements[side].items():
+                start = _statement_start(lines[side], node)
+                overlaps = {i for i, (a, b) in enumerate(spans[side])
+                            if start < b and a < node.end_lineno}
                 covered.update(overlaps)
+                if other[key]:
+                    positions[node] = other[key].popleft()
                 # A deletion can leave no changed rows on the shorter side,
                 # even at a compound statement's end. Compare both complete
                 # statements when both files parsed, falling back to line
                 # overlap when the opposite file has no usable statements.
-                if not unchanged and (overlaps or statements[1 - side]):
+                elif overlaps or statements[1 - side]:
                     yield key[-1], node
+            for body in suites:
+                for group in _reordered_sequences(body, positions):
+                    yield _statement_text(lines[side], group[0], group[-1]), group
             spans[side] = [span for i, span in enumerate(spans[side]) if i not in covered]
     for side, runs in enumerate(spans):
         for start, end in runs:
@@ -188,15 +221,22 @@ def select_exemplars(
     if not isinstance(holdout_guard, HoldoutLeakGuard):
         raise TypeError('holdout_guard is required')
     counts = Counter(r.id for r in records)
-    by_id = {r.id: r for r in records if counts[r.id] == 1 and _valid(r)}
+    by_id = {}
+    for record in records:
+        if counts[record.id] == 1 and _valid(record):
+            score = _finite_number(record.score)
+            if score is not None:
+                by_id[record.id] = (record, score)
     current_names = {name for _, name in _named_blocks(current_parent)}
     ranked = []
-    for child in by_id.values():
-        parent = by_id.get(child.parent_id)
-        if parent is None or parent.id == child.id or parent.score_key != child.score_key:
+    for child, child_score in by_id.values():
+        if child.parent_id not in by_id or child.parent_id == child.id:
             continue
-        gain = child.score - parent.score
-        if not math.isfinite(gain) or gain <= 0:
+        parent, parent_score = by_id[child.parent_id]
+        if parent.score_key != child.score_key:
+            continue
+        gain = _finite_number(child_score - parent_score)
+        if gain is None or gain <= 0:
             continue
         changes = [(path, parent.files.get(path), child.files.get(path))
                    for path in sorted(parent.files.keys() | child.files.keys())
@@ -228,11 +268,11 @@ def select_exemplars(
                 is_python = path.lower().endswith('.py')
                 regions = ((before_text, None), (after_text, None),
                            *_changed_regions(before_text, after_text, is_python=is_python))
-                for j, (content, node) in enumerate(regions):
+                for j, (content, nodes) in enumerate(regions):
                     if content is None or not content.strip():
                         continue
                     example = PromptExample.from_text(
-                        f'exemplar_{digest}_{i}_{j}', content, parsed_statement=node,
+                        f'exemplar_{digest}_{i}_{j}', content, parsed_statement=nodes,
                         token_only=not is_python,
                     )
                     fingerprint = (example.tokens, example.statements)

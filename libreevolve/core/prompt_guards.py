@@ -309,12 +309,14 @@ class PromptExample:
 
     @classmethod
     def from_text(
-        cls, example_id: str, text: str, *, parsed_statement: ast.stmt | None = None,
+        cls, example_id: str, text: str, *,
+        parsed_statement: ast.stmt | list[ast.stmt] | None = None,
         token_only: bool = False,
     ) -> "PromptExample":
         """Skip Python parsing for token-only examples such as configuration files.
 
-        For nested Python source, use the original node to avoid dedenting.
+        For nested Python source, supply the original statement or a list
+        of reordered siblings to avoid dedenting.
         """
         if not isinstance(example_id, str) or not example_id:
             raise ValueError("example_id must be a non-empty string")
@@ -327,6 +329,10 @@ class PromptExample:
             return cls(example_id, tokens, None)
         if parsed_statement is None:
             statements = _canonical_statements_of_source(text)
+        elif isinstance(parsed_statement, list):
+            # A reordered window can start mid-body. Dropping a leading
+            # string as a docstring could fingerprint a lone sibling.
+            statements = _canonical_dump(parsed_statement)
         else:
             body = _strip_docstring([parsed_statement])
             statements = _canonical_dump(body) if body else None

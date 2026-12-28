@@ -84,3 +84,51 @@ def test_arithmetic_overflow_rejected(case):
     result = check_tours(huge, [Route("v", "d", ("c",))])
     assert not result.valid and result.issue == "non_finite_simulation"
     assert result.total_distance is None
+
+
+def test_large_integer_load_is_exact():
+    case = RoutingMap((Depot("d", 0, 0),),
+                      (Customer("c", 0, 0, 2**53 + 1, 0, 1, 0),),
+                      (Vehicle("v", "d", 2**53),))
+    tours = [Route("v", "d", ("c",))]
+    assert check_tours(case, tours).issue == "capacity"
+    allowed = replace(case, vehicles=(Vehicle("v", "d", 2**53 + 1),))
+    assert check_tours(allowed, tours).routes[0].load == 2**53 + 1
+
+
+def test_mixed_demands_do_not_hide_overload():
+    case = RoutingMap((Depot("d", 0, 0),),
+                      (Customer("a", 0, 0, 2**53, 0, 1, 0),
+                       Customer("b", 0, 0, 0.5, 0, 1, 0)),
+                      (Vehicle("v", "d", 2**53),))
+    assert check_tours(case, [Route("v", "d", ("a", "b"))]).issue == "capacity"
+
+
+@pytest.mark.parametrize("depot,customer", [
+    (Depot("d", -(10**308), 0), Customer("c", 10**308, 0, 1, 0, 10**308, 0)),
+    (Depot("d", 0, 0), Customer("c", 0, 0, 1, 10**308, 10**308, 10**308)),
+])
+def test_integer_simulation_overflow_rejected(depot, customer):
+    case = RoutingMap((depot,), (customer,), (Vehicle("v", "d", 1),))
+    result = check_tours(case, [Route("v", "d", ("c",))])
+    assert result.issue == "non_finite_simulation"
+    assert not result.valid and result.total_distance is None
+    assert result.used_vehicles is None and result.routes == ()
+
+
+class SinglePassList(list):
+    def __init__(self, values):
+        super().__init__(values)
+        self.iterator = super().__iter__()
+
+    def __iter__(self):
+        return self.iterator
+
+
+def test_tours_and_stops_are_snapshotted(case, tours):
+    routes = SinglePassList([Route(route.vehicle_id, route.depot_id,
+                                   SinglePassList(route.stops)) for route in tours])
+    result = check_tours(case, routes)
+    assert result.valid
+    assert result.total_distance == 18 and result.used_vehicles == 2
+    assert [len(route.stops) for route in result.routes] == [2, 1]

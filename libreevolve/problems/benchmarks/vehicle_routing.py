@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 
 
@@ -135,12 +136,18 @@ def check_tours(case: RoutingMap, tours: Sequence[Route]) -> TourResult:
 
     if not isinstance(tours, (list, tuple)):
         return invalid("invalid_tours")
+    snapshot = []
     seen_vehicles: set[str] = set()
     seen_customers: set[str] = set()
     for route in tours:
-        if (not isinstance(route, Route) or type(route.vehicle_id) is not str
-                or type(route.depot_id) is not str or not isinstance(route.stops, (list, tuple))):
+        if not isinstance(route, Route):
             return invalid("invalid_route")
+        vehicle_id, depot_id, stops = route.vehicle_id, route.depot_id, route.stops
+        if (type(vehicle_id) is not str or type(depot_id) is not str
+                or not isinstance(stops, (list, tuple))):
+            return invalid("invalid_route")
+        route = Route(vehicle_id, depot_id, tuple(stops))
+        snapshot.append(route)
         if route.depot_id not in depots:
             return invalid("unknown_depot")
         if route.vehicle_id not in vehicles:
@@ -159,36 +166,45 @@ def check_tours(case: RoutingMap, tours: Sequence[Route]) -> TourResult:
     if seen_customers != customers.keys():
         return invalid("missing_customer")
 
-    results = []
-    total = 0.0
-    for route in tours:
-        depot = depots[route.depot_id]
-        vehicle = vehicles[route.vehicle_id]
-        x, y = depot.x, depot.y
-        distance = time = load = 0.0
-        stops = []
-        for stop in route.stops:
-            customer = customers[stop]
-            leg = math.hypot(customer.x - x, customer.y - y)
+    try:
+        results = []
+        total = 0.0
+        for route in snapshot:
+            depot = depots[route.depot_id]
+            vehicle = vehicles[route.vehicle_id]
+            x, y = depot.x, depot.y
+            distance = time = 0.0
+            load = Fraction(0)
+            integer_load = True
+            stops = []
+            for stop in route.stops:
+                customer = customers[stop]
+                leg = math.hypot(customer.x - x, customer.y - y)
+                distance += leg
+                arrival = time + leg
+                start = max(arrival, customer.ready)
+                waiting = start - arrival
+                time = start + customer.service
+                load += Fraction(customer.demand)
+                integer_load = integer_load and type(customer.demand) is int
+                if not all(math.isfinite(v) for v in (leg, distance, arrival, start, waiting, time)):
+                    return invalid("non_finite_simulation")
+                if load > vehicle.capacity:
+                    return invalid("capacity")
+                if start > customer.due:
+                    return invalid("time_window")
+                stops.append(StopResult(stop, arrival, waiting, start, time))
+                x, y = customer.x, customer.y
+            leg = math.hypot(depot.x - x, depot.y - y)
             distance += leg
-            arrival = time + leg
-            start = max(arrival, customer.ready)
-            waiting = start - arrival
-            time = start + customer.service
-            load += customer.demand
-            if not all(math.isfinite(v) for v in (leg, distance, arrival, start, waiting, time, load)):
+            time += leg
+            total += distance
+            if not all(math.isfinite(v) for v in (leg, distance, time, total)):
                 return invalid("non_finite_simulation")
-            if load > vehicle.capacity:
-                return invalid("capacity")
-            if start > customer.due:
-                return invalid("time_window")
-            stops.append(StopResult(stop, arrival, waiting, start, time))
-            x, y = customer.x, customer.y
-        leg = math.hypot(depot.x - x, depot.y - y)
-        distance += leg
-        time += leg
-        total += distance
-        if not all(math.isfinite(v) for v in (leg, distance, time, total)):
-            return invalid("non_finite_simulation")
-        results.append(RouteResult(route.vehicle_id, distance, time, load, tuple(stops)))
-    return TourResult(True, None, total, sum(bool(route.stops) for route in tours), tuple(results))
+            reported_load = int(load) if integer_load else float(load)
+            if not math.isfinite(reported_load):
+                return invalid("non_finite_simulation")
+            results.append(RouteResult(route.vehicle_id, distance, time, reported_load, tuple(stops)))
+    except OverflowError:
+        return invalid("non_finite_simulation")
+    return TourResult(True, None, total, sum(bool(route.stops) for route in snapshot), tuple(results))

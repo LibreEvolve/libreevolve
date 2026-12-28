@@ -208,7 +208,9 @@ offline tests and the "Available today" lists are updated.
   graph verifier checks simple 3- and 4-regular graphs of up to 64 vertices,
   girth, exact independence fractions up to 24 vertices and witness lower
   bounds above that cutoff. It does not provide spectral scoring or a registered
-  benchmark. Research dossiers under
+  benchmark. A standalone multi-depot tour verifier checks supplied maps and
+  routes for feasibility; it does not provide search, scoring, or holdout maps.
+  Research dossiers under
   [docs](README.md#research) are documentation only.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.

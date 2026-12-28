@@ -71,7 +71,7 @@ organized into ten epics. The table separates what is **available today** on
 | Evaluation & Sandboxing | Staged local evaluator cascade; fresh-subprocess verification on named training and held-out cases. **Not a security sandbox.** | Container or VM isolation as an option, never assumed. |
 | Math & Systems Benchmarks | One bundled Python bin-packing task. | Mathematical and systems tasks with honest evaluators. |
 | Multi-Language Runners | Python seed programs and Python validators. | Runners for other languages. |
-| Optional Plugins/ThetaEvolve | None. | Optional, separately installed plugins, including ThetaEvolve-style extensions. |
+| Optional Plugins/ThetaEvolve | Python-only [synthetic hint diagnostics](docs/plugins.md#internal-synthetic-diagnostics). | Optional, separately installed plugins, including ThetaEvolve-style extensions. |
 | Observability & Provenance | Run artifacts, archive and LLM-call logs, git/runtime provenance, HTML report, verified export and sanitized share export. | Dashboards, lineage views and cross-run comparison. |
 
 Planned items carry no schedule, benchmark claim or live-model evidence.

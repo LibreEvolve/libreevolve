@@ -905,6 +905,29 @@ def test_math_roadmap_keeps_both_certificate_and_sign_checks():
     assert "subdivision budget" in available
 
 
+def test_math_roadmap_keeps_routing_and_neighboring_benchmarks_separate():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    assert not any(marker in math for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+    available = math.split("- Planned:", 1)[0]
+    entries = [" ".join(item.split()) for item in available.split("\n- Available today: ")[1:]]
+    routing = next(item for item in entries if "resilient_routing.py" in item)
+    assert "failure sampling and an equal-cost baseline" in routing
+    assert "does not include a training task or held-out topology corpus" in routing
+    packing = next(item for item in entries if "binpacking_distributions.py" in item)
+    assert "training and reporting cases" in packing
+    scheduling = next(item for item in entries if "offline FHE NTT scheduling microbenchmark" in item)
+    knapsack = next(item for item in entries if "online knapsack simulator" in item)
+    assert "exact offline integer oracle" in knapsack
+    schur = next(item for item in entries if "standalone Schur partition checker" in item)
+    assert "coverage and sum-free classes for three, four or five classes" in schur
+    assert "seed generation and bundled CLI integration remain planned" in schur
+    dna = next(item for item in entries if "standalone DNA consensus scorer" in item)
+    assert "Separate synthetic training and held-out fixtures" in dna
+    kuhn = next(item for item in entries if "Kuhn poker oracle" in item)
+    assert len({routing, kuhn, dna, schur, packing, scheduling, knapsack}) == 7
+
+
 def test_roadmap_lists_each_standalone_tool_once_in_its_epic():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     for heading, tool in (
@@ -976,3 +999,15 @@ def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():
     assert "standalone exact verifier bundle" in witness
     assert "Saved-run witness discovery and CLI integration remain planned" in witness
     assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+
+
+def test_roadmap_preserves_routing_and_main_tools_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    for heading, name in (
+        ("7. Math & Systems Benchmarks", "resilient_routing.py"),
+        ("7. Math & Systems Benchmarks", "quantum_decoder.py"),
+        ("4. Prompt Evolution", "harness_ladder.py"),
+        ("9. Optional Plugins/ThetaEvolve", "evox_meta.advise"),
+    ):
+        section = roadmap.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
+        assert name in section.split("- Planned:", 1)[0]

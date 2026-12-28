@@ -497,6 +497,9 @@ offline tests and the "Available today" lists are updated.
   vertex orderings exactly for bandwidth and profile and provides a
   deterministic Cuthill–McKee baseline. Graph generation, held-out
   evaluation and runnable graph benchmark packaging remain planned.
+- Available today: `problems/benchmarks/resilient_routing.py` provides a bounded
+  synthetic routing evaluator with failure sampling and an equal-cost baseline.
+  It does not include a training task or held-out topology corpus.
 - Available today: `problems/benchmarks/cvar_portfolio.py` provides synthetic
   correlated training and stress returns using distinct seeds, allocation
   validation and empirical CVaR scoring offline. The executable problem

@@ -15,6 +15,7 @@ matches its results or has run its experiments.
 Every item in this section is implemented and covered by the offline test suite
 on `main`.
 
+- CPU-only tiled matmul shape harness: `problems/benchmarks/kernel_shape_matrix.py` checks all output-axis divisibility quadrants and independent contraction tails against an untiled oracle, with poisoned padding and negative controls. It does not validate accelerator execution or performance.
 - Source installation from the public checkout.
 - Bounded Python bin-packing initialization and local offline preflight.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account

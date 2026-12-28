@@ -369,7 +369,8 @@ def resolve_openai_client_settings(
     accepted as an argument. ``base_url`` falls back to ``OPENAI_BASE_URL``
     so OpenAI-compatible servers can be selected without code changes.
     Explicit arguments win over environment values for the endpoint,
-    organization and project.
+    organization and project. The credential variable is never used as a
+    fallback for these public settings.
     """
     env = os.environ if environ is None else environ
     api_key_env = validate_api_key_env_name(api_key_env)
@@ -386,9 +387,17 @@ def resolve_openai_client_settings(
             f"{api_key_env} contains surrounding whitespace or line breaks"
         )
 
-    resolved_base_url = base_url if base_url is not None else _env_value(env, OPENAI_BASE_URL_ENV)
-    resolved_org = organization if organization is not None else _env_value(env, OPENAI_ORGANIZATION_ENV)
-    resolved_project = project if project is not None else _env_value(env, OPENAI_PROJECT_ENV)
+    def public_setting(explicit: str | None, name: str) -> str | None:
+        if explicit is not None or name == api_key_env:
+            return explicit
+        value = env.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    resolved_base_url = public_setting(base_url, OPENAI_BASE_URL_ENV)
+    resolved_org = public_setting(organization, OPENAI_ORGANIZATION_ENV)
+    resolved_project = public_setting(project, OPENAI_PROJECT_ENV)
     try:
         if resolved_base_url is not None:
             resolved_base_url = validate_endpoint_url(resolved_base_url, field="base_url")
@@ -405,10 +414,3 @@ def resolve_openai_client_settings(
         organization=resolved_org,
         project=resolved_project,
     )
-
-
-def _env_value(env: Mapping[str, str], name: str) -> str | None:
-    value = env.get(name)
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    return None

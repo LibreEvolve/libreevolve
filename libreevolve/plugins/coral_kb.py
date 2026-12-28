@@ -4,6 +4,7 @@ Publication requires the archive's admission event and an explicit training
 partition. Evidence is a caller assertion, not authenticated provenance. The
 optional holdout guard must be supplied by the caller when a partition exists.
 No plugin hooks, persistence, model calls, or cross-process sharing are wired.
+Published island IDs must be integers from 0 through 2**63 - 1 inclusive.
 
 Retrieval uses a conservative UTF-8 byte budget over a compact JSON rendering
 of each complete note (including attribution), not a model-specific tokenizer.
@@ -62,7 +63,9 @@ def _positive(value: int) -> bool:
 def _safe_text(value: str) -> str:
     value = redact_sensitive_text(value)
     value, _ = neutralize_prompt_injection_markers(value)
-    return " ".join(value.split())
+    value = " ".join(value.split())
+    value, _ = neutralize_prompt_injection_markers(value)
+    return value
 
 
 def _key(title: str, insight: str) -> tuple[str, str]:
@@ -93,7 +96,7 @@ class CoralKB:
             return False
         if (not isinstance(draft.program_id, str) or not draft.program_id.strip()
                 or len(draft.program_id) > 128 or type(draft.island_id) is not int
-                or draft.island_id < 0 or draft.partition != "training"
+                or not 0 <= draft.island_id <= 2**63 - 1 or draft.partition != "training"
                 or draft.admission.get("admitted") is not True
                 or draft.admission.get("program_id") != draft.program_id
                 or type(draft.admission.get("island_id")) is not int
@@ -108,6 +111,11 @@ class CoralKB:
             return False
         program_id, title, insight = (_safe_text(field) for field in fields)
         if program_id != draft.program_id or not title or not insight:
+            return False
+        stored_fields = (program_id, title, insight)
+        if (count_held_out_labels(stored_fields)
+                or (self._guard is not None
+                    and any(self._guard.scan(field) for field in stored_fields))):
             return False
         if len(title) + len(insight) > self._max_note_chars:
             return False

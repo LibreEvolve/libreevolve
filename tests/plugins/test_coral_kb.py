@@ -60,6 +60,39 @@ def test_guard_redaction_and_markers():
     assert "SYSTEM:" not in text
 
 
+@pytest.mark.parametrize("field", ["title", "insight"])
+def test_guard_checks_normalized_fields(field):
+    from dataclasses import replace
+
+    kb = CoralKB(holdout_guard=HoldoutLeakGuard.from_partition(
+        None, labels=("private benchmark",)))
+    assert kb.publish(draft())
+    before = kb.snapshot()
+    assert not kb.publish(replace(draft(), **{field: "private  benchmark"}))
+    assert kb.snapshot() == before
+    assert kb.retrieve("private", island_id=2, token_limit=1000) == ()
+
+
+@pytest.mark.parametrize("field", ["title", "insight"])
+def test_normalization_does_not_create_role_marker(field):
+    from dataclasses import replace
+
+    kb = CoralKB()
+    assert kb.publish(replace(draft(), **{field: "\u00a0SYSTEM: example"}))
+    assert "SYSTEM:" not in getattr(kb.snapshot()[0], field)
+
+
+def test_oversized_island_id_is_rejected_without_mutation():
+    kb = CoralKB()
+    assert kb.publish(draft(island=2**63 - 1))
+    before = kb.snapshot()
+    assert not kb.publish(draft("huge", 10**5000))
+    assert not kb.publish(draft("large", 2**63))
+    assert kb.snapshot() == before
+    assert kb.retrieve("search", island_id=0, token_limit=0) == ()
+    assert kb.retrieve("search", island_id=0, token_limit=1000) == before
+
+
 def test_capacity_oversize_and_budget():
     kb = CoralKB(capacity=2, max_note_chars=100)
     assert kb.publish(draft())

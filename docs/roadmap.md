@@ -474,6 +474,12 @@ offline tests and the "Available today" lists are updated.
 - Available today: the standalone Schur partition checker verifies exact
   coverage and sum-free classes for three, four or five classes; seed
   generation and bundled CLI integration remain planned.
+- Available today: `tools/abstraction_bias_bench.py` compares four candidate
+  abstraction labels using trusted offline trial, model and evaluator callbacks,
+  matched per-seed allowances and independently checked witnesses. Inner and
+  outer evaluations share an allowance. Accounting depends on callbacks routing
+  all work through the supplied meter; this is not a live benchmark or a
+  co-evolution runtime.
 - Available today: opt-in offline bin-packing distribution comparisons in
   `problems/benchmarks/binpacking_distributions.py` generate separate seeded
   training and reporting cases and compare verified packings to L1/L2 bounds.

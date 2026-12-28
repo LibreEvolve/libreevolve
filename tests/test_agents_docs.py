@@ -418,6 +418,18 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     assert any("online knapsack simulator" in entry and entry != packing for entry in entries)
 
 
+def test_roadmap_keeps_abstraction_and_distribution_comparisons():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+    entries = section.split("\n- Available today:")[1:]
+    abstraction = next(entry for entry in entries if "tools/abstraction_bias_bench.py" in entry)
+    packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
+    assert abstraction != packing
+    assert "independently checked witnesses" in abstraction
+    assert "(binpacking-distributions.md)" in packing
+
+
 def test_prompt_evolution_roadmap_keeps_standalone_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
@@ -434,6 +446,7 @@ def test_roadmap_keeps_offline_harness_and_standalone_benchmarks():
     math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
     assert "(offline fixtures only): `tools/harness_ladder.py`" in prompt.split("- Planned:", 1)[0]
     available_math = math.split("- Planned:", 1)[0]
+    assert "`tools/abstraction_bias_bench.py`" in available_math
     assert "`problems/benchmarks/marl_coordination.py`" in available_math
     assert "offline three-tier storage simulator" in available_math
     assert "radial Fourier verifier" in available_math

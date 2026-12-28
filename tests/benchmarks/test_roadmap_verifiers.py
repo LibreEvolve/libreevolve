@@ -23,6 +23,7 @@ def test_standalone_tools_have_separate_roadmap_entries() -> None:
     assert not any(line.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for line in lines)
     for name in (
         "the standalone Schur partition checker",
+        "`tools/abstraction_bias_bench.py`",
         "opt-in offline bin-packing distribution comparisons",
         "the offline FHE NTT scheduling microbenchmark",
     ):

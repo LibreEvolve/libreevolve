@@ -14,3 +14,5 @@ def test_math_benchmark_roadmap_keeps_standalone_utilities():
     assert "optional constant weight; it is not a runnable benchmark example" in section
     assert "standalone integer van der Waerden coloring verifier" in section
     assert "it does not provide a registered benchmark or search" in section
+    assert "tools/abstraction_bias_bench.py" in section
+    assert "offline FHE NTT scheduling microbenchmark" in section

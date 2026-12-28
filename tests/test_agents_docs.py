@@ -98,6 +98,7 @@ def test_roadmap_overview_lists_hint_diagnostics_alongside_standalone_tools():
     assert "[synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)" in available
     assert "`problems/benchmarks/kernel_shape_matrix.py`" in available
     assert "`core/human_steering.py`" in available
+    assert "`consistent_hashing_lb`" in available
     assert "`cyclic_difference_set`" in available
     assert "`erdos_szekeres_points`" in available
     graph = next(item for item in available.split("\n- ") if "`unit_distance_graph`" in item)
@@ -129,9 +130,24 @@ def test_plugin_roadmap_preserves_diagnostics_and_standalone_tools():
     assert "no registry activation" in available
 
 
-def test_standalone_verifier_and_scorer_have_separate_roadmap_entries():
+def test_shard_simulator_roadmap_distinguishes_planned_work():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
-    names = ("erdos_szekeres_points", "cyclic_difference_set", "unit_distance_graph")
+    entry = next(
+        (item for item in available.split("\n- ") if "`consistent_hashing_lb`" in item), ""
+    )
+    description = " ".join(entry.lower().split())
+    assert "standalone synthetic" in description
+    assert "cli registration and held-out evaluation remain planned" in description
+
+
+def test_standalone_examples_have_separate_roadmap_entries():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    names = (
+        "consistent_hashing_lb",
+        "erdos_szekeres_points",
+        "cyclic_difference_set",
+        "unit_distance_graph",
+    )
     entries = available.split("\n- ")
     for name in names:
         matches = [entry for entry in entries if f"`{name}`" in entry]
@@ -157,6 +173,19 @@ def test_unit_distance_graph_roadmap_describes_standalone_scope():
     assert "benchmark registration remains planned" in entry
 
 
+def test_shard_and_unit_distance_entries_survive_merge():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entries = available.split("\n- ")
+    for name, description in (
+        ("`consistent_hashing_lb`", "standalone synthetic simulator"),
+        ("`unit_distance_graph`", "standalone verifier"),
+    ):
+        matches = [" ".join(entry.split()) for entry in entries if name in entry]
+        assert len(matches) == 1
+        assert description in matches[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", available, re.MULTILINE)
+
+
 def test_roadmap_lists_standalone_benchmark_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
@@ -178,6 +207,16 @@ def test_lattice_verifier_coexists_with_main_benchmark_tools():
     assert "`erdos_szekeres_points`" in available
     for capability in ("cache-policy simulator", "van der Waerden coloring verifier", "binary codebook verifier"):
         assert capability in benchmarks
+
+
+def test_shard_and_cache_simulators_remain_documented_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert "`consistent_hashing_lb`" in available
+    assert "standalone synthetic" in available
+    assert "cache-policy simulator" in benchmarks
+    assert "LRU" in benchmarks
 
 
 def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():

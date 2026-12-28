@@ -45,6 +45,9 @@ def _integer_index(value: object, message: str) -> int:
     if isinstance(value, (bool, np.bool_)):
         raise ValueError(message)
     try:
+        # A masked scalar array still exposes its underlying integer to index().
+        if np.ma.is_masked(value):
+            raise ValueError(message)
         return operator.index(value)
     except TypeError as exc:
         raise ValueError(message) from exc

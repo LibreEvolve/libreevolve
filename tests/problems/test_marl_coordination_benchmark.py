@@ -50,7 +50,7 @@ def test_team_mean_rounds_only_after_division():
 
 
 def unexpected_callback(*args):
-    pytest.fail("policy called before payoff validation")
+    pytest.fail("unexpected policy callback")
 
 
 @pytest.mark.parametrize("level", ["game", "table", "row", "scalar"])
@@ -186,14 +186,15 @@ def test_bad_payoffs_rejected_before_callbacks(payoffs):
     assert not called
 
 
-@pytest.mark.parametrize("horizon", [0, -1, True, 1.5, float('nan'), '2', np.timedelta64(1, 'ns')])
+@pytest.mark.parametrize("horizon", [0, -1, True, 1.5, float('nan'), '2',
+                                     np.timedelta64(1, 'ns'), np.ma.array(1, mask=True)])
 def test_invalid_horizons(horizon):
-    with pytest.raises(ValueError):
-        run_game(PAYOFFS, horizon, 0, (choose, choose), (update, update), ({}, {}))
+    with pytest.raises(ValueError, match="horizon"):
+        run_game(PAYOFFS, horizon, 0, (unexpected_callback,) * 2, (unexpected_callback,) * 2, ({}, {}))
 
 
 @pytest.mark.parametrize("action", [True, False, -1, 2, 0.0, float('nan'), '0',
-                                    np.bool_(True), np.timedelta64(1, 'ns')])
+                                    np.bool_(True), np.timedelta64(1, 'ns'), np.ma.array(1, mask=True)])
 @pytest.mark.parametrize("player", [0, 1])
 def test_bad_actions_rejected_without_updates(action, player):
     updated = []
@@ -205,7 +206,7 @@ def test_bad_actions_rejected_without_updates(action, player):
         updated.append(True)
     choices = [good, good]
     choices[player] = bad
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=f"invalid action for player {player}"):
         run_game(PAYOFFS, 1, 0, choices, (record, record), ({}, {}))
     assert not updated
 

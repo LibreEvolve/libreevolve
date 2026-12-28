@@ -20,8 +20,10 @@ def _load(path):
     return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_object)
 
 
-def audit(manifest, inventory, base):
+def audit(manifest, inventory, base, expected_count=None):
     """Return deterministic report; invalid inputs or observations fail closed."""
+    if expected_count is not None and (type(expected_count) is not int or expected_count <= 0):
+        raise ValueError("expected count must be a positive integer")
     errors, records = [], []
     if not isinstance(manifest, list) or not isinstance(inventory, list):
         raise ValueError("manifest and inventory must be arrays")
@@ -43,6 +45,8 @@ def audit(manifest, inventory, base):
             if label == "inventory" and (not isinstance(row["path"], str) or not row["path"]):
                 raise ValueError(f"invalid path: {ident}")
             target[ident] = row
+    if expected_count is not None and len(pins) != expected_count:
+        errors.append(f"expected count: {expected_count}, declared count: {len(pins)}")
     if not pins:
         errors.append("manifest is empty")
     for ident in sorted(pins.keys() | observed.keys()):
@@ -68,13 +72,24 @@ def audit(manifest, inventory, base):
     return {"ok": not errors, "count": len(pins), "sources": records, "errors": errors}
 
 
+def _positive_count(value):
+    try:
+        count = int(value)
+        if count > 0:
+            return count
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected count must be a positive integer")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", help="JSON array of declared pins")
     parser.add_argument("inventory", help="JSON array of local observations")
+    parser.add_argument("--expected-count", type=_positive_count, help="require this many unique declared IDs")
     args = parser.parse_args(argv)
     try:
-        report = audit(_load(args.manifest), _load(args.inventory), Path(args.inventory).resolve().parent)
+        report = audit(_load(args.manifest), _load(args.inventory), Path(args.inventory).resolve().parent, args.expected_count)
     except (OSError, ValueError, UnicodeError) as exc:
         report = {"ok": False, "count": 0, "sources": [], "errors": [str(exc)]}
     print(json.dumps(report, sort_keys=True, indent=2))

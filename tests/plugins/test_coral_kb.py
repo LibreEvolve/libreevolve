@@ -60,15 +60,26 @@ def test_guard_redaction_and_markers():
     assert "SYSTEM:" not in text
 
 
+def test_accepts_similar_words_in_training_notes():
+    kb = CoralKB()
+    assert kb.publish(draft(insight="Hold output buffers until the batch completes"))
+
+
 @pytest.mark.parametrize("guarded", [False, True])
 @pytest.mark.parametrize(("program", "title", "insight"), [
+    ("p1", "Fast search", "held out exact match accuracy = 0.75"),
+    ("p1", "Fast search", "eval_held\tout_top five match accuracy = 0.75"),
+    ("p1", "the held", "out exact match accuracy = 0.75"),
+    ("p1", "HELD\n OUT exact match accuracy = 0.75", "Cache prefixes"),
+    ("held out exact match accuracy = 0.75", "Fast search", "Cache prefixes"),
+    ("p1", "Hold", "out exact match accuracy by category"),
     ("p1", "Fast search", "the held out accuracy = .5"),
     ("p1", "the held", "out accuracy = .5"),
     ("p1", "the held\nout accuracy = .5", "Cache prefixes"),
     ("p1", "the held", "out\naccuracy = .5"),
     ("the held out accuracy = .5", "Fast search", "Cache prefixes"),
 ])
-def test_rejects_held_out_scores_without_evicting_notes(guarded, program, title, insight):
+def test_rejects_held_out_labels_without_evicting_notes(guarded, program, title, insight):
     guard = HoldoutLeakGuard(text_fragments=(("x", "unrelated benchmark"),)) if guarded else None
     kb = CoralKB(capacity=1, holdout_guard=guard)
     assert kb.publish(draft())

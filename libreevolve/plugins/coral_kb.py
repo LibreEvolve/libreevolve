@@ -26,6 +26,10 @@ from libreevolve.core.prompt_context_snapshot import text_held_out_score_labels
 from libreevolve.core.prompt_guards import HoldoutLeakGuard
 from libreevolve.core.redaction import redact_sensitive_text
 
+# The score scanner only sees the last four words of a long metric name.
+# Treat underscores as metric separators as well as ordinary word boundaries.
+_SPACED_HOLDOUT = re.compile(r"(?<![a-z0-9])h[eo]ld\s+out(?![a-z0-9])", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class NoteDraft:
@@ -117,7 +121,7 @@ class CoralKB:
             return True
         _, title, insight = fields
         texts = (*fields, _note_text(title, insight))
-        if any(text_held_out_score_labels(text) for text in texts):
+        if any(_SPACED_HOLDOUT.search(text) or text_held_out_score_labels(text) for text in texts):
             return True
         if self._guard is None:
             return False

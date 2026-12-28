@@ -46,6 +46,7 @@ all = [
     "libreevolve[providers,dotenv,pdf]",
 ]
 dev = [
+    "idna>=3.7,<4",
     "build>=1.2",
     "pre-commit>=4.5",
     "detect-secrets>=1.5",

@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from validate import validate
 
 HERE = Path(__file__).parent
 
@@ -21,6 +22,48 @@ class GraphTests(unittest.TestCase):
 
     def test_valid_fixture(self):
         self.assertEqual(self.run_graph(self.graph).returncode, 0)
+
+    def test_source_urls_are_validated_and_errors_keep_order(self):
+        for url in ('https://[::1', 'https://user@', 'https://:443',
+                    'https://example.org:abc/path', 'https://example.org:65536'):
+            with self.subTest(url=url):
+                source = self.graph['records'][0]
+                source.update(url=url, description='', version='')
+                expected = ['source-example: description required',
+                            'source-example: HTTPS source URL required',
+                            'source-example: version required']
+                self.assertEqual(validate(self.graph), expected)
+                result = self.run_graph(self.graph)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.stderr.splitlines(), expected)
+
+    def test_invalid_host_alone_rejects_graph(self):
+        graph = self.graph
+        for host in ('bad host.example', 'bad\thost.example', 'bad\\host.example',
+                     'bad|host.example', 'bad..example', '-bad.example',
+                     'bad%20host.example', '[2001:db8::1]extra', 'example.org:',
+                     'bad.example\\@good.example', 'bad@user@good.example',
+                     '☃.example', 'xn--n3h.example',
+                     'bad%zz@good.example', 'xn--a.example', 'xn--.example'):
+            with self.subTest(host=host):
+                graph['records'][0]['url'] = f'https://{host}/paper'
+                result = self.run_graph(graph)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.stderr.splitlines(),
+                                 ['source-example: HTTPS source URL required'])
+
+    def test_versioned_https_urls_with_fragments_are_valid(self):
+        for url in ('https://example.org/paper/v2#section-1',
+                    'https://[2001:db8::1]:443/v2#section-1',
+                    'https://faß.de/v2#section-1',
+                    'https://xn--fa-hia.de/v2#section-1',
+                    'https://user:pass%40word@xn--bcher-kva.example/v2#section-1'):
+            with self.subTest(url=url):
+                self.graph['records'][0]['url'] = url
+                self.assertEqual(validate(self.graph), [])
+                self.assertEqual(self.run_graph(self.graph).returncode, 0)
 
     def test_duplicate_id_and_wrong_parent_rejected(self):
         self.graph['records'].append(copy.deepcopy(self.graph['records'][0]))

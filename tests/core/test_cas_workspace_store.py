@@ -122,3 +122,110 @@ def test_failed_atomic_creation_cleans_temporary_file(tmp_path, monkeypatch):
         store.save(CandidateWorkspace.from_code("hello"))
     assert not list((tmp_path / "objects").iterdir())
     assert not (tmp_path / "indexes").exists()
+
+
+def _write_index(root, index):
+    data = json.dumps(index).encode()
+    key = hashlib.sha256(data).hexdigest()
+    (root / "indexes" / key).write_bytes(data)
+    return key
+
+
+@pytest.mark.parametrize("count,size", [(256, 1), (1, 2_000_001), (6, 2_000_000)])
+def test_oversized_static_manifest_rejected_before_object_reads(tmp_path, monkeypatch, count, size):
+    store = CASWorkspaceStore(tmp_path)
+    key = store.save(CandidateWorkspace.from_code("hello"))
+    index = json.loads((tmp_path / "indexes" / key).read_bytes())
+    index["static_files"] = [
+        {"path": f"asset-{i}", "kind": "static", "sha256": "0" * 64, "bytes": size}
+        for i in range(count)
+    ]
+    key = _write_index(tmp_path, index)
+    original_read = store._read
+
+    def read_index_only(directory, *args):
+        assert directory == "indexes", "objects must not be read"
+        return original_read(directory, *args)
+
+    monkeypatch.setattr(store, "_read", read_index_only)
+    with pytest.raises(ValueError):
+        store.load(key)
+
+
+def test_text_limits_checked_while_loading(tmp_path, monkeypatch):
+    store = CASWorkspaceStore(tmp_path)
+    key = store.save(CandidateWorkspace.from_code("hello"))
+    index = json.loads((tmp_path / "indexes" / key).read_bytes())
+    index["files"] = {f"{i}.py": {"sha256": hashlib.sha256(b"hello").hexdigest(), "bytes": 5} for i in range(3)}
+    index["primary_file"] = "0.py"
+    monkeypatch.setattr("libreevolve.core.cas_store.DEFAULT_MAX_CANDIDATE_TOTAL_CHARS", 9)
+    reads = []
+    original_read = store._read
+
+    def track_read(directory, *args):
+        if directory == "objects":
+            reads.append(args[0])
+        return original_read(directory, *args)
+
+    monkeypatch.setattr(store, "_read", track_read)
+    with pytest.raises(ValueError, match="character limit"):
+        store.load(_write_index(tmp_path, index))
+    assert len(reads) == 2
+
+
+def test_object_reads_are_bounded_by_declared_size(tmp_path, monkeypatch):
+    store = CASWorkspaceStore(tmp_path)
+    key = store.save(CandidateWorkspace.from_code("hello"))
+    obj = tmp_path / "objects" / hashlib.sha256(b"hello").hexdigest()
+    obj.write_bytes(b"x" * 10000)
+    from pathlib import Path
+    original_open = Path.open
+    read_sizes = []
+
+    class TrackedFile:
+        def __init__(self, stream):
+            self.stream = stream
+        def __enter__(self):
+            self.stream.__enter__()
+            return self
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+        def read(self, size=-1):
+            read_sizes.append(size)
+            return self.stream.read(size)
+
+    def tracked_open(path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        return TrackedFile(stream) if path == obj else stream
+
+    monkeypatch.setattr(Path, "open", tracked_open)
+    with pytest.raises(ValueError, match="Corrupt"):
+        store.load(key)
+    assert read_sizes == [6]
+
+
+def test_text_file_byte_ceiling_before_object_read(tmp_path, monkeypatch):
+    store = CASWorkspaceStore(tmp_path)
+    key = store.save(CandidateWorkspace.from_code("hello"))
+    index = json.loads((tmp_path / "indexes" / key).read_bytes())
+    index["files"]["main.py"]["bytes"] = 4_000_001
+    key = _write_index(tmp_path, index)
+    original_read = store._read
+
+    def read_index_only(directory, *args):
+        assert directory == "indexes"
+        return original_read(directory, *args)
+
+    monkeypatch.setattr(store, "_read", read_index_only)
+    with pytest.raises(ValueError, match="character limit"):
+        store.load(key)
+
+
+def test_decoded_text_limit_and_multibyte_boundary(tmp_path, monkeypatch):
+    store = CASWorkspaceStore(tmp_path)
+    good = store.save(CandidateWorkspace.from_code("😀" * 4))
+    bad = store.save(CandidateWorkspace.from_code("hello"))
+    monkeypatch.setattr("libreevolve.core.cas_store.DEFAULT_MAX_CANDIDATE_FILE_CHARS", 4)
+    assert store.load(good).code == "😀" * 4
+    with pytest.raises(ValueError, match="character limit"):
+        store.load(bad)

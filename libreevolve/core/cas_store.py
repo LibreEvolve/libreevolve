@@ -15,7 +15,12 @@ from pathlib import Path
 import re
 import tempfile
 
-from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.candidate import (
+    CandidateWorkspace,
+    DEFAULT_MAX_CANDIDATE_FILE_CHARS,
+    DEFAULT_MAX_CANDIDATE_TOTAL_CHARS,
+    validate_candidate_workspace_limits,
+)
 
 _KEY = re.compile(r"[0-9a-f]{64}\Z")
 _SCHEMA = "libreevolve.cas_workspace.v1"
@@ -39,7 +44,8 @@ class CASWorkspaceStore:
 
     def _read(self, directory: str, key: object, size: int | None = None) -> bytes:
         digest = _key(key)
-        data = (self.run_dir / directory / digest).read_bytes()
+        with (self.run_dir / directory / digest).open("rb") as stream:
+            data = stream.read() if size is None else stream.read(size + 1)
         if _digest(data) != digest or (size is not None and len(data) != size):
             raise ValueError(f"Corrupt {directory} entry: {digest}")
         return data
@@ -112,16 +118,29 @@ class CASWorkspaceStore:
                 raise ValueError("Invalid CAS files")
             if not isinstance(index["static_files"], list):
                 raise ValueError("Invalid CAS static files")
+            for item in index["static_files"]:
+                if not isinstance(item, dict) or "content_b64" in item or "source_copy_path" in item:
+                    raise ValueError("Invalid CAS static entry")
+            # Reject oversized manifests before expanding even a single object.
+            validate_candidate_workspace_limits(
+                dict.fromkeys(index["files"], ""), static_files=index["static_files"]
+            )
             files = {}
+            total_chars = 0
             for path, entry in index["files"].items():
                 if not isinstance(entry, dict) or set(entry) != {"sha256", "bytes"}:
                     raise ValueError("Invalid CAS file entry")
                 size = self._size(entry["bytes"])
-                files[path] = self._read("objects", entry["sha256"], size).decode("utf-8")
+                # UTF-8 uses at most four bytes per character.
+                if size > 4 * DEFAULT_MAX_CANDIDATE_FILE_CHARS:
+                    raise ValueError("CAS text file exceeds character limit")
+                content = self._read("objects", entry["sha256"], size).decode("utf-8")
+                total_chars += len(content)
+                if len(content) > DEFAULT_MAX_CANDIDATE_FILE_CHARS or total_chars > DEFAULT_MAX_CANDIDATE_TOTAL_CHARS:
+                    raise ValueError("CAS text exceeds character limit")
+                files[path] = content
             static = []
             for item in index["static_files"]:
-                if not isinstance(item, dict) or "content_b64" in item or "source_copy_path" in item:
-                    raise ValueError("Invalid CAS static entry")
                 entry = dict(item)
                 data = self._read("objects", entry["sha256"], self._size(entry["bytes"]))
                 entry["content_b64"] = base64.b64encode(data).decode("ascii")

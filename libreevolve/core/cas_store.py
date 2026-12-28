@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 
 from libreevolve.core.candidate import (
@@ -21,6 +22,7 @@ from libreevolve.core.candidate import (
     DEFAULT_MAX_CANDIDATE_TOTAL_CHARS,
     validate_candidate_workspace_limits,
 )
+from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
 
 _KEY = re.compile(r"[0-9a-f]{64}\Z")
 _SCHEMA = "libreevolve.cas_workspace.v1"
@@ -43,10 +45,19 @@ class CASWorkspaceStore:
     def __init__(self, run_dir: str | Path):
         self.run_dir = Path(run_dir)
 
+    def _entry_path(self, directory: str, digest: str) -> Path:
+        target = self.run_dir / directory / digest
+        if linked_existing_ancestor(target) is not None or is_path_link(target):
+            raise ValueError(f"CAS path contains a link: {directory}/{digest}")
+        return target
+
     def _read(self, directory: str, key: object, size: int | None = None) -> bytes:
         digest = _key(key)
         limit = _MAX_INDEX_BYTES if size is None else size
-        with (self.run_dir / directory / digest).open("rb") as stream:
+        target = self._entry_path(directory, digest)
+        if not stat.S_ISREG(target.lstat().st_mode):
+            raise ValueError(f"CAS entry must be a regular file: {directory}/{digest}")
+        with target.open("rb") as stream:
             data = stream.read(limit + 1)
         if len(data) > limit or (size is not None and len(data) != size) or _digest(data) != digest:
             raise ValueError(f"Corrupt {directory} entry: {digest}")
@@ -54,9 +65,9 @@ class CASWorkspaceStore:
 
     def _put(self, directory: str, data: bytes) -> str:
         digest = _digest(data)
-        folder = self.run_dir / directory
+        target = self._entry_path(directory, digest)
+        folder = target.parent
         folder.mkdir(parents=True, exist_ok=True)
-        target = folder / digest
         if target.exists():
             self._read(directory, digest, len(data))
             return digest

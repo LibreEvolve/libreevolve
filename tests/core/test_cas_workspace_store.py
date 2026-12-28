@@ -255,3 +255,58 @@ def test_decoded_text_limit_and_multibyte_boundary(tmp_path, monkeypatch):
     assert store.load(good).code == "😀" * 4
     with pytest.raises(ValueError, match="character limit"):
         store.load(bad)
+
+
+def _symlink(path, target):
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Cannot create symlinks: {exc}")
+
+
+@pytest.mark.parametrize("directory", ["parent", "run", "run/objects", "run/indexes"])
+def test_linked_store_directory_rejects_reads_and_redirected_writes(tmp_path, directory):
+    parent = tmp_path / "parent"
+    store = CASWorkspaceStore(parent / "run")
+    key = store.save(CandidateWorkspace.from_code("hello"))
+    folder = parent if directory == "parent" else parent / directory
+    outside = tmp_path / "outside"
+    folder.rename(outside)
+    _symlink(folder, outside)
+    before = set(outside.rglob("*"))
+    with pytest.raises(ValueError, match="link"):
+        store.save(CandidateWorkspace.from_code("new"))
+    assert set(outside.rglob("*")) == before
+    with pytest.raises(ValueError, match="link"):
+        store.load(key)
+
+
+@pytest.mark.parametrize("directory", ["objects", "indexes"])
+@pytest.mark.parametrize("kind", ["matching link", "dangling link", "directory"])
+def test_reject_non_regular_digest_entries(tmp_path, directory, kind):
+    store = CASWorkspaceStore(tmp_path / "run")
+    workspace = CandidateWorkspace.from_code("hello")
+    key = store.save(workspace)
+    digest = key if directory == "indexes" else hashlib.sha256(b"hello").hexdigest()
+    entry = store.run_dir / directory / digest
+    outside = tmp_path / "outside"
+    entry.rename(outside)
+    if kind == "directory":
+        entry.mkdir()
+    else:
+        if kind == "dangling link":
+            outside.unlink()
+        _symlink(entry, outside)
+    with pytest.raises(ValueError, match="link|regular"):
+        store.load(key)
+    with pytest.raises(ValueError, match="link|regular"):
+        store.save(workspace)
+
+
+def test_reject_junction_before_creating_objects(tmp_path, monkeypatch):
+    store = CASWorkspaceStore(tmp_path / "run")
+    store.run_dir.mkdir()
+    monkeypatch.setattr(type(tmp_path), "is_junction", lambda path: path == store.run_dir, raising=False)
+    with pytest.raises(ValueError, match="link"):
+        store.save(CandidateWorkspace.from_code("hello"))
+    assert not list(store.run_dir.iterdir())

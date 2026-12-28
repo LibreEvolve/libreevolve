@@ -319,6 +319,37 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     assert any("online knapsack simulator" in entry and entry != packing for entry in entries)
 
 
+def test_prompt_evolution_roadmap_keeps_standalone_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    assert "<<<<<<<" not in section and ">>>>>>>" not in section
+    available = section.split("- Planned:", 1)[0]
+    assert "`tools/harness_ladder.py`" in available
+    assert "`core/context_pruner.py`" in available
+    assert "`core/exemplar_selector.py`" in available
+
+
+def test_roadmap_keeps_offline_harness_and_standalone_benchmarks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert "(offline fixtures only): `tools/harness_ladder.py`" in prompt.split("- Planned:", 1)[0]
+    available_math = math.split("- Planned:", 1)[0]
+    assert "`problems/benchmarks/marl_coordination.py`" in available_math
+    assert "offline three-tier storage simulator" in available_math
+    assert "radial Fourier verifier" in available_math
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", roadmap, re.MULTILINE)
+
+
+def test_roadmap_keeps_ladder_and_attribution_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", roadmap, re.MULTILINE)
+    overview = _available_today_section(roadmap)
+    prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    assert "`tools/harness_attribution.py`" in overview
+    assert "`tools/harness_ladder.py`" in prompt.split("- Planned:", 1)[0]
+
+
 def test_population_roadmap_lists_standalone_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     assert not re.search(r"^(<<<<<<< |=======$|>>>>>>> )", roadmap, re.MULTILINE)

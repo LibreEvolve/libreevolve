@@ -248,6 +248,15 @@ offline tests and the "Available today" lists are updated.
   snapshots); it is not yet wired into the prompt or loop (#366).
   `core/context_pruner.py` provides standalone optional-context selection with
   redundancy and stale-detail checks; it is not wired into prompt rendering.
+- Available today (offline fixtures only): `tools/harness_ladder.py` compares
+  H0–H3 scripted callbacks with matched task, repository, seed and call
+  budget, isolated progressive context, five outcomes and intervention
+  counts. Each arm gets fresh copies of the JSON data visible at its level.
+  Guidance starts at H1, memory at H2 and verification at H3. The harness
+  rejects non-serializable inputs such as bound methods before callbacks run.
+  Post-run assessment is separate from agent-visible context.
+  Fixture-reported checks and usage are not independent verification or
+  evidence about live models.
 - Available today (prompt only, not yet wired into the loop): context-policy
   `mutation_instruction_variant` values `exploratory` (breadth) and
   `depth_refinement` (depth on near-optimal elites), plus a `crossover` variant

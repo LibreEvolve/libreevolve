@@ -20,11 +20,15 @@ import time
 from typing import Literal
 
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.llm.anthropic import AnthropicCancelledError
+from libreevolve.llm.live_cancellation import ProviderCallCancelled
+from libreevolve.llm.ollama import OllamaCallCancelledError
 
 
 MAX_REVIEWERS = 32
 logger = logging.getLogger(__name__)
 Policy = Literal["first_valid", "consensus", "best_ranked"]
+_PROVIDER_CANCELLATIONS = (ProviderCallCancelled, AnthropicCancelledError, OllamaCallCancelledError)
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,8 @@ async def review_proposal(
         status: Literal["accepted", "rejected", "error"] = "error"
         try:
             response = await reviewer.callback(original)
+        except _PROVIDER_CANCELLATIONS:
+            raise
         except Exception:
             pass
         else:
@@ -104,6 +110,8 @@ async def review_proposal(
             if isinstance(response, str):
                 try:
                     valid = validate(response) is True
+                except _PROVIDER_CANCELLATIONS:
+                    raise
                 except Exception:
                     valid = False
                 if valid:

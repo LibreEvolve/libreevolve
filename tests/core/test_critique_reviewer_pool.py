@@ -5,6 +5,9 @@ import pytest
 
 from libreevolve.core.critique_pool import Reviewer, review_proposal
 from libreevolve.core.diff import validate_diff_payload_shape
+from libreevolve.llm.anthropic import AnthropicCancelledError
+from libreevolve.llm.live_cancellation import ProviderCallCancelled, ProviderCancelToken
+from libreevolve.llm.ollama import OllamaCallCancelledError
 
 
 def run(coro):
@@ -162,5 +165,47 @@ def test_reviewer_cancellation_propagates():
         with pytest.raises(asyncio.CancelledError):
             await review_proposal("original", [Reviewer("a", cancelled), Reviewer("b", waiting)],
                                   lambda _: True)
+        assert stopped.is_set()
+    run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["provider", "anthropic", "ollama"])
+@pytest.mark.parametrize("origin", ["reviewer", "validator"])
+def test_provider_cancellation_propagates_and_stops_sibling(kind, origin):
+    async def scenario():
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+        token = ProviderCancelToken()
+        token.cancel()
+        if kind == "provider":
+            try:
+                token.raise_if_cancelled()
+            except ProviderCallCancelled as exc:
+                cancellation = exc
+        elif kind == "anthropic":
+            cancellation = AnthropicCancelledError("cancelled")
+        else:
+            cancellation = OllamaCallCancelledError("cancelled")
+
+        async def waiting(_):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        async def reviewer(_):
+            await started.wait()
+            if origin == "reviewer":
+                raise cancellation
+            return "revision"
+
+        def validate(_):
+            raise cancellation
+
+        with pytest.raises(type(cancellation)) as error:
+            await asyncio.wait_for(review_proposal(
+                "original", [Reviewer("a", reviewer), Reviewer("b", waiting)], validate), 1)
+        assert error.value is cancellation
         assert stopped.is_set()
     run(scenario())

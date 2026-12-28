@@ -410,6 +410,61 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     assert any("online knapsack simulator" in entry and entry != packing for entry in entries)
 
 
+def test_roadmap_distinguishes_storage_traces_from_bundle_run_records():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    for heading, tool, inputs in (
+        ("7. Math & Systems Benchmarks", "three-tier storage simulator", "caller-supplied synthetic traces"),
+        ("10. Observability & Provenance", "`tools/benchmark_bundle.py`", "validated run records"),
+    ):
+        section = roadmap.split(f"### {heading}", 1)[1].split("- Planned:", 1)[0]
+        entries = section.split("- Available today:")[1:]
+        assert any(tool in entry and inputs in " ".join(entry.split()) for entry in entries), tool
+
+
+def test_roadmap_retains_both_offline_observability_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 10. Observability & Provenance", 1)[1].split("\n## ", 1)[0]
+    assert "<<<<<<<" not in section and ">>>>>>>" not in section
+    assert "`tools/benchmark_bundle.py`" in section
+    assert "`tools/render_geometry_svg.py`" in section
+    assert "does not ingest run directories or publish bundles" in " ".join(section.split())
+    assert "standalone deterministic SVG" in " ".join(section.split())
+
+
+def test_roadmap_documents_bundle_csv_decoding_as_available_today():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 10. Observability & Provenance", 1)[1]
+    available = " ".join(section.split("- Planned:", 1)[0].split())
+    bundle = available.split("`tools/benchmark_bundle.py`", 1)[1].split("- Available today:", 1)[0]
+    assert "remove that first apostrophe to recover the text" in bundle
+
+
+def test_merge_keeps_bundle_and_ntt_benchmark_roadmap_entries():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert "`tools/benchmark_bundle.py`" in roadmap
+    assert "offline FHE NTT scheduling microbenchmark" in " ".join(roadmap.split())
+    manifest = Path("MANIFEST.in").read_text(encoding="utf-8")
+    assert "recursive-include libreevolve/problems/benchmarks/fhe_ntt_scheduling " in manifest
+
+
+def test_roadmap_distinguishes_offline_comparisons_from_held_out_results():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    overview = _available_today_section(roadmap)
+    attribution = overview.split("`tools/harness_attribution.py`", 1)[1].split("\n- ", 1)[0]
+    assert "does not establish held-out performance" in " ".join(attribution.split())
+    entries = [
+        " ".join(item.split())
+        for item in roadmap.split("\n- ")
+        if item.startswith("Available today")
+    ]
+    for tool, scope in (
+        ("`llm/model_mix.py`", "shared fixture seeds and declared compute limits"),
+        ("`problems/benchmarks/marl_coordination.py`", "does not implement grid worlds or held-out evaluation"),
+        ("`tools/benchmark_bundle.py`", "separating held-out scores and effects from run identities"),
+    ):
+        assert any(tool in entry and scope in entry for entry in entries), tool
+
+
 def test_population_roadmap_lists_standalone_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     assert not re.search(r"^(<<<<<<< |=======$|>>>>>>> )", roadmap, re.MULTILINE)

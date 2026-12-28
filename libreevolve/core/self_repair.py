@@ -12,7 +12,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 
-from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.candidate import CandidateWorkspace, normalize_candidate_path
 from libreevolve.core.consistency_check import ConsistencyReport
 
 Failure = str | ConsistencyReport
@@ -37,7 +37,21 @@ class RepairResult:
 def _diagnostic(failure: Failure) -> str | None:
     """Construct feedback from an allowlist; never forward arbitrary text or paths."""
     if isinstance(failure, str):
-        return failure if failure in _EDIT_ERRORS else None
+        if failure in _EDIT_ERRORS:
+            return failure
+        path, separator, code = failure.partition(":")
+        if not separator or code not in _EDIT_ERRORS:
+            return None
+        try:
+            # Workspace errors use normalized relative paths, including explicitly
+            # allowed reserved paths. Never include that path in model feedback.
+            normalized = normalize_candidate_path(path)
+        except ValueError:
+            try:
+                normalized = normalize_candidate_path(path, allowed_reserved_paths=(path,))
+            except ValueError:
+                return None
+        return code if normalized == path else None
     if not isinstance(failure, ConsistencyReport) or failure.status != "failed":
         return None
     errors = failure.errors

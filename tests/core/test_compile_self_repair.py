@@ -150,3 +150,61 @@ def test_mixed_diagnostics_and_skipped_validation_do_not_retry_or_succeed():
         assert result.attempts == 1
         assert result.workspace is None
         assert result.failure == report
+
+
+def test_file_section_failures_retry_with_code_only_and_original_parent():
+    parent = CandidateWorkspace.from_code('value = 1\n')
+    def section(search, replacement):
+        return (f'<<<FILE main.py\n<<<SEARCH\n{search}\n===\n'
+                f'{replacement}\n>>>REPLACE\n>>>FILE')
+
+    def apply(workspace, response):
+        return apply_workspace_mutation(workspace, response, mutation_mode='diff')
+
+    _, initial_error = apply(parent, section('missing = 0', 'value = 2'))
+    assert initial_error == 'main.py:search_not_found'
+    replies = iter([section('missing = 1', 'value = 3'),
+                    section('value = 1', 'value = 4')])
+    feedback = []
+    result = repair_mutation(
+        parent, initial_error, max_attempts=2, remaining_allowance=2,
+        call=lambda diagnostic: feedback.append(diagnostic) or next(replies),
+        apply=apply, validate=check_workspace_consistency,
+    )
+    assert feedback == ['search_not_found', 'search_not_found']
+    assert result.attempts == 2
+    assert result.failure is None
+    assert result.workspace.code == 'value = 4\n'
+    assert parent.code == 'value = 1\n'
+
+
+@pytest.mark.parametrize('failure', [
+    ':search_not_found', '/absolute.py:search_not_found',
+    '../outside.py:search_not_found', 'file.py:extra:search_not_found',
+    'file.py:search_not_found:private', 'file.py\nprivate:search_not_found',
+    'file.py:novelty_rejected', 'file\\name.py:search_not_found',
+])
+def test_malformed_workspace_errors_are_ineligible(failure):
+    result = repair_mutation(
+        CandidateWorkspace.from_code('x=1'), failure, max_attempts=2,
+        remaining_allowance=2, call=lambda _: pytest.fail('callback called'),
+        apply=lambda w, r: (w, None), validate=lambda _: None,
+    )
+    assert result.attempts == 0
+    assert result.failure == failure
+
+
+@pytest.mark.parametrize('path', ['folder/my file.py', '.config/settings.py'])
+@pytest.mark.parametrize('code', [
+    'no_diff_blocks', 'search_not_found', 'ambiguous_search_match',
+    'no_valid_changes', 'fuzzy_match_bounds_exceeded', 'fuzzy_reindent_unsafe',
+])
+def test_workspace_error_codes_emit_only_allowlisted_code(code, path):
+    seen = []
+    repair_mutation(
+        CandidateWorkspace.from_code('x=1'), f'{path}:{code}',
+        max_attempts=1, remaining_allowance=1,
+        call=lambda diagnostic: seen.append(diagnostic) or '',
+        apply=lambda w, r: (w, 'policy_rejected'), validate=lambda _: None,
+    )
+    assert seen == [code]

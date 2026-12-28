@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import sys
 
@@ -9,6 +11,45 @@ from libreevolve.tools.sensemaking_view import compare_variants
 
 def program(name, code, **files):
     return Program(id=name, files={"main.py": code, **files})
+
+
+@pytest.mark.parametrize("payload", [b"\x00input", b""])
+@pytest.mark.parametrize("storage", ["inline", "copy"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_static_materialization_changes_are_reported(tmp_path, payload, storage, reverse):
+    copy = tmp_path / "input.bin"
+    copy.write_bytes(payload)
+    metadata = {"path": "input.bin", "kind": "binary", "bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest()}
+    content = ({"content_b64": base64.b64encode(payload).decode("ascii")}
+               if storage == "inline" else {"source_copy_path": str(copy)})
+    before = Program(id="a", code="open('input.bin', 'rb').read()\n", static_files=(metadata,))
+    after = Program(id="b", code=before.code, static_files=({**metadata, **content},))
+    if reverse:
+        before, after = after, before
+    result = compare_variants(before, after)
+    assert result["status"] == "changed"
+    assert result["files_changed"] == 1
+    assert (result["lines_added"], result["lines_deleted"]) == (0, 0)
+    assert result["outside_editable_regions"] is None
+    assert result["review_reasons"] == ["binary_change_unmeasured"]
+
+
+def test_static_inline_and_copy_with_same_digest_are_unchanged(tmp_path):
+    payload = b"\x00input"
+    copy = tmp_path / "input.bin"
+    copy.write_bytes(payload)
+    metadata = {"path": "input.bin", "kind": "binary", "bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest()}
+    inline = Program(id="a", code="pass\n", static_files=(
+        {**metadata, "content_b64": base64.b64encode(payload).decode("ascii")},))
+    copied = Program(id="b", code="pass\n", static_files=(
+        {**metadata, "source_copy_path": str(copy)},))
+    for before, after in ((inline, copied), (copied, inline)):
+        result = compare_variants(before, after)
+        assert result["status"] == "unchanged"
+        assert result["files_changed"] == 0
+        assert result["review_reasons"] == []
 
 
 def test_small_constant_and_no_source_leak():

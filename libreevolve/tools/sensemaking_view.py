@@ -39,6 +39,17 @@ def _ast_count(files: dict[str, str]) -> int | None:
     return count
 
 
+def _static_digests(files: tuple[dict[str, str | int], ...]) -> dict:
+    return {
+        item["path"]: (
+            item["sha256"],
+            isinstance(item.get("content_b64"), str)
+            or isinstance(item.get("source_copy_path"), str),
+        )
+        for item in files
+    }
+
+
 def compare_variants(
     before: Program | None,
     after: Program | None,
@@ -50,7 +61,8 @@ def compare_variants(
     A missing Program means unavailable source; an empty Program is available
     empty source. Region scope is unknown unless every changed text file has a
     known original skeleton; a demonstrated violation takes precedence over
-    unknown scope elsewhere. Binary members are compared by saved digest only.
+    unknown scope elsewhere. Static members are compared by saved digest and
+    whether they have materializable content, without reading copied files.
     Entry point switches are reported separately without changing file counts;
     the flag is None when either program is unavailable. Classification is
     unclassifiable if the classifier exceeds Python's recursion or integer
@@ -102,8 +114,8 @@ def compare_variants(
         elif new_text is None or validate_skeleton_preserved(old_text, new_text, path=path):
             scope_violation = True
 
-    old_static = {item["path"]: item["sha256"] for item in old_ws.static_files}
-    new_static = {item["path"]: item["sha256"] for item in new_ws.static_files}
+    old_static = _static_digests(old_ws.static_files)
+    new_static = _static_digests(new_ws.static_files)
     static_changed = {p for p in set(old_static) | set(new_static) if old_static.get(p) != new_static.get(p)}
     if static_changed:
         scope_unknown = True

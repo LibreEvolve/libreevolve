@@ -192,23 +192,38 @@ def test_staging_skips_tracked_file_under_junction(checkout, tmp_path, monkeypat
 def test_installed_distribution_loads_benchmark(tmp_path):
     import os
     import tarfile
+    import zipfile
 
     root = Path(__file__).resolve().parents[2]
     source = tmp_path / "source"
     _stage_tracked_files(root, source)
+    overlap = PROBLEM.relative_to(root)
+    local_files = {
+        (overlap / directory / filename).as_posix()
+        for directory in ("", "initial_programs")
+        for filename in ("local.yaml", "notes.txt")
+    }
+    for path in local_files:
+        (source / path).write_text("local data", encoding="utf-8")
+
+    # Build both archives directly so an sdist filter cannot hide a wheel leak.
     dist = tmp_path / "dist"
     subprocess.run(
-        [sys.executable, "-m", "build", "--no-isolation", "--outdir", str(dist)],
+        [sys.executable, "-m", "build", "--sdist", "--wheel", "--no-isolation", "--outdir", str(dist)],
         cwd=source, check=True, capture_output=True, text=True,
     )
     (sdist,) = dist.glob("*.tar.gz")
     with tarfile.open(sdist) as archive:
-        names = archive.getnames()
-        for task in ("erdos_overlap", "sums_differences"):
-            for filename in ("task_description.txt", "metrics.yaml"):
-                assert any(name.endswith(f"/{task}/{filename}") for name in names)
-
+        sdist_names = {name.partition("/")[2] for name in archive.getnames()}
     (wheel,) = dist.glob("*.whl")
+    with zipfile.ZipFile(wheel) as archive:
+        wheel_names = set(archive.namelist())
+    for names in (sdist_names, wheel_names):
+        assert not local_files.intersection(names)
+        for task in ("erdos_overlap", "sums_differences"):
+            for filename in ("task_description.txt", "metrics.yaml", "validate.py", "initial_programs/seed.py"):
+                assert f"libreevolve/problems/benchmarks/{task}/{filename}" in names
+
     target = tmp_path / "installed"
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "--no-deps", "--target", str(target), str(wheel)],

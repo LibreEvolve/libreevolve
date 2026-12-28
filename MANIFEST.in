@@ -36,6 +36,7 @@ include docs/research/2506.13131/edit-budget/fictional.json
 include docs/research/2506.13131/budget-comparability/fictional.json
 include docs/research/2511.02864/findings.json
 recursive-include libreevolve/problems/benchmarks/followon_67 *.md *.json
-recursive-include libreevolve/problems/benchmarks/erdos_overlap *.txt *.yaml
+include libreevolve/problems/benchmarks/erdos_overlap/metrics.yaml
+include libreevolve/problems/benchmarks/erdos_overlap/task_description.txt
 recursive-include libreevolve/problems/examples/kernel_tiling *.txt *.yaml *.py
 recursive-include libreevolve/problems/benchmarks/sums_differences *.md *.txt *.yaml *.py

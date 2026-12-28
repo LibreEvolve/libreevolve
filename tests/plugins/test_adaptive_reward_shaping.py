@@ -81,6 +81,36 @@ def test_regression_rolls_back_and_restores_previous_rule():
     assert gate.active_rule is None
 
 
+def test_validation_rolls_back_net_loss_even_with_eligibility_gain():
+    gate = AdaptiveRewardGate("maximize")
+    assert gate.promote("one", *evidence()).accepted
+    assert gate.promote("two", *evidence()).accepted
+    control = [obs("a", 1, 1), obs("b", 2, 2), obs("c", 3, 3),
+               obs("d", 4, 4, valid=False)]
+    proposed = [obs("a", 1, 1), obs("b", 2, 2, valid=False),
+                obs("c", 3, 3, valid=False), obs("d", 4, 4)]
+    decision = gate.validate(control, proposed, rule="two")
+    assert not decision.accepted and decision.reason == "validity_regression"
+    assert (decision.total, decision.control_valid, decision.proposed_valid) == (4, 3, 2)
+    assert gate.decisions[-1] == decision
+    assert gate.active_rule == "one"
+
+
+def test_eligibility_gain_and_inconsistent_evidence_do_not_trigger_rollback():
+    gate = AdaptiveRewardGate("maximize")
+    assert gate.promote("one", *evidence()).accepted
+    control = [obs("a", 1, 1), obs("b", 2, 2), obs("c", 3, 3),
+               obs("d", 4, 4, valid=False)]
+    proposed = [obs("a", 1, 1), obs("b", 2, 2, valid=False),
+                obs("c", 3, 3), obs("d", 4, 4)]
+    assert gate.validate(control, proposed, rule="one").reason == "invalid_gained_eligibility"
+    proposed[2] = replace(proposed[2], valid=False)
+    mismatched = [replace(proposed[0], primary=99), *proposed[1:]]
+    assert gate.validate(control, mismatched, rule="one").reason == "primary_mismatch"
+    assert gate.validate(control, proposed[:-1], rule="one").reason == "unaligned_evidence"
+    assert gate.active_rule == "one"
+
+
 @pytest.mark.parametrize("direction", ["maximize", "minimize"])
 @pytest.mark.parametrize("higher_reward", [1, 2])
 def test_validation_rolls_back_lost_strict_order(direction, higher_reward):

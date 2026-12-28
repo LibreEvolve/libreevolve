@@ -114,10 +114,10 @@ class AdaptiveRewardGate:
         cv = sum(item.valid for item in left.values())
         pv = sum(item.valid for item in right.values())
         pairs = [(left[key], right[key]) for key in left]
-        if any(not a.valid and b.valid for a, b in pairs):
-            return "invalid_gained_eligibility", total, cv, pv, []
         if any(a.valid and b.valid and a.primary != b.primary for a, b in pairs):
             return "primary_mismatch", total, cv, pv, []
+        if any(not a.valid and b.valid for a, b in pairs):
+            return "invalid_gained_eligibility", total, cv, pv, []
         return None, total, cv, pv, [(a.primary, b.shaped) for a, b in pairs if a.valid and b.valid]
 
     def promote(self, rule: str, control: Sequence[Observation],
@@ -148,6 +148,9 @@ class AdaptiveRewardGate:
             if rule != self._active:
                 return self._record(False, "stale_rule")
             reason, total, cv, pv, values = self._evidence(control, proposed)
+            if reason == "invalid_gained_eligibility" and pv < cv:
+                self._active, self._previous = self._previous, None
+                return self._record(False, "validity_regression", total, cv, pv)
             if reason:
                 return self._record(False, reason, total, cv, pv)
             if not cv:

@@ -87,6 +87,23 @@ def test_roadmap_distinguishes_local_scheduler_from_distributed_workers():
     assert "distributed evaluation workers" in " ".join(planned.split())
 
 
+def test_roadmap_keeps_scheduler_and_evaluation_patience_available():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
+    available = core.split("- Planned:", 1)[0]
+    assert "`FairScheduler`" in available
+    assert "`core/evaluation_patience.py`" in available
+    assert "not wired into the loop" in available
+
+
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

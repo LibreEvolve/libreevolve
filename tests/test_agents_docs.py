@@ -79,11 +79,12 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
-def test_offline_reward_gate_is_listed_as_available_today():
+def test_offline_reward_gate_and_coral_kb_are_listed_as_available_today():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1]
     available = plugins.split("Available today:", 1)[1].split("- Planned:", 1)[0]
     assert "libreevolve/plugins/adaptive_reward_shaping.py" in available
+    assert "libreevolve/plugins/coral_kb.py" in available
 
 
 def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():

@@ -44,6 +44,8 @@ on `main`.
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
+- The `unit_distance_graph` standalone verifier checks approximate finite
+  unit-distance graphs with bounded coloring search. Its benchmark registration remains planned.
 - The `cyclic_difference_set` standalone scorer checks candidate lists for five
   parameter sets. It reports exact matches and the negative L1 deviation of
   ordered difference counts. The runnable benchmark is pending.
@@ -79,6 +81,12 @@ items are target subsystems, not current capabilities, until they land with
 offline tests and the "Available today" lists are updated.
 
 ### 1. Core Loop & Async Distributed
+
+- Available today: `core/rubric_evolution.py` provides a standalone offline
+  criterion pool for explicitly labeled training batches. It compares each
+  criterion with trusted primary rankings and leave-one-out peer votes, and
+  reports insufficient evidence separately from pruning. Callers must establish
+  data provenance; the pool is not connected to the runtime or a model.
 
 - Available today: `core/exploration_schedule.py` provides standalone,
   deterministic constant, linear decay, cosine annealing and plateau boost
@@ -176,9 +184,18 @@ offline tests and the "Available today" lists are updated.
   `gemini:gemini-2.5-flash` with an optional `api_key_env` variable name,
   but Config currently rejects that field for Gemini, so the optional CLI
   `--api-key-env` cannot yet be used with it. Literal credentials are rejected.
+- Available today (standalone): `llm/response_schema.py` validates a bounded
+  schema subset and strictly parses JSON responses with content-free errors.
+  Provider requests, feedback parsing and retries do not yet use this contract.
 - Planned: a config-level custom-backend opt-in, and fast/strong model mixes
   in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.
+
+- Available today (standalone, not wired into the loop): `core/critique_pool.py`
+  concurrently aggregates controller-authorized reviewer callbacks with active-mode
+  validation and bounded reviewer count. Offline tests cover selection and cancellation;
+  budget enforcement remains the caller’s responsibility, and improvement attribution
+  requires later evaluation and loop integration.
 
 ### 3. Mutation Engines
 
@@ -219,6 +236,9 @@ offline tests and the "Available today" lists are updated.
   `depth_refinement` (depth on near-optimal elites), plus a `crossover` variant
   for #839's partner section, and a pure explore/exploit selector,
   `select_mutation_instruction_variant` (#368).
+- Available today (offline only): `core/exemplar_selector.py` selects successful
+  training lineage edits and supplies copy-guard examples. Prompt assembly and
+  loop integration remain pending (#463).
 - Planned: model-written meta-prompt and instruction evolution, logged with the
   same provenance as program candidates.
 
@@ -242,6 +262,10 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today (standalone, not yet wired into parent selection):
+  `population/lexicase.py` provides epsilon-lexicase selection over normalized
+  objectives or explicit training cases, with caller-owned randomness and
+  held-out name screening.
 - Available today: standalone `population/novelty_archive.py` scores fixed named
   training descriptors by behavioral k-nearest-neighbor distance and retains a
   bounded deterministic archive. It is not wired into database selection or
@@ -323,6 +347,8 @@ offline tests and the "Available today" lists are updated.
   straight-line segment intersections for a given drawing; these distinct
   models do not establish graph crossing-number optima. They do not include a
   runnable graph crossing task.
+  An exact rational 2D star-discrepancy utility supports up to 64 points;
+  a runnable low-discrepancy example is not yet bundled.
   A standalone cache-policy simulator supports set-associative traces and a
   reference LRU policy. A runnable cache benchmark is still planned.
   The standalone binary codebook verifier checks exact Hamming distances and
@@ -346,6 +372,10 @@ offline tests and the "Available today" lists are updated.
   is exhausted. The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: the offline FHE NTT scheduling microbenchmark checks small
+  cyclic and negacyclic modular transforms and products against independent
+  references and scores a documented simulated cycle and spill model. It is not
+  a measurement of TPU performance or a security assurance.
 - Available today: a bounded online knapsack simulator and exact offline integer
   oracle can score caller-supplied streams; the example task and held-out
   evaluator are still planned.
@@ -353,6 +383,10 @@ offline tests and the "Available today" lists are updated.
   vertex orderings exactly for bandwidth and profile and provides a
   deterministic Cuthill–McKee baseline. Graph generation, held-out
   evaluation and runnable graph benchmark packaging remain planned.
+- Available today: `problems/benchmarks/cvar_portfolio.py` provides synthetic
+  correlated training and stress returns using distinct seeds, allocation
+  validation and empirical CVaR scoring offline. The executable problem
+  and candidate seed are still planned.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

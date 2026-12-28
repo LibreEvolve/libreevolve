@@ -1,5 +1,7 @@
 from hashlib import sha256
 import math
+import os
+from pathlib import Path
 
 import pytest
 
@@ -169,6 +171,46 @@ def test_replaced_workload_directory_is_rejected(tmp_path, monkeypatch, replacem
         pytest.fail('redirected bytes reached verifier')
     assert run.capture(witness(b'1', 1), forbidden).status == 'partial'
     assert run.recover().data is None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX descriptor and unlink semantics')
+def test_deleted_directory_is_pinned_until_close(tmp_path):
+    run = prepare_workload('inner_search', 3, 20, tmp_path, clock=Clock())
+    root = run.incumbent_artifact_path.parent
+    handle = run._directory_handle
+    identity = os.fstat(handle)
+    root.rmdir()
+    assert os.fstat(handle).st_ino == identity.st_ino
+    root.mkdir()
+    assert (root.stat().st_dev, root.stat().st_ino) != (identity.st_dev, identity.st_ino)
+    (root / 'incumbent').write_bytes(b'1')
+    assert run.capture(witness(b'1', 1), verify).status == 'partial'
+    run.close()
+    run.close()
+    with pytest.raises(OSError):
+        os.fstat(handle)
+    with pytest.raises(ValueError, match='closed'):
+        run.capture(witness(b'1', 1), verify)
+
+
+def test_context_manager_closes_budget(tmp_path):
+    with prepare_workload('inner_search', 3, 20, tmp_path, clock=Clock()) as run:
+        run.incumbent_artifact_path.write_bytes(b'1')
+        assert run.capture(witness(b'1', 1), verify).status == 'verified'
+    assert run.recover().data == b'1'
+    with pytest.raises(ValueError, match='closed'):
+        run.capture(witness(b'1', 1), verify)
+
+
+def test_recover_inaccessible_path_is_partial(tmp_path, monkeypatch):
+    clock = Clock()
+    run = prepare_workload('inner_search', 1, 20, tmp_path, clock=clock)
+    clock.now = 11
+    def denied(_):
+        raise PermissionError('inaccessible')
+    monkeypatch.setattr(Path, 'exists', denied)
+    assert run.recover().status == 'partial'
+    run.close()
 
 
 @pytest.mark.parametrize('elapsed,expected', [(2, 3), (5, None), (6, None)])

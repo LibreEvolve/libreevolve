@@ -188,7 +188,8 @@ offline tests and the "Available today" lists are updated.
   its score over the retained bytes. Recovery preserves the last verified
   snapshot and reports absent, partial, stale, or mismatched records otherwise.
   The caller must supply an independent verifier, serialize capture with its
-  completion records, and clean up the destination. Process launch, budget
+  completion records, close the budget (or use it as a context manager) to
+  release its pinned directory handle, and clean up the destination. Process launch, budget
   charging, and archive admission remain with their existing owners.
 - Available today: optional `depends_on` stage graphs
   (`core/stage_scheduler.py`). Stages run one at a time in dependency order,

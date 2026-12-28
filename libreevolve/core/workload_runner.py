@@ -26,6 +26,9 @@ from libreevolve.core.artifact_source_identity import (
     _identity_key,
     _identity_snapshot,
     _windows_snapshot_path,
+    _windows_open_path,
+    _windows_handle_identity,
+    _windows_close_handle,
 )
 
 
@@ -77,8 +80,24 @@ class WorkloadBudget:
     max_bytes: int
     _clock: Callable[[], float] = field(repr=False)
     _directory_identity: tuple[int, int] = field(repr=False)
+    _directory_handle: object | None = field(repr=False)
     _last: IncumbentResult = field(default_factory=lambda: IncumbentResult('absent'), repr=False)
     _verified: IncumbentResult | None = field(default=None, repr=False)
+
+    def close(self) -> None:
+        """Release the pinned directory handle; further capture is unavailable."""
+        handle, self._directory_handle = self._directory_handle, None
+        if handle is not None:
+            if os.name == 'nt':
+                _windows_close_handle(handle)
+            else:
+                os.close(handle)
+
+    def __enter__(self) -> WorkloadBudget:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
 
     def capture(self, witness: IncumbentWitness, verifier: Callable[[bytes], int | float]) -> IncumbentResult:
         """Read and verify one completion witness; never trust the reported score alone.
@@ -96,6 +115,8 @@ class WorkloadBudget:
         canonical_sha256(witness.sha256)
         if not callable(verifier):
             raise ValueError('verifier must be callable')
+        if self._directory_handle is None:
+            raise ValueError('workload budget is closed')
         if self._clock() >= self.deadline:
             return self._record(IncumbentResult('stale'))
         try:
@@ -137,9 +158,12 @@ class WorkloadBudget:
         """Return the last verified snapshot, or a reason it cannot be recovered."""
         if self._verified is not None:
             return self._verified
-        if (self._last.status == 'absent' and self._clock() >= self.deadline
-                and self.incumbent_artifact_path.exists()):
-            return IncumbentResult('stale')
+        if self._last.status == 'absent' and self._clock() >= self.deadline:
+            try:
+                if self.incumbent_artifact_path.exists():
+                    return IncumbentResult('stale')
+            except OSError:
+                return IncumbentResult('partial')
         return self._last
 
 
@@ -156,7 +180,8 @@ def prepare_workload(
 
     Deadlines and the injected clock use the same monotonic time base. A fresh
     directory prevents a previous workload's incumbent from being mistaken for
-    this one's output. The run owner is responsible for cleanup.
+    this one's output. Close the budget to release its directory handle; the
+    run owner is responsible for destination cleanup.
     """
     if kind not in {'inner_search', 'ml_training'}:
         raise ValueError('unsupported workload kind')
@@ -174,9 +199,18 @@ def prepare_workload(
     if not _finite_number(allowance) or allowance <= 0 or deadline <= now:
         raise ValueError('stage has no remaining time')
     directory = Path(tempfile.mkdtemp(prefix='workload-', dir=run_root))
+    handle = None
     try:
-        identity = _directory_key(directory)
-        if identity is None:
+        if os.name == 'nt':
+            handle = _windows_open_path(directory, directory=True)
+            snapshot = _windows_handle_identity(handle)
+        else:
+            handle = os.open(directory, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))
+            snapshot = _identity_snapshot(os.fstat(handle))
+        identity = _identity_key(snapshot)
+        if (identity is None or snapshot.get('directory') is not True
+                or snapshot.get('reparse_point') is True
+                or _directory_key(directory) != identity):
             raise ValueError('workload directory identity unavailable')
         now = clock()
         if not _finite_number(now):
@@ -184,7 +218,12 @@ def prepare_workload(
         allowance = min(allowance, deadline - now)
         if not _finite_number(allowance) or allowance <= 0:
             raise ValueError('stage has no remaining time')
-        return WorkloadBudget(float(allowance), directory / 'incumbent', deadline, max_bytes, clock, identity)
+        return WorkloadBudget(float(allowance), directory / 'incumbent', deadline, max_bytes, clock, identity, handle)
     except Exception:
+        if handle is not None:
+            if os.name == 'nt':
+                _windows_close_handle(handle)
+            else:
+                os.close(handle)
         directory.rmdir()
         raise

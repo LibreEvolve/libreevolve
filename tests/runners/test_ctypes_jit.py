@@ -9,6 +9,16 @@ import pytest
 
 from libreevolve.core.candidate_runner import ProcessOutcome
 from libreevolve.runners.ctypes_jit import NativeCompileError, compile_kernel
+import libreevolve.runners.ctypes_jit as native
+
+
+def test_unsupported_platform_rejected_before_work(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(native, "os", SimpleNamespace(name="nt"))
+    with pytest.raises(NativeCompileError, match="POSIX"):
+        with compile_kernel("x", "f", [], ctypes.c_int, scratch_parent=tmp_path):
+            pytest.fail("unsupported platform launched")
+    assert not list(tmp_path.iterdir())
 
 
 def test_denial_precedes_launch_and_scratch(tmp_path):
@@ -35,6 +45,10 @@ def test_failures_redacted_and_cleaned(tmp_path, outcome, message):
         assert isinstance(argv, list) and timeout == 2
         assert "SECRET" not in env
         assert (cwd / "kernel.c").exists()
+        assert all(env[key] == str(cwd) for key in ("TMPDIR", "TMP", "TEMP"))
+        assert cwd.is_absolute()
+        if outcome.timed_out:
+            (Path(env["TMPDIR"]) / "compiler-intermediate.s").write_text("intermediate")
         return outcome
     with pytest.raises(NativeCompileError, match=message) as error:
         with compile_kernel("source", "f", [], ctypes.c_int, compiler=sys.executable,
@@ -53,9 +67,14 @@ def test_missing_symbol_and_success_cleanup(tmp_path, monkeypatch):
     class Library:
         def __init__(self, path):
             self.f = lambda: 7
+            self._handle = 123
+        def __getitem__(self, name):
+            if name != "f":
+                raise AttributeError(name)
+            return self.f
     monkeypatch.setattr(ctypes, "CDLL", Library)
     with pytest.raises(NativeCompileError, match="symbol"):
-        with compile_kernel("source", "missing", [], ctypes.c_int, compiler=sys.executable,
+        with compile_kernel("source", "_handle", [], ctypes.c_int, compiler=sys.executable,
                             scratch_parent=tmp_path, process_runner=launch):
             pass
     with compile_kernel("source", "f", [], ctypes.c_int, compiler=sys.executable,
@@ -71,7 +90,8 @@ def test_policy_allowlist_and_timeout_cap(tmp_path):
         assert argv[0] == sys.executable
         assert argv[1:] == ["-shared", "-fPIC", "kernel.c", "-o", "kernel.so"]
         assert timeout == 1
-        assert set(env) <= {"PATH", "SystemRoot", "WINDIR", "TEMP", "TMP"}
+        assert set(env) <= {"PATH", "SystemRoot", "WINDIR", "TMPDIR", "TEMP", "TMP"}
+        assert all(env[key] == str(cwd) for key in ("TMPDIR", "TMP", "TEMP"))
         return ProcessOutcome(1, "", "")
     with pytest.raises(NativeCompileError, match="failed"):
         with compile_kernel("x", "f", [], ctypes.c_int, compiler=sys.executable,
@@ -123,6 +143,8 @@ def test_cleanup_on_worker_error_and_load_failure(tmp_path, monkeypatch):
     class Library:
         def __init__(self, path):
             self.f = lambda: 1
+        def __getitem__(self, name):
+            return self.f
     monkeypatch.setattr(ctypes, "CDLL", Library)
     with pytest.raises(RuntimeError, match="worker error"):
         with compile_kernel("x", "f", [], ctypes.c_int, compiler=sys.executable,
@@ -144,6 +166,8 @@ def test_concurrent_invocations_have_distinct_scratch(tmp_path, monkeypatch):
     class Library:
         def __init__(self, path):
             self.f = lambda: 1
+        def __getitem__(self, name):
+            return self.f
     monkeypatch.setattr(ctypes, "CDLL", Library)
     def run():
         with compile_kernel("x", "f", [], ctypes.c_int, compiler=sys.executable,

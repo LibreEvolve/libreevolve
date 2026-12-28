@@ -6,6 +6,7 @@ access. Neither the compiler policy nor a temporary directory is a sandbox.
 The caller must own and terminate the worker, and must not retain the binding
 beyond the context. Process exit is the portable library-unloading boundary.
 There is no persistent compilation cache or evaluator integration here.
+This helper supports POSIX only: Windows cannot reliably remove a loaded DLL.
 """
 
 from __future__ import annotations
@@ -50,12 +51,14 @@ def compile_kernel(
     the compiler launch is authorized; compiler descendants and loaded native
     code retain host privileges. Diagnostics deliberately omit compiler output.
     """
+    if os.name != "posix":
+        raise NativeCompileError("native compilation requires POSIX")
     if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
     if not isinstance(symbol, str) or not symbol.isidentifier() or not symbol.isascii():
         raise ValueError("symbol must be an ASCII identifier")
     normalized = normalize_external_command_policy(policy)
-    env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP")
+    env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR")
            if key in os.environ}
     executable = shutil.which(compiler, path=env.get("PATH", os.defpath))
     if executable is None:
@@ -68,7 +71,8 @@ def compile_kernel(
     if normalized["child_timeout_sec"] is not None:
         effective_timeout = min(effective_timeout, float(normalized["child_timeout_sec"]))
     with tempfile.TemporaryDirectory(prefix="libreevolve-native-", dir=scratch_parent) as directory:
-        root = Path(directory)
+        root = Path(directory).resolve()
+        env.update({key: str(root) for key in ("TMPDIR", "TMP", "TEMP")})
         try:
             (root / "kernel.c").write_text(source, encoding="utf-8")
             outcome = process_runner(argv, root, effective_timeout, env)
@@ -85,7 +89,7 @@ def compile_kernel(
         except OSError:
             raise NativeCompileError("compiled library could not be loaded") from None
         try:
-            function = getattr(library, symbol)
+            function = library[symbol]
         except AttributeError:
             raise NativeCompileError("requested symbol unavailable") from None
         function.argtypes = list(argtypes)

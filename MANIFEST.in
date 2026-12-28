@@ -20,6 +20,8 @@ include libreevolve/problems/benchmarks/alphaevolve_ablations.json
 include libreevolve/problems/benchmarks/alphaevolve_appendix_b.json
 recursive-include libreevolve/problems/benchmarks/appendix_a *.md *.json
 recursive-include docs *.md
+include docs/research/2602.15951/comparison.json
+include docs/research/2506.13131/SHA256SUMS
 recursive-include brand *.md *.json *.py
 recursive-include containers Containerfile.*
 recursive-include tests *.py

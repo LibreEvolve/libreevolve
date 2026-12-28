@@ -213,3 +213,10 @@ def test_total_demand_rounds_only_after_adding_integers():
     net = Network((Link('x', 's', 't', largest),),
                   (Demand('a', 's', 't', largest), Demand('b', 's', 't', 2**970 - 1)))
     assert evaluate_state(net, equal_cost(net, frozenset())).delivered_throughput == largest
+
+
+def test_utilization_overflow_preserves_delivered_throughput():
+    net = Network((Link('x', 's', 't', 1e-300),), (Demand('d', 's', 't', 1e300),))
+    result = evaluate_state(net, equal_cost(net, frozenset()))
+    assert result.max_utilization == math.inf
+    assert result.delivered_throughput == 1e-300

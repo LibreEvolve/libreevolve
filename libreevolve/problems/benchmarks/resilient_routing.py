@@ -87,6 +87,8 @@ class Network:
 
 @dataclass(frozen=True)
 class StateResult:
+    """Peak utilization is math.inf on float overflow. Delivery uses exact ratios."""
+
     max_utilization: float
     delivered_throughput: float
     disconnected: tuple[str, ...]
@@ -201,17 +203,18 @@ def evaluate_state(network: Network, allocations: tuple[Allocation, ...],
         expected = 0 if demand.name in disconnected else Fraction(demand.amount)
         if totals[demand.name] != expected:
             raise ValueError('demand is not conserved')
+    utilization = {name: load / Fraction(links[name].capacity)
+                   for name, load in loads.items() if load}
     try:
-        # Rounding either a load or a bottleneck ratio can change the final sum.
-        utilization = {name: load / Fraction(links[name].capacity)
-                       for name, load in loads.items() if load}
         max_utilization = float(max(utilization.values(), default=0))
-        ratios = {name: 1 / value if value > 1 else Fraction(1)
-                  for name, value in utilization.items()}
-        delivered = float(sum(Fraction(a.amount) * min(ratios[name] for name in a.path)
-                              for a in allocations))
-    except OverflowError as exc:
-        raise ValueError('flow is too large') from exc
+    except OverflowError:
+        max_utilization = math.inf
+
+    # Delivery cannot exceed the validated total demand. Round only the final sum.
+    ratios = {name: 1 / value if value > 1 else Fraction(1)
+              for name, value in utilization.items()}
+    delivered = float(sum(Fraction(a.amount) * min(ratios[name] for name in a.path)
+                          for a in allocations))
     return StateResult(max_utilization, delivered, disconnected)
 
 

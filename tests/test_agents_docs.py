@@ -79,6 +79,15 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_roadmap_lists_both_standalone_benchmark_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+    assert "cache-policy simulator" in section and "LRU" in section
+    assert "van der Waerden coloring verifier" in section
+    assert "binary codebook verifier" in section
+
+
 def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
@@ -93,6 +102,18 @@ def test_roadmap_keeps_standalone_router_and_evaluation_patience():
     available = section.split("- Planned:", 1)[0]
     assert "`core/hardware_tiers.py`" in available
     assert "`core/evaluation_patience.py`" in available
+    assert "`distributed/throughput_benchmark.py`" in available
+
+
+def test_population_roadmap_keeps_both_standalone_components():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
+    assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+    entries = section.split("\n- ")
+    novelty = next(entry for entry in entries if "`population/novelty_archive.py`" in entry)
+    graph = next(entry for entry in entries if "`population/mcgs.py`" in entry)
+    assert "training evidence" in novelty and "not wired" in novelty
+    assert "not connected" in graph and "archive sampling" in graph
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
@@ -297,3 +318,12 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
         "libreevolve/core/evaluator.py"
     ).read_text(encoding="utf-8")
+
+
+def test_math_roadmap_keeps_both_certificate_and_sign_checks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    available = " ".join(math.split("- Planned:", 1)[0].split())
+    assert "Hoffman certificates" in available
+    assert "radial Fourier verifier" in available
+    assert "subdivision budget" in available

@@ -25,7 +25,7 @@ def _finite(value: object, name: str) -> float:
         raise ValueError(f"{name} must be a finite number") from exc
     if not math.isfinite(result):
         raise ValueError(f"{name} must be a finite number")
-    return result
+    return value
 
 
 @dataclass(frozen=True)
@@ -76,10 +76,25 @@ class StateStats:
         count = self.visits + 1
         # Preserve the exact sum across updates; round only the exposed mean.
         total = self._reward_sum + Fraction(reward)
-        mean = float(total / count)
-        updated = StateStats(self.prior, count, max(self.max_reward, reward), mean)
+        maximum = max(self.max_reward, reward)
+        # Rounding upward can put a float above an exact integer maximum.
+        mean = min(maximum, float(total / count))
+        updated = StateStats(self.prior, count, maximum, mean)
         object.__setattr__(updated, "_reward_sum", total)
         return updated
+
+
+# At this midpoint a float conversion rounds up to infinity.
+_OVERFLOW = int(sys.float_info.max) + int(math.ulp(sys.float_info.max)) // 2
+
+
+def _positive(a: Fraction, b: Fraction, n: int) -> bool:
+    """Test a + b*sqrt(n) > 0 exactly for positive n."""
+    if b == 0:
+        return a > 0
+    if b > 0:
+        return a >= 0 or n * b * b > a * a
+    return a > 0 and a * a > n * b * b
 
 
 def select_state(
@@ -100,12 +115,10 @@ def select_state(
     if not states or any(not isinstance(k, str) or not isinstance(v, StateStats)
                          for k, v in states.items()):
         raise ValueError("states must map string IDs to state statistics")
-    total = sum(state.visits for state in states.values())
-    # Keep the common scale and each prior/visit ratio exact after the square
-    # root so proportional priors tie and a negative Q can cancel a large bonus.
-    scale = Fraction(c) * Fraction(math.sqrt(max(1, total)))
+    total = max(1, sum(state.visits for state in states.values()))
+    scale = Fraction(c)
     best_id: str | None = None
-    best_score: Fraction | None = None
+    best_q = best_bonus = Fraction(0)
     for state_id in sorted(states):
         state = states[state_id]
         if not state.visits:
@@ -116,14 +129,12 @@ def select_state(
         else:
             assert state.max_reward is not None
             q = Fraction(state.max_reward)
-        ratio = Fraction(state.prior) / (1 + state.visits)
-        score = q + scale * ratio
-        try:
-            float(score)  # Retain the finite-range check without rounding comparisons.
-        except OverflowError as exc:
-            raise ValueError("selection score exceeds finite range") from exc
-        if best_score is None or score > best_score:
-            best_id, best_score = state_id, score
+        bonus = scale * Fraction(state.prior) / (1 + state.visits)
+        # The bonus is nonnegative, so only the upper limit can be crossed.
+        if not _positive(_OVERFLOW - q, -bonus, total):
+            raise ValueError("selection score exceeds finite range")
+        if best_id is None or _positive(q - best_q, bonus - best_bonus, total):
+            best_id, best_q, best_bonus = state_id, q, bonus
     assert best_id is not None
     return best_id
 
@@ -133,22 +144,22 @@ def entropic_weights(rewards: Sequence[float], *, temperature: float = 1.0) -> l
 
     Temperature is positive and finite. Empty input yields an empty list;
     equal rewards yield uniform weights. Very small weights may underflow to
-    zero. Subtracting halves avoids overflow for opposite extreme rewards.
+    zero. Reward differences are scaled exactly before exponentiation.
     """
-    temp = _finite(temperature, "temperature")
+    temp = Fraction(_finite(temperature, "temperature"))
     if temp <= 0:
         raise ValueError("temperature must be positive")
     values = [_finite(reward, "reward") for reward in rewards]
     if not values:
         return []
-    maximum = max(values)
+    maximum = Fraction(max(values))
     weights = []
     for reward in values:
-        difference = reward - maximum
-        if math.isinf(difference):
-            exponent = ((reward / 2 - maximum / 2) / temp) * 2
-        else:
-            exponent = difference / temp
-        weights.append(math.exp(exponent))
+        exponent = (Fraction(reward) - maximum) / temp
+        try:
+            weights.append(math.exp(float(exponent)))
+        except OverflowError:
+            # The exponent is nonpositive and too negative even for float.
+            weights.append(0.0)
     total = math.fsum(weights)
     return [weight / total for weight in weights]

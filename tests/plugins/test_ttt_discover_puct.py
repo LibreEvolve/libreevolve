@@ -173,3 +173,42 @@ def test_mean_selection_distinguishes_equal_rounded_means(reverse):
     assert a.mean_reward == z.mean_reward == 2**54
     states = {"z": z, "a": a} if reverse else {"a": a, "z": z}
     assert select_state(states, c_puct=0, value="mean") == "z"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_irrational_bonus_does_not_create_a_false_tie(reverse):
+    a = StateStats(1).record(-12738103345051546)
+    z = StateStats(0).record(0)
+    states = {"z": z, "a": a} if reverse else {"a": a, "z": z}
+    assert select_state(states, c_puct=2**54) == "z"
+
+
+def test_score_range_uses_exact_visit_total():
+    # sqrt(2**54 + 1) rounds down to 2**27. The missing part of the
+    # bonus pushes this score past the midpoint above the largest float.
+    states = {"a": StateStats(1).record(3 * 2**968),
+              "z": StateStats(0, 2**54, 0, 0)}
+    with pytest.raises(ValueError, match="selection score exceeds finite range"):
+        select_state(states, c_puct=sys.float_info.max / 2**26)
+
+
+@pytest.mark.parametrize("lower", [2**54, float(2**54)])
+def test_weights_distinguish_adjacent_large_rewards(lower):
+    small = 1 / (1 + math.e)
+    assert entropic_weights([lower, 2**54 + 1]) == pytest.approx([small, 1 - small])
+
+
+@pytest.mark.parametrize("value", ["max", "mean"])
+def test_selection_distinguishes_adjacent_large_rewards(value):
+    a = StateStats(1).record(2**54)
+    z = StateStats(1).record(2**54 + 1)
+    assert select_state({"a": a, "z": z}, value=value) == "z"
+    assert z.record(-(2**54)).mean_reward == 0.5
+
+
+def test_rounded_mean_cannot_exceed_integer_maximum():
+    reward = 2**54 + 3
+    state = StateStats(1).record(reward).record(reward)
+    assert state.mean_reward == state.max_reward == reward
+    with pytest.raises(ValueError):
+        StateStats(1, 1, reward, reward + 1)

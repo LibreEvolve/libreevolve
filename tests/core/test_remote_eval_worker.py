@@ -1,0 +1,127 @@
+"""Offline worker-message contract tests with fictional data."""
+import hashlib
+import json
+import threading
+from dataclasses import replace
+
+import pytest
+
+from libreevolve.core.async_coordinator import (
+    BoundedEvaluationCoordinator, EvaluationJob, EvaluationReceipt, EvaluationTicket,
+    workspace_digest,
+)
+from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.evaluator import EvaluationResult, EvaluationStageResult
+from libreevolve.core.remote_worker import (
+    MAX_MESSAGE_BYTES, decode_request, decode_result, encode_request, encode_result,
+)
+
+
+def fixture():
+    ws = CandidateWorkspace.from_code('x = 1\n')
+    ticket = EvaluationTicket(0, 'fictional-1', workspace_digest(ws), 'a' * 32)
+    result = EvaluationResult(0.7, {'score': 0.7}, True,
+                              stages=[EvaluationStageResult('check', True, score=0.7)])
+    receipt = EvaluationReceipt(0, ticket.candidate_id, ticket.workspace_sha256,
+                                ticket.attempt_token, 'evaluated', 'worker-1', result)
+    return ws, ticket, receipt
+
+
+def pack(obj):
+    return json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+
+
+def test_round_trip_and_coordinator_owns_duplicates():
+    ws, _, _ = fixture()
+    started, release = threading.Event(), threading.Event()
+    def evaluate(workspace, diff_error):
+        started.set()
+        assert release.wait(5)
+        return EvaluationResult(0.1, {}, True)
+    coord = BoundedEvaluationCoordinator(evaluate, worker_count=1, queue_capacity=1)
+    try:
+        ticket = coord.submit(EvaluationJob('fictional-1', ws))
+        assert started.wait(5)
+        received_ticket, received_ws = decode_request(encode_request(ticket, ws))
+        assert received_ticket == ticket and received_ws.to_dict() == ws.to_dict()
+        result = EvaluationResult(0.7, {'score': 0.7}, True)
+        receipt = EvaluationReceipt(ticket.sequence, ticket.candidate_id, ticket.workspace_sha256,
+                                    ticket.attempt_token, 'evaluated', 'worker-1', result)
+        wire = encode_result(receipt)
+        decoded = decode_result(wire, ticket)
+        assert decoded.result.to_dict() == result.to_dict()
+        assert coord.deliver(decoded).accepted
+        assert coord.deliver(decode_result(wire, ticket)).reason == 'duplicate_receipt'
+    finally:
+        release.set()
+        coord.close()
+    assert coord.collect()[0].result.fitness == 0.7
+
+
+def test_failed_round_trip():
+    _, ticket, receipt = fixture()
+    receipt = replace(receipt, status='failed', result=None, error_type='ValueError')
+    assert decode_result(encode_result(receipt), ticket) == receipt
+
+
+def test_request_rejects_corruption_and_duplicates():
+    ws, ticket, _ = fixture()
+    data = json.loads(encode_request(ticket, ws))
+    data['workspace']['files']['main.py'] = 'altered'
+    with pytest.raises(ValueError): decode_request(pack(data))
+    with pytest.raises(ValueError): encode_request(ticket, CandidateWorkspace.from_code('different'))
+    with pytest.raises(ValueError): decode_request(b'{"schema":1,"schema":1}')
+    with pytest.raises(ValueError): decode_request(b' ' * (MAX_MESSAGE_BYTES + 1))
+    with pytest.raises(ValueError): decode_request(b'\xff')
+
+
+@pytest.mark.parametrize('field,value', [('sequence', 1), ('candidate_id', 'other'),
+    ('workspace_sha256', 'f' * 64), ('attempt_token', 'b' * 32)])
+def test_result_rejects_every_ticket_mismatch(field, value):
+    _, ticket, receipt = fixture()
+    with pytest.raises(ValueError): decode_result(encode_result(receipt), replace(ticket, **{field: value}))
+
+
+def test_result_rejects_tampering_shape_and_nonfinite():
+    _, ticket, receipt = fixture()
+    obj = json.loads(encode_result(receipt))
+    obj['result']['fitness'] = 0.9
+    with pytest.raises(ValueError): decode_result(pack(obj), ticket)
+    obj['result_sha256'] = hashlib.sha256(pack(obj['result'])).hexdigest()
+    obj['result']['fitness'] = float('nan')
+    with pytest.raises(ValueError): decode_result(pack(obj), ticket)
+    obj = json.loads(encode_result(receipt))
+    obj['result']['extra'] = 1
+    obj['result_sha256'] = hashlib.sha256(pack(obj['result'])).hexdigest()
+    with pytest.raises(ValueError): decode_result(pack(obj), ticket)
+    with pytest.raises(ValueError): decode_result(b'{"x":1,"x":2}', ticket)
+    with pytest.raises(ValueError): decode_result(b' ' * (MAX_MESSAGE_BYTES + 1), ticket)
+
+
+def test_no_credentials_field_or_diagnostic_leak():
+    ws, ticket, receipt = fixture()
+    obj = json.loads(encode_request(ticket, ws))
+    obj['authorization'] = 'Bearer fictional-credential'
+    with pytest.raises(ValueError) as exc: decode_request(pack(obj))
+    assert 'fictional-credential' not in str(exc.value)
+    assert b'authorization' not in encode_request(ticket, ws)
+    assert b'authorization' not in encode_result(receipt)
+
+
+def test_rejects_bad_status_shapes_and_nested_duplicate_keys():
+    _, ticket, receipt = fixture()
+    for bad in (replace(receipt, status='failed'), replace(receipt, result=None),
+                replace(receipt, error_type='Oops'), replace(receipt, worker_id='Bearer fictional')):
+        with pytest.raises(ValueError):
+            encode_result(bad)
+    request = b'{"schema":"x","ticket":{"sequence":0,"sequence":1},"workspace":{}}'
+    with pytest.raises(ValueError):
+        decode_request(request)
+    obj = json.loads(encode_result(receipt))
+    obj['status'] = 'failed'
+    with pytest.raises(ValueError):
+        decode_result(pack(obj), ticket)
+    obj = json.loads(encode_result(receipt))
+    obj['result']['metrics']['score'] = 1e999
+    with pytest.raises(ValueError):
+        decode_result(pack(obj), ticket)

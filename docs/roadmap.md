@@ -90,6 +90,10 @@ offline tests and the "Available today" lists are updated.
   cancelled after it started as uncertain. The ledger can be saved and
   restored between segments, but `core/loop.py` does not yet save it, charge
   uncertain work to `RunBudget`, or set an evaluation timeout.
+  `core/remote_worker.py` provides offline bounded, versioned request and result
+  validation using coordinator tickets and workspace and result digests. These
+  digests do not authenticate senders; the module provides no transport,
+  remote execution or lease recovery.
   `core/async_sampler.py` runs proposal requests on bounded asyncio workers
   that each own one LLM, merging results in submission order. It is not wired
   into `core/loop.py` yet, so LLM calls stay serial even when

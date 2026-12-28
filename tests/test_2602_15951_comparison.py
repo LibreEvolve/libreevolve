@@ -66,7 +66,7 @@ def test_sdist_contains_comparison_data(tmp_path):
     } <= names
 
 
-def test_staging_excludes_private_files_and_symlinks(tmp_path):
+def test_staging_excludes_private_files(tmp_path):
     source = tmp_path / "checkout"
     source.mkdir()
     (source / "pyproject.toml").write_text("project metadata")
@@ -77,19 +77,30 @@ def test_staging_excludes_private_files_and_symlinks(tmp_path):
     (source / "runs" / "private").write_text("private")
     (source / ".worktrees").mkdir()
     (source / ".worktrees" / "private").write_text("private")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "2602.15951").mkdir()
-    (outside / "2602.15951" / "comparison.json").write_text("private")
-    (source / "docs").mkdir()
-    (source / "docs" / "research").symlink_to(outside, target_is_directory=True)
-    (source / "unrelated").symlink_to(outside, target_is_directory=True)
 
     staged = tmp_path / "staged"
     stage_packaging_inputs(source, staged)
     assert (staged / "pyproject.toml").read_text() == "project metadata"
     assert {p.relative_to(staged).as_posix() for p in staged.rglob("*") if p.is_file()} == {"pyproject.toml"}
-    assert not (staged / "docs").exists()
+
+
+def test_staging_excludes_directory_symlinks(tmp_path):
+    source = tmp_path / "checkout"
+    source.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "2602.15951").mkdir()
+    (outside / "2602.15951" / "comparison.json").write_text("private")
+    (source / "docs").mkdir()
+    try:
+        (source / "docs" / "research").symlink_to(outside, target_is_directory=True)
+        (source / "unrelated").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks are unavailable on this host")
+
+    staged = tmp_path / "staged"
+    stage_packaging_inputs(source, staged)
+    assert not any(staged.iterdir())
 
 
 def validate(record):

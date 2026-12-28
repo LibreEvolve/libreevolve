@@ -115,6 +115,20 @@ def test_charged_timeout_does_not_require_started(states):
     assert validate_dispatch_ledger(restored.ledger())['ok']
 
 
+@pytest.mark.parametrize('disposition', ['released', 'settled_at_close'])
+@pytest.mark.parametrize('status', ['evaluated', 'failed'])
+def test_completed_receipt_requires_a_start(states, disposition, status):
+    state = deepcopy(states[0])
+    dispositions = state['ledger']['dispositions']
+    dispositions['released:evaluated'] = 0
+    dispositions[f'{disposition}:{status}'] = 1
+    assert validate_dispatch_ledger(state['ledger'])['ok']
+    state['ledger']['started'] = 0
+    assert 'started_does_not_reconcile' in validate_dispatch_ledger(state['ledger'])['issues']
+    with pytest.raises(DispatchStateError, match='started_does_not_reconcile'):
+        dispatcher(restore_state=state)
+
+
 @pytest.mark.parametrize('value', [True, 0, -1, 1.0])
 def test_invalid_state_segment_is_rejected(states, value):
     state = deepcopy(states[0])

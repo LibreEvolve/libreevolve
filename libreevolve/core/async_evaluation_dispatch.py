@@ -210,6 +210,11 @@ def validate_dispatch_ledger(ledger: object) -> dict[str, Any]:
         for disposition in (DISPOSITION_RELEASED, DISPOSITION_SETTLED_AT_CLOSE)
         for status in _CHARGED_STATUSES
     )
+    necessarily_started = sum(
+        dispositions[_disposition_key(disposition, status)]
+        for disposition in (DISPOSITION_RELEASED, DISPOSITION_SETTLED_AT_CLOSE)
+        for status in (STATUS_EVALUATED, STATUS_FAILED)
+    )
     uncertain = counts["uncertain_evaluations_charged"]
     started = counts["started"]
     uncharged_statuses = accounted - charged_by_status
@@ -217,7 +222,7 @@ def validate_dispatch_ledger(ledger: object) -> dict[str, Any]:
         issues.append("uncertain_exceeds_cancelled_or_unresolved")
     if counts["not_started"] != uncharged_statuses - uncertain:  # type: ignore[operator]
         issues.append("not_started_does_not_reconcile")
-    if not uncertain <= started <= uncertain + charged_by_status:  # type: ignore[operator]
+    if not uncertain + necessarily_started <= started <= uncertain + charged_by_status:  # type: ignore[operator]
         issues.append("started_does_not_reconcile")
     if (
         counts["charged_evaluations"]

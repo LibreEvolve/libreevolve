@@ -291,6 +291,14 @@ def test_integer_tail_preserves_unit_residual():
     assert score_allocation([1], [0], [[x] for x in returns], [1], 0) == -10 / 11
 
 
+def test_validated_weights_can_be_scored_at_zero_turnover():
+    weights = [Fraction(1, 3), Fraction(2, 3)]
+    validated = validate_allocation(weights, 2, weights, 0)
+
+    assert score_allocation(validated, [3, 0], [[0, 0]], weights, 0) == 1
+    assert validated.tolist() == weights
+
+
 def test_score_preserves_exact_weights_and_tail_until_subtraction():
     weights = [Fraction(1, 3), Fraction(2, 3)]
     base = 10**18

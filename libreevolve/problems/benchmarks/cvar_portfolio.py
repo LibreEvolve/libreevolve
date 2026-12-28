@@ -89,11 +89,11 @@ def validate_allocation(
     """Validate both allocations and the exact L1 turnover cap; return a copy.
 
     Each allocation must be nonnegative and sum to one within 1e-7, inclusive.
-    Constraints use the original values before conversion to float64.
+    The returned object array preserves the validated values as Fractions.
     No extra tolerance is applied to turnover.
     """
     current = _validated_weights(weights, n_assets, prev_weights, turnover_limit)
-    return np.asarray(current, dtype=float)
+    return np.asarray(current, dtype=object)
 
 
 def _validated_weights(

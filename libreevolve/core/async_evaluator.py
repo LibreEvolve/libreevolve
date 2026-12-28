@@ -249,6 +249,7 @@ class AsyncCandidateEvaluationController:
 
         # Event-loop state.
         self._condition: asyncio.Condition | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._jobs: dict[int, EvaluationJob] = {}
         self._job_by_candidate: dict[str, EvaluationJob] = {}
         self._workspaces: dict[str, CandidateWorkspace] = {}
@@ -297,6 +298,7 @@ class AsyncCandidateEvaluationController:
 
         if not self._closed:
             self._closed = True
+            self._wake_submitters()
             self._final_coordinator = await asyncio.to_thread(
                 self._coordinator.close,
                 cancel_pending=cancel_pending,
@@ -330,6 +332,7 @@ class AsyncCandidateEvaluationController:
         if backpressure not in BACKPRESSURE_MODES:
             raise ValueError(f"backpressure must be one of {BACKPRESSURE_MODES}")
         condition = self._ensure_condition()
+        self._loop = asyncio.get_running_loop()
         waited = False
         async with condition:
             while True:
@@ -347,43 +350,68 @@ class AsyncCandidateEvaluationController:
                 await condition.wait()
             self._reserved += 1
             self._job_by_candidate[job.candidate_id] = job
-        # A private copy gives the coordinator a workspace object that maps back
-        # to exactly one candidate, so worker-thread timings are attributable.
-        workspace = replace(job.workspace)
-        internal = replace(job, workspace=workspace)
-        with self._lock:
-            self._candidate_by_workspace[id(workspace)] = job.candidate_id
-        self._workspaces[job.candidate_id] = workspace
-        try:
-            try:
-                ticket = self._coordinator.submit(internal, block=False)
-            except QueueFull:
-                if backpressure == BACKPRESSURE_REFUSE:
-                    raise
-                waited = True
-                ticket = await asyncio.to_thread(self._coordinator.submit, internal, block=True)
-        except BaseException:
+            # There must be no suspension between acceptance and registration.
+            # Waiting for capacity never submits work from a background thread.
+            workspace = replace(job.workspace)
+            internal = replace(job, workspace=workspace)
             with self._lock:
-                self._candidate_by_workspace.pop(id(workspace), None)
-            self._workspaces.pop(job.candidate_id, None)
-            async with condition:
+                self._candidate_by_workspace[id(workspace)] = job.candidate_id
+            self._workspaces[job.candidate_id] = workspace
+            try:
+                while True:
+                    if self._closed:
+                        raise RuntimeError("async evaluation controller is closed")
+                    try:
+                        ticket = self._coordinator.submit(internal, block=False)
+                        break
+                    except QueueFull:
+                        if backpressure == BACKPRESSURE_REFUSE:
+                            raise
+                        waited = True
+                        await condition.wait()
+            except BaseException:
+                with self._lock:
+                    self._candidate_by_workspace.pop(id(workspace), None)
+                self._workspaces.pop(job.candidate_id, None)
                 self._reserved -= 1
                 self._job_by_candidate.pop(job.candidate_id, None)
                 condition.notify_all()
-            raise
-        async with condition:
+                raise
             self._reserved -= 1
             self._submitted += 1
             if waited:
                 self._backpressure_waits += 1
             self._jobs[ticket.sequence] = job
             condition.notify_all()
-        return ticket
+            return ticket
+
+    def _wake_submitters(self) -> None:
+        """Notify the event loop after a worker or cancellation frees queue space."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+
+        async def notify() -> None:
+            condition = self._ensure_condition()
+            async with condition:
+                condition.notify_all()
+
+        def schedule() -> None:
+            loop.create_task(notify())
+
+        try:
+            loop.call_soon_threadsafe(schedule)
+        except RuntimeError:
+            # The loop may have closed between the check and the call.
+            pass
 
     def cancel(self, sequence: int) -> bool:
         """Cancel a queued or running evaluation; see the coordinator's ``cancel``."""
 
-        return self._coordinator.cancel(sequence)
+        cancelled = self._coordinator.cancel(sequence)
+        if cancelled:
+            self._wake_submitters()
+        return cancelled
 
     # --------------------------------------------------------------- collection
 
@@ -507,6 +535,8 @@ class AsyncCandidateEvaluationController:
     def _timed_evaluate(
         self, workspace: CandidateWorkspace, diff_error: object | None
     ) -> EvaluationResult:
+        # The coordinator removed this job from its queue before calling us.
+        self._wake_submitters()
         with self._lock:
             candidate_id = self._candidate_by_workspace.get(id(workspace))
             self._overlap_pairs += self._running

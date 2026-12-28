@@ -6,7 +6,7 @@ Source: Novikov et al., AlphaEvolve: A coding agent for scientific and algorithm
 
 This matrix maps capabilities the paper describes to what LibreEvolve's engineering preview implements and what has been independently checked. It does not claim that LibreEvolve reproduces the authors' system, matches its results or has run its experiments. Every test cited here is offline; no row is evidence of a live model run unless its verifier record says so.
 
-Claims: 20 — implemented 2, partial 17, not implemented 1; independently verified 7, unverified 13.
+Claims: 20 — implemented 2, partial 18, not implemented 0; independently verified 7, unverified 13.
 
 A claim is **verified** only when it cites a hash-pinned verifier record whose outcome passed. `implemented` requires code, tests and such a record.
 
@@ -30,7 +30,7 @@ A claim is **verified** only when it cites a hash-pinned verifier record whose o
 | AE-C16 | Independent verification of reported results on held-out cases | §2.1 and §6 (reliance on the automated evaluator) | partial | verified (AE-V01, AE-V02, AE-V03) | 4 | 2 |
 | AE-C17 | Mathematical discovery tasks (matrix multiplication, packing, combinatorics) | §3.1, §3.2 and Appendices A-B | partial | unverified | 4 | 2 |
 | AE-C18 | Systems optimization: data-center scheduling heuristic | §3.3.1 | partial | unverified | 1 | 2 |
-| AE-C19 | Kernel, hardware-circuit and compiler optimization tasks | §3.3.2-§3.3.4 | not implemented | unverified | 0 | 1 |
+| AE-C19 | Kernel, hardware-circuit and compiler optimization tasks | §3.3.2-§3.3.4 | partial | unverified | 1 | 3 |
 | AE-C20 | Ablations of evolution, context, meta-prompts, full-file evolution and model size | §4 and Figure 8 | partial | unverified | 2 | 3 |
 
 ## Claims
@@ -247,14 +247,16 @@ A claim is **verified** only when it cites a hash-pinned verifier record whose o
 
 ### AE-C19: Kernel, hardware-circuit and compiler optimization tasks
 
-- Status: **not implemented**; unverified.
+- Status: **partial**; unverified.
 - Source: §3.3.2-§3.3.4.
-- LibreEvolve: No kernel tiling, hardware circuit or compiler-generated code task is bundled.
-- Code: none.
-- Tests: none.
+- LibreEvolve: A deterministic CPU kernel tiling toy checks matrix products and scores a modeled cost, not hardware performance.
+- Code: `libreevolve/problems/examples/kernel_tiling/validate.py`, `libreevolve/problems/examples/kernel_tiling/initial_programs/seed.py`.
+- Tests: `tests/benchmarks/test_kernel_tiling.py`.
 - Verifier records: none.
 - Known gaps:
-  - No task, evaluator or test exists for these case studies.
+  - The CPU toy does not measure hardware or accelerator performance or reproduce the paper's kernel results.
+  - No hardware circuit or compiler-generated code optimization task is bundled.
+  - No independent verifier record.
 
 ### AE-C20: Ablations of evolution, context, meta-prompts, full-file evolution and model size
 

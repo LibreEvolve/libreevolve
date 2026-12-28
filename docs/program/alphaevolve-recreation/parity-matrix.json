@@ -420,13 +420,20 @@
       "id": "AE-C19",
       "capability": "Kernel, hardware-circuit and compiler optimization tasks",
       "source_section": "§3.3.2-§3.3.4",
-      "status": "not_implemented",
-      "summary": "No kernel tiling, hardware circuit or compiler-generated code task is bundled.",
-      "code": [],
-      "tests": [],
+      "status": "partial",
+      "summary": "A deterministic CPU kernel tiling toy checks matrix products and scores a modeled cost, not hardware performance.",
+      "code": [
+        "libreevolve/problems/examples/kernel_tiling/validate.py",
+        "libreevolve/problems/examples/kernel_tiling/initial_programs/seed.py"
+      ],
+      "tests": [
+        "tests/benchmarks/test_kernel_tiling.py"
+      ],
       "verifier_records": [],
       "gaps": [
-        "No task, evaluator or test exists for these case studies."
+        "The CPU toy does not measure hardware or accelerator performance or reproduce the paper's kernel results.",
+        "No hardware circuit or compiler-generated code optimization task is bundled.",
+        "No independent verifier record."
       ]
     },
     {

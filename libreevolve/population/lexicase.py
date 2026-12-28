@@ -53,6 +53,7 @@ def select_lexicase_parent(
     The caller supplies eligible programs. All public cases must be present and
     finite for every program; invalid inputs raise ValueError before shuffling.
     Automatic epsilon is the median absolute deviation among current survivors.
+    Integer selection scores and fitness must fit the float tie-break key.
     Equal final selection keys favor the lexicographically smallest program id.
     """
     tolerance = None if epsilon is None else _number(epsilon)
@@ -67,6 +68,13 @@ def select_lexicase_parent(
     missing = object()
     sources = []
     for p in pool:
+        # Unlike case comparisons, MAP-Elites tie-breaks convert integers to float.
+        for value in (p.metadata.get("selection_score"), p.fitness):
+            if isinstance(value, int):
+                try:
+                    float(value)
+                except OverflowError as exc:
+                    raise ValueError("lexicase tie-break score exceeds float range") from exc
         metadata = p.evaluation.get("metadata", {})
         if not isinstance(metadata, Mapping):
             raise ValueError("evaluation metadata must be a mapping")
@@ -122,7 +130,7 @@ def select_lexicase_parent(
             if elite - vectors[index][case] <= width
         ]
         if len(survivors) == 1:
-            break
+            return pool[survivors[0]]
     best_key = max(_selection_key(pool[index]) for index in survivors)
     return min(
         (pool[index] for index in survivors if _selection_key(pool[index]) == best_key),

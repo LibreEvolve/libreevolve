@@ -115,3 +115,27 @@ def test_explicit_invalid_case_scores_are_not_silently_ignored():
     p.evaluation["metadata"] = {"case_scores": None}
     with pytest.raises(ValueError):
         select_lexicase_parent([p], ["x"], random.Random(0), 0)
+
+
+@pytest.mark.parametrize("other_cases", [[0, 0], [1, 1], [2, 2]])
+@pytest.mark.parametrize("field", ["selection_score", "fitness"])
+def test_out_of_range_tie_break_rejected_before_shuffle(other_cases, field):
+    candidate = program("a", cases=[1, 1], score=1)
+    if field == "selection_score":
+        candidate.metadata[field] = 10**400
+    else:
+        candidate.fitness = -(10**400)
+    pool = [candidate, program("b", cases=other_cases, score=1)]
+    rng = random.Random(42)
+    before = rng.getstate()
+    with pytest.raises(ValueError):
+        select_lexicase_parent(pool, [], rng, 0)
+    assert rng.getstate() == before
+
+
+def test_sole_survivor_skips_tie_break(mocker):
+    key = mocker.patch("libreevolve.population.lexicase._selection_key")
+    winner = program("a", cases=[1, 1])
+    pool = [winner, program("b", cases=[0, 0])]
+    assert select_lexicase_parent(pool, [], random.Random(42), 0) is winner
+    key.assert_not_called()

@@ -1,6 +1,10 @@
 """Offline checks of the recipe contract; these do not build images."""
 
 import re
+import os
+import platform
+import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +19,26 @@ RECIPES = {
         "rtl_verilog": {"iverilog": "IVERILOG_VERSION", "yosys": "YOSYS_VERSION"},
     },
 }
+
+
+def _is_ubuntu():
+    if sys.platform != "linux":
+        return False
+    try:
+        return platform.freedesktop_os_release().get("ID") == "ubuntu"
+    except OSError:
+        return False
+
+
+def require_guard_tools():
+    missing = [tool for tool in ("sh", "dpkg", "grep", "touch") if not shutil.which(tool)]
+    if os.name != "posix":
+        missing.append("POSIX host")
+    if missing:
+        message = "version guard tests require " + ", ".join(missing)
+        if _is_ubuntu():
+            pytest.fail(message)
+        pytest.skip(message)
 
 
 def validate_recipe(text, stages):
@@ -71,15 +95,32 @@ def test_root_execution_is_rejected(filename):
             validate_recipe(broken, RECIPES[filename])
 
 
+@pytest.mark.parametrize("ubuntu", [False, True])
+@pytest.mark.parametrize("missing", ["sh", "dpkg", "grep", "touch"])
+def test_guard_prerequisites(monkeypatch, ubuntu, missing):
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == missing else name)
+    monkeypatch.setattr(sys.modules[__name__], "_is_ubuntu", lambda: ubuntu)
+    outcome = pytest.fail.Exception if ubuntu else pytest.skip.Exception
+    with pytest.raises(outcome, match=missing):
+        require_guard_tools()
+
+
+def test_dev_dependencies_include_build_backend():
+    import tomllib
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert "setuptools>=68" in project["project"]["optional-dependencies"]["dev"]
+
+
 @pytest.mark.parametrize(
     ("filename", "stage", "packages"),
     [(filename, stage, packages) for filename, stages in RECIPES.items()
      for stage, packages in stages.items()],
 )
 def test_version_guards_run_before_apt(filename, stage, packages, tmp_path):
-    import os
     import subprocess
 
+    require_guard_tools()
     text = (ROOT / "containers" / filename).read_text()
     text = re.sub(r"\\\n\s*", " ", text)
     block = text.split(f"FROM ${{BASE_IMAGE}} AS {stage}", 1)[1].split("\nFROM ", 1)[0]

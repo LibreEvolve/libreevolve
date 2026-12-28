@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 from fractions import Fraction
 
 import pytest
+import numpy as np
 
 from libreevolve.tools.render_geometry_svg import (
     render_circle_packing_svg,
@@ -149,6 +150,26 @@ def test_accepts_exactly_representable_large_integers():
 def test_steps_reject_original_endpoints_that_round_to_same_float(offset):
     with pytest.raises(ValueError, match='contiguous'):
         render_step_function_svg([(0, 1, 1), (1 + offset, 2, 2)])
+
+
+@pytest.mark.parametrize('start', [1.0004, 0.9998])
+def test_steps_reject_mixed_precision_gaps_and_overlaps(start):
+    with pytest.raises(ValueError, match='contiguous'):
+        render_step_function_svg([(0.999, np.float16(1), 0), (start, 1.001, 0.001)])
+
+
+def test_steps_accept_mixed_precision_narrow_contiguous_bins():
+    root = ET.fromstring(render_step_function_svg([
+        (0.999, 1.0, 0), (np.float16(1), 1.0004, 0.001),
+    ]).svg)
+    paths = root.findall('s:path', NS)
+    assert Fraction(paths[0].get('d').split()[4]) == Fraction(paths[1].get('d').split()[1])
+    assert Fraction(paths[1].get('d').split()[4]) > Fraction(paths[1].get('d').split()[1])
+
+
+def test_mixed_precision_collision_is_detected_in_shared_coordinates():
+    with pytest.raises(ValueError, match='distinct'):
+        render_point_set_svg([(np.float16(1), 0), (NEAR_ONE, 0)])
 
 
 @pytest.mark.parametrize('radius', [Fraction(1, 10**400), Fraction(-1, 10**400)])

@@ -41,7 +41,18 @@ def _number(value: Real) -> float:
     return result
 
 
-_Seen = dict[tuple[int, float], Real]
+def _exact(value: Real) -> Fraction:
+    if isinstance(value, Rational):
+        return Fraction(int(value.numerator), int(value.denominator))
+    ratio = getattr(value, 'as_integer_ratio', None)
+    if ratio is not None:
+        numerator, denominator = ratio()
+        return Fraction(int(numerator), int(denominator))
+    # Other Real implementations may only expose conversion to float.
+    return Fraction.from_float(float(value))
+
+
+_Seen = dict[tuple[int, float], Fraction]
 
 
 def _row(value: Iterable[Real], length: int, seen: _Seen) -> tuple[float, ...]:
@@ -54,7 +65,7 @@ def _row(value: Iterable[Real], length: int, seen: _Seen) -> tuple[float, ...]:
         raise ValueError(f'expected {length} values')
     # Compare within each field so unrelated axes can share a float.
     for column, number in enumerate(row):
-        item = original[column]
+        item = _exact(original[column])
         if seen.setdefault((column, number), item) != item:
             raise ValueError('distinct values round to the same coordinate')
     return row
@@ -185,8 +196,9 @@ def render_step_function_svg(bins: Iterable[Iterable[Real]], *, title: str = 'St
     shapes: list[str] = []
     bounds: list[tuple[Fraction, Fraction]] = []
     for index, (start, end, height) in enumerate(steps):
-        if (end <= start or original[index][1] <= original[index][0]
-                or (index and original[index][0] != original[index - 1][1])):
+        if (end <= start or _exact(original[index][1]) <= _exact(original[index][0])
+                or (index and (start != steps[index - 1][1]
+                               or _exact(original[index][0]) != _exact(original[index - 1][1])))):
             raise ValueError('step bins must be contiguous and increasing')
         path = f'M {_fmt(start)} {_fmt(height)} H {_fmt(end)}'
         if index + 1 < len(steps):

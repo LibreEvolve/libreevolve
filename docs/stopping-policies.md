@@ -31,6 +31,20 @@ stopping_policy:
 A missing, `null` or `{}` mapping means **off**. When it is off, the
 controller never reads its clock, never stops and writes no record.
 
+## Evaluation patience
+
+`EvaluationPatience(patience, direction)` in `core/evaluation_patience.py` is
+a standalone helper. Call `observe(score, valid=...)` once per completed
+training evaluation; do not call it for prompt attempts or skipped evaluations.
+The first valid finite score establishes the baseline. Later strict improvements
+reset the count; ties, invalid results and nonfinite scores count against
+patience. Results before the baseline do not count. The signal latches at the
+configured positive integer boundary. `snapshot()` returns JSON-compatible
+state and `restore(snapshot, patience, direction)` validates it and requires
+matching settings. An enabled stopping controller can record the latched signal
+with `record_external_stop(StopReason.STAGNATION_PATIENCE)`. Neither helper is
+wired into the run loop yet.
+
 ## Clock and resume
 
 All timing goes through an injected monotonic clock, and tests use

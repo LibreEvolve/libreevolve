@@ -121,4 +121,4 @@ def verify_regular_graph(
         return GraphVerification(girth, Fraction(_independence_number(masks), n), "exact")
     if witness is None:
         raise ValueError("witness required above exact size cutoff")
-    return GraphVerification(girth, Fraction(len(witness), n), "lower_bound")
+    return GraphVerification(girth, Fraction(len(seen_witness), n), "lower_bound")

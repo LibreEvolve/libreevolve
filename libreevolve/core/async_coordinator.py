@@ -111,6 +111,7 @@ class EvaluationTicket:
     candidate_id: str
     workspace_sha256: str
     attempt_token: str
+    local_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -238,24 +239,47 @@ class BoundedEvaluationCoordinator:
     # ------------------------------------------------------------------ lifecycle
 
     def start(self) -> None:
-        with self._cv:
-            if self._closed or self._stopping:
-                raise CoordinatorClosed("evaluation coordinator is closed")
-            if self._started:
-                return
-            self._started = True
-            for index in range(self._worker_count):
-                worker_id = f"evaluator:local:{index:03d}"
-                self._worker_completed[worker_id] = 0
-                thread = threading.Thread(
-                    target=self._worker_main,
-                    args=(worker_id,),
-                    name=f"libreevolve-eval-worker-{index:03d}",
-                    daemon=True,
-                )
-                self._threads.append(thread)
-        for thread in self._threads:
-            thread.start()
+        cleanup_needed = False
+        try:
+            with self._cv:
+                if self._closed or self._stopping:
+                    raise CoordinatorClosed("evaluation coordinator is closed")
+                if self._started:
+                    return
+                try:
+                    for index in range(self._worker_count):
+                        worker_id = f"evaluator:local:{index:03d}"
+                        self._worker_completed[worker_id] = 0
+                        thread = threading.Thread(
+                            target=self._worker_main,
+                            args=(worker_id,),
+                            name=f"libreevolve-eval-worker-{index:03d}",
+                            daemon=True,
+                        )
+                        try:
+                            thread.start()
+                        except BaseException:
+                            # A custom start implementation may raise after starting.
+                            if thread.ident is not None:
+                                self._threads.append(thread)
+                            raise
+                        self._threads.append(thread)
+                    self._started = True
+                except BaseException:
+                    cleanup_needed = True
+                    self._stopping = True
+                    self._cv.notify_all()
+                    raise
+        except BaseException:
+            # Workers need the condition to observe stopping and exit. Do not
+            # mask the startup exception if cleanup itself fails.
+            if cleanup_needed:
+                for thread in self._threads:
+                    try:
+                        thread.join()
+                    except BaseException:
+                        pass
+            raise
 
     def __enter__(self) -> "BoundedEvaluationCoordinator":
         self.start()
@@ -344,6 +368,7 @@ class BoundedEvaluationCoordinator:
                 candidate_id=job.candidate_id,
                 workspace_sha256=digest,
                 attempt_token=uuid.uuid4().hex,
+                local_only=job.diff_error is not None,
             )
             self._tickets[sequence] = _Ticket(ticket=ticket, job=job)
             self._candidate_ids.add(job.candidate_id)
@@ -373,7 +398,7 @@ class BoundedEvaluationCoordinator:
     # ------------------------------------------------------------------- receipts
 
     def deliver(self, receipt: object) -> ReceiptDecision:
-        """Validate a receipt against its ticket and record it if it matches."""
+        """Accept external receipts only for jobs without a mutation error."""
 
         with self._cv:
             decision = self._deliver_locked(receipt)
@@ -381,9 +406,9 @@ class BoundedEvaluationCoordinator:
             return decision
 
     def _deliver_locked(
-        self, receipt: object, failure: BaseException | None = None
+        self, receipt: object, failure: BaseException | None = None, *, local: bool = False
     ) -> ReceiptDecision:
-        reason = self._receipt_rejection_reason(receipt)
+        reason = self._receipt_rejection_reason(receipt, local=local)
         if reason is not None:
             sequence = getattr(receipt, "sequence", None)
             self._rejections.append(
@@ -414,12 +439,13 @@ class BoundedEvaluationCoordinator:
         self._finish_locked(record, receipt.status)
         return ReceiptDecision(True, "accepted", receipt.sequence)
 
-    def _receipt_rejection_reason(self, receipt: object) -> str | None:
+    def _receipt_rejection_reason(self, receipt: object, *, local: bool) -> str | None:
         if not isinstance(receipt, EvaluationReceipt):
             return "invalid_receipt"
         if (
             isinstance(receipt.sequence, bool)
             or not isinstance(receipt.sequence, int)
+            or not isinstance(receipt.status, str)
             or receipt.status not in _RECEIPT_STATUSES
             or not isinstance(receipt.worker_id, str)
             or not receipt.worker_id
@@ -450,6 +476,8 @@ class BoundedEvaluationCoordinator:
             return "duplicate_receipt"
         if record.state == _QUEUED:
             return "not_started"
+        if ticket.local_only and not local:
+            return "local_only"
         return None
 
     def _finish_locked(self, record: _Ticket, status: str) -> None:
@@ -497,7 +525,7 @@ class BoundedEvaluationCoordinator:
             with self._cv:
                 self._running -= 1
                 self._worker_completed[worker_id] += 1
-                self._deliver_locked(receipt, failure)
+                self._deliver_locked(receipt, failure, local=True)
                 self._cv.notify_all()
 
     # ------------------------------------------------------------------ admission

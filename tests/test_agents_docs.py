@@ -46,6 +46,18 @@ EPICS = (
 PROVIDER_SDKS = ("anthropic", "openai", "google-genai", "ollama", "pypdf", "dotenv")
 
 
+def test_evaluation_roadmap_keeps_workload_and_validator_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]
+    text = " ".join(section.split())
+    assert "<<<<<<<" not in section and ">>>>>>>" not in section
+    assert "core/workload_runner.py" in text
+    assert "independently recompute" in text
+    assert "Validator allowlists reject" in text
+    assert "PYTHONNOUSERSITE=1" in text
+    assert "not a security sandbox" in text
+
+
 def _available_today_section(text: str) -> str:
     start = text.index("## Available today")
     end = text.index("\n## ", start + 1)
@@ -77,6 +89,14 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     for name in (*builtin_backend_registry(), *_bundled_examples()):
         assert f"`{name}`" in available, name
+
+
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():

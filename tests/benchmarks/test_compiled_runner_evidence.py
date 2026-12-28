@@ -2,9 +2,14 @@
 
 import copy
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
+
+from libreevolve.core.evaluator import _RUNNER, _validator_env
 
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "libreevolve/problems/examples"
@@ -42,6 +47,34 @@ def test_completed_record_passes(example):
     validator, record = example
     assert validator.evaluate("", "", {"candidate_runner": record}) == {
         "score": 1.0, "is_valid": True,
+    }
+
+
+def test_scorer_ignores_workspace_libreevolve_module(example, tmp_path):
+    validator, record = example
+    entrypoint = Path(validator.__file__)
+    workspace = tmp_path / "candidate"
+    workspace.mkdir()
+    primary = workspace / ("solution.c" if record["language_runner"] == "c" else "solution.py")
+    primary.write_text("", encoding="utf-8")
+    (workspace / "libreevolve.py").write_text(
+        "from pathlib import Path\nPath('imported').touch()\n", encoding="utf-8"
+    )
+    runner = tmp_path / "runner.py"
+    runner.write_text(_RUNNER, encoding="utf-8")
+    stage = tmp_path / "stage.json"
+    stage.write_text(json.dumps({"candidate_runner": record}), encoding="utf-8")
+    result = tmp_path / "result.json"
+
+    process = subprocess.run(
+        [sys.executable, runner, entrypoint, primary, workspace, stage, result,
+         entrypoint.parent, "[]"],
+        cwd=workspace, env=_validator_env([]), capture_output=True, text=True, timeout=30,
+    )
+    assert not (workspace / "imported").exists()
+    assert process.returncode == 0, process.stderr
+    assert json.loads(result.read_text(encoding="utf-8")) == {
+        "ok": True, "result": {"score": 1.0, "is_valid": True},
     }
 
 

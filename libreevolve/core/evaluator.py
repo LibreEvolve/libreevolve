@@ -821,6 +821,10 @@ _RUNNER = _RUNNER_TRUSTED_PATH_PROLOGUE + _RUNNER_NO_COREDUMP_IF_CPU_LIMITED + (
     "allowed_problem_files.add(entrypoint)\n"
     "is_package=os.path.basename(entrypoint)=='__init__.py'\n"
 ) + _RUNNER_WORKSPACE_PATH_HELPER + (
+    # Cache the trusted lock-path helper before a candidate module can shadow
+    # libreevolve when the C and OCI validators import it.
+    "if isinstance(stage,dict) and 'candidate_runner' in stage:\n"
+    "    import libreevolve.core.candidate\n"
     "_insert_workspace_path(workspace)\n"
     "for path in (problem_root if is_package else '', validate_dir):\n"
     "    if path and path not in sys.path: sys.path.insert(0,path)\n"

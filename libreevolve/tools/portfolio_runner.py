@@ -7,6 +7,7 @@ scores. Missing trials remain in the success-rate denominator.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import html
 import hashlib
@@ -72,8 +73,10 @@ def _config_json(overrides: Mapping[str, Any]) -> str:
     if 'seed' in overrides:
         raise ValueError('seed is controlled by the portfolio')
     try:
-        encoded = json.dumps(dict(overrides), sort_keys=True, allow_nan=False, separators=(',', ':'))
-        Config(**json.loads(encoded))
+        # JSON would coerce invalid nested keys to strings before Config sees them.
+        values = dict(overrides)
+        Config(**deepcopy(values))
+        encoded = json.dumps(values, sort_keys=True, allow_nan=False, separators=(',', ':'))
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError('invalid shared config overrides') from exc
     return encoded

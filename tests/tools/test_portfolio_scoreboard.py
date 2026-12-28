@@ -156,3 +156,19 @@ def test_scoreboard_excludes_private_overrides_but_compares_them():
     with pytest.raises(ValueError, match='overrides differ'):
         build_scoreboard(portfolio, [replace(record, config_overrides=changed)])
     assert build_scoreboard(replace(portfolio, config_overrides=changed), [])['config_overrides_sha256'] != report['config_overrides_sha256']
+
+
+def embedded_overrides(key):
+    return {'eval_stages': [{'name': 'first', 'mode': 'embedded_evaluate', 'eval_inputs': {key: 5}}]}
+
+
+def test_spec_rejects_integer_eval_input_key():
+    with pytest.raises(ValueError, match='invalid shared config overrides'):
+        replace(spec(), config_overrides=embedded_overrides(1))
+
+
+def test_trial_integer_eval_input_key_cannot_match_string_key():
+    portfolio = replace(spec(), config_overrides=embedded_overrides('1'))
+    record = trial('bin_packing', 2, Verification('passed', 0.8), Verification('unavailable'))
+    with pytest.raises(ValueError, match='invalid shared config overrides'):
+        build_scoreboard(portfolio, [replace(record, config_overrides=embedded_overrides(1))])

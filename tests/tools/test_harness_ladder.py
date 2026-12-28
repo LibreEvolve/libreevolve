@@ -154,6 +154,40 @@ def test_string_and_integer_key_collision_is_rejected():
     assert not called
 
 
+class IdentityKey(str):
+    __eq__ = object.__eq__
+    __hash__ = object.__hash__
+
+
+def colliding_subclass_keys():
+    return {IdentityKey('check'): False, IdentityKey('check'): True}
+
+
+@pytest.mark.parametrize('field', ['task', 'repository', 'guidance', 'memory', 'verification'])
+def test_string_subclass_keys_in_context_are_rejected_before_callbacks(field):
+    nested = {'nested': [colliding_subclass_keys()]}
+    configs = arms()
+    options = {}
+    if field in ('task', 'repository'):
+        configs = [replace(a, **{field: nested}) for a in configs]
+    else:
+        options[field] = nested
+    called = []
+    with pytest.raises(ValueError, match='JSON data'):
+        run_ladder(configs, lambda context: called.append(context), **options)
+    assert not called
+
+
+def test_string_subclass_keys_only_fail_affected_assessment():
+    def assess(level, episode):
+        return {'checks': [colliding_subclass_keys() if level == 'H0' else {'check': False}]}
+
+    report = run_ladder(arms(), lambda _: Episode(True, 1), assess=assess)
+    assert report['post_run_assessment']['H0'] == {'error': 'assessment failed'}
+    assert report['post_run_assessment']['H1'] == {'checks': [{'check': False}]}
+    assert all(row['outcome'] == 'unverified_success' for row in report['episodes'].values())
+
+
 @pytest.mark.parametrize('with_assessment', [False, True])
 def test_malformed_episode_does_not_interrupt_later_arms(with_assessment):
     seen = []

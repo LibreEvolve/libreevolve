@@ -39,7 +39,7 @@ class Episode:
 
 
 def _validate_object_keys(data: Any) -> None:
-    # JSON otherwise silently converts non-string keys, possibly colliding.
+    # JSON can silently collapse converted keys or string subclasses.
     pending = [data]
     seen = set()
     while pending:
@@ -50,8 +50,8 @@ def _validate_object_keys(data: Any) -> None:
             seen.add(id(value))
             if isinstance(value, dict):
                 for key in value:
-                    if not isinstance(key, str):
-                        raise ValueError('object keys must be strings')
+                    if type(key) is not str:
+                        raise ValueError('object keys must be plain strings')
                     # JSON decodes surrogate pairs and their scalar as the same key.
                     str.encode(key, 'utf-8')
                 pending.extend(value.values())
@@ -134,7 +134,7 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
     Task and repository are decoded from a matched JSON baseline for each arm.
     Guidance, memory and verification also round-trip through JSON before
     callbacks. Arrays become lists and numbers must be finite. All JSON
-    object keys, including assessment keys, must be strings without surrogate
+    object keys, including assessment keys, must be plain strings without surrogate
     code points. Invalid assessments fail only for that level. Malformed
     episodes are not assessed.
     """

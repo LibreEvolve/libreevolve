@@ -241,7 +241,7 @@ def prepare_workload(
     if not _finite_number(now):
         raise ValueError('clock must return a finite time')
     allowance = min(inner_time_budget_sec, stage_deadline - now)
-    deadline = now + allowance
+    deadline = min(stage_deadline, now + allowance)
     if not _finite_number(allowance) or allowance <= 0 or deadline <= now:
         raise ValueError('stage has no remaining time')
     directory = Path(tempfile.mkdtemp(prefix='workload-', dir=run_root))

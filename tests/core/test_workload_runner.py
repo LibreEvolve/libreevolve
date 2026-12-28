@@ -119,6 +119,23 @@ def test_capture_expiring_during_verification_is_not_accepted(tmp_path):
     assert run.recover().score is None
 
 
+@pytest.mark.parametrize('kind', ['inner_search', 'ml_training'])
+def test_fractional_stage_deadline_rejects_capture_at_expiry(tmp_path, kind):
+    clock = Clock()
+    clock.now = 0.3
+    with prepare_workload(kind, 1.0, 0.9, tmp_path, clock=clock) as run:
+        assert run.deadline <= 0.9
+        assert run.inner_time_budget_sec <= run.deadline - clock.now
+        run.incumbent_artifact_path.write_bytes(b'1')
+        clock.now = 0.9
+
+        def forbidden(_):
+            pytest.fail('expired capture reached verifier')
+
+        assert run.capture(witness(b'1', 1), forbidden).status == 'stale'
+        assert run.recover().status == 'stale'
+
+
 @pytest.mark.parametrize('kind,budget,deadline', [
     ('custom', 1, 20), ('inner_search', 0, 20), ('inner_search', -1, 20),
     ('inner_search', math.inf, 20), ('inner_search', True, 20),

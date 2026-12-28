@@ -79,6 +79,23 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_standalone_verifier_and_scorer_have_separate_roadmap_entries():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    names = ("erdos_szekeres_points", "cyclic_difference_set", "unit_distance_graph")
+    entries = available.split("\n- ")
+    for name in names:
+        matches = [entry for entry in entries if f"`{name}`" in entry]
+        assert len(matches) == 1, name
+        assert sum(f"`{other}`" in matches[0] for other in names) == 1
+
+
+def test_lattice_verifier_is_listed_with_its_standalone_scope():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next(line for line in available.splitlines() if "`erdos_szekeres_points`" in line)
+    assert "standalone" in entry
+    assert "not a registered benchmark" in entry
+
+
 def test_unit_distance_graph_roadmap_describes_standalone_scope():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entries = [item for item in available.split("\n- ") if "`unit_distance_graph`" in item]
@@ -97,6 +114,15 @@ def test_roadmap_lists_both_standalone_benchmark_tools():
     assert "cache-policy simulator" in section and "LRU" in section
     assert "van der Waerden coloring verifier" in section
     assert "binary codebook verifier" in section
+
+
+def test_lattice_verifier_coexists_with_main_benchmark_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert "`erdos_szekeres_points`" in available
+    for capability in ("cache-policy simulator", "van der Waerden coloring verifier", "binary codebook verifier"):
+        assert capability in benchmarks
 
 
 def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():

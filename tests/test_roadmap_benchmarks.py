@@ -10,6 +10,8 @@ def test_roadmap_keeps_standalone_benchmarks():
     assert "binary codebook verifier" in benchmarks
     available = benchmarks.split("- Planned:", 1)[0]
     assert "verilog_rtl_harness.py" in available
+    assert "quantum_decoder.py" in available
+    assert "offline Kuhn poker oracle" in available
     assert "standalone DNA consensus scorer" in available
     assert "standalone Schur partition checker" in available
     assert "binpacking_distributions.py" in available

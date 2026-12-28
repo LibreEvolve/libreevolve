@@ -1,6 +1,7 @@
 import hashlib
 import json
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,27 @@ def test_freeze_snapshot_redacts_references_and_keeps_pins(monkeypatch):
         assert first["lines"][i]["line_hash"] == digest(lines[i])
     assert first["lines"][-1]["line_truncated"]
     assert_private(first)
+
+
+def test_freeze_snapshot_masks_version_exceeding_integer_limit(monkeypatch):
+    pin = "large==" + "1" * 5000
+    raw = f"{pin}\nnormal==1.2.3\n"
+    result = SimpleNamespace(returncode=0, stdout=raw, stderr="")
+    monkeypatch.setattr(provenance.subprocess, "run", lambda *a, **kw: result)
+
+    previous_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(4300)
+        snapshot = provenance._pip_freeze_snapshot()
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
+
+    assert snapshot["stdout_sha256"] == digest(raw)
+    masked, normal = snapshot["lines"]
+    assert masked["line"] == "[REDACTED]"
+    assert masked["line_redacted"] and masked["line_private_redacted"]
+    assert masked["line_hash"] == digest(pin)
+    assert normal["line"] == "normal==1.2.3"
 
 
 def test_config_snapshot_hides_index_values_and_paths(monkeypatch):

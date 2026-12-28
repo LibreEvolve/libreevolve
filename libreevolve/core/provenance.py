@@ -22,7 +22,7 @@ from types import ModuleType
 import tomllib
 
 from packaging.requirements import InvalidRequirement, Requirement
-from packaging.version import InvalidVersion, Version
+from packaging.version import Version
 
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.tools.git_identity_capture import (
@@ -1235,7 +1235,8 @@ def _safe_pip_freeze_line(line: str) -> str:
     if match:
         try:
             Version(match.group(3))
-        except InvalidVersion:
+        except ValueError:
+            # Includes InvalidVersion and Python's integer conversion limit.
             pass
         else:
             return line

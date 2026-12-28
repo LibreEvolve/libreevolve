@@ -107,6 +107,18 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
+def test_roadmap_lists_offline_benchmark_tools_separately():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", benchmarks, re.MULTILINE)
+    entries = benchmarks.split("\n- Available today:")[1:]
+    packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
+    assert "(binpacking-distributions.md)" in packing
+    assert any("FHE NTT scheduling microbenchmark" in entry and entry != packing for entry in entries)
+    assert any("graph_layout.py" in entry and entry != packing for entry in entries)
+    assert any("online knapsack simulator" in entry and entry != packing for entry in entries)
+
+
 def test_population_roadmap_keeps_standalone_components():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]

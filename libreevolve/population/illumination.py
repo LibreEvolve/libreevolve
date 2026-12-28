@@ -116,7 +116,7 @@ def illumination_report(snapshot: object) -> dict[str, Any]:
         "descriptor_axes": axes,
         "total_cells": total,
         "occupied_cells": len(cells),
-        "coverage_percent": 100 * (len(cells) / total),
+        "coverage_percent": (100 * len(cells)) / total,
         "qd_score": float(qd_score),
         "max_selection_score": max((cell["selection_score"] for cell in cells), default=None),
         "entropy": float(entropy),

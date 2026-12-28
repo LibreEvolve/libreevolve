@@ -41,6 +41,13 @@ def test_empty_and_partial_grid():
     assert illumination_report(snapshot([((0, 0, 0), 0)]))["entropy"] == 0
 
 
+def test_sparse_grid_preserves_subnormal_coverage_percent():
+    state = snapshot([((0, 0, 0), 5)])
+    state["bins"] = 10**108
+    assert illumination_report(state)["coverage_percent"] == 1e-322
+    assert json.loads(report_json(state))["coverage_percent"] == 1e-322
+
+
 def test_real_archive_improvements_and_replacement():
     archive = MAPElites(bins=1, perf_bounds=(0, 10))
     def add(score):

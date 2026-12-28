@@ -227,6 +227,10 @@ offline tests and the "Available today" lists are updated.
   bounds above that cutoff. It does not provide spectral scoring or a registered
   benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: `problems/benchmarks/graph_layout.py` scores supplied
+  vertex orderings exactly for bandwidth and profile and provides a
+  deterministic Cuthill–McKee baseline. Graph generation, held-out
+  evaluation and runnable graph benchmark packaging remain planned.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

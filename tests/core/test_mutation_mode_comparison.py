@@ -97,3 +97,21 @@ def test_empty_attempts_have_undefined_rates():
     items = [replace(run, attempts=()) for run in runs()]
     arm = compare_mutation_runs(items).groups[0].arms[0]
     assert arm.application_failure_rate is None and arm.valid_evaluation_rate is None
+
+
+def test_paired_difference_uses_final_scores_without_rounding_away_gap():
+    items = [
+        replace(run, contract=replace(run.contract, initial_training_fitness=-1e20),
+                final_training_fitness=score)
+        for run, score in zip(runs(), (1.0, 1000.0, -3.0))
+    ]
+    arms = compare_mutation_runs(items).groups[0].arms
+    assert [arm.change_vs_diff for arm in arms] == [0.0, 999.0, -4.0]
+
+
+def test_nonfinite_paired_difference_is_rejected():
+    items = [replace(run, contract=replace(run.contract, initial_training_fitness=0.0),
+                     final_training_fitness=score)
+             for run, score in zip(runs(), (-1e308, 1e308, 0.0))]
+    with pytest.raises(ValueError, match="paired fitness change must be finite"):
+        compare_mutation_runs(items)

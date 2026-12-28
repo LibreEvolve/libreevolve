@@ -132,7 +132,7 @@ def compare_mutation_runs(runs: Sequence[MutationRun]) -> ComparisonReport:
     """Compare exactly one run per arm for each problem and seed.
 
     Contract equality is required within each group. Changes are final minus
-    initial training fitness; paired differences subtract the diff arm's change.
+    initial training fitness; paired differences subtract the diff arm's final fitness.
     A group may use less than its limits; usage is shown through attempt counts.
     Raises ValueError for incomplete, inconsistent or over-budget observations.
     """
@@ -155,7 +155,7 @@ def compare_mutation_runs(runs: Sequence[MutationRun]) -> ComparisonReport:
             for field in fields(ComparisonContract):
                 if getattr(contract, field.name) != getattr(baseline, field.name):
                     raise ValueError(f"{field.name} differs for {(problem, seed)!r}")
-        diff_change = by_arm["diff"].final_training_fitness - baseline.initial_training_fitness
+        diff_final = by_arm["diff"].final_training_fitness
         summaries: list[ArmSummary] = []
         for arm in ARMS:
             run = by_arm[arm]
@@ -163,7 +163,7 @@ def compare_mutation_runs(runs: Sequence[MutationRun]) -> ComparisonReport:
             failed = sum(a.outcome == "application_failure" for a in run.attempts)
             valid = sum(a.outcome == "valid" for a in run.attempts)
             change = run.final_training_fitness - baseline.initial_training_fitness
-            paired = change - diff_change
+            paired = run.final_training_fitness - diff_final
             if not _finite(paired):
                 raise ValueError("paired fitness change must be finite")
             summaries.append(ArmSummary(

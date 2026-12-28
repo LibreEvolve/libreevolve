@@ -148,7 +148,17 @@ offline tests and the "Available today" lists are updated.
   and metadata-only files. Remove local labels and embed any required bytes
   before issuing a ticket.
   `core/async_sampler.py` runs proposal requests on bounded asyncio workers
-  that each own one LLM, merging results in submission order. It is not wired
+  that each own one LLM, merging results in submission order. The standalone
+  `core/async_sampler_dispatch.py` gives synchronous callers a private-loop
+  bridge, task-based rewards and validated final telemetry. Both batch APIs
+  advance finite request iterables only when the queue and backlog have room.
+  The dispatcher iterates on the caller thread. The async controller uses a
+  dedicated thread. Both close the iterator on its producing thread after
+  the last pull returns. When a backend cancellation reaches the front of
+  the ordered results, the dispatcher cancels queued requests even during
+  an input pull. Running calls still finish.
+  Earlier requests may run before an iterator fails, and
+  the result list retains all requests and outcomes. The bridge is not wired
   into `core/loop.py` yet, so LLM calls stay serial even when
   `async_llm_sampling` is set. It is single-process and tested only with fake
   samplers. `core/staleness_policy.py` provides standalone, pure decisions

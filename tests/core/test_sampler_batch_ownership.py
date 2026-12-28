@@ -140,12 +140,34 @@ def test_cancelled_batch_releases_guard_but_keeps_submitted_work_collectable():
     asyncio.run(asyncio.wait_for(run(), WAIT))
 
 
-def test_submission_error_releases_batch_guard_and_keeps_outcomes():
+def test_submission_error_keeps_batch_guard_through_iterator_cleanup():
+    cleaning = threading.Event()
+    release = threading.Event()
+
+    def requests():
+        try:
+            yield request("a")
+            yield request("a")
+        finally:
+            cleaning.set()
+            assert release.wait(WAIT)
+
     async def run():
         worker = Worker()
         async with AsyncLLMSamplerController([worker], queue_capacity=1) as sampler:
-            with pytest.raises(ValueError, match="duplicate"):
-                await sampler.sample_all([request("a"), request("a")])
+            batch = asyncio.create_task(sampler.sample_all(requests()))
+            try:
+                assert await asyncio.to_thread(cleaning.wait, WAIT)
+                with pytest.raises(RuntimeError, match="batch is active"):
+                    await sampler.collect(wait=True)
+                with pytest.raises(RuntimeError, match="batch is active"):
+                    await sampler.submit(request("outside"))
+                with pytest.raises(RuntimeError, match="batch is active"):
+                    await sampler.sample_all([])
+            finally:
+                release.set()
+                with pytest.raises(ValueError, match="duplicate"):
+                    await batch
             remaining = await sampler.collect(wait=True)
             assert [o.request_id for o in remaining] == ["a"]
             assert [o.request_id for o in await sampler.sample_all([request("b")])] == ["b"]

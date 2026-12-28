@@ -24,7 +24,7 @@ same LLM or backend instance. Blocking ``generate`` calls run in a thread via
   whether they stayed within the worker cap, and how many completions arrived
   out of submission order before being merged back into it.
 * Per-request budgets live on :class:`SamplerRequest`, never on the shared LLM
-  object: ``max_attempts`` retries an ``Exception`` from ``generate`` (each
+  object: ``max_attempts`` retries ordinary errors from ``generate`` (each
   retry reserves one more role call), ``deadline_sec`` bounds the time since
   the first attempt started, and ``max_queue_wait_sec`` fails a request
   without a provider call if it waited too long for its worker.
@@ -46,7 +46,9 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import CancelledError as FutureCancelledError, ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import math
@@ -80,6 +82,33 @@ STATUS_SUCCEEDED = "succeeded"
 STATUS_FAILED = "failed"
 STATUS_CANCELLED = "cancelled"
 SAMPLER_STATUSES = (STATUS_CANCELLED, STATUS_FAILED, STATUS_SUCCEEDED)
+
+_in_sampler_backend: ContextVar[object | None] = ContextVar("in_sampler_backend", default=None)
+
+
+@dataclass(frozen=True)
+class _BackendCancellation:
+    error: asyncio.CancelledError | FutureCancelledError
+
+
+def _must_propagate(error: BaseException) -> bool:
+    return not isinstance(error, Exception) or isinstance(error, FutureCancelledError)
+
+
+def _call_backend(owner: object, fn: Callable[[], Any]) -> Any:
+    # A cancellation raised in the backend thread is data; cancellation of the
+    # asyncio worker itself must still interrupt the await normally.
+    token = _in_sampler_backend.set(owner)
+    try:
+        return fn()
+    except (asyncio.CancelledError, FutureCancelledError) as exc:
+        return _BackendCancellation(exc)
+    except StopIteration as exc:
+        # asyncio futures cannot carry StopIteration as an exception.
+        raise RuntimeError("sampler backend exhausted an iterator") from exc
+    finally:
+        _in_sampler_backend.reset(token)
+
 
 __all__ = [
     "ASYNC_LLM_SAMPLER_CONTROLLER_SCHEMA",
@@ -160,6 +189,71 @@ class SamplerRequest:
         _optional_budget_seconds("max_queue_wait_sec", self.max_queue_wait_sec)
 
 
+def _plain_seconds(value: float) -> float:
+    return int.__int__(value) if isinstance(value, int) else float.__float__(value)
+
+
+def _request_telemetry(request: SamplerRequest) -> dict[str, Any]:
+    # Scalar subclasses may require extra constructor arguments on deepcopy.
+    # Use the built-in values without invoking user conversion or copy hooks.
+    deadline = request.deadline_sec
+    wait = request.max_queue_wait_sec
+    return {
+        "request_id": str.__str__(request.request_id),
+        "role": str.__str__(request.role),
+        "budgets": {
+            "max_attempts": int.__int__(request.max_attempts),
+            "deadline_sec": None if deadline is None else _plain_seconds(deadline),
+            "max_queue_wait_sec": None if wait is None else _plain_seconds(wait),
+        },
+    }
+
+
+def _batch_requests(
+    requests: Iterable[SamplerRequest],
+) -> Generator[SamplerRequest | BaseException, None, None]:
+    # Defer even iter(requests) to the producer. Only exhaustion may signal EOF.
+    source = iter(requests)
+    end = object()
+    exhausted = False
+    try:
+        while True:
+            try:
+                request = next(source, end)
+                if request is end:
+                    exhausted = True
+                    break
+                if not isinstance(request, SamplerRequest):
+                    raise ValueError("request must be a SamplerRequest")
+            except BaseException as exc:
+                # Let the loop cancel queued calls before close() can unblock a worker.
+                yield exc
+                return
+            # GeneratorExit from iterator.close() must bypass the pull handler.
+            yield request
+    finally:
+        # Close even caller-retained iterators, preserving any earlier error.
+        try:
+            close = getattr(source, "close", None)
+            if close is not None:
+                close()
+        except BaseException:
+            if exhausted:
+                raise
+
+
+_PullResult = SamplerRequest | BaseException | None
+
+
+def _next_request(iterator: Iterator[SamplerRequest | BaseException]) -> _PullResult:
+    # Initialization and exhaustion can also fail. Carry those failures to
+    # the loop for the same ordered cancellation check as a failed pull.
+    try:
+        return next(iterator, None)
+    except BaseException as exc:
+        return exc
+
+
 @dataclass(frozen=True)
 class SamplerTicket:
     sequence: int
@@ -214,7 +308,7 @@ _STOP = object()
 def _positive_int(name: str, value: object, *, maximum: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
         raise ValueError(f"{name} must be an integer between 1 and {maximum}")
-    return value
+    return int.__int__(value)
 
 
 def _validate_role_call_limits(value: object) -> dict[str, int]:
@@ -233,7 +327,7 @@ def _validate_role_call_limits(value: object) -> dict[str, int]:
             raise ValueError("max_calls_by_role only supports :* suffix wildcards")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("max_calls_by_role values must be positive integers")
-        normalized[scope] = limit
+        normalized[str.__str__(scope)] = int.__int__(limit)
     return dict(sorted(normalized.items()))
 
 
@@ -343,7 +437,7 @@ class AsyncLLMSamplerController:
             "telemetry_limit", telemetry_limit, maximum=MAX_TELEMETRY_RECORDS
         )
         self._max_calls_by_role = _validate_role_call_limits(max_calls_by_role)
-        self._clock = clock
+        self._clock = lambda: _plain_seconds(clock())
         # Distinct call-id namespaces keep merged call ledgers unambiguous.
         for index, llm in enumerate(self._llms):
             setter = getattr(llm, "set_call_id_namespace", None)
@@ -359,7 +453,8 @@ class AsyncLLMSamplerController:
         self._closed = False
         self._cancel_pending = False
         self._batch_owner: asyncio.Task[Any] | None = None
-        self._batch_producer: asyncio.Task[None] | None = None
+        self._batch_collect_ready = False
+        self._dispatcher_head: int | None = None
         self._pending_submissions = 0
 
         self._jobs: dict[int, _Job] = {}
@@ -454,10 +549,7 @@ class AsyncLLMSamplerController:
         assert condition is not None
         async with condition:
             if cancel_pending:
-                self._cancel_pending = True
-                for job in self._jobs.values():
-                    if job.state == "queued":
-                        self._finish_cancelled(job)
+                self._cancel_queued()
             condition.notify_all()
         for queue in self._queues:
             queue.put_nowait(_STOP)
@@ -502,7 +594,7 @@ class AsyncLLMSamplerController:
             self._check_open()
             if (
                 self._batch_owner is not None
-                and asyncio.current_task() is not self._batch_producer
+                and asyncio.current_task() is not self._batch_owner
             ):
                 raise RuntimeError("sampler batch is active")
             if request.request_id in self._request_ids:
@@ -620,12 +712,27 @@ class AsyncLLMSamplerController:
                 self._max_running = max(self._max_running, self._running)
                 started = self._clock()
                 condition.notify_all()
-            call_start = _llm_call_count(llm)
-            response, backend_idx, error, attempts, termination = await self._attempt_calls(
-                llm, item, started
-            )
+            response = backend_idx = None
+            error: BaseException | None = None
+            attempts: list[dict[str, Any]] = []
+            call_records: list[dict[str, Any]] = []
+            termination = TERMINATION_NON_RETRYABLE
+            try:
+                call_start = _llm_call_count(llm)
+            except BaseException as exc:  # metadata access is synchronous
+                error = exc
+            else:
+                response, backend_idx, error, attempts, termination = await self._attempt_calls(
+                    llm, item, started
+                )
+                try:
+                    call_records = _llm_call_span(llm, call_start)
+                except BaseException as exc:  # metadata errors must finish the job too
+                    if error is None or (_must_propagate(exc) and not _must_propagate(error)):
+                        error = exc
+                        termination = TERMINATION_NON_RETRYABLE
+                    response = backend_idx = None
             finished = self._clock()
-            call_records = _llm_call_span(llm, call_start)
             async with condition:
                 self._running -= 1
                 self._finish(
@@ -651,13 +758,24 @@ class AsyncLLMSamplerController:
     ) -> tuple[str | None, int | None, BaseException | None, list[dict[str, Any]], str]:
         """Run up to ``max_attempts`` calls for ``job`` on its worker's LLM.
 
-        Only ``Exception`` failures are retried. Each retry first reserves one
+        Cancellations bypass retries. Each retry first reserves one
         more call for the request's role under the controller lock, so retries
         never overshoot ``max_calls_by_role``. The deadline is measured from
         ``started`` on the controller clock.
         """
 
         request = job.request
+
+        def generate() -> tuple[str, int]:
+            value = llm.generate(request.prompt, role=request.role)
+            invalid = "LLM generate must return (text, backend_index)"
+            if not isinstance(value, tuple) or len(value) != 2:
+                raise TypeError(invalid)
+            text, index = value
+            if not isinstance(text, str) or isinstance(index, bool) or not isinstance(index, int):
+                raise TypeError(invalid)
+            return text, index
+
         condition = self._condition
         assert condition is not None
         attempts: list[dict[str, Any]] = []
@@ -698,16 +816,11 @@ class AsyncLLMSamplerController:
             response: str | None = None
             backend_idx: int | None = None
             try:
-                value = await asyncio.to_thread(llm.generate, request.prompt, role=request.role)
-                if (
-                    not isinstance(value, tuple)
-                    or len(value) != 2
-                    or not isinstance(value[0], str)
-                    or isinstance(value[1], bool)
-                    or not isinstance(value[1], int)
-                ):
-                    raise TypeError("LLM generate must return (text, backend_index)")
-                response, backend_idx = value
+                value = await asyncio.to_thread(_call_backend, self, generate)
+                if isinstance(value, _BackendCancellation):
+                    attempt_error = value.error
+                else:
+                    response, backend_idx = value
             except asyncio.CancelledError:
                 raise
             except BaseException as exc:  # recorded; non-Exception re-raised by collect
@@ -719,10 +832,12 @@ class AsyncLLMSamplerController:
                     "started_monotonic_sec": attempt_started,
                     "finished_monotonic_sec": attempt_finished,
                     "error_type": (
-                        None if attempt_error is None else type(attempt_error).__name__
+                        None if attempt_error is None else str.__str__(type(attempt_error).__name__)
                     ),
                 }
             )
+            if attempt_error is not None and _must_propagate(attempt_error):
+                return None, None, attempt_error, attempts, TERMINATION_NON_RETRYABLE
             elapsed = attempt_finished - started
             if request.deadline_sec is not None and elapsed > request.deadline_sec:
                 deadline_error = SamplerDeadlineExceeded(
@@ -730,14 +845,10 @@ class AsyncLLMSamplerController:
                     f"after {elapsed:g}s; deadline_sec is {request.deadline_sec:g}"
                 )
                 deadline_error.__cause__ = attempt_error
-                if attempt_error is not None and not isinstance(attempt_error, Exception):
-                    return None, None, attempt_error, attempts, TERMINATION_NON_RETRYABLE
                 return None, None, deadline_error, attempts, TERMINATION_DEADLINE_EXCEEDED
             if attempt_error is None:
                 return response, backend_idx, None, attempts, TERMINATION_COMPLETED
             error = attempt_error
-            if not isinstance(attempt_error, Exception):
-                return None, None, error, attempts, TERMINATION_NON_RETRYABLE
             if len(attempts) >= request.max_attempts:
                 return None, None, error, attempts, TERMINATION_ATTEMPTS_EXHAUSTED
 
@@ -771,8 +882,7 @@ class AsyncLLMSamplerController:
         execution = {
             "schema": ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA,
             "task_id": job.ticket.task_id,
-            "request_id": request.request_id,
-            "role": request.role,
+            **_request_telemetry(request),
             "submission_order": job.ticket.sequence,
             "completion_order": len(self._completion_order),
             "worker_id": job.ticket.worker_id,
@@ -782,18 +892,13 @@ class AsyncLLMSamplerController:
             "queue_wait_sec": queue_wait,
             "started_monotonic_sec": started,
             "finished_monotonic_sec": finished,
-            "budgets": {
-                "max_attempts": request.max_attempts,
-                "deadline_sec": request.deadline_sec,
-                "max_queue_wait_sec": request.max_queue_wait_sec,
-            },
             "attempt_count": len(attempts),
             "attempts": [dict(attempt) for attempt in attempts],
             "call_record_count": len(call_records),
-            "error_type": None if error is None else type(error).__name__,
+            "error_type": None if error is None else str.__str__(type(error).__name__),
         }
         self._completion_order.append(job.ticket.sequence)
-        self._task_records.append(dict(execution))
+        self._task_records.append(deepcopy(execution))
         self._termination_counts[termination] = self._termination_counts.get(termination, 0) + 1
         job.state = status
         job.outcome = SamplerOutcome(
@@ -811,18 +916,38 @@ class AsyncLLMSamplerController:
             execution=execution,
             error=error,
         )
+        if error is not None and _must_propagate(error):
+            self._batch_collect_ready = True
         self._status_counts[status] += 1
         if status == STATUS_SUCCEEDED:
+            call_id = mutation_call.get("id") if mutation_call else None
             self._tasks[job.ticket.task_id] = {
                 "worker_index": job.worker_index,
-                "backend_idx": backend_idx,
-                "call_id": (
-                    mutation_call.get("id") if isinstance(mutation_call, Mapping) else None
-                ),
+                "backend_idx": int.__int__(backend_idx) if backend_idx is not None else None,
+                "call_id": str.__str__(call_id) if isinstance(call_id, str) else call_id,
                 "merged": False,
                 "rewarded": False,
             }
         self._deliver(execution)
+
+        # The dispatcher may be waiting for input. Advance the completed
+        # prefix here, under the condition, before any worker takes more work.
+        while self._dispatcher_head is not None:
+            head = self._jobs.get(self._dispatcher_head)
+            if head is None or head.outcome is None:
+                break
+            failure = head.outcome.error
+            if failure is not None and _must_propagate(failure):
+                self._dispatcher_head = None
+                self._cancel_queued()
+                break
+            self._dispatcher_head += 1
+
+    def _cancel_queued(self) -> None:
+        self._cancel_pending = True
+        for job in self._jobs.values():
+            if job.state == "queued":
+                self._finish_cancelled(job)
 
     def _finish_cancelled(self, job: _Job) -> None:
         self._queued -= 1
@@ -831,8 +956,7 @@ class AsyncLLMSamplerController:
         execution = {
             "schema": ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA,
             "task_id": job.ticket.task_id,
-            "request_id": request.request_id,
-            "role": request.role,
+            **_request_telemetry(request),
             "submission_order": job.ticket.sequence,
             "completion_order": None,
             "worker_id": job.ticket.worker_id,
@@ -842,17 +966,12 @@ class AsyncLLMSamplerController:
             "queue_wait_sec": None,
             "started_monotonic_sec": None,
             "finished_monotonic_sec": None,
-            "budgets": {
-                "max_attempts": request.max_attempts,
-                "deadline_sec": request.deadline_sec,
-                "max_queue_wait_sec": request.max_queue_wait_sec,
-            },
             "attempt_count": 0,
             "attempts": [],
             "call_record_count": 0,
             "error_type": None,
         }
-        self._task_records.append(dict(execution))
+        self._task_records.append(deepcopy(execution))
         self._termination_counts[TERMINATION_CANCELLED_BEFORE_START] = (
             self._termination_counts.get(TERMINATION_CANCELLED_BEFORE_START, 0) + 1
         )
@@ -880,9 +999,9 @@ class AsyncLLMSamplerController:
 
         Only the contiguous prefix of finished requests is released; a slow
         early request holds back later ones. With ``wait`` the call waits until
-        at least one outcome is released or nothing is outstanding. A
-        ``BaseException`` that is not an ``Exception`` raised by ``generate``
-        is re-raised unchanged when its outcome is reached.
+        at least one outcome is released or nothing is outstanding. Backend
+        cancellations and other exceptions outside the ``Exception`` hierarchy
+        are re-raised unchanged when their outcome is reached.
         """
 
         if not self._started:
@@ -900,7 +1019,7 @@ class AsyncLLMSamplerController:
                 job = self._jobs.get(self._next_merge)
                 if job is not None and job.outcome is not None:
                     error = job.outcome.error
-                    if error is not None and not isinstance(error, Exception):
+                    if error is not None and _must_propagate(error):
                         if released:
                             break  # return what was merged; the next call raises
                         self._merge_head(job)
@@ -948,7 +1067,7 @@ class AsyncLLMSamplerController:
                 "merge_order": merge_order,
                 "submission_order": job.ticket.sequence,
                 "task_id": job.ticket.task_id,
-                "request_id": job.ticket.request_id,
+                "request_id": str.__str__(job.ticket.request_id),
                 "status": outcome.status,
             }
         )
@@ -957,13 +1076,53 @@ class AsyncLLMSamplerController:
     async def sample_all(self, requests: Iterable[SamplerRequest]) -> list[SamplerOutcome]:
         """Submit ``requests`` with backpressure; return outcomes in submission order.
 
-        Requires no uncollected work or submissions waiting for capacity. While
-        active, other batches, submissions and collectors are rejected. If a
-        submission fails or the batch is cancelled, unmerged outcomes remain
-        collectable with :meth:`collect`.
+        A dedicated thread advances the finite iterable only when there is room.
+        Cancellation cannot interrupt a running ``next()``. The returned list
+        retains every outcome and its request. Concurrent close allows a
+        fully submitted batch to finish. A further request raises SamplerClosed.
+
+        Start with no uncollected work or submissions waiting for capacity.
+        While active, other batches, submissions and collectors are rejected.
+        If iteration or submission fails or the batch is cancelled, unmerged
+        outcomes remain collectable with :meth:`collect`.
         """
 
-        request_list = list(requests)
+        loop = asyncio.get_running_loop()
+        iterator = _batch_requests(requests)
+        # A blocking iterator must not occupy the executor needed by generate.
+        producer = ThreadPoolExecutor(max_workers=1)
+        context = copy_context()
+        pending: asyncio.Future[_PullResult] | None = None
+
+        def pull() -> asyncio.Future[_PullResult]:
+            nonlocal pending
+            pending = loop.run_in_executor(producer, context.run, _next_request, iterator)
+            return pending
+
+        try:
+            return await self._sample_all(pull)
+        finally:
+            # Serialize cleanup behind any running next(), even if the loop
+            # exits before it returns. Cancellation must not wait for input.
+            try:
+                if pending is not None:
+                    cleanup = producer.submit(context.run, iterator.close)
+                    if not pending.cancelled():
+                        await asyncio.shield(asyncio.wrap_future(cleanup))
+            finally:
+                # A failed batch's unmerged outcomes belong to its caller
+                # until cleanup finishes. Rejected batches never owned them.
+                if self._batch_owner is asyncio.current_task():
+                    self._batch_owner = None
+                producer.shutdown(wait=False)
+
+    async def _sample_all(
+        self,
+        pull: Callable[[], Awaitable[_PullResult]],
+        *,
+        dispatcher_owned: bool = False,
+    ) -> list[SamplerOutcome]:
+        """Ask for one request per free slot, with None marking exhaustion."""
         await self.start()
         condition = self._condition
         assert condition is not None
@@ -974,36 +1133,63 @@ class AsyncLLMSamplerController:
             if self._outstanding() or self._pending_submissions:
                 raise RuntimeError("sampler has outstanding work or submissions")
             self._batch_owner = asyncio.current_task()
+            # Standalone callers can recover unmerged results after submission
+            # errors. A dispatcher closes on error, so merge eagerly there.
+            self._batch_collect_ready = dispatcher_owned
+            if dispatcher_owned:
+                self._dispatcher_head = self._next_merge
 
         outcomes: list[SamplerOutcome] = []
 
-        async def produce() -> None:
-            self._batch_producer = asyncio.current_task()
-            for request in request_list:
-                await self.submit(request)
-
-        producer: asyncio.Task[None] | None = None
-        try:
-            producer = asyncio.create_task(produce())
-            while len(outcomes) < len(request_list):
-                if producer.done() and producer.exception() is not None:
+        async def collect_ready() -> None:
+            # collect() returns a successful prefix before raising a subsequent
+            # cancellation. Revisit the head before allowing another submission.
+            while self._batch_collect_ready:
+                head = self._jobs.get(self._next_merge)
+                if head is None or head.outcome is None:
                     break
-                batch = await self.collect(wait=True)
-                if not batch:
-                    # Nothing outstanding yet: let the producer submit.
-                    await asyncio.sleep(0)
-                outcomes.extend(batch)
-            await producer
+                outcomes.extend(await self.collect())
+
+        try:
+            while True:
+                # Only this task can submit or collect during the batch. Once
+                # capacity is available it stays available while pull runs.
+                waited = self._outstanding() >= self._max_backlog
+                if waited:
+                    outcomes.extend(await self.collect(wait=True))
+                async with condition:
+                    while self._queued >= self._queue_capacity:
+                        waited = True
+                        await condition.wait()
+                    if dispatcher_owned and self._closing:
+                        break
+                await collect_ready()
+                request = await pull()
+                await collect_ready()
+                if isinstance(request, BaseException):
+                    raise request
+                if request is None or (dispatcher_owned and self._closing):
+                    break
+                # Standalone batches check exhaustion even during close.
+                # Only submit() needs an open controller for another item.
+                await self.submit(request)
+                if waited:
+                    self._backpressure_waits += 1
+            while self._outstanding():
+                outcomes.extend(await self.collect(wait=True))
+            return outcomes
+        except BaseException:
+            if dispatcher_owned:
+                # The caller closes the iterator before starting shutdown.
+                # Stop queued calls before that cleanup can release a worker.
+                async with condition:
+                    self._cancel_queued()
+                    condition.notify_all()
+            raise
         finally:
-            if producer is not None and not producer.done():
-                producer.cancel()
-            try:
-                if producer is not None:
-                    await asyncio.gather(producer, return_exceptions=True)
-            finally:
-                self._batch_producer = None
+            if dispatcher_owned:
                 self._batch_owner = None
-        return outcomes
+                self._dispatcher_head = None
 
     # ------------------------------------------------------------------ rewards
 
@@ -1039,15 +1225,19 @@ class AsyncLLMSamplerController:
             raise
 
     async def _run_reward(self, llm: object, item: _Reward, record: dict[str, Any]) -> None:
-        recorder = getattr(llm, "record_reward", None)
+        def reward() -> dict | None:
+            recorder = getattr(llm, "record_reward", None)
+            if not callable(recorder):
+                return None
+            event = recorder(item.task["backend_idx"], item.reward, item.task["call_id"])
+            return dict(event) if isinstance(event, Mapping) else None
+
         try:
-            if callable(recorder):
-                event = await asyncio.to_thread(
-                    recorder, item.task["backend_idx"], item.reward, item.task["call_id"]
-                )
-                event = dict(event) if isinstance(event, Mapping) else None
-            else:
-                event = None
+            event = await asyncio.to_thread(_call_backend, self, reward)
+            if isinstance(event, _BackendCancellation):
+                if not item.future.done():
+                    item.future.set_exception(event.error)
+                return
         except asyncio.CancelledError:
             if not item.future.done():
                 item.future.cancel()
@@ -1065,7 +1255,7 @@ class AsyncLLMSamplerController:
 
     def snapshot(self) -> dict[str, Any]:
         records = sorted(
-            (dict(record) for record in self._task_records),
+            (deepcopy(record) for record in self._task_records),
             key=lambda record: record["submission_order"],
         )
         intervals = [
@@ -1115,12 +1305,14 @@ class AsyncLLMSamplerController:
             "completion_order": list(self._completion_order),
             "role_call_limits": {
                 "configured": dict(self._max_calls_by_role),
-                "reserved_calls_by_role": dict(sorted(self._role_calls.items())),
+                "reserved_calls_by_role": {
+                    str.__str__(role): count for role, count in sorted(self._role_calls.items())
+                },
             },
             "task_record_limit": self._telemetry_limit,
             "task_records": records,
             "task_records_truncated": finished > len(records),
-            "merge_records": list(self._merge_records),
+            "merge_records": [deepcopy(row) for row in self._merge_records],
             "merge_records_truncated": self._merge_count > len(self._merge_records),
             "interval_overlap": overlap,
             "overlap_verification": {

@@ -87,7 +87,9 @@ with interval-overlap telemetry and its validation result) and an exactly-once
 dispatch ledger (`libreevolve.async_evaluation_dispatch_ledger.v1`). The ledger
 puts every dispatched candidate in one disposition. Evaluated, failed and
 timed-out attempts are charged. Work cancelled after it started is charged as
-uncertain, and work that never started is not charged. The ledger is a record:
+uncertain, and cancelled or unresolved work that never started is not charged.
+Restore checks the displayed totals, segment counts and accounting combinations
+against the dispositions. The ledger is a record:
 `RunBudget` still charges only released evaluations. LLM calls stay serial, and `async_llm_sampling` is not used by the loop yet. The workers
 are local threads, not a sandbox.
 
@@ -288,8 +290,11 @@ field set does not change. Runs saved without it still load:
 record from the underlying metadata and marks it `source = "derived"`. Its
 `RunLineage` answers `get`, `ancestry`, `children`, `inspired` and
 `chain_record` queries, and `check()` reports programs whose lineage is
-incomplete or disagrees with `history.jsonl` or `llm_calls.jsonl`. `show`
-adds inspirations, models, lanes, prompt program and call ids to its
+incomplete or disagrees with `history.jsonl` or `llm_calls.jsonl`.
+The reader rejects duplicate JSON object names in either stream and repeated
+call IDs among call rows; reward rows do not enter the call lookup. Malformed
+JSON and invalid UTF-8 report the stream name and physical line number.
+`show` adds inspirations, models, lanes, prompt program and call ids to its
 `Lineage:` line. These checks compare saved records with each other. They do
 not show that a remote call happened as logged. LLM failures and prompt-leak
 rejections write no program, so they have no lineage record.

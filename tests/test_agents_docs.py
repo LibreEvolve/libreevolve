@@ -79,11 +79,29 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_standalone_verifier_and_scorer_have_separate_roadmap_entries():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    names = ("erdos_szekeres_points", "cyclic_difference_set")
+    entries = available.split("\n- ")
+    for name in names:
+        matches = [entry for entry in entries if f"`{name}`" in entry]
+        assert len(matches) == 1, name
+        assert sum(f"`{other}`" in matches[0] for other in names) == 1
+
+
 def test_lattice_verifier_is_listed_with_its_standalone_scope():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entry = next(line for line in available.splitlines() if "`erdos_szekeres_points`" in line)
     assert "standalone" in entry
     assert "not a registered benchmark" in entry
+
+
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():

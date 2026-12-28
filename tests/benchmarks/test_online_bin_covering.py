@@ -49,6 +49,32 @@ def test_policy_receives_fraction_with_unbounded_integers():
     simulate([Fraction(np.int64(1), np.int64(3))], place)
 
 
+def test_callback_snapshots_can_be_reused_as_items():
+    seen = []
+
+    def save(item, loads):
+        seen.append((item, loads))
+        return next_fit(item, loads)
+
+    simulate([Fraction(2, 5), Fraction(1, 5)], save)
+    result = simulate([seen[0][0], seen[1][1][0], seen[1][0]], next_fit)
+    assert result.covered_loads == (Fraction(1),)
+    assert result.total_volume == Fraction(1)
+
+
+def test_fraction_subclass_components_are_normalized_and_validated():
+    class FractionSubclass(Fraction):
+        pass
+
+    item = FractionSubclass(np.int64(2**62), 2**62 + 1)
+    result = simulate([item, item], next_fit)
+    assert result.covered_loads == (Fraction(2**63, 2**62 + 1),)
+    assert type(result.total_volume.numerator) is int
+    assert type(result.total_volume.denominator) is int
+    with pytest.raises(ValueError, match='positive and finite'):
+        simulate([FractionSubclass(0)], next_fit)
+
+
 def test_empty_and_subthreshold_volume_have_defined_ratio():
     for items, loads in [([], ()), ([0.2], (Fraction(1, 5),))]:
         result = simulate(items, next_fit)

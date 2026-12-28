@@ -29,8 +29,10 @@ from libreevolve.core.async_sampler import (
     AsyncLLMSamplerController,
     SamplerOutcome,
     SamplerRequest,
+    _PullResult,
     _batch_requests,
     _in_sampler_backend,
+    _next_request,
 )
 
 _T = TypeVar("_T")
@@ -70,7 +72,7 @@ class ControllerSamplerDispatcher:
         self._thread: threading.Thread | None = None
         self._state_lock = threading.RLock()
         self._batch_lock = threading.Lock()
-        self._pending_request: asyncio.Future[SamplerRequest | None] | None = None
+        self._pending_request: asyncio.Future[_PullResult] | None = None
         self._close_lock = threading.RLock()
         self._entered = False
         self._closed = False
@@ -215,7 +217,7 @@ class ControllerSamplerDispatcher:
         # iterator code without blocking the loop or its shutdown.
         demand: SimpleQueue[bool] = SimpleQueue()
 
-        async def pull() -> SamplerRequest | None:
+        async def pull() -> _PullResult:
             self._pending_request = asyncio.get_running_loop().create_future()
             demand.put(True)
             try:
@@ -227,12 +229,11 @@ class ControllerSamplerDispatcher:
         batch = self._post(lambda: self._controller._sample_all(pull, dispatcher_owned=True))
         batch.add_done_callback(lambda _: demand.put(False))
         pulled = 0
-        exhausted = False
+        request: _PullResult = None
         try:
             while demand.get():
-                request = next(iterator, None)
-                exhausted = request is None
-                if not exhausted:
+                request = _next_request(iterator)
+                if isinstance(request, SamplerRequest):
                     pulled += 1
                 with self._state_lock:
                     if self._closed:
@@ -245,11 +246,13 @@ class ControllerSamplerDispatcher:
         outcomes = self._result(batch)
         # Shutdown can interrupt a pull or a capacity wait. Check for one
         # rejected item on the caller thread only, after accepted work drains.
-        if pulled > len(outcomes) or (not exhausted and next(iterator, None) is not None):
+        if isinstance(request, Exception):
+            raise request  # close interrupted delivery of the producer error
+        if pulled > len(outcomes) or next(iterator, None) is not None:
             raise RuntimeError("sampler dispatcher is closed")
         return outcomes
 
-    def _deliver_request(self, request: SamplerRequest | None) -> None:
+    def _deliver_request(self, request: _PullResult) -> None:
         # Only the private loop touches the pending future.
         if self._pending_request is not None and not self._pending_request.done():
             self._pending_request.set_result(request)

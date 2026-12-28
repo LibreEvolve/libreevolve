@@ -217,6 +217,18 @@ def _batch_requests(requests: Iterable[SamplerRequest]) -> Iterator[SamplerReque
         yield request
 
 
+_PullResult = SamplerRequest | Exception | None
+
+
+def _next_request(iterator: Iterator[SamplerRequest]) -> _PullResult:
+    # Carry ordinary producer errors back to the loop so it can check for
+    # ordered backend cancellations before propagating the error.
+    try:
+        return next(iterator, None)
+    except Exception as exc:
+        return exc
+
+
 @dataclass(frozen=True)
 class SamplerTicket:
     sequence: int
@@ -1024,7 +1036,8 @@ class AsyncLLMSamplerController:
 
         A dedicated thread advances the finite iterable only when there is room.
         Cancellation cannot interrupt a running ``next()``. The returned list
-        retains every outcome and its request.
+        retains every outcome and its request. Concurrent close allows a
+        fully submitted batch to finish. A further request raises SamplerClosed.
 
         Start with no uncollected work or submissions waiting for capacity.
         While active, other batches, submissions and collectors are rejected.
@@ -1039,7 +1052,7 @@ class AsyncLLMSamplerController:
         context = copy_context()
         try:
             return await self._sample_all(
-                lambda: loop.run_in_executor(producer, context.run, next, iterator, None)
+                lambda: loop.run_in_executor(producer, context.run, _next_request, iterator)
             )
         finally:
             # A running next() cannot be interrupted on cancellation.
@@ -1047,7 +1060,7 @@ class AsyncLLMSamplerController:
 
     async def _sample_all(
         self,
-        pull: Callable[[], Awaitable[SamplerRequest | None]],
+        pull: Callable[[], Awaitable[_PullResult]],
         *,
         dispatcher_owned: bool = False,
     ) -> list[SamplerOutcome]:
@@ -1085,17 +1098,20 @@ class AsyncLLMSamplerController:
                 if waited:
                     outcomes.extend(await self.collect(wait=True))
                 async with condition:
-                    while self._queued >= self._queue_capacity and not self._closing:
+                    while self._queued >= self._queue_capacity:
                         waited = True
                         await condition.wait()
                     if dispatcher_owned and self._closing:
                         break
-                    self._check_open()
                 await collect_ready()
                 request = await pull()
                 await collect_ready()
+                if isinstance(request, Exception):
+                    raise request
                 if request is None or (dispatcher_owned and self._closing):
                     break
+                # Standalone batches check exhaustion even during close.
+                # Only submit() needs an open controller for another item.
                 await self.submit(request)
                 if waited:
                     self._backpressure_waits += 1

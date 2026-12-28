@@ -185,6 +185,42 @@ def test_sample_all_pulls_requests_only_with_capacity(queue_capacity, max_backlo
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("accepted", [1, 2], ids=["backlog", "queue"])
+@pytest.mark.parametrize("more", [False, True])
+def test_sample_all_close_at_capacity(accepted, more):
+    async def scenario():
+        release = threading.Event()
+        llm = FakeLLM("solo", gates={"p0": release})
+        controller = AsyncLLMSamplerController(
+            [llm], queue_capacity=1, max_backlog=1 if accepted == 1 else 4
+        )
+        requests = [_request(i) for i in range(accepted + more)]
+        batch = asyncio.create_task(controller.sample_all(requests))
+        try:
+            await _wait_started(llm, "p0")
+            async with controller._condition:
+                await controller._condition.wait_for(
+                    lambda: controller.snapshot()["submitted_count"] == accepted
+                )
+            # Start shutdown before the blocked generation can finish.
+            asyncio.get_running_loop().call_soon(release.set)
+            await controller.aclose()
+        finally:
+            release.set()
+
+        if more:
+            with pytest.raises(SamplerClosed):
+                await batch
+        else:
+            outcomes = await batch
+            assert [outcome.request for outcome in outcomes] == requests
+            assert all(outcome.status == STATUS_SUCCEEDED for outcome in outcomes)
+            assert await controller.collect() == []
+        assert controller.snapshot()["submitted_count"] == accepted
+
+    asyncio.run(asyncio.wait_for(scenario(), WAIT))
+
+
 def test_sample_all_iteration_failure_releases_ownership_and_preserves_work():
     async def scenario():
         async with AsyncLLMSamplerController([FakeLLM("solo")], queue_capacity=1) as controller:
@@ -593,17 +629,23 @@ def test_sample_all_surfaces_submission_errors_without_hanging():
     assert [outcome.request_id for outcome in asyncio.run(scenario())] == ["req-0"]
 
 
-def test_sample_all_propagates_ready_cancellation_before_budget_error():
+@pytest.mark.parametrize("iteration_error", [False, True], ids=["budget", "iteration"])
+def test_sample_all_propagates_ready_cancellation_before_error(iteration_error):
+    pulling = threading.Event()
     finished = threading.Event()
     cancellation = asyncio.CancelledError("backend cancelled")
 
     class Sampler:
         def generate(self, prompt, *, role):
+            assert pulling.wait(WAIT)
             raise cancellation
 
     def requests():
         yield _request(0)
+        pulling.set()
         assert finished.wait(WAIT)
+        if iteration_error:
+            raise ValueError("iteration failed")
         yield _request(1)
 
     async def scenario():

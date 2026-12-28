@@ -577,8 +577,8 @@ def test_invalid_request_stops_iteration_without_pulling_another_item():
     assert dispatch._loop.is_closed()
 
 
-@pytest.mark.parametrize("submitted", [0, 1])
-def test_iteration_failure_closes_dispatcher(submitted):
+@pytest.mark.parametrize(("submitted", "close"), [(0, False), (1, False), (1, True)])
+def test_iteration_failure_closes_dispatcher(submitted, close):
     dispatch = ControllerSamplerDispatcher(
         lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1
     )
@@ -587,6 +587,8 @@ def test_iteration_failure_closes_dispatcher(submitted):
         assert threading.current_thread() is not dispatch._thread
         if submitted:
             yield SamplerRequest("a", "one")
+        if close:
+            dispatch.close()
         raise ValueError("iteration failed")
 
     with pytest.raises(ValueError, match="iteration failed"):
@@ -1024,6 +1026,40 @@ def test_ready_cancellation_precedes_next_submission(limit):
     report = dispatch.controller_report()
     assert report["submitted_count"] == report["merge_count"] == 1
     assert report["validation"]["ok"]
+
+
+@pytest.mark.parametrize(("prefix", "close"), [(0, False), (1, False), (0, True)])
+def test_ready_cancellation_precedes_iteration_error(prefix, close):
+    pulling = threading.Event()
+    cancellation = asyncio.CancelledError("backend cancelled")
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            if prompt == "cancel":
+                assert pulling.wait(timeout=5)
+                raise cancellation
+            return prompt, 0
+
+    dispatch = ControllerSamplerDispatcher(Sampler, worker_count=1, queue_capacity=3)
+
+    def requests():
+        if prefix:
+            yield SamplerRequest("a", "success")
+        yield SamplerRequest("b", "cancel")
+        pulling.set()
+        _wait_for_count(dispatch, "finished_count", prefix + 1)
+        if close:
+            dispatch.close()
+        raise ValueError("iteration failed")
+
+    with pytest.raises(asyncio.CancelledError) as caught:
+        _in_thread(lambda: dispatch.sample_all(requests())).result(timeout=5)
+    assert caught.value is cancellation
+    report = dispatch.controller_report()
+    assert report["submitted_count"] == report["merge_count"] == prefix + 1
+    assert report["validation"]["ok"]
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
 
 
 def test_ready_cancellation_after_success_stops_next_pull():

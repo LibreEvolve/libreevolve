@@ -30,6 +30,8 @@ def test_dev_extra_includes_backend_for_offline_sdist_build():
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     dev = config["project"]["optional-dependencies"]["dev"]
     assert set(config["build-system"]["requires"]) <= set(dev)
+    # The provenance fixture builds both formats without isolation.
+    assert "wheel" in {Requirement(r).name for r in dev}
     for requirements in (config["build-system"]["requires"], dev):
         setuptools = next(Requirement(r) for r in requirements if Requirement(r).name == "setuptools")
         assert setuptools.specifier.contains("77.0.3")

@@ -61,6 +61,34 @@ external_command_policy:
   child_timeout_sec: 30
 ```
 
+## Internal artifact dispatch
+
+`dispatch_artifact_operation()` is an offline, opt-in boundary for a trusted
+caller mediating one artifact operation. Its role, artifact kind, operation,
+path, problem directory and callback must be bound by that caller to the actual
+operation; worker-supplied classifications are not authority. Unknown values
+are denied before the callback. The matrix is:
+
+| Role | Editable workspace | Verifier inputs | Budget state | Sealed evidence |
+| --- | --- | --- | --- | --- |
+| Candidate | read, write | denied | denied | denied |
+| Verifier | read | read | read | read |
+| Controller | read, write | read, write | read, write | read |
+
+Candidate requests also use `require_public_paths()` to reject paths resolving
+into the problem's `held_out/` directory, including symlink and `..` aliases.
+Missing components are allowed so candidates can create public files. A symlink
+loop or other resolution error on either the requested path or the held-out
+root denies the request before the callback runs.
+Denial messages contain no path or protected content. Callers must classify
+artifacts correctly and keep the operation bound to the checked path. Hard links,
+copies and concurrent path changes are not detected by this path check. Other
+evidence-partition isolation checks have separate responsibilities.
+
+No production run path currently invokes this artifact dispatcher. It does not
+interpose filesystem calls: direct host filesystem access remains possible,
+and this is not a security sandbox.
+
 ## Not enforced today
 
 - `external_validator` and `embedded_evaluate` stages ignore the policy, so

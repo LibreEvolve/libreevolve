@@ -289,6 +289,27 @@ class ReproducibilityTests(unittest.TestCase):
                     self.assertNotIn(str(self.root), stderr.getvalue())
             path.write_text(original)
 
+    def test_cli_rejects_nonfinite_constants_in_either_record(self):
+        import json
+        from contextlib import redirect_stdout
+        args = ['--root', str(self.root), '--dist', 'first', '--compare-dist', 'second',
+                '--source-date-epoch', '1700000000']
+        for target in ('first', 'second'):
+            for token in ('NaN', 'Infinity', '-Infinity'):
+                with self.subTest(target=target, token=token):
+                    for name, record in (('first', self.first), ('second', self.second)):
+                        if name == target:
+                            record = dict(record, dist_dir=float(token))
+                        path = self.root / name / 'release_artifact_provenance.json'
+                        path.write_text(json.dumps(record, allow_nan=True))
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                        main(args)
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertIn('Invalid comparison provenance JSON', stderr.getvalue())
+                    self.assertNotIn(str(self.root), stderr.getvalue())
+
     def test_cli_rejects_deep_json_without_traceback(self):
         import json
         import subprocess

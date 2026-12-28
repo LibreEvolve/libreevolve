@@ -11,7 +11,7 @@ from libreevolve.tools.git_identity_capture import (
     GitIdentityCaptureError, _capture, capture_git_identity,
 )
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 
 RELEASE_ARTIFACT_PROVENANCE_SCHEMA = "libreevolve.release_artifact_provenance.v1"
@@ -230,6 +230,10 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _reject_json_constant(_token: str) -> NoReturn:
+    raise ValueError("Invalid comparison provenance JSON")
+
+
 def _load_and_verify_directory(root: Path, dist: str, epoch: int) -> dict[str, Any]:
     directory = Path(dist)
     if not directory.is_absolute():
@@ -238,6 +242,7 @@ def _load_and_verify_directory(root: Path, dist: str, epoch: int) -> dict[str, A
         record = json.loads(
             (directory / "release_artifact_provenance.json").read_text(encoding="utf-8"),
             object_pairs_hook=_unique_json_object,
+            parse_constant=_reject_json_constant,
         )
     except (ValueError, RecursionError):
         raise ValueError("Invalid comparison provenance JSON") from None

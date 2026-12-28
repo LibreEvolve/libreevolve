@@ -56,6 +56,7 @@ on `main`.
   parameter sets. It reports exact matches and the negative L1 deviation of
   ordered difference counts. The runnable benchmark is pending.
 - `libreevolve/runners/rust.py`: offline Rust candidate runner (`rustc`, or `cargo test`/`cargo bench` with `--offline`, an isolated per-run `CARGO_TARGET_DIR`/`CARGO_HOME` and a minimal environment), redacted JSON compiler/Clippy diagnostic feedback, integer-nanosecond timing scores and a typed skip when the toolchain is absent; a local subprocess, not a sandbox, and not yet wired into `Config`.
+- Offline Kuhn poker oracle (`libreevolve.problems.benchmarks.imperfect_info_games.kuhn_poker.score`): scores supplied strategies and reports payoffs, best-response values, NashConv and exploitability. Training and task registration are planned.
 - Example scope tiers (#828): `problems/benchmarks/example_scope.py` classifies every bundled `problems/examples/*` task as `smoke`, `toy` or `benchmark` in `example_benchmark_scope.v1` records, all `alphaevolve_comparable=False`, and fails closed on unclassified directories or comparable `smoke`/`toy` claims.
 - Load-time problem preflight: `load_problem` rejects links in `initial_programs/`, `context/` and `held_out/`, held-out or credential leaks in task/context text, and non-canonical seed paths with a typed `ProblemLoadError`.
 - Matrix artifact inventory: explicitly selected local regular files can be hashed and rechecked with bounded reads and portable relative names on systems with descriptor-relative no-follow access.
@@ -442,6 +443,8 @@ offline tests and the "Available today" lists are updated.
 - Available today: `libreevolve.tools.nlp_baseline.run_circle_packing` runs
   offline SciPy SLSQP starts under a cooperative elapsed-time budget. It only
   detects SCIP availability and runs separately from the ablation runner.
+- Available today: the offline Kuhn poker oracle scores supplied strategies and
+  reports payoffs, best-response values, NashConv and exploitability.
 - Available today: the standalone DNA consensus scorer reports exact edit
   distance, bounded accuracy and a capped Phred-like score. Separate synthetic
   training and held-out fixtures provide aligned reads and quality scores.
@@ -468,6 +471,7 @@ offline tests and the "Available today" lists are updated.
   correlated training and stress returns using distinct seeds, allocation
   validation and empirical CVaR scoring offline. The executable problem
   and candidate seed are still planned.
+- Planned: Kuhn poker training and task registration.
 - Planned: register the DNA consensus example and integrate it with search.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.

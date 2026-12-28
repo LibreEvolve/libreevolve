@@ -77,9 +77,8 @@ def test_committed_matrix_validates_and_markdown_is_fresh() -> None:
     assert view.claims and view.records
 
 
-def test_every_status_and_both_verification_states_are_represented() -> None:
+def test_both_verification_states_are_represented() -> None:
     view = pm.load_matrix(ROOT)
-    assert {claim.status for claim in view.claims} == set(pm.STATUSES)
     assert {claim.verified for claim in view.claims} == {True, False}
 
 
@@ -90,6 +89,19 @@ def test_implemented_claims_carry_tests_and_passing_verifier_records() -> None:
         if claim.status == "implemented":
             assert claim.tests and claim.code
             assert any(outcomes[record] in pm.PASSING_OUTCOMES for record in claim.verifier_records)
+
+
+def test_kernel_tiling_claim_describes_the_unverified_cpu_toy() -> None:
+    view = pm.load_matrix(ROOT)
+    claim = next(claim for claim in view.claims if claim.id == "AE-C19")
+    assert claim.status == "partial" and not claim.verified
+    assert "CPU" in claim.summary and "toy" in claim.summary
+    assert "libreevolve/problems/examples/kernel_tiling/validate.py" in claim.code
+    assert "tests/benchmarks/test_kernel_tiling.py" in claim.tests
+    assert any("hardware" in gap for gap in claim.gaps)
+    assert any("compiler" in gap for gap in claim.gaps)
+    row = next(line for line in pm.render_markdown(view).splitlines() if line.startswith("| AE-C19 |"))
+    assert "| partial | unverified |" in row
 
 
 @pytest.mark.parametrize(
@@ -232,7 +244,9 @@ def test_partial_without_gap_fails(repo: Path, matrix_data: dict) -> None:
 
 def test_not_implemented_cannot_cite_a_passing_record(repo: Path, matrix_data: dict) -> None:
     data = copy.deepcopy(matrix_data)
-    _claim(data, "AE-C19")["verifier_records"] = ["AE-V05"]
+    claim = _claim(data, "AE-C19")
+    claim["status"] = "not_implemented"
+    claim["verifier_records"] = ["AE-V05"]
     with pytest.raises(pm.ParityMatrixError, match="not_implemented"):
         pm.validate_matrix(data, repo)
 

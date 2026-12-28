@@ -79,6 +79,7 @@ MAX_KEYWORDS_PER_RECORD = 24
 MAX_PARAMETERS_PER_RECORD = 16
 MAX_QUERY_CHARS = 200_000
 MAX_LOAD_RECORDS = 100_000
+MAX_SNAPSHOT_INTEGER_DIGITS = 4_300  # Match the default Python limit even when it is disabled.
 MAX_TOP_K = 64
 
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
@@ -183,6 +184,56 @@ def sanitize_memory_text(text: object, max_chars: int = MAX_RECORD_TEXT_CHARS) -
 
 def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _check_json_depth(text: str) -> None:
+    # JSON delimiters inside strings do not contribute to nesting.
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > 128:
+                raise ValueError("excessive nesting")
+        elif char in "]}":
+            depth -= 1
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate object name")
+        result[key] = value
+    return result
+
+
+def _bounded_json_int(value: str) -> int:
+    digits = len(value) - (1 if value.startswith("-") else 0)
+    if digits > MAX_SNAPSHOT_INTEGER_DIGITS:
+        raise ValueError("oversized integer")
+    return int(value)
+
+
+def _finite_json_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("nonfinite number")
+    return number
+
+
+def _reject_json_constant(value: str) -> object:
+    raise ValueError("nonfinite number")
 
 
 def _sha256(text: str) -> str:
@@ -1085,9 +1136,18 @@ class MemorySystem:
         except UnicodeDecodeError as exc:
             raise MemoryCorruptRecordError("not_utf8", "snapshot is not UTF-8") from exc
         try:
-            snapshot = json.loads(text)
+            _check_json_depth(text)
+            snapshot = json.loads(
+                text,
+                object_pairs_hook=_unique_json_object,
+                parse_int=_bounded_json_int,
+                parse_float=_finite_json_float,
+                parse_constant=_reject_json_constant,
+            )
         except json.JSONDecodeError as exc:
             raise MemoryCorruptRecordError("invalid_json", f"snapshot is not JSON: {exc.msg}") from exc
+        except (ValueError, RecursionError) as exc:
+            raise MemoryCorruptRecordError("invalid_json", "snapshot contains invalid JSON values") from exc
         return cls.from_snapshot(snapshot, config=config)
 
 

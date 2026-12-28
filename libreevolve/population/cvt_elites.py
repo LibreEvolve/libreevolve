@@ -419,10 +419,16 @@ class CVTArchive:
         )
         event["cell"] = cell
         event["descriptors"] = dict(descriptors)
-        self._program_descriptors[program.id] = dict(descriptors)
-        self._program_cells[program.id] = cell
         occupant = self._grid.get(cell)
         event["previous_occupant_id"] = occupant.id if occupant is not None else None
+        recorded_cell = self._program_cells.get(program.id)
+        if recorded_cell is not None:
+            recorded_occupant = self._grid.get(recorded_cell)
+            if recorded_occupant is not None and recorded_occupant.id == program.id:
+                event["reason"] = "duplicate_program_id"
+                return event
+        self._program_descriptors[program.id] = dict(descriptors)
+        self._program_cells[program.id] = cell
         if occupant is None or _selection_key(program) > _selection_key(occupant):
             self._grid[cell] = program
             event["entered_cell"] = True
@@ -511,9 +517,18 @@ class CVTArchive:
                 raise ValueError(f"{label}.cell is out of range")
             if cell in grid:
                 raise ValueError(f"{label}.cell is duplicated")
-            program = programs_by_id.get(record["program_id"])
+            program_id = record["program_id"]
+            try:
+                validate_program_identity(program_id)
+            except ValueError as exc:
+                raise ValueError(f"{label}.program_id is invalid: {exc}") from exc
+            if program_id in program_cells:
+                raise ValueError(f"{label}.program_id is duplicated")
+            program = programs_by_id.get(program_id)
             if program is None:
                 raise ValueError(f"{label}.program_id is unknown")
+            if not isinstance(program, Program) or program.id != program_id:
+                raise ValueError(f"{label}.program_id does not match the mapped Program")
             try:
                 descriptors = self._space.validate(record["descriptors"])
             except DescriptorValidationError as exc:

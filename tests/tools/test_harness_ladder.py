@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from unittest.mock import Mock
 
 import pytest
 
@@ -328,3 +329,41 @@ def test_level_cannot_carry_shared_state():
     with pytest.raises(ValueError, match='level'):
         run_ladder(configs, lambda ctx: called.append(ctx))
     assert not called
+
+
+def test_incomplete_episode_preserves_later_rows_and_assessments():
+    def agent(context):
+        return Mock(spec=Episode) if context['level'] == 'H0' else Episode(True, 1)
+
+    report = run_ladder(arms(), agent, assess=lambda level, episode: level)
+    assert list(report['episodes']) == list(LEVELS)
+    row = report['episodes']['H0']
+    assert row['outcome'] == 'unsafe_or_invalid'
+    assert row['calls_used'] is None
+    assert row['interventions'] is None
+    assert report['interventions'] == {'count': None, 'episodes': 4, 'rate': None}
+    assert report['post_run_assessment'] == {level: level for level in LEVELS[1:]}
+
+
+def test_episode_fields_read_once_for_classification_reporting_and_assessment():
+    class ReadOnce(Episode):
+        def __getattribute__(self, name):
+            if name == 'calls_used':
+                reads.append(name)
+                if len(reads) > 1:
+                    raise RuntimeError('repeated read')
+            return super().__getattribute__(name)
+
+    reads = []
+    report = run_ladder(arms(), lambda c: ReadOnce(True, 2) if c['level'] == 'H0'
+                        else Episode(True, 1), assess=lambda level, episode: episode.calls_used)
+    assert reads == ['calls_used']
+    assert report['episodes']['H0']['outcome'] == 'unverified_success'
+    assert report['episodes']['H0']['calls_used'] == report['post_run_assessment']['H0'] == 2
+
+
+def test_incomplete_arm_rejected_before_callbacks():
+    configs = arms()
+    configs[0] = Mock(spec=Arm)
+    with pytest.raises(ValueError):
+        run_ladder(configs, lambda _: pytest.fail('unexpected callback'))

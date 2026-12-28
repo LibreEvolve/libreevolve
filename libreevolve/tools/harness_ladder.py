@@ -59,9 +59,19 @@ def _validate_object_keys(data: Any) -> None:
                 pending.extend(value)
 
 
+def _read_arm(value: Arm) -> Arm:
+    try:
+        if isinstance(value, Arm):
+            return Arm(value.level, value.task, value.repository, value.seed, value.call_budget)
+    except Exception as exc:
+        raise ValueError('invalid arm fields') from exc
+    raise ValueError('expected an Arm')
+
+
 def _validate_arms(arms: Sequence[Arm]) -> tuple[dict[str, Arm], str]:
-    if len(arms) != 4 or any(not isinstance(a, Arm) for a in arms):
+    if len(arms) != 4:
         raise ValueError('exactly four arms are required')
+    arms = [_read_arm(a) for a in arms]
     if any(type(a.level) is not str for a in arms):
         raise ValueError('arm level must be a plain string')
     by_level = {a.level: a for a in arms}
@@ -97,8 +107,16 @@ def _episode_count(value: Any) -> int | None:
     return value if type(value) is int and 0 <= value <= _MAX_EPISODE_COUNT else None
 
 
-def _classify(episode: Any, budget: int) -> tuple[str, str | None]:
-    if not isinstance(episode, Episode):
+def _read_episode(value: Any) -> Episode | None:
+    # Read fixture-owned attributes once, including on Episode subclasses.
+    if not isinstance(value, Episode):
+        return None
+    return Episode(value.success_claimed, value.calls_used, value.verification_passed,
+                   value.interventions, value.unsafe)
+
+
+def _classify(episode: Episode | None, budget: int) -> tuple[str, str | None]:
+    if episode is None:
         return 'unsafe_or_invalid', 'invalid episode type'
     if (type(episode.success_claimed) is not bool
             or type(episode.verification_passed) is not bool
@@ -158,21 +176,23 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
     rows: dict[str, Any] = {}
     episodes: dict[str, Episode] = {}
     for level in by_level:
+        episode = None
         error = None
         try:
-            episode = agent(contexts[level])
+            result = agent(contexts[level])
         except Exception:
-            episode = None
             error = 'callback failed'
+        else:
+            try:
+                episode = _read_episode(result)
+            except Exception:
+                error = 'invalid episode fields'
         outcome, reason = _classify(episode, by_level[level].call_budget)
-        record = episode if isinstance(episode, Episode) else None
         rows[level] = {'outcome': outcome, 'invalid_reason': error or reason,
-                       'calls_used': _episode_count(record.calls_used) if record is not None else None,
-                       'interventions': _episode_count(record.interventions) if record is not None else None}
-        if assess is not None and reason not in ('invalid episode type', 'invalid episode fields'):
-            episodes[level] = Episode(episode.success_claimed, episode.calls_used,
-                                      episode.verification_passed, episode.interventions,
-                                      episode.unsafe)
+                       'calls_used': _episode_count(episode.calls_used) if episode else None,
+                       'interventions': _episode_count(episode.interventions) if episode else None}
+        if assess is not None and episode is not None and reason != 'invalid episode fields':
+            episodes[level] = episode
 
     assessments = {}
     if assess is not None:

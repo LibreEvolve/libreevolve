@@ -16,6 +16,7 @@ import asyncio
 from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 import threading
 from typing import Any, TypeVar
@@ -244,7 +245,7 @@ class ControllerSamplerDispatcher:
             self._thread.join()
 
     def controller_report(self) -> dict[str, Any]:
-        """Return controller telemetry, including terminal validation after close."""
+        """Return an independent copy of controller telemetry, including terminal validation after close."""
         if threading.current_thread() is self._thread:
             return self._controller.snapshot()
         if _in_sampler_backend.get() is self._controller:
@@ -259,7 +260,7 @@ class ControllerSamplerDispatcher:
 
     def _report(self) -> dict[str, Any]:
         if self._final_report is not None:
-            return self._final_report
+            return deepcopy(self._final_report)
         if self._entered and not self._closed:
             return self._call(self._snapshot)
         return self._controller.snapshot()

@@ -841,7 +841,7 @@ class AsyncLLMSamplerController:
             "error_type": None if error is None else type(error).__name__,
         }
         self._completion_order.append(job.ticket.sequence)
-        self._task_records.append(dict(execution))
+        self._task_records.append(deepcopy(execution))
         self._termination_counts[termination] = self._termination_counts.get(termination, 0) + 1
         job.state = status
         job.outcome = SamplerOutcome(
@@ -900,7 +900,7 @@ class AsyncLLMSamplerController:
             "call_record_count": 0,
             "error_type": None,
         }
-        self._task_records.append(dict(execution))
+        self._task_records.append(deepcopy(execution))
         self._termination_counts[TERMINATION_CANCELLED_BEFORE_START] = (
             self._termination_counts.get(TERMINATION_CANCELLED_BEFORE_START, 0) + 1
         )
@@ -1117,7 +1117,7 @@ class AsyncLLMSamplerController:
 
     def snapshot(self) -> dict[str, Any]:
         records = sorted(
-            (dict(record) for record in self._task_records),
+            (deepcopy(record) for record in self._task_records),
             key=lambda record: record["submission_order"],
         )
         intervals = [
@@ -1172,7 +1172,7 @@ class AsyncLLMSamplerController:
             "task_record_limit": self._telemetry_limit,
             "task_records": records,
             "task_records_truncated": finished > len(records),
-            "merge_records": list(self._merge_records),
+            "merge_records": [deepcopy(row) for row in self._merge_records],
             "merge_records_truncated": self._merge_count > len(self._merge_records),
             "interval_overlap": overlap,
             "overlap_verification": {

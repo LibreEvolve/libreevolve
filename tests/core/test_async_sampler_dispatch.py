@@ -77,6 +77,39 @@ def test_batches_overlap_order_and_reward_ownership():
     assert dispatch._loop.is_closed()
 
 
+def test_live_report_edits_do_not_affect_shutdown():
+    with ControllerSamplerDispatcher(
+        lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1
+    ) as dispatch:
+        dispatch.sample_all([SamplerRequest("a", "prompt")])
+        live = dispatch.controller_report()
+        del live["merge_records"][0]["submission_order"]
+        live["task_records"][0]["budgets"]["max_attempts"] = 0
+        live["task_records"][0]["attempts"].clear()
+
+    final = dispatch.controller_report()
+    assert final["validation"]["ok"]
+    assert final["merge_records"][0]["submission_order"] == 0
+    assert final["task_records"][0]["budgets"]["max_attempts"] == 1
+    assert len(final["task_records"][0]["attempts"]) == 1
+
+
+def test_final_report_is_independent_on_every_read():
+    dispatch = ControllerSamplerDispatcher(
+        lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1
+    )
+    dispatch.sample_all([SamplerRequest("a", "prompt")])
+    closed = dispatch.close()
+    closed["submitted_count"] = 777
+    closed["task_records"][0]["budgets"].clear()
+
+    report = dispatch.controller_report()
+    assert report["submitted_count"] == 1
+    assert report["task_records"][0]["budgets"]["max_attempts"] == 1
+    report["validation"]["ok"] = False
+    assert dispatch.close()["validation"]["ok"]
+
+
 def test_shared_sampler_is_rejected():
     shared = FakeSampler(0, None, None)
     with pytest.raises(ValueError, match="distinct"):

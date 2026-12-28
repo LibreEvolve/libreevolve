@@ -376,6 +376,10 @@ def test_close_with_cancel_pending_cancels_queued_requests():
         gate.set()  # the running call must still finish
         report = await closing
         outcomes = await controller.collect()
+        for outcome in outcomes:
+            outcome.execution["budgets"].clear()
+        for record in controller.snapshot()["task_records"]:
+            assert record["budgets"]["max_attempts"] == 1
         return report, outcomes, llm
 
     report, outcomes, llm = asyncio.run(scenario())

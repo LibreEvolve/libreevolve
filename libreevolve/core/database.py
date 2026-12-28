@@ -2590,19 +2590,12 @@ def _validate_restored_failure_payload(record: dict, line_number: int) -> None:
 
 def _validate_restored_failure_changed_files(record: dict, line_number: int) -> None:
     changed_files = record.get("changed_files")
-    if changed_files is None:
-        return
-    if not isinstance(changed_files, list):
+    if changed_files is not None and not isinstance(changed_files, list):
         raise HistoryRestoreError(
             f"Malformed failure_history.jsonl at line {line_number}: changed_files must be a list"
         )
-    for path in changed_files:
-        try:
-            normalize_candidate_path(path)
-        except ValueError as exc:
-            raise HistoryRestoreError(
-                f"Malformed failure_history.jsonl at line {line_number}: {exc}"
-            ) from exc
+    for path in changed_files or []:
+        _validate_restored_failure_path(path, line_number)
     file_deltas = record.get("file_deltas")
     if file_deltas is None:
         return
@@ -2616,17 +2609,28 @@ def _validate_restored_failure_changed_files(record: dict, line_number: int) -> 
                 "Malformed failure_history.jsonl at line "
                 f"{line_number}: file_deltas entries must be objects"
             )
-        try:
-            normalize_candidate_path(delta.get("path"))
-        except ValueError as exc:
-            raise HistoryRestoreError(
-                f"Malformed failure_history.jsonl at line {line_number}: {exc}"
-            ) from exc
-        if delta.get("change") not in {"added", "deleted", "modified", "seed"}:
+        _validate_restored_failure_path(delta.get("path"), line_number)
+        change = delta.get("change")
+        if not isinstance(change, str) or change not in {
+            "added", "deleted", "modified", "seed"
+        }:
             raise HistoryRestoreError(
                 "Malformed failure_history.jsonl at line "
                 f"{line_number}: file_deltas change must be added, deleted, modified, or seed"
             )
+
+
+def _validate_restored_failure_path(path: object, line_number: int) -> None:
+    if not isinstance(path, str):
+        raise HistoryRestoreError(
+            f"Malformed failure_history.jsonl at line {line_number}: path must be a string"
+        )
+    try:
+        normalize_candidate_path(path)
+    except ValueError as exc:
+        raise HistoryRestoreError(
+            f"Malformed failure_history.jsonl at line {line_number}: {exc}"
+        ) from exc
 
 
 def _validate_restored_failure_fingerprint(record: dict, line_number: int) -> None:

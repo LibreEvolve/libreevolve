@@ -93,6 +93,22 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_roadmap_lists_both_offline_comparison_tools():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    assert not re.search(r"^(?:<<<<<<< |=======$|>>>>>>> )", available, re.MULTILINE)
+    for module in ("harness_attribution", "sample_efficiency_compare"):
+        assert f"`tools/{module}.py`" in available
+
+
+def test_roadmap_keeps_attribution_and_hint_diagnostics_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    assert "`tools/harness_attribution.py`" in available
+    assert "[synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)" in available
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    assert "`GZeroCoevolutionPlugin`" in plugins.split("Planned:", 1)[0]
+
+
 def test_roadmap_overview_lists_hint_diagnostics_alongside_standalone_tools():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     assert "[synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)" in available

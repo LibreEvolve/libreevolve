@@ -29,11 +29,13 @@ Safety boundaries:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
 import re
 import time
+import threading
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -714,6 +716,142 @@ def _stage_result(record: dict, index: int, elapsed_sec: float = 0.0) -> Evaluat
         elapsed_sec=max(float(elapsed_sec), 0.0),
         metadata=metadata,
     )
+
+
+class CalibratedFeedbackGrader:
+    """Opt-in feedback gate with a shared, thread-safe call allowance.
+
+    Evidence is a validated, ready feedback calibration report. Its grader
+    identity covers name, metric, direction and bounds; report validation does
+    not attest to the model, prompt, training labels or referenced artifacts.
+    Callers must establish that provenance independently. Calls are serialized
+    because providers expose usage through mutable ``last_call`` state.
+    """
+
+    def __init__(self, grader: FeedbackGrader, evidence: Mapping, llm: FeedbackLLM,
+                 *, attempt_allowance: int) -> None:
+        if isinstance(attempt_allowance, bool) or not isinstance(attempt_allowance, int) or attempt_allowance < 0:
+            raise ValueError("attempt_allowance must be a non-negative integer")
+        self.grader = grader
+        self._evidence = copy.deepcopy(evidence)
+        self.llm = llm
+        self.attempt_allowance = attempt_allowance
+        self._attempts_used = 0
+        self._lock = threading.Lock()
+
+    @property
+    def attempts_used(self) -> int:
+        with self._lock:
+            return self._attempts_used
+
+    def grade(self, result: EvaluationResult, workspace: CandidateWorkspace,
+              problem: Problem) -> EvaluationResult:
+        # Import locally: the report builder imports FEEDBACK_RECORD_SCHEMA here.
+        from libreevolve.llm.feedback_calibration import validate_feedback_calibration_report
+
+        with self._lock:
+            record: dict = {"status": "quarantined", "reason": None,
+                            "attempt_count": 0, "attempts": []}
+
+            def finish() -> EvaluationResult:
+                metadata = dict(result.metadata)
+                metadata["calibrated_feedback"] = record
+                return replace(result, metadata=metadata)
+
+            try:
+                validation = validate_feedback_calibration_report(self._evidence)
+            except (TypeError, ValueError, OverflowError, AttributeError, RecursionError):
+                record["reason"] = "invalid_calibration"
+                return finish()
+            if not validation.ok or not validation.calibration_ready:
+                record["reason"] = "invalid_calibration"
+                return finish()
+            grader = self.grader
+            identity = {"name": grader.name, "metric": grader.metric,
+                        "direction": grader.direction, "score_bounds": list(grader.bounds)}
+            if identity not in self._evidence["graders"]:
+                record["reason"] = "calibration_mismatch"
+                return finish()
+            if grader.metric in result.metrics or grader.metric in _RESERVED_METRICS:
+                record["reason"] = "metric_conflict"
+                return finish()
+            if not result.is_valid and not grader.include_invalid:
+                record["reason"] = "candidate_invalid"
+                return finish()
+            if self._attempts_used >= self.attempt_allowance:
+                record["reason"] = "attempt_allowance_exhausted"
+                return finish()
+            prompt = build_feedback_prompt(grader, workspace, problem, result)
+            for _ in range(grader.failure_retries + 1):
+                if self._attempts_used >= self.attempt_allowance:
+                    record["reason"] = "attempt_allowance_exhausted"
+                    break
+                self._attempts_used += 1
+                record["attempt_count"] += 1
+                previous = _last_llm_call(self.llm)
+                returned = False
+                parsed = None
+                try:
+                    response, _backend = self.llm.generate(prompt, role=f"feedback:{grader.name}")
+                    returned = True
+                    parsed = parse_feedback_response(response)
+                    if not grader.bounds[0] <= parsed.score <= grader.bounds[1]:
+                        raise FeedbackParseError("invalid_score", "score outside configured bounds")
+                except FeedbackParseError as exc:
+                    record["reason"] = exc.reason
+                    parsed = None
+                except Exception:
+                    record["reason"] = "provider_error"
+                    parsed = None
+                call = _last_llm_call(self.llm)
+                if not returned and call == previous:
+                    call = None
+                record["attempts"].append({
+                    "usage": call.get("usage") if call else None,
+                    "cost_estimate": call.get("cost_estimate") if call else None,
+                })
+                if parsed is not None:
+                    normalized = grader.normalize(parsed.score)
+                    discard = parsed.discard or (grader.min_score is not None and normalized < grader.min_score)
+                    fitness = result.fitness + grader.weight * normalized
+                    valid = result.is_valid and not discard
+                    if not valid:
+                        fitness = min(fitness, -0.1)
+                    metrics = dict(result.metrics)
+                    metrics[grader.metric] = parsed.score
+                    metrics["feedback_adjusted_fitness"] = fitness
+                    metrics["is_valid"] = valid
+                    record.update(status="graded", reason=None, score=parsed.score,
+                                  normalized_score=normalized, discard=discard)
+                    metadata = dict(result.metadata)
+                    metadata["calibrated_feedback"] = record
+                    return replace(result, fitness=fitness, is_valid=valid, metrics=metrics,
+                                   metadata=metadata,
+                                   error=(result.error or "llm_feedback_discard") if not valid else result.error)
+            return finish()
+
+
+def measure_false_rejections(observations: Sequence[tuple[bool, Mapping]]) -> dict:
+    """Measure false rejections against independently supplied positive labels.
+
+    Each pair is (reference acceptable, calibrated feedback record). Ungraded
+    positive examples are counted separately, never as successful grades.
+    """
+    eligible = ungraded = false_rejections = 0
+    for reference, record in observations:
+        if not isinstance(reference, bool) or not isinstance(record, Mapping):
+            raise ValueError("reference labels must be booleans and records mappings")
+        if record.get("status") == "graded" and not isinstance(record.get("discard"), bool):
+            raise ValueError("graded records require a boolean discard")
+        if reference:
+            if record.get("status") != "graded":
+                ungraded += 1
+            else:
+                eligible += 1
+                false_rejections += int(record["discard"])
+    return {"false_rejections": false_rejections, "eligible_graded": eligible,
+            "eligible_ungraded": ungraded,
+            "false_rejection_rate": false_rejections / eligible if eligible else None}
 
 
 # ---------------------------------------------------------------------------

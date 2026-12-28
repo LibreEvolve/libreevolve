@@ -37,5 +37,6 @@ include docs/research/2506.13131/budget-comparability/fictional.json
 include docs/research/2511.02864/findings.json
 recursive-include libreevolve/problems/benchmarks/followon_67 *.md *.json
 recursive-include libreevolve/problems/benchmarks/kissing_numbers *.md *.txt *.yaml *.py
+recursive-include libreevolve/problems/benchmarks/fhe_ntt_scheduling *.md *.txt *.yaml *.py
 recursive-include libreevolve/problems/examples/kernel_tiling *.txt *.yaml *.py
 recursive-include libreevolve/problems/benchmarks/sums_differences *.md *.txt *.yaml *.py

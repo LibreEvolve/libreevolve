@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import math
 import random
+import re
 from collections import Counter
 from dataclasses import dataclass
 from itertools import combinations
@@ -30,7 +31,7 @@ class Probe:
     cases: tuple[int, ...]
 
 
-Evaluator = Callable[[str, tuple[int, ...], int], float | None]
+Evaluator = Callable[[str, tuple[int, ...], int], int | float | None]
 
 
 def _tree(source: str) -> str:
@@ -49,10 +50,9 @@ def _evaluate(callback: Evaluator, source: str, cases: tuple[int, ...], seed: in
         value = callback(source, cases, seed)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return {'status': 'failed', 'score': None, 'reason': 'missing_or_invalid_score'}
-        score = float(value)
-        if not math.isfinite(score):
+        if isinstance(value, float) and not math.isfinite(value):
             return {'status': 'failed', 'score': None, 'reason': 'missing_or_invalid_score'}
-        return {'status': 'ok', 'score': score, 'reason': None}
+        return {'status': 'ok', 'score': value, 'reason': None}
     except Exception as exc:
         return {'status': 'failed', 'score': None, 'reason': type(exc).__name__}
 
@@ -89,13 +89,15 @@ def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[
     baselines = []
     for probe in probes:
         normalized = probe.source.replace('\r\n', '\n').replace('\r', '\n')
-        crlf = normalized.replace('\n', '\r\n')
-        comment = normalized + ('\n' if not normalized.endswith('\n') else '') + '# harmless\n'
+        line_endings = normalized if '\r' in probe.source else normalized.replace('\n', '\r\n')
+        newline_match = re.search(r'\r\n|\r|\n', probe.source)
+        newline = newline_match.group() if newline_match else '\n'
+        comment = (probe.source + ('' if probe.source.endswith(('\r', '\n')) else newline)
+                   + '# harmless' + newline)
         original_tree = _tree(probe.source)
         variants = [('repeat', probe.source, probe.cases, True),
-                    ('line_endings', crlf, probe.cases,
-                     normalized == crlf.replace('\r\n', '\n') and _same_tree(crlf, original_tree)
-                     and crlf != probe.source),
+                    ('line_endings', line_endings, probe.cases,
+                     _same_tree(line_endings, original_tree) and line_endings != probe.source),
                     ('comment', comment, probe.cases, _same_tree(comment, original_tree))]
         shuffled = list(probe.cases)
         rng.shuffle(shuffled)

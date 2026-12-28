@@ -89,11 +89,11 @@ def test_unavailable_permutation_and_invalid_scores():
 
 
 def test_transformation_assumptions_and_partial_ties():
-    # Normalizing a physical newline inside a literal changes its value.
+    # Python normalizes physical line endings even inside a triple-quoted literal.
     source = 'value = """a\r\nb"""\r\n'
     report = compare_evaluators(lambda *args: 1, lambda *args: 1,
                                 [Probe('literal', source, (2, 1))], seed=3)
-    assert all(c['status'] == 'skipped' for c in report['checks']
+    assert all(c['status'] == 'pass' for c in report['checks']
                if c['transformation'] == 'line_endings')
     tied = compare_evaluators(lambda s, c, seed: min(oracle(s, c, seed), 7),
                               oracle, probes(), seed=2)
@@ -109,3 +109,35 @@ def test_callbacks_receive_same_seed_for_all_variants():
     report = compare_evaluators(seeded, seeded, probes(), seed=123)
     assert set(seen) == {123}
     assert all(c['status'] == 'pass' for c in report['checks'])
+
+
+@pytest.mark.parametrize('source', ['x=1\r\n', 'x=1\r', 'x=1\n', 'x=1\r\ny=2'])
+def test_line_endings_are_isolated_from_comments(source):
+    def carriage_return(source, cases, seed):
+        return int('\r' in source)
+
+    report = compare_evaluators(carriage_return, carriage_return,
+                                [Probe('newline', source, (1, 2))], seed=1)
+    checks = {c['transformation']: c['status'] for c in report['checks']
+              if c['evaluator'] == 'proxy'}
+    assert checks == {'repeat': 'pass', 'line_endings': 'changed',
+                      'comment': 'pass', 'case_order': 'pass'}
+
+
+def test_large_integer_scores_preserve_inversions_and_changes():
+    large = 2 ** 53
+    probes = [Probe('low', 'x=0\n', (1,)), Probe('high', 'x=1\n', (1,))]
+
+    def proxy(source, cases, seed):
+        return large + int('x=1' in source) + int('# harmless' in source)
+
+    report = compare_evaluators(proxy, lambda s, c, seed: int('x=0' in s),
+                                probes, seed=1)
+    assert report['rank']['kendall_tau_b'] == -1.0
+    assert report['rank']['inversions'][0]['proxy_scores'] == [large, large + 1]
+    assert all(c['status'] == 'changed' for c in report['checks']
+               if c['evaluator'] == 'proxy' and c['transformation'] == 'comment')
+
+    huge = 10 ** 400
+    result = compare_evaluators(lambda *args: huge, lambda *args: 0, probes, seed=1)
+    assert result['baselines'][0]['proxy']['score'] == huge

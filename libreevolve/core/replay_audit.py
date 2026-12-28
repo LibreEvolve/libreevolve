@@ -511,7 +511,7 @@ def _compare_artifact(
 
 def _optional_records(
     run_dir: Path, artifact: str, findings: list[ReplayFinding], max_bytes: int
-) -> list[Mapping]:
+) -> list[object]:
     path = run_dir / artifact
     if not path.exists() and not is_path_link(path):
         return []
@@ -520,7 +520,13 @@ def _optional_records(
     except _ReadFailure as failure:
         findings.append(failure.finding)
         return []
-    return [record for record in records if isinstance(record, Mapping)]
+    for index, record in enumerate(records):
+        if not isinstance(record, Mapping):
+            findings.append(
+                _finding(FINDING_ARTIFACT_UNREADABLE, artifact, _pointer((str(index),)),
+                         "record must be an object")
+            )
+    return records
 
 
 def _scheme_findings(
@@ -554,6 +560,8 @@ def audit_run_identifiers(
     lineage: list[list[object]] = []
     seen: set[str] = set()
     for index, row in enumerate(history):
+        if not isinstance(row, Mapping):
+            continue
         program_id = row.get("id")
         scheme = program_id_scheme(program_id)
         program_schemes[scheme] = program_schemes.get(scheme, 0) + 1
@@ -577,8 +585,15 @@ def audit_run_identifiers(
         lineage.append([program_id, row.get("parent_id")])
 
     for index, row in enumerate(history):
+        if not isinstance(row, Mapping):
+            continue
         parent_id = row.get("parent_id")
-        if parent_id is not None and parent_id not in seen:
+        if parent_id is not None and not isinstance(parent_id, str):
+            findings.append(
+                _finding(FINDING_ARTIFACT_UNREADABLE, "history.jsonl",
+                         _pointer((str(index), "parent_id")), "reference must be a string or null")
+            )
+        elif parent_id is not None and parent_id not in seen:
             findings.append(
                 _finding(
                     FINDING_UNKNOWN_PARENT_ID,
@@ -592,6 +607,8 @@ def audit_run_identifiers(
     prompt_ids: list[object] = []
     prompt_seen: set[str] = set()
     for index, row in enumerate(prompts):
+        if not isinstance(row, Mapping):
+            continue
         program = row.get("program")
         if row.get("event") != "add" or not isinstance(program, Mapping):
             continue
@@ -611,25 +628,39 @@ def audit_run_identifiers(
         if isinstance(prompt_id, str):
             prompt_seen.add(prompt_id)
 
-    if prompts:
-        for index, row in enumerate(history):
-            metadata = row.get("metadata")
-            if not isinstance(metadata, Mapping):
-                continue
-            prompt_id = metadata.get("prompt_program_id")
-            if prompt_id is not None and prompt_id not in prompt_seen:
-                findings.append(
-                    _finding(
-                        FINDING_UNKNOWN_PROMPT_ID,
-                        "history.jsonl",
-                        _pointer((str(index), "metadata", "prompt_program_id")),
-                        "prompt is not in prompt history",
-                    )
+    for index, row in enumerate(history):
+        if not isinstance(row, Mapping):
+            continue
+        metadata = row.get("metadata")
+        if metadata is None:
+            continue
+        if not isinstance(metadata, Mapping):
+            findings.append(
+                _finding(FINDING_ARTIFACT_UNREADABLE, "history.jsonl",
+                         _pointer((str(index), "metadata")), "metadata must be an object")
+            )
+            continue
+        prompt_id = metadata.get("prompt_program_id")
+        pointer = _pointer((str(index), "metadata", "prompt_program_id"))
+        if prompt_id is not None and not isinstance(prompt_id, str):
+            findings.append(
+                _finding(FINDING_ARTIFACT_UNREADABLE, "history.jsonl", pointer,
+                         "reference must be a string or null")
+            )
+        elif prompts and prompt_id is not None and prompt_id not in prompt_seen:
+            findings.append(
+                _finding(
+                    FINDING_UNKNOWN_PROMPT_ID,
+                    "history.jsonl",
+                    pointer,
+                    "prompt is not in prompt history",
                 )
+            )
 
     archive_projected = [
         project_volatile(row, artifact="archive_events.jsonl", _path=(str(i),))
         for i, row in enumerate(archive)
+        if isinstance(row, Mapping)
     ]
     digests = ReplayDigests(
         program_ids=_sha256_json(program_ids),

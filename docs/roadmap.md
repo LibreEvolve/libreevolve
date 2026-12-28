@@ -468,6 +468,10 @@ offline tests and the "Available today" lists are updated.
   [docs](README.md#research) are documentation only.
 - Available today: the local kissing-numbers task checks strict integer
   separation and independently verifies angles, with a dimension-11 seed.
+- Available today: the standalone [symbolic regression scorer](../libreevolve/problems/benchmarks/symbolic_regression.py)
+  scores bounded arithmetic expressions by negative RMSE and inverse node count.
+  Callers supply samples, choose training and holdout splits, and handle archive
+  integration.
 - Available today: the offline register-allocation scoring kernel validates explicit
   synthetic interference graphs and allocations, and reports weighted spill costs
   and move savings with a deterministic greedy baseline. CFG extraction, packaged

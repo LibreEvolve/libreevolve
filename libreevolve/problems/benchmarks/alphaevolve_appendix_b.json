@@ -156,12 +156,12 @@
     },
     {
       "family_id": "hexagon_packing",
-      "local_status": "planned",
+      "local_status": "verifier_only",
       "rows": [
         {
           "direction": "minimize",
           "local_benchmark": null,
-          "local_verifier": null,
+          "local_verifier": "libreevolve.problems.benchmarks.hexagon_packing:verify_hexagon_packing",
           "parameters": {
             "n": 11
           },
@@ -179,7 +179,7 @@
         {
           "direction": "minimize",
           "local_benchmark": null,
-          "local_verifier": null,
+          "local_verifier": "libreevolve.problems.benchmarks.hexagon_packing:verify_hexagon_packing",
           "parameters": {
             "n": 12
           },

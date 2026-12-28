@@ -25,17 +25,20 @@ Each entry records:
 | Status | Meaning | Count |
 |---|---|---|
 | `bundled_verified` | A bundled problem registered as a `libreevolve benchmark`, with named tests | 1 |
-| `verifier_only` | A tested offline verifier for an instance of the problem, without CLI benchmark registration | 7 |
-| `contract_only` | Contract recorded from the source; no LibreEvolve verifier | 53 |
+| `verifier_only` | A tested offline verifier for an instance of the problem, without CLI benchmark registration | 8 |
+| `contract_only` | Contract recorded from the source; no LibreEvolve verifier | 52 |
 | `not_attempted` | No verifier, and the source declares no scoring rule to implement | 6 |
 
 - `bundled_verified`: circle packing in the unit square, n = 26 (`circle_packing`).
 - `verifier_only`: rational equal-width steps for Erdős overlap,
   kissing number in dimension 11, the Tammes problem (spherical
-  codes), Heilbronn in a fixed box and in a convex region, finite
+  codes), shape packing, Heilbronn in a fixed box and in a convex region, finite
   sum-difference sets of 2 to 512 elements, and bounded rational radial Fourier
   sign checks in dimensions 4, 8 and 24. The Fourier checks can be inconclusive
   and do not score density bounds.
+  For shape packing (`ae-math-35`), the [verifier](../hexagon_packing.py)
+  checks only exact packings of 11 or 12 unit regular hexagons inside a
+  regular hexagon of the claimed side length.
 
 A linked verifier covers an instance of the problem. It does **not** mean
 LibreEvolve reproduced or checked any reported value. Only simple baselines

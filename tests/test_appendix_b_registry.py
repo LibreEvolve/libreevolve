@@ -57,6 +57,18 @@ def test_overlap_verifier_is_linked_without_claiming_a_benchmark():
     assert compare_outcome_to_row(row, None)["status"] == "no_local_outcome"
 
 
+def test_hexagon_packing_verifier_registered_for_both_sizes():
+    from libreevolve.problems.benchmarks.hexagon_packing import verify_hexagon_packing
+
+    family = next(f for f in load_appendix_b_registry().families if f.section_id == "B.7")
+    assert family.local_status == "verifier_only"
+    assert {dict(row.parameters)["n"] for row in family.rows} == {11, 12}
+    for row in family.rows:
+        assert row.local_benchmark is None
+        assert resolve_verifier(row.local_verifier) is verify_hexagon_packing
+        assert row.local_verifier == "libreevolve.problems.benchmarks.hexagon_packing:verify_hexagon_packing"
+
+
 def test_paper_values_keep_their_stated_precision():
     row = load_appendix_b_registry().row("b2_c2_lower")
     assert (row.prior.value, row.prior.precision) == ("0.88922", 5)

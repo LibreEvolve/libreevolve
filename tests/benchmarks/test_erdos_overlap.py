@@ -79,6 +79,7 @@ def test_roadmap_lists_available_math_verifiers():
     available = section.split("Available today", 1)[1].split("- Planned:", 1)[0]
     assert "libreevolve/problems/benchmarks/erdos_overlap" in available
     assert "exact verifier" in available
+    assert "standalone Hadamard verifier" in available
     assert "three-tier storage simulator" in available
     assert "exact rational 2D star-discrepancy utility" in available
     assert "cache-policy simulator" in available

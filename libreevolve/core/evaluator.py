@@ -63,7 +63,7 @@ from libreevolve.core.compute_budget import (
     EvaluatorResourceUsage,
     posix_rlimit_launch_args,
 )
-from libreevolve.core.config import MAX_EVALUATOR_STDIN_CHARS, _require_bool, _require_int, _require_positive_number, _validate_evaluator_stdin_text, _validate_artifact_glob_list, _validate_eval_stages, _validate_validator_network_policy, canonicalize_env_var_allowlist
+from libreevolve.core.config import VALIDATOR_FORBIDDEN_ENV_NAMES, MAX_EVALUATOR_STDIN_CHARS, _require_bool, _require_int, _require_positive_number, _validate_evaluator_stdin_text, _validate_artifact_glob_list, _validate_eval_stages, _validate_validator_network_policy, canonicalize_env_var_allowlist
 from libreevolve.core.stage_scheduler import StageGraph, StageNode, StageScheduler, StageVerdict
 from libreevolve.core.evidence_partition import (
     HeldOutIsolationError,
@@ -821,6 +821,18 @@ _RUNNER = _RUNNER_TRUSTED_PATH_PROLOGUE + _RUNNER_NO_COREDUMP_IF_CPU_LIMITED + (
     "allowed_problem_files.add(entrypoint)\n"
     "is_package=os.path.basename(entrypoint)=='__init__.py'\n"
 ) + _RUNNER_WORKSPACE_PATH_HELPER + (
+    # Validators can request the core path normalizer without resolving imports
+    # against candidate files. Import lazily so custom scorers can still use a
+    # workspace module named libreevolve.
+    "_trusted_path=sys.path.copy()\n"
+    "def _load_candidate_path_normalizer():\n"
+    "    previous=sys.path\n"
+    "    try:\n"
+    "        sys.path=_trusted_path.copy()\n"
+    "        from libreevolve.core.candidate import normalize_candidate_path\n"
+    "        return normalize_candidate_path\n"
+    "    finally:\n"
+    "        sys.path=previous\n"
     "_insert_workspace_path(workspace)\n"
     "for path in (problem_root if is_package else '', validate_dir):\n"
     "    if path and path not in sys.path: sys.path.insert(0,path)\n"
@@ -873,7 +885,9 @@ _RUNNER = _RUNNER_TRUSTED_PATH_PROLOGUE + _RUNNER_NO_COREDUMP_IF_CPU_LIMITED + (
     "module_name=_module_name(entrypoint, problem_root)\n"
     "submodules=[validate_dir] if is_package else None\n"
     "spec=importlib.util.spec_from_file_location(module_name,entrypoint,submodule_search_locations=submodules)\n"
-    "mod=importlib.util.module_from_spec(spec);sys.modules[module_name]=mod;spec.loader.exec_module(mod)\n"
+    "mod=importlib.util.module_from_spec(spec)\n"
+    "mod._load_candidate_path_normalizer=_load_candidate_path_normalizer\n"
+    "sys.modules[module_name]=mod;spec.loader.exec_module(mod)\n"
     "_enforce_problem_module_scope()\n"
     "def _emit_contract_error(error,message):\n"
     "    with open(result_path,'w',encoding='utf-8') as handle:\n"
@@ -6170,10 +6184,16 @@ def _artifact_glob_match_segments(pattern_parts: list[str], rel_parts: list[str]
 def _validator_env(allowlist: list[str]) -> dict[str, str]:
     env = {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     for name in [*_DEFAULT_VALIDATOR_ENV_NAMES, *allowlist]:
+        if name.upper() in VALIDATOR_FORBIDDEN_ENV_NAMES:
+            continue
         found = _find_env(name)
         if found is not None:
             key, value = found
             env[key] = value
+    # Remove differently cased overrides before setting the canonical names.
+    flags = {"PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE"}
+    env = {key: value for key, value in env.items() if key.upper() not in flags}
+    env.update({name: "1" for name in flags})
     return env
 
 

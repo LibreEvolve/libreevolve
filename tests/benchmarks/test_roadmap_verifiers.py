@@ -22,10 +22,11 @@ def test_standalone_tools_have_separate_roadmap_entries() -> None:
     lines = path.read_text(encoding="utf-8").splitlines()
     assert not any(line.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for line in lines)
     for name in (
+        "the offline Kuhn poker oracle",
         "`problems/benchmarks/vehicle_routing.py`",
         "the standalone DNA consensus scorer",
         "the standalone Schur partition checker",
         "opt-in offline bin-packing distribution comparisons",
         "the offline FHE NTT scheduling microbenchmark",
     ):
-        assert any(line.startswith(f"- Available today: {name}") for line in lines)
+        assert any(line.startswith(f"- Available today: {name}") for line in lines), name

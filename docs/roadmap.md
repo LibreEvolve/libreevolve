@@ -106,6 +106,9 @@ offline tests and the "Available today" lists are updated.
 
 ### 2. LLM Ensemble
 
+- Available today: direct Anthropic backend callers can opt into ephemeral
+  caching for an exact supplied prompt prefix. This is tested with a fake SDK;
+  prompt boundary discovery and configuration integration remain planned.
 - Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
   in `llm/bandit_policies.py` are tested offline; ensemble integration and
   role-specific exploration settings remain planned.

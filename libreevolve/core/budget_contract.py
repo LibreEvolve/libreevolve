@@ -323,7 +323,7 @@ def validate_controller_budget_event(event: object) -> dict:
     if "kind" not in event:
         raise BudgetSnapshotError("controller budget event missing fields: ['kind']")
     kind = event["kind"]
-    if kind not in CONTROLLER_BUDGET_EVENT_KINDS:
+    if not isinstance(kind, str) or kind not in CONTROLLER_BUDGET_EVENT_KINDS:
         raise BudgetSnapshotError(
             f"controller budget event kind must be one of {sorted(CONTROLLER_BUDGET_EVENT_KINDS)}"
         )
@@ -419,7 +419,7 @@ def validate_controller_budget_event(event: object) -> dict:
                 event.get("seconds", 0.0),
                 "event.seconds",
             )
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
             raise BudgetSnapshotError(f"controller budget event invalid: {exc}") from exc
         record = {
             "schema": event["schema"],
@@ -715,7 +715,7 @@ def _validate_controller_event_required_fields(
 def _validate_controller_event_elapsed(value: object) -> float:
     try:
         return _validate_elapsed_seconds(value)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise BudgetSnapshotError(f"controller budget event invalid: {exc}") from exc
 
 

@@ -122,7 +122,8 @@ def test_zero_tolerance_distinguishes_adjacent_large_integers(actual_dtype, expe
                               warmups=0, repeats=1, rtol=0, atol=0)
 
     assert len(measure()) == 1
-    actual[0] += 1
+    actual[0] = actual_dtype(2**53 + 1)
+    assert int(actual[0]) == 2**53 + 1
     with pytest.raises(ValueError, match="result mismatch"):
         measure()
 

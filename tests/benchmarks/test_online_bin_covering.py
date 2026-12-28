@@ -2,6 +2,7 @@
 from fractions import Fraction
 import random
 
+import numpy as np
 import pytest
 
 from libreevolve.problems.benchmarks.online_bin_covering import simulate
@@ -25,6 +26,26 @@ def test_exact_fill_overshoot_and_closed_bin_removal():
     assert result.volume_bound == 2
     assert result.ratio == 1
     assert seen[3][1] == () and seen[5][1] == ()
+
+
+def test_fixed_width_fraction_components_do_not_overflow():
+    item = Fraction(np.int64(2**62), 2**62 + 1)
+    result = simulate([item, item], next_fit)
+    expected = Fraction(2**63, 2**62 + 1)
+    assert result.covered_loads == (expected,)
+    assert result.open_loads == ()
+    assert result.total_volume == expected
+    assert result.volume_bound == 1
+    assert result.ratio == 1
+
+
+def test_policy_receives_fraction_with_unbounded_integers():
+    def place(item, loads):
+        assert type(item.numerator) is int
+        assert type(item.denominator) is int
+        return None
+
+    simulate([Fraction(np.int64(1), np.int64(3))], place)
 
 
 def test_empty_and_subthreshold_volume_have_defined_ratio():

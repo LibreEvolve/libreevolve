@@ -50,7 +50,10 @@ def _item_fraction(item: Item) -> Fraction:
         if not math.isfinite(item):
             raise ValueError("item size must be positive and finite")
         value = Fraction(str(item))
-    elif type(item) in (int, Fraction):
+    elif type(item) is Fraction:
+        # Fraction(item) can retain fixed-width integers that overflow on addition.
+        value = Fraction(int(item.numerator), int(item.denominator))
+    elif type(item) is int:
         value = Fraction(item)
     else:
         raise ValueError("item size must be an int, float, or Fraction")

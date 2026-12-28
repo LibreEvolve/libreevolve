@@ -36,18 +36,25 @@ def verify(points: object, dimension: int = DIMENSION) -> dict:
 
     if type(dimension) is not int or not 1 <= dimension <= MAX_KISSING_DIMENSION:
         return reject("invalid dimension")
-    if type(points) not in (list, tuple):
+    if type(points) is not list and type(points) is not tuple:
         return reject("points must be a list or tuple")
-    result["count"] = len(points)
-    if not 2 <= len(points) <= MAX_KISSING_POINTS:
+    # Bound copies before taking snapshots, then validate the snapshots themselves.
+    if len(points) > MAX_KISSING_POINTS:
+        result["count"] = len(points)
+        return reject("point count out of range")
+    snapshot = tuple(points)
+    result["count"] = len(snapshot)
+    if not 2 <= len(snapshot) <= MAX_KISSING_POINTS:
         return reject("point count out of range")
     vectors = []
-    for point in points:
-        if type(point) not in (list, tuple) or len(point) != dimension:
+    for point in snapshot:
+        if (type(point) is not list and type(point) is not tuple) or len(point) != dimension:
             return reject("each point must have the requested dimension")
-        if any(type(value) is not int for value in point):
-            return reject("coordinates must be Python integers")
         vector = tuple(point)
+        if len(vector) != dimension:
+            return reject("each point must have the requested dimension")
+        if any(type(value) is not int for value in vector):
+            return reject("coordinates must be Python integers")
         if not any(vector):
             return reject("zero vector")
         vectors.append(vector)
@@ -66,6 +73,7 @@ def verify(points: object, dimension: int = DIMENSION) -> dict:
     result["angle_valid"] = angle.valid
     if not angle.valid:
         return reject("independent angle check failed: " + "; ".join(angle.issues))
+    result["count"] = len(vectors)
     result["is_valid"] = True
     return result
 

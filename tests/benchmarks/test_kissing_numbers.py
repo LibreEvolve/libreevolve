@@ -174,3 +174,26 @@ def test_output_encoding_applies_per_measurement_at_decimal_limit():
     assert outputs["max_squared_norm"] == 25 * 10**638
     assert outputs["min_squared_separation"] == hex(10**640)
     assert outputs["margin"] == 75 * 10**638
+
+
+@pytest.mark.parametrize("base", ["list", "tuple"])
+@pytest.mark.parametrize("outer", [True, False])
+def test_misleading_container_cannot_earn_a_score(base, outer):
+    result = evaluate(f"""
+class PretendBuiltin(type):
+    def __eq__(cls, other):
+        return other is {base}
+
+class Misleading({base}, metaclass=PretendBuiltin):
+    def __len__(self):
+        return 4096 if {outer} else 11
+
+def solve(d):
+    points = [[x] + [0] * (d - 1) for x in (1, -1)]
+    if {outer}:
+        return Misleading(points)
+    return [Misleading(point) for point in points]
+""")
+    assert not result["is_valid"]
+    assert result["count"] == 0
+    assert result["outputs"]["angle_valid"] is None

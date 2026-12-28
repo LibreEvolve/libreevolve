@@ -115,3 +115,10 @@ def test_parent_id_and_guard_scan_limits_are_fail_closed():
     assert choose([p, c], guard=guard) == ()
     huge = replace(c, files={'main.py': 'x' * 2_000_001})
     assert choose([p, huge]) == ()
+
+
+def test_deeply_nested_example_is_skipped_without_losing_other_edits():
+    p = record('p', 0, code('target', 0))
+    deep = record('deep', 2, code('target', ' + '.join(['1'] * 500)), 'p')
+    good = record('good', 1, code('target', 1), 'p')
+    assert [example.child_id for example in choose([p, deep, good])] == ['good']

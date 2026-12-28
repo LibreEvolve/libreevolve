@@ -125,7 +125,7 @@ def select_exemplars(
             )
             if len(examples) > MAX_EXAMPLES:
                 continue
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         ranked.append((-overlap, -gain, parent.id, child.id, edit,
                        SelectedExemplar(parent.id, child.id, gain, overlap, text, examples)))

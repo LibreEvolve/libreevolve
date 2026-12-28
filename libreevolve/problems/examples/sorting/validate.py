@@ -165,7 +165,12 @@ def reference_score(root: str, cases: list, outputs: list) -> dict:
     """Reference-bundle phase 2: score the candidate's JSON outputs."""
     del root
     if (
-        cases != [list(case) for case in CASES]
+        type(cases) is not list
+        or any(
+            type(case) is not list or any(type(value) is not int for value in case)
+            for case in cases
+        )
+        or cases != [list(case) for case in CASES]
         or type(outputs) is not list
         or len(outputs) != len(CASES)
     ):

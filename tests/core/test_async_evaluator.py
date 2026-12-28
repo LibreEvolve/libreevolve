@@ -81,23 +81,34 @@ class Gate:
 
 def test_concurrent_evaluations_are_released_in_submission_order():
     async def scenario():
-        gate = Gate(0)
+        gate = Gate(0, 1)
         controller = AsyncCandidateEvaluationController(
             gate.evaluate, worker_count=2, queue_capacity=4, clock=CounterClock()
         )
+        def wait_for_second_completion():
+            coordinator = controller._coordinator
+            with coordinator._cv:
+                return coordinator._cv.wait_for(
+                    lambda: 1 in coordinator._completion_order, timeout=WAIT
+                )
+
         async with controller:
-            await controller.submit(_job(0))
-            await controller.submit(_job(1))
-            await gate.wait_started(0)
-            await gate.wait_started(1)
-            # Job 1 finishes while job 0 is still running, so they overlapped.
-            while gate.order != ["x = 1\n"]:
-                await asyncio.sleep(0)
-            assert await controller.collect() == []
-            gate.open(0)
-            outcomes = []
-            while len(outcomes) < 2:
-                outcomes.extend(await controller.collect(wait=True))
+            try:
+                await controller.submit(_job(0))
+                await controller.submit(_job(1))
+                await gate.wait_started(0)
+                await gate.wait_started(1)
+                # Both intervals have started before either can finish.
+                gate.open(1)
+                assert await asyncio.to_thread(wait_for_second_completion)
+                assert await asyncio.wait_for(controller.collect(), WAIT) == []
+                gate.open(0)
+                outcomes = []
+                while len(outcomes) < 2:
+                    outcomes.extend(await asyncio.wait_for(controller.collect(wait=True), WAIT))
+            finally:
+                gate.open(0)
+                gate.open(1)
         return controller, outcomes, gate
 
     controller, outcomes, gate = asyncio.run(scenario())

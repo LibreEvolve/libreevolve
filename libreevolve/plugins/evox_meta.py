@@ -111,9 +111,9 @@ def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 
         counts = recent[-1][2]
         maximum = max(counts)
         scaled = [n / maximum for n in counts]
-        total = sum(scaled)
+        total = math.fsum(scaled)
         entropy = (0.0 if len(counts) == 1 else
-                   -sum((n / total) * math.log(n / total) for n in scaled if n > 0)
+                   -math.fsum((n / total) * math.log(n / total) for n in scaled if n > 0)
                    / math.log(len(counts)))
     collapsed = (entropy is not None and entropy < 0.5
                  and not math.isclose(entropy, 0.5, rel_tol=0.0, abs_tol=1e-12))

@@ -121,6 +121,19 @@ def test_entropy_counts_all_cells_and_extreme_finite_counts():
     assert 0 <= result["evidence"]["entropy"] <= 1
 
 
+def test_large_archive_at_collapse_threshold_is_order_independent():
+    # Half the mass is in one cell, giving entropy log(400000) / 2.
+    counts = [100_000] + [1] * 100_000 + [0] * 299_999
+    forward = advise(observations((1, 2), counts), settings())
+    counts.reverse()
+    backward = advise(observations((1, 2), counts), settings())
+
+    assert forward == backward
+    assert forward["evidence"]["entropy"] == pytest.approx(0.5, abs=1e-12)
+    assert not forward["evidence"]["collapsed"]
+    assert forward["changes"] == []
+
+
 def test_entropy_collapse_threshold_with_rounding():
     boundary = advise(observations((1, 2), (1, 1, 1, 0, 0, 0, 0, 0, 0)), settings())
     assert boundary["evidence"]["entropy"] == pytest.approx(0.5)

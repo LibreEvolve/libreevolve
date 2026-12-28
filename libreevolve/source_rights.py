@@ -46,17 +46,53 @@ def receipt(raw):
     return {"input_sha256": hashlib.sha256(raw).hexdigest(), "records": sorted(records, key=lambda x: x["id"])}
 
 
+def check_manifest(raw, manifest_raw):
+    """Compare validated declarations with an independent list of source editions."""
+    result = receipt(raw)
+    manifest = json.loads(manifest_raw, object_pairs_hook=_object)
+    if not isinstance(manifest, list) or not manifest:
+        raise ValueError("manifest must be a nonempty array")
+    sources = {}
+    for row in manifest:
+        if not isinstance(row, dict) or set(row) != {"id", "edition"}:
+            raise ValueError("invalid manifest fields")
+        if not _text(row["id"]) or not _text(row["edition"]):
+            raise ValueError("manifest fields must be nonempty trimmed text")
+        if row["id"] in sources:
+            raise ValueError("duplicate manifest source id")
+        sources[row["id"]] = row["edition"]
+
+    records = {row["id"]: row for row in result["records"]}
+    findings = []
+    for source in sorted(sources.keys() | records.keys()):
+        if source not in records:
+            findings.append({"source": source, "action": "coverage", "reason": "missing source"})
+            continue
+        if source not in sources:
+            findings.append({"source": source, "action": "coverage", "reason": "unexpected source"})
+        elif records[source]["edition"] != sources[source]:
+            findings.append({"source": source, "action": "edition", "reason": "edition mismatch"})
+        for action in ACTIONS:
+            status = records[source]["declarations"][action]
+            if status != "stated":
+                findings.append({"source": source, "action": action, "reason": status})
+    return {"receipt": result, "findings": findings}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("records", help="UTF-8 JSON source-rights records")
+    parser.add_argument("--manifest", help="independent JSON array of source IDs and editions to check")
     args = parser.parse_args(argv)
     try:
-        result = receipt(Path(args.records).read_bytes())
+        raw = Path(args.records).read_bytes()
+        result = (check_manifest(raw, Path(args.manifest).read_bytes())
+                  if args.manifest else receipt(raw))
     except (OSError, ValueError, UnicodeError, TypeError) as exc:
         print(f"invalid rights records: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True, indent=2))
-    return 0
+    return 1 if args.manifest and result["findings"] else 0
 
 
 if __name__ == "__main__":

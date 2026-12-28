@@ -1,3 +1,4 @@
+from concurrent.futures import CancelledError, Future
 from hashlib import sha256
 import math
 import os
@@ -6,6 +7,7 @@ import numpy as np
 import pytest
 
 from libreevolve.core.workload_runner import IncumbentWitness, prepare_workload
+from libreevolve.llm.adapter_contract import ProviderAdapterError, ProviderErrorKind
 
 
 class Clock:
@@ -64,6 +66,46 @@ def test_late_file_is_stale_and_verifier_failure_is_partial(tmp_path):
     other.incumbent_artifact_path.write_bytes(b'1')
     clock.now = 12
     assert other.recover().status == 'stale'
+
+
+def test_cancelled_verifier_preserves_verified_snapshot(tmp_path):
+    future = Future()
+    future.cancel()
+    original = None
+
+    def await_score(data):
+        nonlocal original
+        try:
+            return future.result()
+        except CancelledError as error:
+            original = error
+            raise
+
+    with prepare_workload('inner_search', 3, 20, tmp_path, clock=Clock()) as run:
+        path = run.incumbent_artifact_path
+        path.write_bytes(b'1')
+        snapshot = run.capture(witness(b'1', 1), verify)
+        assert snapshot.status == 'verified'
+        path.write_bytes(b'2')
+        with pytest.raises(CancelledError) as caught:
+            run.capture(witness(b'2', 2), await_score)
+        assert caught.value is original
+        assert run.recover() == snapshot
+
+
+@pytest.mark.parametrize('error', [
+    ProviderAdapterError(ProviderErrorKind.CANCELLED, 'stopped'),
+    ExceptionGroup('verification', [ValueError(), ExceptionGroup('worker', [CancelledError()])]),
+])
+def test_verifier_propagates_provider_and_grouped_cancellation(tmp_path, error):
+    def interrupted(data):
+        raise error
+
+    with prepare_workload('ml_training', 3, 20, tmp_path, clock=Clock()) as run:
+        run.incumbent_artifact_path.write_bytes(b'1')
+        with pytest.raises(type(error)) as caught:
+            run.capture(witness(b'1', 1), interrupted)
+        assert caught.value is error
 
 
 def test_capture_expiring_during_verification_is_not_accepted(tmp_path):

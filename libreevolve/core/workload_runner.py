@@ -32,6 +32,7 @@ from libreevolve.core.artifact_source_identity import (
     _windows_handle_identity,
     _windows_close_handle,
 )
+from libreevolve.core.cancellation import contains_cancellation
 
 
 Status = Literal['absent', 'partial', 'stale', 'score_mismatch', 'verified']
@@ -113,6 +114,7 @@ class WorkloadBudget:
 
         The verifier must be independent of the candidate and return its computed
         score for these exact bytes. Callers are responsible for that independence.
+        Cancellation propagates. Other verifier failures yield a partial result.
         Capture is serialized by the caller with its producer's completion records.
         """
         if not isinstance(witness, IncumbentWitness):
@@ -157,7 +159,9 @@ class WorkloadBudget:
             return IncumbentResult('stale'), digest
         try:
             verified_score = verifier(read.data)
-        except Exception:
+        except Exception as error:
+            if contains_cancellation(error):
+                raise
             return IncumbentResult('partial'), digest
         if self._clock() >= self.deadline:
             return IncumbentResult('stale'), digest

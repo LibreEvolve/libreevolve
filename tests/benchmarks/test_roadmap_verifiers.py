@@ -12,3 +12,6 @@ def test_roadmap_describes_standalone_benchmarks() -> None:
     assert "two-color length-four and length-five and three-color length-three" in roadmap
     assert "graph_layout.py` scores supplied vertex orderings exactly for bandwidth and profile" in roadmap
     assert "deterministic Cuthill–McKee baseline" in roadmap
+
+    assert "bounded online knapsack simulator and exact offline integer oracle" in roadmap
+    assert "example task and held-out evaluator are still planned" in roadmap

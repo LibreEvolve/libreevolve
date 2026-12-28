@@ -470,3 +470,26 @@ def test_math_roadmap_keeps_both_certificate_and_sign_checks():
     assert "Hoffman certificates" in available
     assert "radial Fourier verifier" in available
     assert "subdivision budget" in available
+
+
+def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    available = section.split("- Planned:", 1)[0]
+    entries = {
+        item.split("`", 2)[1]: " ".join(item.split())
+        for item in available.split("\n- ")
+        if item.startswith("Available today: `")
+    }
+    game = entries["problems/benchmarks/marl_coordination.py"]
+    results = entries["problems/benchmarks/matrix_results.py"]
+    witness = entries["tools.witness_export.export_witness"]
+    assert "local seeded randomness" in game
+    assert "mean team reward and cumulative external regret" in game
+    assert "not registered as a benchmark" in game
+    assert "grid worlds or held-out evaluation" in game
+    assert "near-integrality diagnostics" in results
+    assert "Approximate diagnostics do not certify a scheme" in results
+    assert "standalone exact verifier bundle" in witness
+    assert "Saved-run witness discovery and CLI integration remain planned" in witness
+    assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))

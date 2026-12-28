@@ -346,6 +346,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `problems/benchmarks/marl_coordination.py` simulates
+  two-player repeated matrix games with local seeded randomness and reports
+  mean team reward and cumulative external regret. It is not registered as a
+  benchmark and does not implement grid worlds or held-out evaluation.
 - Available today: `problems/benchmarks/matrix_results.py` reads bounded matrix sweep spaces, scalar fields and near-integrality diagnostics as canonical offline records. Approximate diagnostics do not certify a scheme; exact certification remains a separate check.
 - Available today: `tools.witness_export.export_witness` rechecks supplied
   tensor witness records and claims and exports a standalone exact verifier

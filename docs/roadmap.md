@@ -493,6 +493,9 @@ offline tests and the "Available today" lists are updated.
   training and reporting cases and compare verified packings to L1/L2 bounds.
   They do not change onboarding scores or supply search feedback; see the
   [distribution comparison notes](binpacking-distributions.md).
+- Available today: the standalone job-shop simulator provides deterministic
+  integer-tick dispatch and FIFO/SPT comparisons on locally generated instances.
+  A bundled job-shop task and held-out evaluation remain planned.
 - Available today: the offline FHE NTT scheduling microbenchmark checks small
   cyclic and negacyclic modular transforms and products against independent
   references and scores a documented simulated cycle and spill model. It is not

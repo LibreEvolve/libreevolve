@@ -4,6 +4,8 @@ Each worker receives a sampler from ``sampler_factory``. Batches use the
 controller's producer/collector backpressure and release outcomes in order.
 The owner must close the dispatcher (or use it as a context manager). Running
 backend calls cannot be interrupted; cancellation waits for them to return.
+Backend report reads fail during shutdown; other readers wait for the final
+report. History metadata errors produce failed outcomes.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from libreevolve.core.async_sampler import (
     AsyncLLMSamplerController,
     SamplerOutcome,
     SamplerRequest,
+    _in_sampler_backend,
 )
 
 _T = TypeVar("_T")
@@ -184,6 +187,8 @@ class ControllerSamplerDispatcher:
 
     def close(self, *, cancel_pending: bool = False) -> dict[str, Any]:
         """Drain or cancel queued work, then stop and join the private loop."""
+        if _in_sampler_backend.get() is self._controller:
+            raise RuntimeError("a sampler backend cannot close a dispatcher")
         with self._close_lock:
             return self._close(cancel_pending=cancel_pending)
 
@@ -234,17 +239,21 @@ class ControllerSamplerDispatcher:
 
     def controller_report(self) -> dict[str, Any]:
         """Return controller telemetry, including terminal validation after close."""
+        if _in_sampler_backend.get() is self._controller:
+            # Never wait for shutdown from a backend that shutdown must join.
+            # _call checks closure and posts the snapshot under the state lock.
+            return self._call(self._snapshot)
         with self._close_lock:
             return self._report()
+
+    async def _snapshot(self) -> dict[str, Any]:
+        return self._controller.snapshot()
 
     def _report(self) -> dict[str, Any]:
         if self._final_report is not None:
             return self._final_report
         if self._entered and not self._closed:
-            async def snapshot() -> dict[str, Any]:
-                return self._controller.snapshot()
-
-            return self._call(snapshot)
+            return self._call(self._snapshot)
         return self._controller.snapshot()
 
     def __enter__(self) -> ControllerSamplerDispatcher:

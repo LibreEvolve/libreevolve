@@ -275,6 +275,115 @@ def _in_thread(call):
     return result
 
 
+@pytest.mark.parametrize("reward", [False, True])
+def test_backend_report_during_shutdown_does_not_deadlock(monkeypatch, reward):
+    entered = threading.Event()
+    closing = threading.Event()
+    observed = []
+
+    class Sampler(FakeSampler):
+        def __init__(self):
+            super().__init__(0, None, None)
+
+        def inspect(self):
+            entered.set()
+            assert closing.wait(5)
+            try:
+                dispatch.controller_report()
+            except RuntimeError as exc:
+                observed.append(str(exc))
+
+        def generate(self, prompt, *, role):
+            if not reward:
+                self.inspect()
+            return super().generate(prompt, role=role)
+
+        def record_reward(self, *args):
+            self.inspect()
+            return super().record_reward(*args)
+
+    dispatch = ControllerSamplerDispatcher(Sampler, worker_count=1, queue_capacity=1)
+    if reward:
+        outcome, = dispatch.sample_all([SamplerRequest("a", "prompt")])
+        running = _in_thread(lambda: dispatch.record_reward(outcome.task_id, 1))
+    else:
+        running = _in_thread(lambda: dispatch.sample_all([SamplerRequest("a", "prompt")]))
+    assert entered.wait(5)
+    original = dispatch._controller.aclose
+
+    async def close(**kwargs):
+        closing.set()
+        return await original(**kwargs)
+
+    monkeypatch.setattr(dispatch._controller, "aclose", close)
+    shutdown = _in_thread(dispatch.close)
+    assert shutdown.result(timeout=5)["validation"]["ok"]
+    running.result(timeout=5)
+    assert observed == ["sampler dispatcher is closed"]
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+@pytest.mark.parametrize("failure_read", [1, 2, 3])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_history_failure_finishes_job_and_closes_loop(failure_read, cancelled):
+    failure = (asyncio.CancelledError if cancelled else OSError)("history unavailable")
+
+    class Sampler:
+        def __init__(self):
+            self.reads = 0
+            self.calls = 0
+
+        @property
+        def call_history(self):
+            self.reads += 1
+            if self.reads == failure_read:
+                raise failure
+            return []
+
+        def generate(self, prompt, *, role):
+            self.calls += 1
+            return prompt, 0
+
+    sampler = Sampler()
+    dispatch = ControllerSamplerDispatcher(lambda: sampler, worker_count=1, queue_capacity=1)
+    result = _in_thread(lambda: dispatch.sample_all([SamplerRequest("a", "prompt")]))
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError) as caught:
+            result.result(timeout=5)
+        assert caught.value is failure
+    else:
+        outcome, = result.result(timeout=5)
+        assert outcome.error is failure
+        assert outcome.status == "failed"
+    assert sampler.calls == (0 if failure_read == 1 else 1)
+    report = _in_thread(dispatch.close).result(timeout=5)
+    assert report["validation"]["ok"]
+    assert report["status_counts"]["failed"] == 1
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+def test_reward_accessor_failure_wakes_caller():
+    failure = OSError("reward unavailable")
+
+    class Sampler(FakeSampler):
+        def __init__(self):
+            super().__init__(0, None, None)
+
+        @property
+        def record_reward(self):
+            raise failure
+
+    dispatch = ControllerSamplerDispatcher(Sampler, worker_count=1, queue_capacity=1)
+    outcome, = dispatch.sample_all([SamplerRequest("a", "prompt")])
+    with pytest.raises(OSError) as caught:
+        _in_thread(lambda: dispatch.record_reward(outcome.task_id, 1)).result(timeout=5)
+    assert caught.value is failure
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
 def test_generator_can_read_live_report_on_calling_thread():
     with ControllerSamplerDispatcher(
         lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1

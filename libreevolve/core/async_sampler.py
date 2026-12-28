@@ -48,6 +48,7 @@ import asyncio
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import CancelledError as FutureCancelledError
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import math
@@ -82,6 +83,8 @@ STATUS_FAILED = "failed"
 STATUS_CANCELLED = "cancelled"
 SAMPLER_STATUSES = (STATUS_CANCELLED, STATUS_FAILED, STATUS_SUCCEEDED)
 
+_in_sampler_backend: ContextVar[object | None] = ContextVar("in_sampler_backend", default=None)
+
 
 @dataclass(frozen=True)
 class _BackendCancellation:
@@ -92,9 +95,10 @@ def _must_propagate(error: BaseException) -> bool:
     return not isinstance(error, Exception) or isinstance(error, FutureCancelledError)
 
 
-def _call_backend(fn: Callable, *args: Any, **kwargs: Any) -> Any:
+def _call_backend(owner: object, fn: Callable, *args: Any, **kwargs: Any) -> Any:
     # A cancellation raised in the backend thread is data; cancellation of the
     # asyncio worker itself must still interrupt the await normally.
+    token = _in_sampler_backend.set(owner)
     try:
         return fn(*args, **kwargs)
     except (asyncio.CancelledError, FutureCancelledError) as exc:
@@ -102,6 +106,8 @@ def _call_backend(fn: Callable, *args: Any, **kwargs: Any) -> Any:
     except StopIteration as exc:
         # asyncio futures cannot carry StopIteration as an exception.
         raise RuntimeError("sampler backend exhausted an iterator") from exc
+    finally:
+        _in_sampler_backend.reset(token)
 
 
 __all__ = [
@@ -643,12 +649,27 @@ class AsyncLLMSamplerController:
                 self._max_running = max(self._max_running, self._running)
                 started = self._clock()
                 condition.notify_all()
-            call_start = _llm_call_count(llm)
-            response, backend_idx, error, attempts, termination = await self._attempt_calls(
-                llm, item, started
-            )
+            response = backend_idx = None
+            error: BaseException | None = None
+            attempts: list[dict[str, Any]] = []
+            call_records: list[dict[str, Any]] = []
+            termination = TERMINATION_NON_RETRYABLE
+            try:
+                call_start = _llm_call_count(llm)
+            except BaseException as exc:  # metadata access is synchronous
+                error = exc
+            else:
+                response, backend_idx, error, attempts, termination = await self._attempt_calls(
+                    llm, item, started
+                )
+                try:
+                    call_records = _llm_call_span(llm, call_start)
+                except BaseException as exc:  # metadata errors must finish the job too
+                    if error is None:
+                        error = exc
+                        termination = TERMINATION_NON_RETRYABLE
+                    response = backend_idx = None
             finished = self._clock()
-            call_records = _llm_call_span(llm, call_start)
             async with condition:
                 self._running -= 1
                 self._finish(
@@ -722,7 +743,7 @@ class AsyncLLMSamplerController:
             backend_idx: int | None = None
             try:
                 value = await asyncio.to_thread(
-                    _call_backend, llm.generate, request.prompt, role=request.role
+                    _call_backend, self, llm.generate, request.prompt, role=request.role
                 )
                 if isinstance(value, _BackendCancellation):
                     attempt_error = value.error
@@ -1065,11 +1086,16 @@ class AsyncLLMSamplerController:
             raise
 
     async def _run_reward(self, llm: object, item: _Reward, record: dict[str, Any]) -> None:
-        recorder = getattr(llm, "record_reward", None)
+        try:
+            recorder = getattr(llm, "record_reward", None)
+        except BaseException as exc:
+            if not item.future.done():
+                item.future.set_exception(exc)
+            return
         try:
             if callable(recorder):
                 event = await asyncio.to_thread(
-                    _call_backend, recorder, item.task["backend_idx"], item.reward,
+                    _call_backend, self, recorder, item.task["backend_idx"], item.reward,
                     item.task["call_id"],
                 )
                 if isinstance(event, _BackendCancellation):

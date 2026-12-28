@@ -31,6 +31,10 @@ class CodexCancelledError(RuntimeError):
     """The caller cancelled a local Codex request."""
 
 
+# The reviewer pool and plugin boundary must catch the same cancellation.
+CodexCallCancelledError = CodexCancelledError
+
+
 class CodexCLIBackend:
     """Custom backend that delegates text generation to the local Codex CLI."""
 

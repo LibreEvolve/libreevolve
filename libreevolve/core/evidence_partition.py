@@ -477,7 +477,7 @@ def _normalize_newlines(raw: bytes) -> bytes:
 
 
 def _canonical(path: Path) -> Path:
-    return Path(os.path.normcase(os.path.realpath(os.path.abspath(path))))
+    return Path(os.path.normcase(os.path.realpath(path)))
 
 
 def _within(path: Path, root: Path) -> bool:

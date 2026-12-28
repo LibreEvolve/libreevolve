@@ -7,13 +7,12 @@ not execute candidates or enforce that operational separation.
 """
 from __future__ import annotations
 
-import math
 from fractions import Fraction
 from numbers import Integral, Real
 
 import numpy as np
 
-SIMPLEX_TOLERANCE = 1e-7
+SIMPLEX_TOLERANCE = Fraction(1, 10_000_000)
 
 
 def _is_real(value: object) -> bool:
@@ -28,7 +27,16 @@ def _has_temporal_dtype(value: object) -> bool:
     return isinstance(value, (np.ndarray, np.generic)) and value.dtype.kind in "mM"
 
 
-def _real_values(value: object, name: str) -> np.ndarray:
+def _exact(value: Real) -> Fraction:
+    # Explicit ratios preserve NumPy extended precision on Python 3.12.
+    if isinstance(value, Integral):
+        return Fraction(int(value))
+    if hasattr(value, "as_integer_ratio"):
+        return Fraction(*value.as_integer_ratio())
+    raise ValueError("An exact ratio is required for portfolio calculations")
+
+
+def _exact_array(value: object, name: str) -> np.ndarray:
     try:
         # Object conversion can turn nanosecond timestamps and durations into ints.
         if _has_temporal_dtype(value):
@@ -36,29 +44,10 @@ def _real_values(value: object, name: str) -> np.ndarray:
         raw = np.asarray(value, dtype=object)
         if not all(_is_real(x) for x in raw.flat):
             raise ValueError
-        return raw
+        ratios = np.fromiter((_exact(x) for x in raw.flat), dtype=object, count=raw.size)
+        return ratios.reshape(raw.shape)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{name} must contain finite real numbers") from exc
-
-
-def _real_array(value: object, name: str) -> np.ndarray:
-    raw = _real_values(value, name)
-    try:
-        result = np.asarray(raw, dtype=float)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{name} must contain finite real numbers") from exc
-    if not np.all(np.isfinite(result)):
-        raise ValueError(f"{name} must contain finite real numbers")
-    return result
-
-
-def _exact(value: Real) -> Fraction:
-    # Explicit ratios preserve NumPy extended precision on Python 3.12.
-    if isinstance(value, Integral):
-        return Fraction(int(value))
-    if hasattr(value, "as_integer_ratio"):
-        return Fraction(*value.as_integer_ratio())
-    raise ValueError("An exact ratio is required for allocation constraints")
 
 
 def generate_scenario_sets(
@@ -99,6 +88,13 @@ def validate_allocation(
     Constraints use the original values before conversion to float64.
     No extra tolerance is applied to turnover.
     """
+    current = _validated_weights(weights, n_assets, prev_weights, turnover_limit)
+    return np.asarray(current, dtype=float)
+
+
+def _validated_weights(
+    weights: object, n_assets: int, prev_weights: object, turnover_limit: float,
+) -> list[Fraction]:
     if not _is_real(n_assets) or not isinstance(n_assets, Integral) or n_assets < 1:
         raise ValueError("n_assets must be a positive integer")
     try:
@@ -109,13 +105,10 @@ def validate_allocation(
         raise ValueError("turnover_limit must be a nonnegative finite real") from exc
 
     def allocation(value: object, name: str) -> list[Fraction]:
-        raw = _real_values(value, name)
+        raw = _exact_array(value, name)
         if raw.shape != (n_assets,):
             raise ValueError(f"{name} must have length {n_assets}")
-        try:
-            amounts = [_exact(x) for x in raw]
-        except (ValueError, OverflowError) as exc:
-            raise ValueError(f"{name} must contain finite real numbers") from exc
+        amounts = raw.tolist()
         if any(x < 0 for x in amounts):
             raise ValueError(f"{name} must be nonnegative")
         if abs(sum(amounts) - 1) > SIMPLEX_TOLERANCE:
@@ -126,7 +119,7 @@ def validate_allocation(
     previous = allocation(prev_weights, "prev_weights")
     if sum(abs(a - b) for a, b in zip(current, previous)) > limit:
         raise ValueError("turnover limit exceeded")
-    return np.asarray(current, dtype=float)
+    return current
 
 
 def empirical_cvar(portfolio_returns: object) -> float:
@@ -137,18 +130,27 @@ def empirical_cvar(portfolio_returns: object) -> float:
     with fewer than 20 observations the result is the single worst loss.
     Tied losses receive the same value regardless of their ordering.
     """
-    returns = _real_array(portfolio_returns, "portfolio_returns")
+    returns = _exact_array(portfolio_returns, "portfolio_returns")
     if returns.ndim != 1 or returns.size == 0:
         raise ValueError("portfolio_returns must be a nonempty vector")
-    losses = np.sort(-returns)[::-1]
-    # Count the 5% tail in twentieths to keep the fractional weight exact.
-    whole, remainder = divmod(returns.size, 20)
-    # Exact ratios avoid overflow and preserve cancellation until division.
-    total = sum((Fraction.from_float(float(x)) for x in losses[:whole]), Fraction())
-    weighted = 20 * total
+    return _finite_float(_tail_loss(returns.tolist()), "CVaR")
+
+
+def _finite_float(value: Fraction, name: str) -> float:
+    try:
+        return float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be finite") from exc
+
+
+def _tail_loss(returns: list[Fraction]) -> Fraction:
+    # Lowest returns are the worst losses. Count the tail in twentieths.
+    ordered = sorted(returns)
+    whole, remainder = divmod(len(ordered), 20)
+    weighted = 20 * sum(ordered[:whole], Fraction())
     if remainder:
-        weighted += remainder * Fraction.from_float(float(losses[whole]))
-    return float(weighted / returns.size)
+        weighted += remainder * ordered[whole]
+    return -weighted / len(ordered)
 
 
 def score_allocation(
@@ -156,26 +158,19 @@ def score_allocation(
     prev_weights: object, turnover_limit: float,
 ) -> float:
     """Return expected portfolio return less empirical 95% loss CVaR."""
-    expected = _real_array(expected_returns, "expected_returns")
+    expected = _exact_array(expected_returns, "expected_returns")
     if expected.ndim != 1 or expected.size == 0:
         raise ValueError("expected_returns must be a nonempty vector")
-    current = validate_allocation(weights, expected.size, prev_weights, turnover_limit)
-    samples = _real_array(scenarios, "scenarios")
+    current = _validated_weights(weights, expected.size, prev_weights, turnover_limit)
+    samples = _exact_array(scenarios, "scenarios")
     if samples.ndim != 2 or samples.shape[0] == 0 or samples.shape[1] != expected.size:
         raise ValueError("scenarios must be a nonempty matrix with one column per asset")
 
-    def project(row: np.ndarray) -> float:
-        try:
-            result = math.fsum(float(x) * float(w) for x, w in zip(row, current))
-        except OverflowError as exc:
-            raise ValueError("portfolio returns must be finite") from exc
-        if not math.isfinite(result):
-            raise ValueError("portfolio returns must be finite")
+    def project(row: np.ndarray) -> Fraction:
+        result = sum((x * w for x, w in zip(row, current)), Fraction())
+        # Check the projection's range without rounding it for tail selection.
+        _finite_float(result, "portfolio returns")
         return result
 
     projected = [project(row) for row in samples]
-    mean_return = project(expected)
-    score = mean_return - empirical_cvar(projected)
-    if not math.isfinite(score):
-        raise ValueError("score must be finite")
-    return score
+    return _finite_float(project(expected) - _tail_loss(projected), "score")

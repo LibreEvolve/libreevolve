@@ -98,7 +98,7 @@ def test_turnover_just_above_cap_cannot_round_down_to_it():
 
 def test_simplex_excess_cannot_round_down_to_tolerance():
     with pytest.raises(ValueError, match="sum"):
-        validate_allocation([1, 1e-7, 2**-80], 3, [1, 0, 0], 1)
+        validate_allocation([1, Fraction(1, 10_000_000), 2**-80], 3, [1, 0, 0], 1)
 
 
 def test_turnover_and_simplex_boundaries():
@@ -252,6 +252,39 @@ def test_fractional_constraints_before_float_conversion():
     with pytest.raises(ValueError, match="nonnegative"):
         validate_allocation([1, -tiny], 2, [1, 0], 1)
     with pytest.raises(ValueError, match="sum"):
-        validate_allocation([1, Fraction(1e-7) + tiny], 2, [1, 0], 1)
+        validate_allocation([1, Fraction(1, 10_000_000) + tiny], 2, [1, 0], 1)
     with pytest.raises(ValueError, match="turnover"):
         validate_allocation([0.75, 0.25], 2, [0.5, 0.5], Fraction(1, 2) - tiny)
+
+
+@pytest.mark.parametrize("in_scenarios", [True, False])
+def test_projection_products_cancel_before_rounding(in_scenarios):
+    weights = [0.75, 0.25]
+    row = [2**53 + 2, -(3 * 2**53 + 8)]
+    constant = [0.25, 0.25]
+    expected, sample = (constant, row) if in_scenarios else (row, constant)
+    assert score_allocation(weights, expected, [sample], weights, 0) == -0.25
+
+
+def test_integer_tail_preserves_unit_residual():
+    returns = [-(10**17 + 1)] + [10**18] * 21
+    assert empirical_cvar(returns) == 10 / 11
+    assert score_allocation([1], [0], [[x] for x in returns], [1], 0) == -10 / 11
+
+
+def test_score_preserves_exact_weights_and_tail_until_subtraction():
+    weights = [Fraction(1, 3), Fraction(2, 3)]
+    base = 10**18
+    scenarios = [[-base, -base], [-base - 1, -base]]
+    assert score_allocation(weights, [3 * base, 0], scenarios, weights, 0) == -1 / 3
+
+
+@pytest.mark.parametrize("previous", [False, True])
+def test_exact_decimal_simplex_boundary(previous):
+    limit = Fraction(1, 10_000_000)
+    allocation = [1, limit]
+    current, prior = ([1, 0], allocation) if previous else (allocation, [1, 0])
+    validate_allocation(current, 2, prior, 1)
+    allocation[1] += Fraction(1, 2**1100)
+    with pytest.raises(ValueError, match="sum"):
+        validate_allocation(current, 2, prior, 1)

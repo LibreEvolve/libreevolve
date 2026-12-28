@@ -96,6 +96,7 @@ from libreevolve.core.async_coordinator import (
     STATUS_EVALUATED,
     STATUS_FAILED,
     STATUS_TIMED_OUT,
+    TERMINAL_STATUSES,
     BoundedEvaluationCoordinator,
     CompletedEvaluation,
     EvaluationJob,
@@ -135,6 +136,12 @@ CONTROLLER_FINGERPRINT_SCHEMA = "libreevolve.controller_checkpoint_fingerprint.v
 JOURNAL_SEED = "seed"
 JOURNAL_PROPOSAL = "proposal"
 JOURNAL_ADMISSION = "admission"
+# Evolution may skip a proposal before it reaches the evaluator.
+STEP_STATUS_LLM_MUTATION_FAILED = "llm_mutation_failed"
+STEP_STATUS_PROMPT_GUARD_BLOCKED = "prompt_guard_blocked"
+JOURNAL_ADMISSION_STATUSES = TERMINAL_STATUSES | frozenset(
+    {STEP_STATUS_LLM_MUTATION_FAILED, STEP_STATUS_PROMPT_GUARD_BLOCKED}
+)
 JOURNAL_GENERATION_COMPLETE = "generation_complete"
 # v2 (#284): durable intent records written, with a checkpoint, BEFORE work
 # that consumes a hard limit is started.
@@ -602,7 +609,11 @@ class ControllerCheckpoint:
 
 
 def _validate_journal_event(event: object, index: int) -> dict:
-    if not isinstance(event, Mapping) or event.get("kind") not in JOURNAL_KINDS:
+    if (
+        not isinstance(event, Mapping)
+        or not isinstance(event.get("kind"), str)
+        or event["kind"] not in JOURNAL_KINDS
+    ):
         raise _corrupt(f"journal[{index}] has no supported kind")
     kind = event["kind"]
     event = _require_mapping(event, f"journal[{index}]", _JOURNAL_FIELDS[kind])
@@ -616,14 +627,14 @@ def _validate_journal_event(event: object, index: int) -> dict:
         _require_int(event["step"], f"{label}.step")
         _require_id(event["candidate_id"], f"{label}.candidate_id")
         _require_id(event["parent_id"], f"{label}.parent_id")
-        if event["strategy"] not in {"explore", "exploit"}:
+        if not isinstance(event["strategy"], str) or event["strategy"] not in {"explore", "exploit"}:
             raise _corrupt(f"{label}.strategy is not supported")
         _workspace_from_record(event["workspace"], label)
     elif kind == JOURNAL_ADMISSION:
         _require_int(event["step"], f"{label}.step")
         _require_id(event["candidate_id"], f"{label}.candidate_id")
-        if not isinstance(event["status"], str) or not event["status"]:
-            raise _corrupt(f"{label}.status must be a non-empty string")
+        if not isinstance(event["status"], str) or event["status"] not in JOURNAL_ADMISSION_STATUSES:
+            raise _corrupt(f"{label}.status is not supported")
         if event["status"] == STATUS_EVALUATED:
             evaluation_result_from_record(event["result"])
         elif event["result"] is not None:
@@ -633,13 +644,13 @@ def _validate_journal_event(event: object, index: int) -> dict:
     elif kind == JOURNAL_PROPOSAL_INTENT:
         _require_int(event["step"], f"{label}.step")
         _require_id(event["parent_id"], f"{label}.parent_id")
-        if event["strategy"] not in {"explore", "exploit"}:
+        if not isinstance(event["strategy"], str) or event["strategy"] not in {"explore", "exploit"}:
             raise _corrupt(f"{label}.strategy is not supported")
     elif kind == JOURNAL_DISPATCH:
         _require_id(event["candidate_id"], f"{label}.candidate_id")
     else:
         _require_id(event["candidate_id"], f"{label}.candidate_id")
-        if event["outcome"] not in DISPATCH_OUTCOMES:
+        if not isinstance(event["outcome"], str) or event["outcome"] not in DISPATCH_OUTCOMES:
             raise _corrupt(f"{label}.outcome is not supported")
     return dict(event)
 

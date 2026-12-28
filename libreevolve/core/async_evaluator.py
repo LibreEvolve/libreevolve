@@ -249,6 +249,7 @@ class AsyncCandidateEvaluationController:
 
         # Event-loop state.
         self._condition: asyncio.Condition | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._jobs: dict[int, EvaluationJob] = {}
         self._job_by_candidate: dict[str, EvaluationJob] = {}
         self._workspaces: dict[str, CandidateWorkspace] = {}
@@ -297,6 +298,7 @@ class AsyncCandidateEvaluationController:
 
         if not self._closed:
             self._closed = True
+            self._wake_submitters()
             self._final_coordinator = await asyncio.to_thread(
                 self._coordinator.close,
                 cancel_pending=cancel_pending,
@@ -330,6 +332,7 @@ class AsyncCandidateEvaluationController:
         if backpressure not in BACKPRESSURE_MODES:
             raise ValueError(f"backpressure must be one of {BACKPRESSURE_MODES}")
         condition = self._ensure_condition()
+        self._loop = asyncio.get_running_loop()
         waited = False
         async with condition:
             while True:
@@ -347,43 +350,68 @@ class AsyncCandidateEvaluationController:
                 await condition.wait()
             self._reserved += 1
             self._job_by_candidate[job.candidate_id] = job
-        # A private copy gives the coordinator a workspace object that maps back
-        # to exactly one candidate, so worker-thread timings are attributable.
-        workspace = replace(job.workspace)
-        internal = replace(job, workspace=workspace)
-        with self._lock:
-            self._candidate_by_workspace[id(workspace)] = job.candidate_id
-        self._workspaces[job.candidate_id] = workspace
-        try:
-            try:
-                ticket = self._coordinator.submit(internal, block=False)
-            except QueueFull:
-                if backpressure == BACKPRESSURE_REFUSE:
-                    raise
-                waited = True
-                ticket = await asyncio.to_thread(self._coordinator.submit, internal, block=True)
-        except BaseException:
+            # There must be no suspension between acceptance and registration.
+            # Waiting for capacity never submits work from a background thread.
+            workspace = replace(job.workspace)
+            internal = replace(job, workspace=workspace)
             with self._lock:
-                self._candidate_by_workspace.pop(id(workspace), None)
-            self._workspaces.pop(job.candidate_id, None)
-            async with condition:
+                self._candidate_by_workspace[id(workspace)] = job.candidate_id
+            self._workspaces[job.candidate_id] = workspace
+            try:
+                while True:
+                    if self._closed:
+                        raise RuntimeError("async evaluation controller is closed")
+                    try:
+                        ticket = self._coordinator.submit(internal, block=False)
+                        break
+                    except QueueFull:
+                        if backpressure == BACKPRESSURE_REFUSE:
+                            raise
+                        waited = True
+                        await condition.wait()
+            except BaseException:
+                with self._lock:
+                    self._candidate_by_workspace.pop(id(workspace), None)
+                self._workspaces.pop(job.candidate_id, None)
                 self._reserved -= 1
                 self._job_by_candidate.pop(job.candidate_id, None)
                 condition.notify_all()
-            raise
-        async with condition:
+                raise
             self._reserved -= 1
             self._submitted += 1
             if waited:
                 self._backpressure_waits += 1
             self._jobs[ticket.sequence] = job
             condition.notify_all()
-        return ticket
+            return ticket
+
+    def _wake_submitters(self) -> None:
+        """Notify the event loop after a worker or cancellation frees queue space."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+
+        async def notify() -> None:
+            condition = self._ensure_condition()
+            async with condition:
+                condition.notify_all()
+
+        def schedule() -> None:
+            loop.create_task(notify())
+
+        try:
+            loop.call_soon_threadsafe(schedule)
+        except RuntimeError:
+            # The loop may have closed between the check and the call.
+            pass
 
     def cancel(self, sequence: int) -> bool:
         """Cancel a queued or running evaluation; see the coordinator's ``cancel``."""
 
-        return self._coordinator.cancel(sequence)
+        cancelled = self._coordinator.cancel(sequence)
+        if cancelled:
+            self._wake_submitters()
+        return cancelled
 
     # --------------------------------------------------------------- collection
 
@@ -507,6 +535,8 @@ class AsyncCandidateEvaluationController:
     def _timed_evaluate(
         self, workspace: CandidateWorkspace, diff_error: object | None
     ) -> EvaluationResult:
+        # The coordinator removed this job from its queue before calling us.
+        self._wake_submitters()
         with self._lock:
             candidate_id = self._candidate_by_workspace.get(id(workspace))
             self._overlap_pairs += self._running
@@ -611,10 +641,12 @@ def validate_async_evaluation_report(report: object) -> dict[str, Any]:
 
     submitted = _count(report.get("submitted_count"))
     released = _count(report.get("released_count"))
+    uncollected = _count(report.get("uncollected_count"))
     counts = report.get("status_counts")
     if (
         submitted is None
         or released is None
+        or uncollected is None
         or not isinstance(counts, Mapping)
         or any(_count(value) is None for value in counts.values())
     ):
@@ -622,6 +654,8 @@ def validate_async_evaluation_report(report: object) -> dict[str, Any]:
     else:
         if released > submitted:
             issue("count_mismatch", "more evaluations released than submitted")
+        if released + uncollected != submitted:
+            issue("count_mismatch", "released and uncollected counts do not reconcile")
         if sum(counts.values()) != released:
             issue("count_mismatch", "status counts do not reconcile with releases")
     if _count(report.get("running_evaluations")) != 0:
@@ -637,28 +671,113 @@ def validate_async_evaluation_report(report: object) -> dict[str, Any]:
         issue("worker_bound_exceeded", "intervals overlap beyond the worker count")
 
     records = report.get("task_records")
+    limit = _count(report.get("task_record_limit"))
+    truncated = report.get("task_records_truncated")
+    intervals: list[tuple[float, float]] = []
+    valid_intervals = True
+    sample_counts = {status: 0 for status in (
+        STATUS_EVALUATED, STATUS_FAILED, STATUS_CANCELLED, STATUS_TIMED_OUT
+    )}
+
+    def finite_number(value: object) -> bool:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        try:
+            return math.isfinite(value)
+        except OverflowError:
+            return False
+
+    if not limit or limit > MAX_TELEMETRY_RECORDS or not isinstance(truncated, bool):
+        issue("invalid_task_records", "task record limit or truncation flag is invalid")
     if not isinstance(records, list):
         issue("invalid_task_records", "task records are invalid")
+        valid_intervals = False
     else:
-        orders = []
+        if released is not None and limit:
+            expected_length = min(released, limit)
+            if len(records) != expected_length or truncated is not (released > len(records)):
+                issue("invalid_task_records", "task records do not match the retained suffix")
+        orders: list[int] = []
         for index, record in enumerate(records):
             if not isinstance(record, Mapping):
                 issue("invalid_task_record", f"task record {index} is invalid")
+                valid_intervals = False
                 continue
-            if record.get("submission_order") != record.get("admission_order"):
+            order = _count(record.get("submission_order"))
+            admission_order = _count(record.get("admission_order"))
+            if order is None or admission_order is None or order != admission_order:
                 issue(
                     "nondeterministic_admission_order",
-                    f"task record {index} was admitted out of submission order",
+                    f"task record {index} has invalid or inconsistent orders",
                 )
-            orders.append(record.get("submission_order"))
+            if order is not None:
+                orders.append(order)
             started = record.get("started_monotonic_sec")
             finished = record.get("finished_monotonic_sec")
-            if started is not None and finished is not None and finished < started:
-                issue("invalid_task_timing", f"task record {index} finishes before it starts")
-        if orders != sorted(orders, key=lambda value: (value is None, value)) or len(
-            orders
-        ) != len(set(orders)):
-            issue("nondeterministic_admission_order", "task records are not in order")
+            duration = record.get("evaluation_sec")
+            status = record.get("status")
+            if not isinstance(status, str) or status not in sample_counts:
+                issue("invalid_task_record", f"task record {index} has invalid status")
+            else:
+                sample_counts[status] += 1
+            timing_ok = all(
+                key in record for key in (
+                    "started_monotonic_sec", "finished_monotonic_sec", "evaluation_sec"
+                )
+            ) and all(value is None or finite_number(value) for value in (started, finished))
+            if timing_ok and started is not None and finished is not None:
+                timing_ok = (
+                    finished >= started
+                    and finite_number(duration)
+                    and duration == finished - started
+                    and finite_number(finished - started)
+                )
+                if timing_ok:
+                    intervals.append((started, finished))
+            elif timing_ok:
+                timing_ok = (
+                    finished is None
+                    and duration is None
+                    and status in (STATUS_CANCELLED, STATUS_TIMED_OUT)
+                )
+            if not timing_ok:
+                valid_intervals = False
+                issue("invalid_task_timing", f"task record {index} has invalid timing")
+        if released is not None and (
+            len(orders) != len(records)
+            or orders != list(range(max(0, released - len(records)), released))
+        ):
+            issue("nondeterministic_admission_order", "task records are not the released suffix")
+
+    if isinstance(counts, Mapping):
+        for status, sample_count in sample_counts.items():
+            total = _count(counts.get(status))
+            if total is None or sample_count > total:
+                issue("count_mismatch", "retained statuses do not reconcile with totals")
+                break
+
+    if valid_intervals and isinstance(overlap, Mapping) and overlap.get("schema") == (
+        INTERVAL_OVERLAP_SCHEMA
+    ):
+        try:
+            expected = interval_overlap_summary(intervals)
+            whole_pairs = _count(report.get("overlapping_pair_count"))
+            if (
+                whole_pairs is None
+                or whole_pairs < expected["overlapping_pair_count"]
+                or (max_running is not None and max_running < expected["max_concurrency"])
+            ):
+                issue("count_mismatch", "whole-run overlap counters are below retained evidence")
+            fields = ("interval_count", "max_concurrency", "overlapping_pair_count")
+            lengths = ("interval_sum", "union_length", "compression_ratio")
+            if any(_count(overlap.get(name)) != expected[name] for name in fields) or any(
+                (overlap.get(name) is not None if expected[name] is None else
+                 not finite_number(overlap.get(name)) or overlap.get(name) != expected[name])
+                for name in lengths
+            ) or any(not finite_number(expected[name]) for name in lengths[:2]):
+                issue("invalid_interval_overlap", "interval summary does not match task records")
+        except (ValueError, OverflowError):
+            issue("invalid_task_timing", "task intervals cannot be summarized")
 
     coordinator = report.get("coordinator")
     if not isinstance(coordinator, Mapping) or coordinator.get("schema") != (

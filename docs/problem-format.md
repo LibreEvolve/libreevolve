@@ -166,6 +166,20 @@ extra. An optional `context/context.yaml` accepts `include`, `exclude`,
 `skip`) and `excerpt_policy` (`head` or `bm25_chunks`). Context is redacted
 and size-bounded, and copies of held-out files are rejected.
 
+The optional `source_roles` mapping assigns a role to an exact, portable
+context-relative filename, for example:
+
+```yaml
+source_roles:
+  notes/math.md: equations
+  guide.txt: human_instructions
+```
+
+Allowed roles are `human_instructions`, `equations`, `code_snippets`,
+`literature_pdfs`, and `background_references`. Undeclared sources remain
+unlabelled. Roles appear in source provenance and prompt headers; they do not
+change source selection or budgets. Excluded sources are not loaded.
+
 ## Held-out evidence
 
 Keep held-out cases outside the editable workspace and out of prompts and

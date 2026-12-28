@@ -69,8 +69,8 @@ def _drive(ensemble: LLMEnsemble, rounds: int = 6) -> None:
 # --- validation --------------------------------------------------------------
 
 
-def test_routable_roles_cover_the_four_paper_roles():
-    assert set(ROUTABLE_ROLES) == {"mutation", "critique", "feedback", "meta_prompt"}
+def test_routable_roles_cover_the_five_route_families():
+    assert set(ROUTABLE_ROLES) == {"mutation", "critique", "feedback", "meta_prompt", "planner"}
     assert route_family("feedback:correctness") == "feedback"
     assert route_family("meta_prompt") == "meta_prompt"
 
@@ -334,6 +334,37 @@ def test_restore_refuses_mismatched_routes_and_unrouted_ensembles():
         )
 
 
+@pytest.mark.parametrize("invalid", ["draw", "selection", "seed", "digest", "unrouted"])
+def test_rejected_routing_restore_preserves_scheduler_and_route_limit(invalid):
+    routes = {"mutation": {"backends": [0], "max_calls": 1}}
+    ensemble = LLMEnsemble(_backends(2), selection_seed=9, role_routes=routes)
+    fresh = ensemble.scheduler_state
+    ensemble.generate("first", role="mutation")
+    before = ensemble.scheduler_state
+    routing = fresh["role_routing_state"]
+    if invalid == "draw":
+        routing["draws_by_role"]["mutation"] = 1
+    elif invalid == "selection":
+        routing["selections_by_role"]["mutation"][1] = 1
+    elif invalid == "seed":
+        routing["seed"] = 10
+    elif invalid == "digest":
+        routing["routes_sha256"] = "0" * 64
+    else:
+        fresh["role_routing_state"] = LLMEnsemble(
+            _backends(2), selection_seed=9, role_routes=routes
+        ).scheduler_state["role_routing_state"]
+        ensemble = LLMEnsemble(_backends(2), selection_seed=9, max_calls_by_role={"mutation": 1})
+        ensemble.generate("first", role="mutation")
+        before = ensemble.scheduler_state
+
+    with pytest.raises(RoleRoutingStateError):
+        ensemble.restore_scheduler_state(fresh)
+    assert ensemble.scheduler_state == before
+    with pytest.raises(LLMRoleCallLimitError):
+        ensemble.generate("second", role="mutation")
+
+
 # --- back-compatibility goldens ------------------------------------------------
 
 LEGACY_SCHEDULER_FIELDS = {
@@ -461,3 +492,78 @@ def test_build_llm_passes_role_routes(monkeypatch):
     assert ensemble.scheduler_state["role_routing_state"]["draws_by_role"] == {"critique": 0}
     unrouted = build_llm(Config(backends=_codex_specs(2)))
     assert "role_routing_state" not in unrouted.scheduler_state
+
+
+def test_planner_and_mutation_use_independent_routes_and_limit():
+    backends = _backends(2)
+    ensemble = LLMEnsemble(backends, role_routes={
+        "planner": {"backends": [0], "max_calls": 1},
+        "mutation": {"backends": [1]},
+    })
+    assert ensemble.generate("plan", role="planner:strategy")[1] == 0
+    assert ensemble.generate("edit", role="mutation")[1] == 1
+    before = ensemble.scheduler_state
+    history = list(ensemble.call_history)
+    with pytest.raises(LLMRoleCallLimitError, match="exhausted"):
+        ensemble.generate("again", role="planner")
+    assert ensemble.scheduler_state == before
+    assert ensemble.call_history == history
+    assert backends[0].roles == ["planner:strategy"]
+    assert backends[1].roles == ["mutation"]
+    assert ensemble.generate("edit again", role="mutation")[1] == 1
+
+
+def test_planner_fallback_stays_within_route():
+    backends = _backends(2, failing=(0,))
+    ensemble = LLMEnsemble(backends, fallback=False, role_routes={
+        "planner": {"backends": [0, 1], "fallback": True},
+        "mutation": {"backends": [1]},
+    })
+    assert ensemble.generate("plan", role="planner")[1] == 1
+    assert [backend.roles for backend in backends] == [["planner"], ["planner"]]
+    assert [record["backend_idx"] for record in ensemble.call_history] == [0, 1]
+
+
+@pytest.mark.parametrize("index", [-1, 2, True, 0.5])
+def test_planner_rejects_invalid_backend_indices(index):
+    with pytest.raises(InvalidRoleRouteError):
+        LLMEnsemble(_backends(2), role_routes={"planner": {"backends": [index]}})
+
+
+def test_planner_weighted_snapshot_restores_draws_and_rejects_changed_route():
+    routes = {"planner": {"backends": [0, 1], "weights": [3, 1]},
+              "mutation": {"backends": [1]}}
+    def make(seed=11, configured=routes):
+        return LLMEnsemble(_backends(2), selection_seed=seed, role_routes=configured)
+
+    source = make()
+    initial = [source.generate("plan", role="planner")[1] for _ in range(12)]
+    snapshot = json.loads(json.dumps(source.scheduler_state))
+    resumed = make()
+    resumed.restore_scheduler_state(snapshot)
+    assert resumed.scheduler_state["role_routing_state"] == snapshot["role_routing_state"]
+    expected = [source.generate("plan", role="planner")[1] for _ in range(28)]
+    assert [resumed.generate("plan", role="planner")[1] for _ in range(28)] == expected
+    same = make()
+    assert [same.generate("plan", role="planner")[1] for _ in range(40)] == initial + expected
+    different = make(seed=12)
+    assert [different.generate("plan", role="planner")[1] for _ in range(40)] != initial + expected
+    assert set(initial + expected) == {0, 1}
+    changed = make(configured={"planner": {"backends": [1]}, "mutation": {"backends": [1]}})
+    with pytest.raises(RoleRoutingStateError, match="different role routes"):
+        changed.restore_scheduler_state(snapshot)
+
+
+def test_existing_weighted_routes_keep_digest_and_sequence():
+    # Captured before planner became a routable family.
+    routes = {
+        "mutation": {"backends": [0, 1], "weights": [3, 1]},
+        "critique": {"backends": [2]},
+    }
+    ensemble = LLMEnsemble(_backends(3), selection_seed=21, role_routes=routes)
+    assert ensemble.scheduler_state["role_routing_state"]["routes_sha256"] == (
+        "7a6d986ab7c31d8c64a95f176401f40165740457a0b096ec791419b827c1ea54"  # pragma: allowlist secret
+    )
+    assert [ensemble.generate("x", role="mutation")[1] for _ in range(20)] == [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 1, 0,
+    ]

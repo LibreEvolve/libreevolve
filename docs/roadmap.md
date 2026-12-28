@@ -15,8 +15,19 @@ matches its results or has run its experiments.
 Every item in this section is implemented and covered by the offline test suite
 on `main`.
 
+- CPU-only tiled matmul shape harness: `problems/benchmarks/kernel_shape_matrix.py` checks all output-axis divisibility quadrants and independent contraction tails against an untiled oracle, with poisoned padding and negative controls. It does not validate accelerator execution or performance.
 - Source installation from the public checkout.
+- `core/human_steering.py` reads a bounded JSON snapshot as a standalone
+  generation-boundary decision. It validates hints with a caller-provided
+  held-out prompt guard and checks known, disjoint lineage IDs; rejected or
+  absent snapshots preserve the previous decision. It returns a content digest
+  and caller timestamp, and distinguishes repeats from new decisions. The
+  loop does not yet poll or apply these decisions or record them in artifacts.
 - Bounded Python bin-packing initialization and local offline preflight.
+- `tools/budget_estimator.py` provides offline Python budget scenarios using
+  caller-supplied role, token, timing and pricing assumptions; subscription
+  costs remain unknown. Enabled meta-prompt evolution is rejected because its
+  calls are not modeled. CLI support remains planned.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
   access and explicit subscription authorization. Built-in backends: `codex`
   (the only lane with documented live evidence), plus the optional
@@ -25,7 +36,7 @@ on `main`.
   SDKs.
   Bundled example tasks: `bin_packing`, `scheduling_vector_bp`, `circle_packing`,
   `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`),
-  `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
+  `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
   and the `candidate_runner` examples
@@ -33,11 +44,16 @@ on `main`.
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
+- The `cyclic_difference_set` standalone scorer checks candidate lists for five
+  parameter sets. It reports exact matches and the negative L1 deviation of
+  ordered difference counts. The runnable benchmark is pending.
 - `libreevolve/runners/rust.py`: offline Rust candidate runner (`rustc`, or `cargo test`/`cargo bench` with `--offline`, an isolated per-run `CARGO_TARGET_DIR`/`CARGO_HOME` and a minimal environment), redacted JSON compiler/Clippy diagnostic feedback, integer-nanosecond timing scores and a typed skip when the toolchain is absent; a local subprocess, not a sandbox, and not yet wired into `Config`.
 - Example scope tiers (#828): `problems/benchmarks/example_scope.py` classifies every bundled `problems/examples/*` task as `smoke`, `toy` or `benchmark` in `example_benchmark_scope.v1` records, all `alphaevolve_comparable=False`, and fails closed on unclassified directories or comparable `smoke`/`toy` claims.
 - Load-time problem preflight: `load_problem` rejects links in `initial_programs/`, `context/` and `held_out/`, held-out or credential leaks in task/context text, and non-canonical seed paths with a typed `ProblemLoadError`.
+- Matrix artifact inventory: explicitly selected local regular files can be hashed and rechecked with bounded reads and portable relative names on systems with descriptor-relative no-follow access.
 - Host-independent benchmark artifact path policy (#827): `safe_relative_path` rejects POSIX/Windows absolute, UNC, drive, traversal and NUL paths plus Windows device names, NTFS streams, trailing dots/spaces, control characters and lone surrogates, and `certify_result` shape-checks every declared artifact before any filesystem access.
 - Line-ending invariant EVOLVE-BLOCK parsing and mutation for LF, CRLF (`autocrlf`) and CR files.
+- Offline target-attainment comparison: `tools/sample_efficiency_compare.py` audits paired run metadata, then summarizes fully accounted logical LLM calls against explicit targets. Misses are censored at the shared budget; unsupported median ratios are undefined. This describes supplied records, not verified live evidence.
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
   Opt-in `alpha export --reference-verify --reference-bundle PATH
   --reference-entrypoint NAME [--expected-reference-sha256 HEX]` also writes
@@ -64,10 +80,16 @@ offline tests and the "Available today" lists are updated.
 
 ### 1. Core Loop & Async Distributed
 
+- Available today: `core/exploration_schedule.py` provides standalone,
+  deterministic constant, linear decay, cosine annealing and plateau boost
+  exploration policies with offline tests. The loop and run artifacts do not
+  yet use this policy.
 - Available today: `core/loop.py` runs a serial, bounded loop that samples a
   parent, builds a prompt, requests one proposal, evaluates it and offers it to
   the program database. Local call, evaluation and runtime limits, cancellation
   and run-local seeded randomness are enforced.
+  `core/remote_artifact_stream.py` provides an offline, bounded chunk manifest
+  and strict reader for workspace file trees; transfer and caching are planned.
   `core/async_coordinator.py` is a standalone building block: it runs
   evaluations on a bounded pool of local worker threads behind a bounded queue,
   rejects unknown, duplicate, stale or mismatched result receipts, and releases
@@ -90,21 +112,50 @@ offline tests and the "Available today" lists are updated.
   cancelled after it started as uncertain. The ledger can be saved and
   restored between segments, but `core/loop.py` does not yet save it, charge
   uncertain work to `RunBudget`, or set an evaluation timeout.
+  `core/remote_worker.py` provides offline bounded, versioned request and result
+  validation using coordinator tickets and workspace and result digests. These
+  digests do not authenticate senders; the module provides no transport,
+  remote execution or lease recovery. Jobs with a non-null `diff_error` stay
+  local because the request carries only the workspace and ticket. The codec
+  rejects those tickets and the coordinator rejects external receipts for them.
+  Requests reject `source_copy_path` and
+  require any static file `source_path` to be a canonical relative candidate
+  path with forward slashes and no leading tilde. This applies to embedded
+  and metadata-only files. Remove local labels and embed any required bytes
+  before issuing a ticket.
   `core/async_sampler.py` runs proposal requests on bounded asyncio workers
   that each own one LLM, merging results in submission order. It is not wired
   into `core/loop.py` yet, so LLM calls stay serial even when
   `async_llm_sampling` is set. It is single-process and tested only with fake
-  samplers. `core/evolve_resume.py` lets `evolve()`
+  samplers. `core/staleness_policy.py` provides standalone, pure decisions
+  for stale proposal snapshots, including requests for a fresh proposal;
+  it is not wired into the sampler or loop. `core/evolve_resume.py` lets `evolve()`
   write `core/controller_checkpoint.py` checkpoints at generation boundaries
   and continue a run from one in a new run directory, restoring the archive,
   evaluation cache, RNG, budget and LLM scheduler. Prompt-bandit, plugin and
   reward state start fresh, and lookahead and meta-prompt runs are refused.
+  `distributed/throughput_benchmark.py` compares serial, local async and
+  leased worker schedules using a deterministic offline simulation with matched
+  work allowances; its results do not measure real machine throughput.
+- Available today (standalone, not wired into the loop): `core/evaluation_patience.py`
+  tracks strict training-score improvements across completed evaluations, with
+  validated state for resume and a signal for the external stopping reason.
 - Planned: an asynchronous pipeline in which proposal and evaluation overlap,
   and a controller with distributed evaluation workers, with archive and
   accounting mutations kept ordered.
 
 ### 2. LLM Ensemble
 
+- Available today: the SDK-independent compatible-server policy validates
+  explicit endpoints and the `generic`, `vllm`, `sglang`, and `llamacpp`
+  flavors. HTTP and placeholder credentials require a syntactic loopback
+  endpoint; the placeholder requires explicit opt-in and ignores ambient keys.
+  If the credential variable is also `OPENAI_BASE_URL`, `OPENAI_ORG_ID`, or
+  `OPENAI_PROJECT_ID`, the corresponding public setting must be explicit.
+  This policy is standalone and is not yet connected to a backend or config.
+- Available today: direct Anthropic backend callers can opt into ephemeral
+  caching for an exact supplied prompt prefix. This is tested with a fake SDK;
+  prompt boundary discovery and configuration integration remain planned.
 - Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
   in `llm/bandit_policies.py` are tested offline; ensemble integration and
   role-specific exploration settings remain planned.
@@ -121,7 +172,10 @@ offline tests and the "Available today" lists are updated.
   claimed. `Config.backends` accepts one or more entries of any registered
   type; Codex entries keep the `gpt-5.6-luna`/high lane, Ollama entries need
   an explicit loopback `host`, and `custom` entries still need the caller's
-  allowlist, which config cannot supply.
+  allowlist, which config cannot supply. The shorthand parser accepts
+  `gemini:gemini-2.5-flash` with an optional `api_key_env` variable name,
+  but Config currently rejects that field for Gemini, so the optional CLI
+  `--api-key-env` cannot yet be used with it. Literal credentials are rejected.
 - Planned: a config-level custom-backend opt-in, and fast/strong model mixes
   in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.
@@ -136,6 +190,10 @@ offline tests and the "Available today" lists are updated.
   `crossover_probability`, default 0.0) that picks a seeded, distant second
   parent from another MAP-Elites cell or island and falls back to point
   mutation with a typed reason.
+- Available today: `problems/benchmarks/mutation_modes.py` compares recorded
+  diff, full and adaptive runs offline by problem and seed under matching
+  identities and compute limits. It reports attempted edits, failures and
+  paired training fitness changes; it does not run models or rank held-out results.
 - Available today (standalone, not wired into the loop): `core/strategic_planner.py`
   builds guarded planner requests and checks, bounds and hashes advisory guidance.
   Model role routing, budget accounting and persistence remain planned.
@@ -154,6 +212,8 @@ offline tests and the "Available today" lists are updated.
   `core/memory_system.py` is a standalone MemEvolve-style encode/store/retrieve/manage
   memory pipeline (rule-based encoding, TF-IDF/keyword/recency retrieval, versioned
   snapshots); it is not yet wired into the prompt or loop (#366).
+  `core/context_pruner.py` provides standalone optional-context selection with
+  redundancy and stale-detail checks; it is not wired into prompt rendering.
 - Available today (prompt only, not yet wired into the loop): context-policy
   `mutation_instruction_variant` values `exploratory` (breadth) and
   `depth_refinement` (depth on near-optimal elites), plus a `crossover` variant
@@ -164,6 +224,15 @@ offline tests and the "Available today" lists are updated.
 
 ### 5. Population/QD
 
+- Available today: `core/seed_expander.py` provides a standalone bounded seed
+  expansion helper with injected proposals, candidate edit validation,
+  workspace deduplication, `simple_baseline` origins and
+  `automated_baseline_generator` contribution roles. It does not call models, evaluate
+  seeds or assign islands; loop integration remains planned.
+- Available today (standalone, not wired into prompt selection): offline failed
+  proposal retrieval using bounded Python AST bigrams and normalized exception
+  signatures, with held-out filtering (`population/semantic_failure_retrieval.py`).
+  Source must be supplied by the caller.
 - Available today: `ProgramDatabase` combines an island model with migration
   and MAP-Elites cell retention (`population/islands.py`,
   `population/map_elites.py`). Admission and sampling eligibility are distinct.
@@ -173,43 +242,113 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: standalone `population/novelty_archive.py` scores fixed named
+  training descriptors by behavioral k-nearest-neighbor distance and retains a
+  bounded deterministic archive. It is not wired into database selection or
+  the search loop; callers must ensure descriptors come from training evidence.
+- Available today: standalone `population/mcgs.py` provides a code-state DAG,
+  reference provenance and budget-scheduled UCB selection with path updates.
+  It is not connected to mutation execution, plugins or archive sampling.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing
 
+- Available today: `core/proof_obligations.py` checks standalone declarative
+  linear integer obligations over bounded domains using exact interval bounds
+  and bounded deterministic enumeration. To keep counterexamples JSON-compatible,
+  domain endpoints are limited to 4,300 decimal digits or Python's active
+  conversion limit if lower. It reports counterexamples and
+  inconclusive results; it is not wired into the evaluator or loop. Optional
+  solver support remains planned.
+
 - Available today: a staged local evaluator cascade (`core/evaluator.py`) and
   fresh-subprocess candidate verification on named training and held-out cases
-  (`alpha_verify_worker.py`). Local subprocess execution has host access and is
-  not a security sandbox.
+  (`alpha_verify_worker.py`).
+  Validator allowlists reject the following variables case-insensitively.
+  The environment builder also filters them for direct callers.
+  - Python: `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONBREAKPOINT`,
+    `PYTHONINSPECT`, `PYTHONWARNINGS`, `PYTHON_PRESITE`, `PYTHONPLATLIBDIR`,
+    `PYTHONPYCACHEPREFIX`, `PYTHONEXECUTABLE`, `__PYVENV_LAUNCHER__`.
+  - Linux: `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`.
+  - macOS: `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `DYLD_FRAMEWORK_PATH`,
+    `DYLD_FALLBACK_LIBRARY_PATH`, `DYLD_FALLBACK_FRAMEWORK_PATH`,
+    `DYLD_VERSIONED_LIBRARY_PATH`, `DYLD_VERSIONED_FRAMEWORK_PATH`,
+    `DYLD_IMAGE_SUFFIX`, `DYLD_ROOT_PATH`.
+
+  The builder sets `PYTHONNOUSERSITE=1` and `PYTHONDONTWRITEBYTECODE=1`.
+  The alpha and reference verification workers use `-I -B` to disable the user
+  site and bytecode writes even when Python ignores environment settings.
+  Local subprocess execution is not a security sandbox. Candidates and validators
+  retain access to host files and the network with the user's permissions.
+- Available today: an internal, unregistered Wasmtime 24 CLI launcher
+  (`core/sandbox_wasm.py`) accepts digest-pinned module bytes, requests fuel
+  and per-linear-memory limits, and grants no directories or networking.
+  Offline tests use a fake runtime; enforcement depends on Wasmtime. The
+  candidate runner integration and packaged example remain planned.
 - Available today: optional `depends_on` stage graphs
   (`core/stage_scheduler.py`). Stages run one at a time in dependency order,
   and a failing stage prunes every stage that has not started yet. See
   [evaluation cascade](evaluation-cascade.md#stage-dependency-graphs).
+- Available today: a standalone bounded stage pipeline (`core/stage_pipeline.py`)
+  overlaps explicit fast filters and heavy callables across candidates, prunes
+  failed filters, and releases results in submission order. It is not wired
+  into the search loop or evaluator allowances.
 - Available today: on POSIX, a validator or policy-governed external command
   that runs under a CPU or memory limit also gets `RLIMIT_CORE = (0, 0)`. On
   Linux, CPU-limited evaluator runners also clear the dumpable flag. So a
   `SIGXCPU` kill or a crash does not write a core file or start a core-dump
   helper. This does nothing on Windows, which has no core files.
+- Available today: `OciSandboxConfig` requests equal soft and hard core dump
+  limits (zero by default) and an optional positive open file limit. Launch
+  policy checks the exact requested options before invoking the runtime; actual
+  enforcement remains the container runtime and kernel's responsibility.
 - Limit: the run-wide `max_evaluator_*` work limits are soft. They stop new
   evaluations, but they do not reserve work before each subprocess.
 - Planned: a hard per-subprocess reservation for those limits, which needs
-  the search loop to pass its remaining allowance into the evaluator. Also
-  planned: overlapping stages across candidates.
+  the search loop to pass its remaining allowance into the evaluator. Pipeline
+  dispatch and allowance integration are also planned.
 - Planned: optional container or VM isolation. It will be described as an
   option with its own limits, never assumed to make untrusted code safe.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `problems/benchmarks/matrix_results.py` reads bounded matrix sweep spaces, scalar fields and near-integrality diagnostics as canonical offline records. Approximate diagnostics do not certify a scheme; exact certification remains a separate check.
+- Available today: `tools.witness_export.export_witness` rechecks supplied
+  tensor witness records and claims and exports a standalone exact verifier
+  bundle. Saved-run witness discovery and CLI integration remain planned.
+
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  A standalone cache-policy simulator supports set-associative traces and a
+  reference LRU policy. A runnable cache benchmark is still planned.
+  The standalone binary codebook verifier checks exact Hamming distances and
+  optional constant weight; it is not a runnable benchmark example.
   A standalone integer van der Waerden coloring verifier checks supplied
   two-color length-four and length-five and three-color length-three instances;
-  it does not provide a registered benchmark or search. A standalone regular
+  it does not provide a registered benchmark or search. Standalone verifiers
+  `verify_sphere_packing` and `verify_hypergraph` check exact unit-cube sphere
+  packings and bounded clique witnesses in uniform hypergraphs, respectively
+  (`libreevolve/problems/benchmarks/math_67_packing_and_hypergraph.py`);
+  they do not provide registered benchmarks or searches. A standalone regular
   graph verifier checks simple 3- and 4-regular graphs of up to 64 vertices,
   girth, exact independence fractions up to 24 vertices and witness lower
-  bounds above that cutoff. It does not provide spectral scoring or a registered
-  benchmark. Research dossiers under
+  bounds above that cutoff. Exact rational Hoffman certificates validate a
+  proposed least-eigenvalue lower bound and report its margin over the verified
+  fraction, distinguishing conservative spectral bounds from exact eigenvalues.
+  This is not a registered benchmark.
+  A standalone radial Fourier verifier checks strict positivity at the origin
+  and half-line signs for bounded rational Laguerre coefficients in dimensions
+  4, 8 and 24. Root isolation can be inconclusive when the subdivision budget
+  is exhausted. The verifier supplies no density score or registered benchmark.
+  Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: a bounded online knapsack simulator and exact offline integer
+  oracle can score caller-supplied streams; the example task and held-out
+  evaluator are still planned.
+- Available today: `problems/benchmarks/graph_layout.py` scores supplied
+  vertex orderings exactly for bandwidth and profile and provides a
+  deterministic Cuthill–McKee baseline. Graph generation, held-out
+  evaluation and runnable graph benchmark packaging remain planned.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 
@@ -220,11 +359,20 @@ offline tests and the "Available today" lists are updated.
 
 ### 9. Optional Plugins/ThetaEvolve
 
-- Available today: no plugin or adapter. A declaration-only
+- Available today: an explicit, standalone TTT-Discover-inspired state selector
+  and entropic reward weighting helper (`libreevolve/plugins/ttt_discover.py`).
+  These helpers do not register a plugin, alter default sampling, train a model,
+  or use held-out evaluation. A declaration-only
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
   inputs, identities, resource bounds, failure handling and review records; it
-  authorizes and performs no training or live evaluation.
+  authorizes and performs no training or live evaluation. A standalone
+  [fictional duplicate-admission replay](research/thetaevolve/README.md#mock-duplicate-admission-replay)
+  validates and replays pre-scored batch slots; it is not a plugin adapter or
+  evidence of ThetaEvolve parity.
+  The standalone [CoralKB repository](../libreevolve/plugins/coral_kb.py)
+  lets islands share caller-distilled training notes in bounded, process-local
+  memory. Persistence and plugin integration remain outside its scope.
 - Planned: an optional, separately installed plugin interface, including
   ThetaEvolve-style extensions. Plugins will not be part of the default install
   or the offline CI lane.
@@ -236,6 +384,9 @@ offline tests and the "Available today" lists are updated.
   `best_workspace/`), git and runtime provenance, the HTML report, verified
   export, sanitized share export and release-artifact provenance checks. See
   the [artifact contract](run-artifacts.md).
+- Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
+  hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
+  It is an offline building block, independent of reports and verification.
 - Planned: lineage views, dashboards and cross-run comparison that read the
   same artifacts.
 

@@ -123,3 +123,47 @@ def test_zero_tolerance_distinguishes_adjacent_large_integers(actual_dtype, expe
     actual[0] += 1
     with pytest.raises(ValueError, match="result mismatch"):
         measure()
+
+
+@pytest.mark.parametrize("actual, expected", [
+    (np.array([2**53 + 1], dtype=np.int64), np.array([2**53], dtype=np.int64)),
+    (np.array([2**53 + 1], dtype=np.uint64), np.array([2**53], dtype=np.uint64)),
+    (np.array([2**53 + 1], dtype=np.int64), np.array([2**53], dtype=np.uint64)),
+    (np.array([2**53 + 1], dtype=np.int64), np.array([2**53], dtype=np.float64)),
+    (np.array([2**64 - 1], dtype=np.uint64), np.array([-1], dtype=np.int64)),
+])
+def test_integer_tolerance_preserves_exact_difference(actual, expected):
+    def measure(atol):
+        return measure_kernel(lambda x: actual, lambda x: expected, shapes=[(1,)],
+                              warmups=0, repeats=1, rtol=0, atol=atol)
+
+    with pytest.raises(ValueError, match="result mismatch"):
+        measure(0.5)
+    difference = abs(int(actual[0]) - int(expected[0]))
+    assert len(measure(difference)) == 1
+
+
+def test_large_complex_tolerance_does_not_overflow():
+    expected = np.array([complex(1.4e308, 1.4e308)])
+    actual = np.array([0j])
+
+    def measure(rtol, atol=0):
+        return measure_kernel(lambda x: actual, lambda x: expected, shapes=[(1,)],
+                              warmups=0, repeats=1, rtol=rtol, atol=atol)
+
+    with pytest.raises(ValueError, match="result mismatch"):
+        measure(1e-5)
+    assert len(measure(1)) == 1
+    with pytest.raises(ValueError, match="result mismatch"):
+        measure(0, 1.7e308)
+
+
+def test_complex_tolerance_combines_absolute_and_relative_terms():
+    expected = np.array([3 + 4j])
+    actual = np.array([6 + 8j])
+    options = dict(shapes=[(1,)], warmups=0, repeats=1)
+    assert len(measure_kernel(lambda x: actual, lambda x: expected,
+                              rtol=0.5, atol=2.5, **options)) == 1
+    with pytest.raises(ValueError, match="result mismatch"):
+        measure_kernel(lambda x: actual, lambda x: expected,
+                       rtol=0.5, atol=2.49, **options)

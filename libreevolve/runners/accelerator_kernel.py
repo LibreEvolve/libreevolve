@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 import statistics
 import time
@@ -31,13 +32,36 @@ class KernelTiming:
 def _results_match(
     actual: NDArray[Any], expected: NDArray[Any], rtol: float, atol: float
 ) -> bool:
-    if rtol or atol:
-        return np.allclose(actual, expected, rtol=rtol, atol=atol)
-    # Even equality can round large integers when NumPy promotes mixed
-    # dtypes to float64. Compare Python scalars in that case.
-    if actual.dtype != expected.dtype:
-        return np.array_equal(actual.astype(object), expected.astype(object))
-    return np.array_equal(actual, expected)
+    if not (rtol or atol):
+        # NumPy can round large integers when promoting mixed dtypes.
+        if actual.dtype != expected.dtype:
+            return np.array_equal(actual.astype(object), expected.astype(object))
+        return np.array_equal(actual, expected)
+
+    def exact(value: Any) -> Fraction:
+        # Integer subtraction and floating-point magnitudes must not overflow or
+        # round before applying the tolerance. NumPy scalars expose their exact
+        # binary value through as_integer_ratio (including extended precision).
+        value = value.item()
+        if isinstance(value, int):
+            return Fraction(value)
+        return Fraction(*value.as_integer_ratio())
+
+    absolute = Fraction(atol)
+    relative = Fraction(rtol)
+    for observed, reference in zip(actual.flat, expected.flat):
+        real = exact(observed.real) - exact(reference.real)
+        imag = exact(observed.imag) - exact(reference.imag)
+        error_squared = real * real + imag * imag
+        ref_real = exact(reference.real)
+        ref_imag = exact(reference.imag)
+        reference_squared = ref_real * ref_real + ref_imag * ref_imag
+        # Compare |error| <= atol + rtol * |reference| without taking a
+        # square root: isolate the only radical and square nonnegative sides.
+        remainder = error_squared - absolute**2 - relative**2 * reference_squared
+        if remainder > 0 and remainder**2 > 4 * absolute**2 * relative**2 * reference_squared:
+            return False
+    return True
 
 
 def measure_kernel(

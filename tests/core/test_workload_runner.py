@@ -2,6 +2,7 @@ from hashlib import sha256
 import math
 import os
 
+import numpy as np
 import pytest
 
 from libreevolve.core.workload_runner import IncumbentWitness, prepare_workload
@@ -307,6 +308,37 @@ def test_allocation_time_reduces_allowance_or_cleans_up(tmp_path, monkeypatch, e
         run = prepare_workload('inner_search', 10, 15, tmp_path, clock=clock)
         assert run.inner_time_budget_sec == expected
         assert run.deadline == 15
+
+
+@pytest.mark.parametrize('reported,computed', [
+    (2**53 + 1, np.float64(2**53)),
+    (np.float64(2**53), 2**53 + 1),
+])
+def test_rounded_score_preserves_verified_snapshot(tmp_path, reported, computed):
+    with prepare_workload('ml_training', 3, 20, tmp_path, clock=Clock()) as run:
+        path = run.incumbent_artifact_path
+        path.write_bytes(b'1')
+        snapshot = run.capture(witness(b'1', 1), verify)
+        assert snapshot.status == 'verified'
+
+        path.write_bytes(b'2')
+        result = run.capture(witness(b'2', reported), lambda _: computed)
+        assert result.status == 'score_mismatch'
+        assert run.recover() == snapshot
+
+
+class Count(int):
+    pass
+
+
+@pytest.mark.parametrize('score,expected_type', [(np.float64(2**53), float), (Count(2**53 + 1), int)])
+def test_matching_score_is_retained_as_builtin(tmp_path, score, expected_type):
+    with prepare_workload('inner_search', 3, 20, tmp_path, clock=Clock()) as run:
+        run.incumbent_artifact_path.write_bytes(b'1')
+        result = run.capture(witness(b'1', int(score)), lambda _: score)
+        assert result.status == 'verified'
+        assert type(result.score) is expected_type
+        assert result.score == int(score)
 
 
 def test_exact_integer_scores_and_overflow_are_handled(tmp_path):

@@ -63,6 +63,11 @@ def _finite_number(value: object) -> bool:
         return False
 
 
+def _builtin_score(score: int | float) -> int | float:
+    # Subclass comparisons can round the other operand to floating point.
+    return int.__int__(score) if isinstance(score, int) else float.__float__(score)
+
+
 def _directory_key(path: Path) -> tuple[int, int] | None:
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode):
@@ -156,7 +161,10 @@ class WorkloadBudget:
             return IncumbentResult('partial'), digest
         if self._clock() >= self.deadline:
             return IncumbentResult('stale'), digest
-        if not _finite_number(verified_score) or verified_score != witness.score:
+        if not _finite_number(verified_score):
+            return IncumbentResult('score_mismatch'), digest
+        verified_score = _builtin_score(verified_score)
+        if verified_score != _builtin_score(witness.score):
             return IncumbentResult('score_mismatch'), digest
         result = IncumbentResult('verified', read.data, verified_score, digest)
         self._verified = result

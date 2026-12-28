@@ -3,7 +3,9 @@ import asyncio
 import pytest
 
 from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, CandidateWorkspace
+from libreevolve.core.database import _normalize_seed_idea_metadata
 from libreevolve.core.evaluation_operation import canonical_workspace_sha256
+from libreevolve.core.seed_policy import validate_seed_idea_origins
 from libreevolve.core.seed_expander import Proposal, expand_initial_seeds
 
 
@@ -27,7 +29,16 @@ def test_order_rejections_and_seed_preserved():
 
     result = expand_initial_seeds(seed, 2, 9, propose)
     assert [item.workspace.code for item in result.variants] == ["x = 2\n", "x = 3\n"]
-    assert all(item.seed_idea_origin == "automated_baseline_generator" for item in result.variants)
+    origins = [item.seed_idea_origin for item in result.variants]
+    assert origins == ["simple_baseline", "simple_baseline"]
+    assert validate_seed_idea_origins(origins) == origins
+    for item in result.variants:
+        source = {"seed_idea_origin": item.seed_idea_origin,
+                  "seed_contribution_roles": item.seed_contribution_roles}
+        normalized = {}
+        _normalize_seed_idea_metadata("seed", source, normalized)
+        assert normalized == source
+        assert item.seed_contribution_roles == ["automated_baseline_generator"]
     assert result.rejections == {"invalid": 1, "unchanged": 1, "duplicate": 1}
     assert result.attempts == 5
     assert result.stop_reason == "batch_full"

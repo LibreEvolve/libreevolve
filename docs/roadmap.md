@@ -163,7 +163,8 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: `core/seed_expander.py` provides a standalone bounded seed
   expansion helper with injected proposals, candidate edit validation,
-  workspace deduplication and origin labels. It does not call models, evaluate
+  workspace deduplication, `simple_baseline` origins and
+  `automated_baseline_generator` contribution roles. It does not call models, evaluate
   seeds or assign islands; loop integration remains planned.
 - Available today: `ProgramDatabase` combines an island model with migration
   and MAP-Elites cell retention (`population/islands.py`,

@@ -7,7 +7,7 @@ propagate. This helper does not assign islands or decide evaluator validity.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from libreevolve.core.candidate import MUTATION_MODES, CandidateWorkspace, apply_workspace_mutation
@@ -25,7 +25,10 @@ class Proposal:
 @dataclass(frozen=True)
 class ExpandedSeed:
     workspace: CandidateWorkspace
-    seed_idea_origin: str = "automated_baseline_generator"
+    seed_idea_origin: str = "simple_baseline"
+    seed_contribution_roles: list[str] = field(
+        default_factory=lambda: ["automated_baseline_generator"]
+    )
 
 
 @dataclass(frozen=True)

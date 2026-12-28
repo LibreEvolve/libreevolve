@@ -17,6 +17,8 @@ def test_roadmap_preserves_both_standalone_benchmark_descriptions():
     assert 'Exact graph crossing utilities count adjacent-layer inversions' in text
     assert 'models do not establish graph crossing-number optima' in text
     assert 'They do not include a runnable graph crossing task' in text
+    assert 'standalone binary codebook verifier checks exact Hamming distances' in text
+    assert 'optional constant weight; it is not a runnable benchmark example' in text
     assert 'standalone integer van der Waerden coloring verifier' in text
     assert 'it does not provide a registered benchmark or search' in text
 

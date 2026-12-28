@@ -185,7 +185,10 @@ offline tests and the "Available today" lists are updated.
   probe scores from explicit proxy and reference callbacks, including repeat,
   source representation and case-order checks and tie-aware rank inversions.
   It is an offline diagnostic, not independent verification or a sandbox;
-  callers must establish that case order is semantically irrelevant.
+  callers must establish that case order is semantically irrelevant. Integer
+  scores and seeds are limited to 640 decimal digits for JSON serialization;
+  larger scores fail evaluation and larger seeds are rejected. Comment variants
+  preserve final newline presence and are skipped if the syntax tree changes.
 - Available today: optional `depends_on` stage graphs
   (`core/stage_scheduler.py`). Stages run one at a time in dependency order,
   and a failing stage prunes every stage that has not started yet. See

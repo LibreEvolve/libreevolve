@@ -141,3 +141,63 @@ def test_large_integer_scores_preserve_inversions_and_changes():
     huge = 10 ** 400
     result = compare_evaluators(lambda *args: huge, lambda *args: 0, probes, seed=1)
     assert result['baselines'][0]['proxy']['score'] == huge
+
+
+@pytest.mark.parametrize('numpy_side', ['proxy', 'reference'])
+def test_numpy_float_scores_are_normalized_for_ranking(numpy_side):
+    import numpy as np
+
+    items = [Probe('low', 'x=1', (1, 2)), Probe('high', 'x=2', (2, 3))]
+    numpy_score = lambda source, cases, seed: np.mean(cases)
+    integer_score = lambda source, cases, seed: sum(cases)
+    callbacks = (numpy_score, integer_score) if numpy_side == 'proxy' else (integer_score, numpy_score)
+    report = compare_evaluators(*callbacks, items, seed=1)
+    assert report['rank']['kendall_tau_b'] == 1.0
+    assert type(report['baselines'][0][numpy_side]['score']) is float
+    json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize('source', ['x=1', 'x=1\ny=2', 'x=1\r\ny=2', 'x=1\n', 'x=1\r'])
+def test_comment_variant_preserves_final_newline(source):
+    def final_newline(text, cases, seed):
+        return int(text.endswith(('\r', '\n')))
+
+    report = compare_evaluators(final_newline, final_newline,
+                                [Probe('newline', source, (1, 2))], seed=1)
+    comments = [c for c in report['checks'] if c['transformation'] == 'comment']
+    assert all(c['status'] == 'pass' for c in comments)
+
+
+def test_oversized_integers_are_rejected_or_reported_before_json_serialization():
+    huge = 10 ** 5000
+    items = [Probe('one', 'x=1', (1, 2))]
+    calls = []
+    def callback(*args):
+        calls.append(args)
+        return huge
+
+    for seed in (huge, -huge):
+        with pytest.raises(ValueError):
+            compare_evaluators(callback, callback, items, seed=seed)
+    assert not calls
+    for score in (huge, -huge):
+        report = compare_evaluators(lambda *args: score, lambda *args: 0, items, seed=1)
+        assert report['baselines'][0]['proxy'] == {
+            'status': 'failed', 'score': None, 'reason': 'missing_or_invalid_score'}
+        json.dumps(report, allow_nan=False)
+
+
+def test_integer_report_range_boundary():
+    limit = 10 ** 640 - 1
+    items = [Probe('one', 'x=1', (1, 2))]
+    for value in (limit, -limit):
+        report = compare_evaluators(lambda *args: value, lambda *args: 0,
+                                    items, seed=value)
+        assert report['baselines'][0]['proxy']['score'] == value
+        json.dumps(report, allow_nan=False)
+    for value in (limit + 1, -limit - 1):
+        with pytest.raises(ValueError):
+            compare_evaluators(lambda *args: 0, lambda *args: 0, items, seed=value)
+        report = compare_evaluators(lambda *args: value, lambda *args: 0,
+                                    items, seed=0)
+        assert report['baselines'][0]['proxy']['status'] == 'failed'

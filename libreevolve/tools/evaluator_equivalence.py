@@ -20,6 +20,8 @@ from itertools import combinations
 from typing import Callable, Sequence
 
 REPORT_SCHEMA = 'libreevolve.evaluator_equivalence_report.v1'
+# Python permits its integer-to-decimal limit to be set as low as 640 digits.
+MAX_REPORT_INTEGER = 10 ** 640 - 1
 
 
 @dataclass(frozen=True)
@@ -50,8 +52,14 @@ def _evaluate(callback: Evaluator, source: str, cases: tuple[int, ...], seed: in
         value = callback(source, cases, seed)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return {'status': 'failed', 'score': None, 'reason': 'missing_or_invalid_score'}
-        if isinstance(value, float) and not math.isfinite(value):
-            return {'status': 'failed', 'score': None, 'reason': 'missing_or_invalid_score'}
+        if isinstance(value, float):
+            value = float(value)
+            if not math.isfinite(value):
+                return {'status': 'failed', 'score': None, 'reason': 'missing_or_invalid_score'}
+        else:
+            value = int(value)
+            if not -MAX_REPORT_INTEGER <= value <= MAX_REPORT_INTEGER:
+                return {'status': 'failed', 'score': None, 'reason': 'missing_or_invalid_score'}
         return {'status': 'ok', 'score': value, 'reason': None}
     except Exception as exc:
         return {'status': 'failed', 'score': None, 'reason': type(exc).__name__}
@@ -65,9 +73,13 @@ def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[
     scores are recorded as failures, never as score differences. Kendall tau-b
     uses complete baseline pairs only; undefined correlations are represented by
     None. The caller is responsible for callback isolation and case equivalence.
+    Integer scores and seeds must have at most 640 decimal digits; larger scores
+    fail evaluation and larger seeds are rejected before callbacks run.
     """
     if not callable(proxy) or not callable(reference) or type(seed) is not int:
         raise ValueError('callbacks and an integer seed are required')
+    if not -MAX_REPORT_INTEGER <= seed <= MAX_REPORT_INTEGER:
+        raise ValueError('seed exceeds the supported integer range')
     probes = tuple(probes)
     if not probes or len(probes) > 100:
         raise ValueError('provide between 1 and 100 probes')
@@ -92,8 +104,9 @@ def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[
         line_endings = normalized if '\r' in probe.source else normalized.replace('\n', '\r\n')
         newline_match = re.search(r'\r\n|\r|\n', probe.source)
         newline = newline_match.group() if newline_match else '\n'
-        comment = (probe.source + ('' if probe.source.endswith(('\r', '\n')) else newline)
-                   + '# harmless' + newline)
+        comment = (probe.source + '# harmless' + newline
+                   if probe.source.endswith(('\r', '\n'))
+                   else probe.source + '  # harmless')
         original_tree = _tree(probe.source)
         variants = [('repeat', probe.source, probe.cases, True),
                     ('line_endings', line_endings, probe.cases,

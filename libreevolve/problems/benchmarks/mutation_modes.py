@@ -89,7 +89,16 @@ class ComparisonReport:
 
 
 def _finite(value: object) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _fitness(value: object) -> bool:
+    return _finite(value) and (not isinstance(value, int) or float(value) == value)
 
 
 def _validate(run: MutationRun) -> None:
@@ -105,8 +114,8 @@ def _validate(run: MutationRun) -> None:
         value = getattr(c, name)
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f"{name} must be a non-negative integer")
-    if not _finite(c.initial_training_fitness) or not _finite(run.final_training_fitness):
-        raise ValueError("training fitness must be finite")
+    if not _fitness(c.initial_training_fitness) or not _fitness(run.final_training_fitness):
+        raise ValueError("training fitness must be finite and integer scores exactly representable as floats")
     if not _finite(run.final_training_fitness - c.initial_training_fitness):
         raise ValueError("training fitness change must be finite")
     if run.arm not in ARMS:
@@ -133,6 +142,7 @@ def compare_mutation_runs(runs: Sequence[MutationRun]) -> ComparisonReport:
 
     Contract equality is required within each group. Changes are final minus
     initial training fitness; paired differences subtract the diff arm's final fitness.
+    Integer fitness values must be exactly representable as finite floats.
     A group may use less than its limits; usage is shown through attempt counts.
     Raises ValueError for incomplete, inconsistent or over-budget observations.
     """

@@ -115,3 +115,25 @@ def test_nonfinite_paired_difference_is_rejected():
              for run, score in zip(runs(), (-1e308, 1e308, 0.0))]
     with pytest.raises(ValueError, match="paired fitness change must be finite"):
         compare_mutation_runs(items)
+
+
+@pytest.mark.parametrize("field", ["initial", "final"])
+@pytest.mark.parametrize("score", [2**53 + 1, 10**400])
+def test_unrepresentable_integer_fitness_is_rejected(field, score):
+    items = [replace(run, contract=replace(run.contract, initial_training_fitness=float(2**53)),
+                     final_training_fitness=float(2**53)) for run in runs()]
+    if field == "initial":
+        items = [replace(run, contract=replace(run.contract, initial_training_fitness=score))
+                 for run in items]
+    else:
+        items[1] = replace(items[1], final_training_fitness=score)
+    with pytest.raises(ValueError, match="training fitness"):
+        compare_mutation_runs(items)
+
+
+def test_representable_large_integer_fitness_is_accepted():
+    items = [replace(run, contract=replace(run.contract, initial_training_fitness=float(2**53)),
+                     final_training_fitness=score)
+             for run, score in zip(runs(), (float(2**53), 2**53 + 2, float(2**53)))]
+    full = compare_mutation_runs(items).groups[0].arms[1]
+    assert full.training_fitness_change == full.change_vs_diff == 2

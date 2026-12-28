@@ -1,4 +1,5 @@
 """Offline tests of exact finite-field polynomial verification."""
+from collections.abc import Sequence
 from itertools import product
 
 import pytest
@@ -45,6 +46,19 @@ def test_unreadable_memoryviews():
         result = verify_polynomial(view, 2)
         assert result.status == "invalid_input"
         assert not result.eligible and result.weight is None and result.diagnostic
+
+
+def test_forward_only_sequence():
+    class ForwardOnly(Sequence):
+        def __len__(self):
+            return 2
+
+        def __getitem__(self, index):
+            if index in (0, 1):
+                return 1
+            raise IndexError(index)
+
+    assert verify_polynomial(ForwardOnly(), 2) == verify_polynomial([1, 1], 2)
 
 
 def test_flat_integer_memoryview():

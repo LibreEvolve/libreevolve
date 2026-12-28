@@ -232,15 +232,16 @@ def verify_polynomial(
         return invalid("degree must be between 1 and 31")
     if isinstance(coefficients, memoryview):
         try:
-            coefficients = coefficients.tolist()
+            modulus = coefficients.tolist()
         except NotImplementedError:
             return invalid("unsupported coefficient format")
-    if any(type(c) is not int or not 0 <= c < p for c in coefficients):
+    else:
+        modulus = list(coefficients)
+    if any(type(c) is not int or not 0 <= c < p for c in modulus):
         return invalid("coefficients must be canonical integers in the field")
-    if coefficients[-1] != 1:
+    if modulus[-1] != 1:
         return invalid("polynomial must be monic")
 
-    modulus = list(coefficients)
     degree = len(modulus) - 1
     weight = sum(c != 0 for c in modulus)
     x = _remainder([0, 1], modulus, p)

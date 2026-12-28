@@ -628,7 +628,8 @@ def test_static_source_copy_materialization_error_has_structured_metadata():
         materialization_error = result.metadata["materialization_error"]
         assert materialization_error["exception_type"] == "CandidateMaterializationError"
         assert materialization_error["reason"] == "static_source_copy_sha256_mismatch"
-        assert materialization_error["paths"] == ["fixtures/input.bin", str(source)]
+        assert materialization_error["paths"] == ["fixtures/input.bin"]
+        assert str(d.resolve()) not in json.dumps(materialization_error)
         assert "source_copy_path sha256 does not match" in materialization_error["message"]
     finally:
         shutil.rmtree(d)

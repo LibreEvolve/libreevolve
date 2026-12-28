@@ -36,7 +36,7 @@ on `main`.
   SDKs.
   Bundled example tasks: `bin_packing`, `scheduling_vector_bp`, `circle_packing`,
   `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`),
-  `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
+  `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
   and the `candidate_runner` examples
@@ -136,6 +136,9 @@ offline tests and the "Available today" lists are updated.
   and continue a run from one in a new run directory, restoring the archive,
   evaluation cache, RNG, budget and LLM scheduler. Prompt-bandit, plugin and
   reward state start fresh, and lookahead and meta-prompt runs are refused.
+  `distributed/throughput_benchmark.py` compares serial, local async and
+  leased worker schedules using a deterministic offline simulation with matched
+  work allowances; its results do not measure real machine throughput.
 - Available today (standalone, not wired into the loop): `core/evaluation_patience.py`
   tracks strict training-score improvements across completed evaluations, with
   validated state for resume and a signal for the external stopping reason.
@@ -223,6 +226,11 @@ offline tests and the "Available today" lists are updated.
 
 ### 5. Population/QD
 
+- Available today: `core/seed_expander.py` provides a standalone bounded seed
+  expansion helper with injected proposals, candidate edit validation,
+  workspace deduplication, `simple_baseline` origins and
+  `automated_baseline_generator` contribution roles. It does not call models, evaluate
+  seeds or assign islands; loop integration remains planned.
 - Available today (standalone, not wired into prompt selection): offline failed
   proposal retrieval using bounded Python AST bigrams and normalized exception
   signatures, with held-out filtering (`population/semantic_failure_retrieval.py`).
@@ -236,6 +244,10 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: standalone `population/novelty_archive.py` scores fixed named
+  training descriptors by behavioral k-nearest-neighbor distance and retains a
+  bounded deterministic archive. It is not wired into database selection or
+  the search loop; callers must ensure descriptors come from training evidence.
 - Available today: standalone `population/mcgs.py` provides a code-state DAG,
   reference provenance and budget-scheduled UCB selection with path updates.
   It is not connected to mutation execution, plugins or archive sampling.
@@ -270,6 +282,11 @@ offline tests and the "Available today" lists are updated.
   site and bytecode writes even when Python ignores environment settings.
   Local subprocess execution is not a security sandbox. Candidates and validators
   retain access to host files and the network with the user's permissions.
+- Available today: an internal, unregistered Wasmtime 24 CLI launcher
+  (`core/sandbox_wasm.py`) accepts digest-pinned module bytes, requests fuel
+  and per-linear-memory limits, and grants no directories or networking.
+  Offline tests use a fake runtime; enforcement depends on Wasmtime. The
+  candidate runner integration and packaged example remain planned.
 - Available today: optional `depends_on` stage graphs
   (`core/stage_scheduler.py`). Stages run one at a time in dependency order,
   and a failing stage prunes every stage that has not started yet. See
@@ -297,12 +314,15 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `problems/benchmarks/matrix_results.py` reads bounded matrix sweep spaces, scalar fields and near-integrality diagnostics as canonical offline records. Approximate diagnostics do not certify a scheme; exact certification remains a separate check.
 - Available today: `tools.witness_export.export_witness` rechecks supplied
   tensor witness records and claims and exports a standalone exact verifier
   bundle. Saved-run witness discovery and CLI integration remain planned.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  A standalone cache-policy simulator supports set-associative traces and a
+  reference LRU policy. A runnable cache benchmark is still planned.
   The standalone binary codebook verifier checks exact Hamming distances and
   optional constant weight; it is not a runnable benchmark example.
   A standalone integer van der Waerden coloring verifier checks supplied
@@ -317,8 +337,16 @@ offline tests and the "Available today" lists are updated.
   bounds above that cutoff. Exact rational Hoffman certificates validate a
   proposed least-eigenvalue lower bound and report its margin over the verified
   fraction, distinguishing conservative spectral bounds from exact eigenvalues.
-  This is not a registered benchmark. Research dossiers under
+  This is not a registered benchmark.
+  A standalone radial Fourier verifier checks strict positivity at the origin
+  and half-line signs for bounded rational Laguerre coefficients in dimensions
+  4, 8 and 24. Root isolation can be inconclusive when the subdivision budget
+  is exhausted. The verifier supplies no density score or registered benchmark.
+  Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: a bounded online knapsack simulator and exact offline integer
+  oracle can score caller-supplied streams; the example task and held-out
+  evaluator are still planned.
 - Available today: `problems/benchmarks/graph_layout.py` scores supplied
   vertex orderings exactly for bandwidth and profile and provides a
   deterministic Cuthill–McKee baseline. Graph generation, held-out

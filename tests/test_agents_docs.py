@@ -309,3 +309,12 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
         "libreevolve/core/evaluator.py"
     ).read_text(encoding="utf-8")
+
+
+def test_math_roadmap_keeps_both_certificate_and_sign_checks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    available = " ".join(math.split("- Planned:", 1)[0].split())
+    assert "Hoffman certificates" in available
+    assert "radial Fourier verifier" in available
+    assert "subdivision budget" in available

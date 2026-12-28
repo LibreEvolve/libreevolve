@@ -7,6 +7,7 @@ not execute candidates or enforce that operational separation.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from fractions import Fraction
 from numbers import Integral, Real
 
@@ -20,11 +21,13 @@ def _is_real(value: object) -> bool:
     return isinstance(value, Real) and not isinstance(value, (bool, np.bool_, np.timedelta64))
 
 
-def _has_temporal_dtype(value: object) -> bool:
-    # Check rows separately because mixed rows can infer an object dtype.
-    if isinstance(value, (list, tuple)):
-        return any(_has_temporal_dtype(item) for item in value)
-    return isinstance(value, (np.ndarray, np.generic)) and value.dtype.kind in "mM"
+def _has_masked_or_temporal_data(value: object) -> bool:
+    # Object conversion can discard a row's mask or turn timestamps into ints.
+    if isinstance(value, (np.ndarray, np.generic)):
+        return value.dtype.kind in "mM" or np.ma.is_masked(value)
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, memoryview)):
+        return any(_has_masked_or_temporal_data(item) for item in value)
+    return False
 
 
 def _exact(value: Real) -> Fraction:
@@ -32,14 +35,15 @@ def _exact(value: Real) -> Fraction:
     if isinstance(value, Integral):
         return Fraction(int(value))
     if hasattr(value, "as_integer_ratio"):
-        return Fraction(*value.as_integer_ratio())
+        # Fraction can retain fixed-width NumPy integers that overflow in sums.
+        numerator, denominator = value.as_integer_ratio()
+        return Fraction(int(numerator), int(denominator))
     raise ValueError("An exact ratio is required for portfolio calculations")
 
 
 def _exact_array(value: object, name: str) -> np.ndarray:
     try:
-        # Object conversion can turn nanosecond timestamps and durations into ints.
-        if _has_temporal_dtype(value):
+        if _has_masked_or_temporal_data(value):
             raise ValueError
         raw = np.asarray(value, dtype=object)
         if not all(_is_real(x) for x in raw.flat):
@@ -167,10 +171,7 @@ def score_allocation(
         raise ValueError("scenarios must be a nonempty matrix with one column per asset")
 
     def project(row: np.ndarray) -> Fraction:
-        result = sum((x * w for x, w in zip(row, current)), Fraction())
-        # Check the projection's range without rounding it for tail selection.
-        _finite_float(result, "portfolio returns")
-        return result
+        return sum((x * w for x, w in zip(row, current)), Fraction())
 
     projected = [project(row) for row in samples]
     return _finite_float(project(expected) - _tail_loss(projected), "score")

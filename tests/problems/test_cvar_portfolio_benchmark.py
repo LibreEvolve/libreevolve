@@ -1,4 +1,5 @@
 """Offline tests for the synthetic portfolio scoring layer."""
+from collections import deque
 from fractions import Fraction
 from itertools import permutations
 
@@ -195,11 +196,14 @@ def test_projections_preserve_cancellation_in_every_asset_order(in_scenarios):
         assert score_allocation(weights, expected, [sample], weights, 0) == -0.125
 
 
-@pytest.mark.parametrize("dtype", ["datetime64[ns]", "timedelta64[ns]"])
+@pytest.mark.parametrize("data", [
+    np.array([1, 0], dtype="datetime64[ns]"),
+    np.array([1, 0], dtype="timedelta64[ns]"),
+    np.ma.array([1, 0], mask=[True, False]),
+], ids=["datetime", "duration", "masked"])
 @pytest.mark.parametrize("field", ["weights", "prev_weights", "expected_returns",
                                    "scenarios", "portfolio_returns"])
-def test_temporal_arrays_rejected(dtype, field):
-    data = np.array([1, 0], dtype=dtype)
+def test_temporal_and_masked_arrays_rejected(data, field):
     with pytest.raises(ValueError, match=field):
         if field == "portfolio_returns":
             empirical_cvar(data)
@@ -233,6 +237,21 @@ def test_temporal_rows_rejected_in_mixed_scenarios(dtype):
     rows = [np.array([1, 0], dtype=dtype), [0.0, 0.0]]
     with pytest.raises(ValueError, match="scenarios"):
         score_allocation([1, 0], [0, 0], rows, [1, 0], 0)
+
+
+@pytest.mark.parametrize("container", [list, tuple, deque])
+def test_masked_scenario_row_rejected(container):
+    rows = container([np.ma.array([-0.9], mask=[True]), [0.1]])
+    with pytest.raises(ValueError, match="scenarios"):
+        score_allocation([1], [0], rows, [1], 0)
+
+
+@pytest.mark.parametrize("samples", [
+    np.ma.array([[-0.9], [0.1]], mask=False),
+    memoryview(np.array([[-0.9], [0.1]])),
+])
+def test_unmasked_entries_remain_valid(samples):
+    assert score_allocation([1], [0], samples, [1], 0) == -0.9
 
 
 def test_duration_is_neither_a_cap_nor_an_integer_parameter():
@@ -288,3 +307,34 @@ def test_exact_decimal_simplex_boundary(previous):
     allocation[1] += Fraction(1, 2**1100)
     with pytest.raises(ValueError, match="sum"):
         validate_allocation(current, 2, prior, 1)
+
+
+def test_numpy_fraction_weights_cannot_wrap_to_valid_sum():
+    weights = [Fraction(np.int64(2**62), 1)] * 4 + [1]
+    with pytest.raises(ValueError, match="sum"):
+        validate_allocation(weights, 5, [0, 0, 0, 0, 1], 0)
+
+
+def test_numpy_fraction_tail_does_not_overflow():
+    returns = [Fraction(np.int64(10**18), 1)] * 20
+    assert empirical_cvar(returns) == -1e18
+
+
+def test_numpy_fraction_denominator_does_not_overflow_in_projection():
+    weights = [0.25, 0.75]
+    tiny = Fraction(1, np.int64(2**62))
+    assert score_allocation(weights, [0, 0], [[tiny, 0]], weights, 0) == 2**-64
+
+
+def test_oversized_projection_outside_loss_tail():
+    weights = [0.56, 0.34, 0.1]
+    samples = [[np.finfo(float).max] * 3, [-1] * 3]
+    assert score_allocation(weights, [0] * 3, samples, weights, 0) == -1.0
+
+
+def test_oversized_projections_cancel_before_score_conversion():
+    weights = [0.56, 0.34, 0.1]
+    largest = np.finfo(float).max
+    assert score_allocation(weights, [largest] * 3, [[-largest] * 3], weights, 0) == 0.0
+    with pytest.raises(ValueError, match="score"):
+        score_allocation(weights, [largest] * 3, [[0] * 3], weights, 0)

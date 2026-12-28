@@ -65,7 +65,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import combinations
+from itertools import combinations, islice
 import math
 import numbers
 import re
@@ -247,25 +247,35 @@ def _parse_number(value: object, where: str) -> Fraction:
     raise _GeometryError(f"{where}: unsupported coordinate type {type(value).__name__}")
 
 
-def _as_list(value: object, where: str) -> list[Any]:
+def _as_list(
+    value: object, where: str, limit: int, row_width: int | None = None
+) -> list[Any]:
+    # Only use eager array conversion when every axis is bounded. A 1-D
+    # object array can itself contain rows, checked separately below.
     tolist = getattr(value, "tolist", None)
-    if callable(tolist):
+    shape = getattr(value, "shape", None)
+    if callable(tolist) and shape is not None:
+        if not (
+            (len(shape) == 1 or (len(shape) == 2 and row_width is not None and shape[1] == row_width))
+            and 0 <= shape[0] <= limit
+        ):
+            raise _GeometryError(f"{where}: invalid array shape")
         value = tolist()
     if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Iterable):
         raise _GeometryError(f"{where} must be a sequence")
-    return list(value)
+    return list(islice(value, limit + 1))
 
 
 def _parse_points(
-    points: object, dimension: int | None, max_points: int, label: str = "points"
+    points: object, dimension: int, max_points: int, label: str = "points"
 ) -> list[Point]:
-    rows = _as_list(points, label)
+    rows = _as_list(points, label, max_points, dimension)
     if len(rows) > max_points:
         raise _GeometryError(f"{label}: at most {max_points} points are supported")
     parsed: list[Point] = []
     for i, row in enumerate(rows):
-        coords = _as_list(row, f"{label}[{i}]")
-        if dimension is not None and len(coords) != dimension:
+        coords = _as_list(row, f"{label}[{i}]", dimension)
+        if len(coords) != dimension:
             raise _GeometryError(
                 f"{label}[{i}] has {len(coords)} coordinates, expected {dimension}"
             )
@@ -444,7 +454,10 @@ def verify_heilbronn(
         claim = _parse_claim(claimed_bound)
         state["claim"] = claim
         tolerance = _parse_tolerance(containment_tolerance, "containment_tolerance")
-        parsed = _parse_points(points, 2, MAX_HEILBRONN_POINTS)
+        limit = MAX_HEILBRONN_POINTS
+        if type(n) is int and 0 <= n < limit:
+            limit = n
+        parsed = _parse_points(points, 2, limit)
     except _GeometryError as exc:
         return result([str(exc)])
 

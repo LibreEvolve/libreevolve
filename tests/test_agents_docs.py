@@ -79,6 +79,15 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_roadmap_lists_both_standalone_benchmark_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+    assert "cache-policy simulator" in section and "LRU" in section
+    assert "van der Waerden coloring verifier" in section
+    assert "binary codebook verifier" in section
+
+
 def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
@@ -87,13 +96,23 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
-def test_population_roadmap_lists_both_standalone_tools():
+def test_population_roadmap_lists_standalone_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     assert not re.search(r"^(<<<<<<< |=======$|>>>>>>> )", roadmap, re.MULTILINE)
-    section = roadmap.split("Population/QD", 1)[1].split("\n### ", 1)[0]
+    section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
     entries = section.split("\n- Available today: ")[1:]
-    for module in ("population/illumination.py", "population/mcgs.py"):
-        assert any(f"`{module}`" in entry for entry in entries), module
+
+    def entry(module):
+        matches = [item for item in entries if f"`population/{module}.py`" in item]
+        assert len(matches) == 1, module
+        return matches[0]
+
+    illumination = entry("illumination")
+    novelty = entry("novelty_archive")
+    graph = entry("mcgs")
+    assert "does not change the archive" in illumination and "not wired" in illumination
+    assert "training evidence" in novelty and "not wired" in novelty
+    assert "not connected" in graph and "archive sampling" in graph
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
@@ -298,3 +317,12 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
         "libreevolve/core/evaluator.py"
     ).read_text(encoding="utf-8")
+
+
+def test_math_roadmap_keeps_both_certificate_and_sign_checks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    available = " ".join(math.split("- Planned:", 1)[0].split())
+    assert "Hoffman certificates" in available
+    assert "radial Fourier verifier" in available
+    assert "subdivision budget" in available

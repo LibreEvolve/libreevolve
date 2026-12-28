@@ -487,6 +487,27 @@ def test_custom_key_value_without_known_prefix_is_redacted():
 # Real SDK integration (offline): client construction and exception mapping
 
 
+@pytest.mark.parametrize(
+    "key_name, field, credential, override",
+    [
+        ("OPENAI_ORG_ID", "organization", "sk-fixture123", "org-public"),
+        ("OPENAI_PROJECT_ID", "project", "sk-fixture123", "project-public"),
+        ("OPENAI_BASE_URL", "base_url", "https://example.com/v1?secret=fixture", "https://example.org/v1"),
+    ],
+)
+@pytest.mark.skipif(not HAS_OPENAI_SDK, reason="optional openai SDK not installed")
+def test_real_sdk_rejects_credential_environment_collisions(monkeypatch, key_name, field, credential, override):
+    for name in ("OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(key_name, credential)
+    with pytest.raises(OpenAIConfigurationError, match=key_name) as exc:
+        OpenAIBackend(api_key_env=key_name)
+    assert credential not in str(exc.value)
+    backend = OpenAIBackend(api_key_env=key_name, **{field: override})
+    assert str(getattr(backend._client, field)).rstrip("/") == override.rstrip("/")
+    assert backend._client_context[field] == override
+
+
 @pytest.mark.skipif(not HAS_OPENAI_SDK, reason="optional openai SDK not installed")
 def test_real_sdk_client_is_built_lazily_without_sdk_retries():
     backend = OpenAIBackend(environ={**ENV, "OPENAI_BASE_URL": "http://127.0.0.1:9/v1"},

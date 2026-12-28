@@ -189,6 +189,26 @@ class SamplerRequest:
         _optional_budget_seconds("max_queue_wait_sec", self.max_queue_wait_sec)
 
 
+def _plain_seconds(value: float) -> float:
+    return int.__int__(value) if isinstance(value, int) else float.__float__(value)
+
+
+def _request_telemetry(request: SamplerRequest) -> dict[str, Any]:
+    # Scalar subclasses may require extra constructor arguments on deepcopy.
+    # Use the built-in values without invoking user conversion or copy hooks.
+    deadline = request.deadline_sec
+    wait = request.max_queue_wait_sec
+    return {
+        "request_id": str.__str__(request.request_id),
+        "role": str.__str__(request.role),
+        "budgets": {
+            "max_attempts": int.__int__(request.max_attempts),
+            "deadline_sec": None if deadline is None else _plain_seconds(deadline),
+            "max_queue_wait_sec": None if wait is None else _plain_seconds(wait),
+        },
+    }
+
+
 @dataclass(frozen=True)
 class SamplerTicket:
     sequence: int
@@ -243,7 +263,7 @@ _STOP = object()
 def _positive_int(name: str, value: object, *, maximum: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
         raise ValueError(f"{name} must be an integer between 1 and {maximum}")
-    return value
+    return int.__int__(value)
 
 
 def _validate_role_call_limits(value: object) -> dict[str, int]:
@@ -262,7 +282,7 @@ def _validate_role_call_limits(value: object) -> dict[str, int]:
             raise ValueError("max_calls_by_role only supports :* suffix wildcards")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("max_calls_by_role values must be positive integers")
-        normalized[scope] = limit
+        normalized[str.__str__(scope)] = int.__int__(limit)
     return dict(sorted(normalized.items()))
 
 
@@ -372,7 +392,7 @@ class AsyncLLMSamplerController:
             "telemetry_limit", telemetry_limit, maximum=MAX_TELEMETRY_RECORDS
         )
         self._max_calls_by_role = _validate_role_call_limits(max_calls_by_role)
-        self._clock = clock
+        self._clock = lambda: _plain_seconds(clock())
         # Distinct call-id namespaces keep merged call ledgers unambiguous.
         for index, llm in enumerate(self._llms):
             setter = getattr(llm, "set_call_id_namespace", None)
@@ -769,7 +789,7 @@ class AsyncLLMSamplerController:
                     "started_monotonic_sec": attempt_started,
                     "finished_monotonic_sec": attempt_finished,
                     "error_type": (
-                        None if attempt_error is None else type(attempt_error).__name__
+                        None if attempt_error is None else str.__str__(type(attempt_error).__name__)
                     ),
                 }
             )
@@ -819,8 +839,7 @@ class AsyncLLMSamplerController:
         execution = {
             "schema": ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA,
             "task_id": job.ticket.task_id,
-            "request_id": request.request_id,
-            "role": request.role,
+            **_request_telemetry(request),
             "submission_order": job.ticket.sequence,
             "completion_order": len(self._completion_order),
             "worker_id": job.ticket.worker_id,
@@ -830,15 +849,10 @@ class AsyncLLMSamplerController:
             "queue_wait_sec": queue_wait,
             "started_monotonic_sec": started,
             "finished_monotonic_sec": finished,
-            "budgets": {
-                "max_attempts": request.max_attempts,
-                "deadline_sec": request.deadline_sec,
-                "max_queue_wait_sec": request.max_queue_wait_sec,
-            },
             "attempt_count": len(attempts),
             "attempts": [dict(attempt) for attempt in attempts],
             "call_record_count": len(call_records),
-            "error_type": None if error is None else type(error).__name__,
+            "error_type": None if error is None else str.__str__(type(error).__name__),
         }
         self._completion_order.append(job.ticket.sequence)
         self._task_records.append(deepcopy(execution))
@@ -861,12 +875,11 @@ class AsyncLLMSamplerController:
         )
         self._status_counts[status] += 1
         if status == STATUS_SUCCEEDED:
+            call_id = mutation_call.get("id") if mutation_call else None
             self._tasks[job.ticket.task_id] = {
                 "worker_index": job.worker_index,
-                "backend_idx": backend_idx,
-                "call_id": (
-                    mutation_call.get("id") if isinstance(mutation_call, Mapping) else None
-                ),
+                "backend_idx": int.__int__(backend_idx) if backend_idx is not None else None,
+                "call_id": str.__str__(call_id) if isinstance(call_id, str) else call_id,
                 "merged": False,
                 "rewarded": False,
             }
@@ -879,8 +892,7 @@ class AsyncLLMSamplerController:
         execution = {
             "schema": ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA,
             "task_id": job.ticket.task_id,
-            "request_id": request.request_id,
-            "role": request.role,
+            **_request_telemetry(request),
             "submission_order": job.ticket.sequence,
             "completion_order": None,
             "worker_id": job.ticket.worker_id,
@@ -890,11 +902,6 @@ class AsyncLLMSamplerController:
             "queue_wait_sec": None,
             "started_monotonic_sec": None,
             "finished_monotonic_sec": None,
-            "budgets": {
-                "max_attempts": request.max_attempts,
-                "deadline_sec": request.deadline_sec,
-                "max_queue_wait_sec": request.max_queue_wait_sec,
-            },
             "attempt_count": 0,
             "attempts": [],
             "call_record_count": 0,
@@ -996,7 +1003,7 @@ class AsyncLLMSamplerController:
                 "merge_order": merge_order,
                 "submission_order": job.ticket.sequence,
                 "task_id": job.ticket.task_id,
-                "request_id": job.ticket.request_id,
+                "request_id": str.__str__(job.ticket.request_id),
                 "status": outcome.status,
             }
         )
@@ -1167,7 +1174,9 @@ class AsyncLLMSamplerController:
             "completion_order": list(self._completion_order),
             "role_call_limits": {
                 "configured": dict(self._max_calls_by_role),
-                "reserved_calls_by_role": dict(sorted(self._role_calls.items())),
+                "reserved_calls_by_role": {
+                    str.__str__(role): count for role, count in sorted(self._role_calls.items())
+                },
             },
             "task_record_limit": self._telemetry_limit,
             "task_records": records,

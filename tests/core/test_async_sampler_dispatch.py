@@ -1,4 +1,5 @@
 from concurrent.futures import Future
+from contextvars import ContextVar
 import asyncio
 import threading
 
@@ -154,6 +155,82 @@ def test_submission_error_does_not_leave_loop_running():
     assert not dispatch._thread.is_alive()
 
 
+class RequestID(str):
+    def __new__(cls, prefix, number):
+        return super().__new__(cls, f"{prefix}{number}")
+
+
+def test_scalar_subclasses_do_not_strand_collection_or_close():
+    class Count(int):
+        def __new__(cls, value, unit):
+            return super().__new__(cls, value)
+
+    class Seconds(float):
+        def __new__(cls, value, unit):
+            return super().__new__(cls, value)
+
+    class Sampler(FakeSampler):
+        def generate(self, prompt, *, role):
+            self.call_history.append({"id": RequestID("call", 1)})
+            return prompt, Count(0, "index")
+
+    role = RequestID("role", 1)
+    dispatch = ControllerSamplerDispatcher(
+        lambda: Sampler(0, None, None), worker_count=1, queue_capacity=Count(1, "job"),
+        max_calls_by_role={role: Count(2, "calls")},
+    )
+    request = SamplerRequest(
+        RequestID("job", 1), "prompt", role=role, max_attempts=Count(2, "tries"),
+        deadline_sec=Seconds(30, "s"), max_queue_wait_sec=Count(30, "s"),
+    )
+    outcome, = _in_thread(lambda: dispatch.sample_all([request])).result(timeout=5)
+    assert outcome.request is request
+    event = _in_thread(lambda: dispatch.record_reward(outcome.task_id, 1)).result(timeout=5)
+    assert event["call_id"] == "call1"
+    outcome.execution["budgets"].clear()
+    outcome.execution["attempts"][0].clear()
+    report = _in_thread(dispatch.close).result(timeout=5)
+    assert report["validation"]["ok"]
+    task = report["task_records"][0]
+    assert task["request_id"] == report["merge_records"][0]["request_id"] == "job1"
+    assert type(task["request_id"]) is type(task["role"]) is str
+    assert type(report["merge_records"][0]["request_id"]) is str
+    assert task["budgets"] == {"max_attempts": 2, "deadline_sec": 30, "max_queue_wait_sec": 30}
+    assert task["attempts"][0]["attempt"] == 1
+
+
+@pytest.mark.parametrize("explicit_start", [False, True])
+def test_workers_ignore_startup_caller_context(explicit_start):
+    caller = ContextVar("caller", default=None)
+    seen = []
+
+    class Sampler(FakeSampler):
+        def generate(self, prompt, *, role):
+            seen.append(("generate", caller.get()))
+            return super().generate(prompt, role=role)
+
+        def record_reward(self, *args):
+            seen.append(("reward", caller.get()))
+            return super().record_reward(*args)
+
+    dispatch = ControllerSamplerDispatcher(
+        lambda: Sampler(0, None, None), worker_count=1, queue_capacity=1
+    )
+    token = caller.set("startup")
+    try:
+        if explicit_start:
+            dispatch.start()
+        for name in ("A", "B"):
+            caller.set(name)
+            outcome, = dispatch.sample_all([SamplerRequest(name, name)])
+            dispatch.record_reward(outcome.task_id, 1)
+            assert caller.get() == name
+    finally:
+        caller.reset(token)
+        dispatch.close()
+    assert seen == [("generate", None), ("reward", None)] * 2
+
+
 def test_cancel_pending_waits_for_running_backend_and_stops_thread():
     entered = threading.Event()
     release = threading.Event()
@@ -169,7 +246,8 @@ def test_cancel_pending_waits_for_running_backend_and_stops_thread():
     dispatch = ControllerSamplerDispatcher(BlockingSampler, worker_count=1, queue_capacity=4)
     dispatch.start()
     for i in range(3):
-        dispatch._call(lambda i=i: dispatch._controller.submit(SamplerRequest(str(i), str(i))))
+        request = SamplerRequest(RequestID("job", i), str(i))
+        dispatch._call(lambda: dispatch._controller.submit(request))
     assert entered.wait(timeout=5)
 
     async def release_when_cancelled():
@@ -183,10 +261,12 @@ def test_cancel_pending_waits_for_running_backend_and_stops_thread():
     import asyncio
 
     releaser = asyncio.run_coroutine_threadsafe(release_when_cancelled(), dispatch._loop)
-    report = dispatch.close(cancel_pending=True)
+    report = _in_thread(lambda: dispatch.close(cancel_pending=True)).result(timeout=5)
     releaser.result(timeout=5)
     assert calls == ["0"]
     assert report["status_counts"]["cancelled"] == 2
+    assert [row["request_id"] for row in report["task_records"]] == ["job0", "job1", "job2"]
+    assert all(type(row["request_id"]) is str for row in report["task_records"])
     assert report["validation"]["ok"]
     assert dispatch._loop.is_closed()
     assert not dispatch._thread.is_alive()

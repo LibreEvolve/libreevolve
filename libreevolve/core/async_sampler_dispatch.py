@@ -7,6 +7,7 @@ backend calls cannot be interrupted; cancellation waits for them to return.
 Backend report reads fail during shutdown; other readers wait for the final
 report. Loop callbacks read telemetry directly. Neither loop callbacks nor
 backends may synchronously submit work to or close their own dispatcher.
+Workers start with an empty context and do not forward caller ContextVars.
 Ordinary history metadata errors produce failed outcomes.
 """
 
@@ -16,6 +17,7 @@ import asyncio
 from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager
+from contextvars import Context
 from copy import deepcopy
 from dataclasses import dataclass
 import threading
@@ -132,7 +134,9 @@ class ControllerSamplerDispatcher:
             thread.start()
             ready.result()
             running = True
-            self._call(self._controller.__aenter__)
+            # run_coroutine_threadsafe captures its caller's context. Workers
+            # outlive that caller and copy their context into every to_thread.
+            Context().run(self._call, self._controller.__aenter__)
             self._entered = True
         except BaseException:
             self._closed = True

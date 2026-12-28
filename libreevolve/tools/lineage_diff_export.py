@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+from io import StringIO
 import json
 import math
 from pathlib import Path
@@ -33,6 +34,7 @@ def _object(value: object) -> dict:
 
 
 def _sources(row: dict) -> dict[str, str]:
+    versioned = "record_schema" in row or "schema_version" in row
     files = row.get("files")
     if files:
         if not isinstance(files, dict) or not all(
@@ -40,10 +42,10 @@ def _sources(row: dict) -> dict[str, str]:
         ):
             raise LineageExportError(f"unavailable source for {row['id']!r}")
         primary = row.get("primary_file")
-        if primary is not None and (not isinstance(primary, str) or primary not in files):
+        if (versioned or primary is not None) and (not isinstance(primary, str) or primary not in files):
             raise LineageExportError(f"unavailable source for {row['id']!r}")
         return dict(files)
-    if files not in (None, {}):
+    if versioned or files not in (None, {}):
         raise LineageExportError(f"unavailable source for {row['id']!r}")
     code = row.get("code")
     if isinstance(code, str):
@@ -63,7 +65,9 @@ def _number(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _delta(a: object, b: object) -> float | None:
+def _delta(a: object, b: object) -> int | float | None:
+    if type(a) is int and type(b) is int:
+        return b - a
     left, right = _number(a), _number(b)
     if left is None or right is None:
         return None
@@ -82,10 +86,10 @@ def _metric_deltas(parent: dict, child: dict) -> dict:
 
 
 def _diff(path: str, old: str | None, new: str | None) -> str:
-    # splitlines keeps exact source line endings, including a missing final LF.
+    # Only LF ends a diff line. Keep bare CR and other separators in the source.
     lines = difflib.unified_diff(
-        [] if old is None else old.splitlines(keepends=True),
-        [] if new is None else new.splitlines(keepends=True),
+        StringIO(old or "", newline="\n").readlines(),
+        StringIO(new or "", newline="\n").readlines(),
         fromfile="/dev/null" if old is None else "a/" + path,
         tofile="/dev/null" if new is None else "b/" + path,
         lineterm="\n",
@@ -100,6 +104,34 @@ def _diff(path: str, old: str | None, new: str | None) -> str:
         output = [f"--- {'/dev/null' if old is None else 'a/' + path}\n",
                   f"+++ {'/dev/null' if new is None else 'b/' + path}\n"]
     return "".join(output)
+
+
+def _check_lineage(row: dict, ancestors: list[str]) -> None:
+    pid = row["id"]
+    metadata = _object(row.get("metadata"))
+    stored = metadata.get("proposal_lineage")
+    if stored is not None and (not isinstance(stored, dict) or stored.get("program_id") != pid):
+        raise LineageExportError(f"ambiguous program id for {pid!r}")
+    try:
+        lineage = lineage_from_history_record(row)
+    except (TypeError, ValueError) as exc:
+        raise LineageExportError(f"unreadable lineage for {pid!r}: {exc}") from exc
+    if lineage.parent_id != row.get("parent_id") or lineage.generation != row["generation"]:
+        raise LineageExportError(f"ambiguous parent or generation for {pid!r}")
+
+    # Check raw values separately so parser defaults cannot hide a conflict.
+    proposal = _object(stored)
+    if "lineage" in row and row["lineage"] != ancestors:
+        raise LineageExportError(f"conflicting history lineage for {pid!r}")
+    if "ancestor_ids" in proposal and proposal["ancestor_ids"] != ancestors:
+        raise LineageExportError(f"conflicting ancestor_ids for {pid!r}")
+    root = ancestors[0] if ancestors else pid
+    if proposal.get("root_seed_id") not in (None, root):
+        raise LineageExportError(f"conflicting root_seed_id for {pid!r}")
+    for evidence in (metadata, proposal):
+        kind = evidence.get("candidate_type")
+        if kind is not None and (kind == "seed") != (not ancestors):
+            raise LineageExportError(f"conflicting seed status for {pid!r}")
 
 
 def build_export(run_dir: str | Path) -> dict:
@@ -139,15 +171,6 @@ def build_export(run_dir: str | Path) -> dict:
         generation = row.get("generation")
         if isinstance(generation, bool) or not isinstance(generation, int) or generation < 0:
             raise LineageExportError(f"malformed generation for {current!r}")
-        stored = _object(_object(row.get("metadata")).get("proposal_lineage"))
-        if stored and stored.get("program_id") != current:
-            raise LineageExportError(f"ambiguous program id for {current!r}")
-        try:
-            lineage = lineage_from_history_record(row)
-        except ValueError as exc:
-            raise LineageExportError(f"unreadable lineage for {current!r}: {exc}") from exc
-        if lineage.parent_id != parent or lineage.generation != generation:
-            raise LineageExportError(f"ambiguous parent_id for {current!r}")
         chain.append(row)
         current = parent
     chain.reverse()
@@ -155,6 +178,10 @@ def build_export(run_dir: str | Path) -> dict:
         raise LineageExportError("ancestry does not reach a generation-0 seed")
     if any(a["generation"] > b["generation"] for a, b in zip(chain, chain[1:])):
         raise LineageExportError("ancestor generation is later than child generation")
+    ids = []
+    for row in chain:
+        _check_lineage(row, ids)
+        ids.append(row["id"])
     sources = [_sources(row) for row in chain]
     steps = []
     for i in range(1, len(chain)):
@@ -178,28 +205,34 @@ def build_export(run_dir: str | Path) -> dict:
                       "metric_deltas": _metric_deltas(parent, child),
                       "classification": classification.to_record(), "files": files})
     return {"schema": SCHEMA, "taxonomy": EDIT_TAXONOMY_VERSION,
-            "winner_id": winner, "lineage": [r["id"] for r in chain], "steps": steps}
+            "winner_id": winner, "lineage": ids, "steps": steps}
 
 
 def render_json(report: dict) -> str:
     return json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n"
 
 
+def _fenced(text: str, language: str = "") -> list[str]:
+    longest = max((len(m.group()) for m in re.finditer(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [fence + language, text.removesuffix("\n"), fence, ""]
+
+
 def render_markdown(report: dict) -> str:
     lines = ["# Private lineage diff chain", "", "Contains source code; keep this exhibit private.", ""]
     for index, step in enumerate(report["steps"], 1):
-        # JSON strings make arbitrary identifiers and paths unambiguous.
-        lines.extend([f"## Step {index}", "", f"Parent: {json.dumps(step['parent_id'])}",
-                      f"Child: {json.dumps(step['child_id'])}",
-                      f"Fitness delta: {json.dumps(step['fitness_delta'])}",
-                      f"Metric deltas: {json.dumps(step['metric_deltas'], sort_keys=True)}",
-                      f"Edit label: {step['classification']['edit_class']}", ""])
+        lines.extend([f"## Step {index}", ""])
+        metadata = "\n".join([
+            f"Parent: {json.dumps(step['parent_id'])}",
+            f"Child: {json.dumps(step['child_id'])}",
+            f"Fitness delta: {json.dumps(step['fitness_delta'])}",
+            f"Metric deltas: {json.dumps(step['metric_deltas'], sort_keys=True)}",
+            f"Edit label: {step['classification']['edit_class']}",
+        ])
+        lines.extend(_fenced(metadata))
         for item in step["files"]:
-            diff = item["diff"]
-            longest = max((len(m.group()) for m in re.finditer(r"`+", diff)), default=0)
-            fence = "`" * max(3, longest + 1)
-            lines.extend([f"File: {json.dumps(item['path'])} ({item['change']})", "",
-                          fence + "diff", diff.rstrip("\n"), fence, ""])
+            lines.extend(_fenced(f"File: {json.dumps(item['path'])} ({item['change']})"))
+            lines.extend(_fenced(item["diff"], "diff"))
     return "\n".join(lines) + "\n"
 
 

@@ -172,3 +172,95 @@ def test_destination_creation_race_is_refused(tmp_path, monkeypatch):
     with pytest.raises(LineageExportError, match="exists"):
         write_export(run, out)
     assert (out / "existing").read_text() == "keep"
+
+
+@pytest.mark.parametrize("location, key, value", [
+    ("row", "lineage", ["other", "middle"]),
+    ("stored", "ancestor_ids", ["other", "middle"]),
+    ("stored", "ancestor_ids", []),
+    ("stored", "root_seed_id", "other"),
+    ("stored", "candidate_type", "seed"),
+    ("metadata", "candidate_type", "seed"),
+    ("root", "candidate_type", "mutation"),
+    ("root_stored", "candidate_type", "mutation"),
+])
+def test_checks_each_lineage_copy_against_chain(tmp_path, location, key, value):
+    from libreevolve.core.proposal_lineage import PROPOSAL_LINEAGE_SCHEMA
+
+    seed = row("seed", None, 0, {"a": "a"})
+    middle = row("middle", "seed", 1, {"a": "b"})
+    winner = row("win", "middle", 2, {"a": "c"})
+    winner["lineage"] = ["seed", "middle"]
+    for item in (seed, winner):
+        item["metadata"]["proposal_lineage"] = {
+            "schema": PROPOSAL_LINEAGE_SCHEMA, "program_id": item["id"],
+            "generation": item["generation"], "parent_id": item["parent_id"],
+            "ancestor_ids": item.get("lineage", []), "root_seed_id": "seed",
+            "candidate_type": "seed" if item is seed else "mutation",
+        }
+    rows = [seed, middle, winner]
+    assert build_export(saved(tmp_path, rows))["lineage"] == ["seed", "middle", "win"]
+    targets = {"row": winner, "metadata": winner["metadata"],
+               "stored": winner["metadata"]["proposal_lineage"],
+               "root": seed["metadata"], "root_stored": seed["metadata"]["proposal_lineage"]}
+    targets[location][key] = value
+    with pytest.raises(LineageExportError):
+        build_export(saved(tmp_path, rows))
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "null", "no_primary", "null_primary"])
+def test_versioned_workspace_requires_files_and_primary(tmp_path, damage):
+    from libreevolve.core.artifact_schema import HISTORY_RECORD_SCHEMA, versioned_record
+
+    seed = row("seed", None, 0, {"main.py": "1", "helper.py": "2"})
+    winner = versioned_record(HISTORY_RECORD_SCHEMA, row("win", "seed", 1, seed["files"]))
+    winner.update(primary_file="main.py", code="1")
+    assert build_export(saved(tmp_path, [seed, winner]))["steps"][0]["files"] == []
+    if damage == "missing":
+        del winner["files"]
+    elif damage == "no_primary":
+        del winner["primary_file"]
+    elif damage == "null_primary":
+        winner["primary_file"] = None
+    else:
+        winner["files"] = {} if damage == "empty" else None
+    with pytest.raises(LineageExportError, match="source"):
+        build_export(saved(tmp_path, [seed, winner]))
+
+
+@pytest.mark.parametrize("tail", ["\rnext\r", "\fnext\n", "\u2028next\n"])
+def test_diff_only_splits_at_lf(tmp_path, tail):
+    rows = [row("seed", None, 0, {"x": "a" + tail}),
+            row("win", "seed", 1, {"x": "b" + tail})]
+    diff = build_export(saved(tmp_path, rows))["steps"][0]["files"][0]["diff"]
+    marker = "" if tail.endswith("\n") else "\n\\ No newline at end of file\n"
+    assert diff == f"--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a{tail}{marker}+b{tail}{marker}"
+
+
+def test_exact_integer_deltas(tmp_path):
+    n = 2**53
+    rows = [row("seed", None, 0, {"x": "a"}, n + 1, {"count": n, "flag": False}),
+            row("win", "seed", 1, {"x": "b"}, n, {"count": n + 1, "flag": 1})]
+    report = build_export(saved(tmp_path, rows))
+    step = json.loads(render_json(report))["steps"][0]
+    assert step["metric_deltas"] == {"count": 1}
+    assert step["fitness_delta"] == -1
+    assert 'Metric deltas: {"count": 1}' in render_markdown(report)
+
+
+def test_markdown_fences_all_record_text(tmp_path):
+    image = "![plot](https://example.org/plot.png)\n````"
+    rows = [row(image, None, 0, {image: "a"}, metrics={image: 1}),
+            row("win", image, 1, {image: "b"}, metrics={image: 2})]
+    markdown = render_markdown(build_export(saved(tmp_path, rows)))
+    assert "![plot]" in markdown
+    fence = None
+    for line in markdown.splitlines():
+        if fence is None:
+            assert "![plot]" not in line
+            if line.startswith("```"):
+                fence = line.removesuffix("diff")
+                assert len(fence) >= 5
+        elif line == fence:
+            fence = None
+    assert fence is None

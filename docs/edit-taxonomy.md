@@ -75,17 +75,23 @@ from a completed best-artifact export, not a score-based tie break. Runs without
 that binding cannot identify the winner and are rejected. It follows history
 `parent_id` links to a generation-zero seed, excluding sibling branches and
 inspiration links. Duplicate IDs, cycles, missing ancestors, inconsistent
-lineage and missing saved source stop the export. It never reads the current
+lineage and missing saved source stop the export. Recorded ancestor lists,
+root IDs and seed status must agree with the reconstructed chain. Versioned
+rows must include a saved file map and identify its primary file. Only
+unversioned rows can fall back to `code` alone. It never reads the current
 workspace as a replacement and does not execute candidate code.
 
 Each chronological step contains unified file diffs, the existing rule-based
 edit classification, a fitness delta, and deltas for finite numeric metrics
-present on both sides. Deltas are child minus parent, rounded to nine decimal
-places; matching names alone do not establish matching units, evaluator
+present on both sides. Deltas subtract the parent value from the child value.
+Integer pairs retain exact differences. Floating-point differences are rounded
+to nine decimal places. Matching names alone do not establish matching units, evaluator
 versions, or optimization direction. Missing or nonnumeric values are omitted.
 The exhibit is observational and does not independently verify acceptance,
 fitness, or source provenance.
 
+Diffs use LF as the line boundary and preserve other separators as content.
+Markdown code fences keep identifiers, paths, metric names and source literal.
 Both outputs contain candidate source. Keep the destination private and outside
 public share bundles; the exporter does not publish, sanitize, or add content
 to public records. Protect the destination according to local access rules.

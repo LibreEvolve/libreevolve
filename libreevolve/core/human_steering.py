@@ -98,6 +98,8 @@ def read_steering(
         raise ValueError("timestamp must be a non-empty string")
     if not isinstance(guard, HoldoutLeakGuard):
         raise TypeError("guard must be a HoldoutLeakGuard")
+    if isinstance(known_lineages, str):
+        raise TypeError("known_lineages must be a collection of lineage IDs, not a string")
     try:
         with open(path, "rb") as stream:
             content = stream.read(MAX_STEERING_BYTES + 1)

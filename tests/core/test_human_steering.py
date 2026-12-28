@@ -1,7 +1,9 @@
 """Offline contract for generation-boundary steering snapshots."""
 
 import hashlib
+import io
 import json
+import sys
 
 import pytest
 
@@ -109,6 +111,38 @@ def test_prompt_guard_is_rechecked_for_unchanged_bytes(tmp_path):
     assert read(path, accepted).status is SteeringStatus.REJECTED
 
 
+@pytest.mark.parametrize("directive", ["pin", "ban"])
+def test_bare_string_lineages_rejected_before_open(tmp_path, monkeypatch, directive):
+    path = tmp_path / "steering.json"
+    write(path, {directive: ["123"]})
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("snapshot must not be opened with invalid lineage collection")
+
+    monkeypatch.setattr("builtins.open", unexpected_open)
+    with pytest.raises(TypeError, match="known_lineages"):
+        read(path, known="lineage-123")
+
+
+def test_snapshot_change_between_opens_reads_once(tmp_path, monkeypatch):
+    snapshots = [b'{"hint":"first", "pin":["a"]}',
+                 b'{"hint":"second", "ban":["b"]}']
+    opened = []
+
+    def simulated_open(*args, **kwargs):
+        opened.append(1)
+        return io.BytesIO(snapshots[min(len(opened) - 1, 1)])
+
+    monkeypatch.setattr("builtins.open", simulated_open)
+    result = read(tmp_path / "steering.json")
+    assert len(opened) == 1
+    assert result.status is SteeringStatus.ACCEPTED
+    assert result.decision.hint == "first"
+    assert result.decision.pin == ("a",)
+    assert result.decision.ban == ()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot replace an open file")
 def test_atomic_replacement_during_read_keeps_one_snapshot(tmp_path, monkeypatch):
     import builtins
 

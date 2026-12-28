@@ -140,7 +140,7 @@ def build_scoreboard(spec: PortfolioSpec, records: Sequence[TrialRecord]) -> dic
             'training': training, 'holdout': holdout,
             'saved_fitness': record.saved_fitness,
             'elapsed_seconds': record.elapsed_seconds, 'total_tokens': record.total_tokens,
-            'threshold_success': training['status'] == 'passed' and training['score'] >= spec.targets[record.problem],
+            'threshold_success': training['status'] == 'passed' and bool(training['score'] >= spec.targets[record.problem]),
         }
     problems = []
     missing = []

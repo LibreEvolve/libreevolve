@@ -3,6 +3,7 @@ import math
 import hashlib
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from libreevolve.tools.portfolio_runner import (
@@ -58,6 +59,18 @@ def test_missing_trials_are_in_denominator():
     assert b['threshold_success_rate'] == 0.5
     assert s['threshold_success_rate'] == 0 and s['missing_trials'] == 2
     assert b['total_tokens'] is None and not b['elapsed_complete']
+
+
+def test_numpy_training_score_serializes_threshold_results():
+    report = build_scoreboard(spec(), [
+        trial('bin_packing', 2, Verification('passed', np.mean([0.8])), Verification('unavailable')),
+        trial('bin_packing', 7, Verification('passed', np.mean([0.7])), Verification('unavailable')),
+    ])
+    assert [row['threshold_success'] for row in report['trials']] == [True, False]
+    assert all(type(row['threshold_success']) is bool for row in report['trials'])
+    assert type(report['problems'][0]['threshold_successes']) is int
+    assert report['problems'][0]['threshold_successes'] == 1
+    assert json.loads(scoreboard_json(report)) == report
 
 
 @pytest.mark.parametrize('kwargs', [

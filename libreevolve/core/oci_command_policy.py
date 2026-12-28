@@ -142,12 +142,19 @@ def enforce_oci_run_policy(
             raise OciCommandPolicyError(
                 f"unexpected positional argument {option!r} before the image"
             )
+    required_options = tuple(required_options)
     missing = [opt for opt in required_options if opt not in options]
     if missing:
         raise OciCommandPolicyError(
             f"OCI argv is missing required isolation options: {missing}"
         )
+    required_ulimits = {opt for opt in required_options if opt.startswith("--ulimit=")}
+    seen_ulimits: set[str] = set()
     for option in options:
+        if option == "--ulimit" or option.startswith("--ulimit="):
+            if option not in required_ulimits or option in seen_ulimits:
+                raise OciCommandPolicyError(f"unexpected or repeated OCI limit {option!r}")
+            seen_ulimits.add(option)
         _reject_forbidden_oci_option(option)
     for option in options:
         if option == "--mount" or option.startswith("--mount="):

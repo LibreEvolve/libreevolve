@@ -616,3 +616,40 @@ def test_context_loader_bm25_chunks_skips_pdf_when_pypdf_missing(tmp_path, monke
     assert list(files) == ["notes.md"]
     assert ".pdf" not in policy["extensions"]
     assert {"path": "paper.pdf", "reason": "unsupported_type"} in policy["skipped"]
+
+
+@pytest.mark.parametrize("budget", [10000, 100])
+def test_loaded_source_roles_reach_retrieval_prompt(tmp_path, budget):
+    from libreevolve.problems.context_loader import load_context_files
+
+    context = tmp_path / "context"
+    context.mkdir()
+    (context / "equations.md").write_text("bin packing equation\n" * 20)
+    (context / "plain.txt").write_text("unlabelled reference\n")
+    (context / "context.yaml").write_text("source_roles:\n  equations.md: equations\n")
+    files, sources, _ = load_context_files(tmp_path)
+    problem = _problem(files)
+    problem.context_sources = sources
+    sampler = PromptSampler(
+        rng=random.Random(3),
+        context_retrieval=ContextRetrievalPolicy(
+            budget_chars=budget, chunk_max_lines=2, chunk_overlap_lines=0
+        ),
+    )
+    prompt = _build(sampler, problem)
+    assert "Context-Source: equations.md\nSource-Role: equations\n" in prompt
+    if budget == 10000:
+        assert "Context-Source: plain.txt\nSource-SHA256:" in prompt
+    assert sampler.last_metadata["context_retrieval"]["ranked"] == (budget == 100)
+
+
+def test_retrieval_ignores_invalid_roles_and_keeps_roles_without_hash():
+    docs = documents_from_context_files(
+        {"a.md": "alpha", "b.md": "beta"}, ["a.md", "b.md"],
+        [{"path": "a.md", "source_role": {"role": "equations"}},
+         {"path": "b.md", "source_role": {"role": "bad\nInjected: value"}}],
+    )
+    result = retrieve_context(docs, task="", policy=ContextRetrievalPolicy(budget_chars=100))
+    assert "Context-Source: a.md\nSource-Role: equations\n" in result.text
+    assert "Context-Source: b.md\nSource-SHA256:" in result.text
+    assert "Injected" not in result.text

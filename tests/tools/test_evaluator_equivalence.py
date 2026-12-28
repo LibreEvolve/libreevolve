@@ -1,10 +1,11 @@
 """Offline tests using callbacks that inspect synthetic source, never execute it."""
+import ast
 import json
 import random
 
 import pytest
 
-from libreevolve.tools.evaluator_equivalence import Probe, compare_evaluators
+from libreevolve.tools.evaluator_equivalence import Probe, _same_tree, compare_evaluators
 
 
 def oracle(source, cases, seed):
@@ -77,6 +78,33 @@ def test_invalid_inputs_are_rejected_before_callbacks():
     with pytest.raises(ValueError):
         compare_evaluators(callback, callback, [Probe('same', 'x=1\n', (1, 2))] * 2, seed=1)
     assert calls == []
+
+
+@pytest.mark.parametrize('expression', [
+    pytest.param('0x' + 'f' * 3600, id='large-hex-literal'),
+    pytest.param('+'.join(['1'] * 1200), id='deep-expression'),
+])
+def test_valid_probe_trees_do_not_require_string_conversion(expression):
+    probe = Probe('valid', f'x={expression}\n', (1, 2))
+    report = compare_evaluators(lambda *args: 1, lambda *args: 2, [probe], seed=1)
+
+    baseline = report['baselines'][0]
+    assert baseline['proxy']['score'] == 1
+    assert baseline['reference']['score'] == 2
+    for label in ('proxy', 'reference'):
+        checks = {c['transformation']: c['status'] for c in report['checks']
+                  if c['evaluator'] == label}
+        assert checks['line_endings'] == checks['comment'] == 'pass'
+    json.dumps(report, allow_nan=False)
+
+
+def test_tree_comparison_ignores_locations_but_preserves_types_values_and_order():
+    original = ast.parse('x = [1, 2]')
+    assert _same_tree('\n# comment\nx=[1,2]', original)
+    assert not _same_tree('x = (1, 2)', original)
+    assert not _same_tree('x = [True, 2]', original)
+    assert not _same_tree('x = [2, 1]', original)
+    assert not _same_tree('x = [1, 2, 3]', original)
 
 
 def test_unavailable_permutation_and_invalid_scores():

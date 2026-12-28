@@ -36,15 +36,28 @@ class Probe:
 Evaluator = Callable[[str, tuple[int, ...], int], int | float | None]
 
 
-def _tree(source: str) -> str:
-    return ast.dump(ast.parse(source), include_attributes=False)
-
-
-def _same_tree(source: str, original_tree: str) -> bool:
+def _same_tree(source: str, original_tree: ast.Module) -> bool:
+    """Compare syntax fields without formatting constants or visiting locations."""
     try:
-        return _tree(source) == original_tree
+        candidate = ast.parse(source)
     except (SyntaxError, ValueError, TypeError):
         return False
+
+    pending: list[tuple[object, object]] = [(original_tree, candidate)]
+    while pending:
+        left, right = pending.pop()
+        if type(left) is not type(right):
+            return False
+        if isinstance(left, ast.AST):
+            pending.extend((value, getattr(right, name))
+                           for name, value in ast.iter_fields(left))
+        elif isinstance(left, list) and isinstance(right, list):
+            if len(left) != len(right):
+                return False
+            pending.extend(zip(left, right))
+        elif left != right:
+            return False
+    return True
 
 
 def _evaluate(callback: Evaluator, source: str, cases: tuple[int, ...], seed: int) -> dict:
@@ -84,6 +97,7 @@ def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[
     if not probes or len(probes) > 100:
         raise ValueError('provide between 1 and 100 probes')
     names = set()
+    parsed = []
     for probe in probes:
         if (not isinstance(probe, Probe) or not isinstance(probe.name, str)
                 or not probe.name or probe.name in names or not isinstance(probe.source, str)
@@ -91,7 +105,7 @@ def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[
                 or any(type(case) is not int for case in probe.cases)):
             raise ValueError('invalid probe or duplicate name')
         try:
-            _tree(probe.source)
+            parsed.append((probe, ast.parse(probe.source)))
         except (SyntaxError, ValueError, TypeError) as exc:
             raise ValueError('probe source must parse as Python') from exc
         names.add(probe.name)
@@ -99,13 +113,12 @@ def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[
     rng = random.Random(seed)
     checks = []
     baselines = []
-    for probe in probes:
+    for probe, original_tree in parsed:
         normalized = probe.source.replace('\r\n', '\n').replace('\r', '\n')
         line_endings = normalized if '\r' in probe.source else normalized.replace('\n', '\r\n')
         final_newline = re.search(r'(?:\r\n|\r|\n)\Z', probe.source)
         end = final_newline.start() if final_newline else len(probe.source)
         comment = probe.source[:end] + '  # harmless' + probe.source[end:]
-        original_tree = _tree(probe.source)
         variants = [('repeat', probe.source, probe.cases, True),
                     ('line_endings', line_endings, probe.cases,
                      _same_tree(line_endings, original_tree) and line_endings != probe.source),

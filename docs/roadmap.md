@@ -196,6 +196,10 @@ offline tests and the "Available today" lists are updated.
   Linux, CPU-limited evaluator runners also clear the dumpable flag. So a
   `SIGXCPU` kill or a crash does not write a core file or start a core-dump
   helper. This does nothing on Windows, which has no core files.
+- Available today: `OciSandboxConfig` requests equal soft and hard core dump
+  limits (zero by default) and an optional positive open file limit. Launch
+  policy checks the exact requested options before invoking the runtime; actual
+  enforcement remains the container runtime and kernel's responsibility.
 - Limit: the run-wide `max_evaluator_*` work limits are soft. They stop new
   evaluations, but they do not reserve work before each subprocess.
 - Planned: a hard per-subprocess reservation for those limits, which needs

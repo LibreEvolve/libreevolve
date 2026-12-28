@@ -12,6 +12,7 @@ from importlib import metadata
 import json
 import math
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from types import ModuleType
 import tomllib
 
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.version import InvalidVersion, Version
 
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.tools.git_identity_capture import (
@@ -1218,6 +1220,28 @@ def _safe_installed_package_field(raw_value: str, field: str) -> tuple[str, dict
     }
 
 
+def _pip_diagnostic() -> dict:
+    # Subprocess diagnostics are arbitrary text and may contain paths or hosts.
+    return {"error": "[REDACTED]", "error_redacted": True}
+
+
+def _safe_pip_freeze_line(line: str) -> str:
+    # Freeze's ordinary pins contain no locations. Everything else is opaque:
+    # URLs, editable sources, comments and malformed lines may contain paths.
+    match = re.fullmatch(
+        r"([A-Za-z0-9][A-Za-z0-9._-]*)(===?)([A-Za-z0-9][A-Za-z0-9.!+_-]*)",
+        line,
+    )
+    if match:
+        try:
+            Version(match.group(3))
+        except InvalidVersion:
+            pass
+        else:
+            return line
+    return "[REDACTED]" if line else ""
+
+
 def _pip_freeze_snapshot() -> dict:
     command = [sys.executable, "-m", "pip", "freeze", "--all"]
     try:
@@ -1228,19 +1252,19 @@ def _pip_freeze_snapshot() -> dict:
             timeout=_PIP_FREEZE_TIMEOUT_SECONDS,
             check=False,
         )
-    except subprocess.TimeoutExpired as exc:
+    except subprocess.TimeoutExpired:
         return {
             "policy": "pip_freeze_all_redacted_bounded_v1",
             "status": "timeout",
             "timeout_sec": _PIP_FREEZE_TIMEOUT_SECONDS,
-            **_pyproject_diagnostic(_subprocess_error_text(exc)),
+            **_pip_diagnostic(),
         }
     except (OSError, subprocess.SubprocessError) as exc:
         return {
             "policy": "pip_freeze_all_redacted_bounded_v1",
             "status": "error",
             "error_type": exc.__class__.__name__,
-            **_pyproject_diagnostic(str(exc)),
+            **_pip_diagnostic(),
         }
 
     stdout = result.stdout or ""
@@ -1254,11 +1278,8 @@ def _pip_freeze_snapshot() -> dict:
             "stderr_sha256": _hash_text(stderr),
         }
         if stderr:
-            record["stderr_preview"] = _truncate_pip_freeze_line(
-                redact_sensitive_text(
-                    "".join(_safe_identity_char(char) for char in stderr)
-                )
-            )
+            record["stderr_preview"] = "[REDACTED]"
+            record["stderr_preview_redacted"] = True
         return record
 
     raw_lines = stdout.splitlines()
@@ -1282,7 +1303,8 @@ def _pip_freeze_snapshot() -> dict:
 def _pip_freeze_line_record(raw_line: str) -> dict:
     normalized = unicodedata.normalize("NFC", raw_line)
     escaped = "".join(_safe_identity_char(char) for char in normalized)
-    redacted = redact_sensitive_text(escaped)
+    secret_redacted = redact_sensitive_text(escaped)
+    redacted = _safe_pip_freeze_line(secret_redacted)
     line = _truncate_pip_freeze_line(redacted)
     record = {
         "line": line,
@@ -1293,8 +1315,10 @@ def _pip_freeze_line_record(raw_line: str) -> dict:
         record["line_normalization"] = "NFC"
     if escaped != normalized:
         record["line_unsafe_chars_redacted"] = True
-    if redacted != escaped:
+    if secret_redacted != escaped:
         record["line_secret_redacted"] = True
+    if redacted != secret_redacted:
+        record["line_private_redacted"] = True
     if line != redacted:
         record["line_truncated"] = True
     return record
@@ -1317,19 +1341,19 @@ def _pip_config_snapshot() -> dict:
             timeout=_PIP_CONFIG_TIMEOUT_SECONDS,
             check=False,
         )
-    except subprocess.TimeoutExpired as exc:
+    except subprocess.TimeoutExpired:
         return {
             "policy": "pip_config_list_redacted_bounded_v1",
             "status": "timeout",
             "timeout_sec": _PIP_CONFIG_TIMEOUT_SECONDS,
-            **_pyproject_diagnostic(_subprocess_error_text(exc)),
+            **_pip_diagnostic(),
         }
     except (OSError, subprocess.SubprocessError) as exc:
         return {
             "policy": "pip_config_list_redacted_bounded_v1",
             "status": "error",
             "error_type": exc.__class__.__name__,
-            **_pyproject_diagnostic(str(exc)),
+            **_pip_diagnostic(),
         }
 
     stdout = result.stdout or ""
@@ -1343,11 +1367,8 @@ def _pip_config_snapshot() -> dict:
             "stderr_sha256": _hash_text(stderr),
         }
         if stderr:
-            record["stderr_preview"] = _truncate_pip_config_line(
-                redact_sensitive_text(
-                    "".join(_safe_identity_char(char) for char in stderr)
-                )
-            )
+            record["stderr_preview"] = "[REDACTED]"
+            record["stderr_preview_redacted"] = True
         return record
 
     raw_lines = stdout.splitlines()
@@ -1371,7 +1392,8 @@ def _pip_config_snapshot() -> dict:
 def _pip_config_line_record(raw_line: str) -> dict:
     normalized = unicodedata.normalize("NFC", raw_line)
     escaped = "".join(_safe_identity_char(char) for char in normalized)
-    redacted = redact_sensitive_text(escaped)
+    secret_redacted = redact_sensitive_text(escaped)
+    redacted = "[REDACTED]" if secret_redacted else ""
     line = _truncate_pip_config_line(redacted)
     record = {
         "line": line,
@@ -1382,8 +1404,10 @@ def _pip_config_line_record(raw_line: str) -> dict:
         record["line_normalization"] = "NFC"
     if escaped != normalized:
         record["line_unsafe_chars_redacted"] = True
-    if redacted != escaped:
+    if secret_redacted != escaped:
         record["line_secret_redacted"] = True
+    if redacted != secret_redacted:
+        record["line_private_redacted"] = True
     if line != redacted:
         record["line_truncated"] = True
     return record

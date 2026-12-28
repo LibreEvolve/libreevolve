@@ -1,0 +1,82 @@
+import hashlib
+import json
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from libreevolve.core import provenance
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def assert_private(record):
+    serialized = json.dumps(record).lower()
+    for fragment in ("private.example", "alice", "secretuser", "projectdir", "s3cr3t"):
+        assert fragment not in serialized
+
+
+def test_freeze_snapshot_redacts_references_and_keeps_pins(monkeypatch):
+    lines = [
+        "normal-package==1.2.3",
+        "other_pkg===1.0+local",
+        "thing @ https://secretuser:s3cr3t@private.example/projectdir/pkg.whl",  # pragma: allowlist secret
+        "-e /home/alice/projectdir",
+        r"-e C:\Users\alice\projectdir",
+        "git+https://private.example/projectdir/repo.git#egg=thing",
+        "name @ file:///home/alice/projectdir/" + "x" * 2000,
+        "longpackage==" + "1" * 2000,
+    ]
+    raw = "\n".join(lines) + "\n"
+    monkeypatch.setattr(provenance.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=raw, stderr=""))
+    first = provenance._pip_freeze_snapshot()
+    assert first == provenance._pip_freeze_snapshot()
+    assert first["stdout_sha256"] == digest(raw)
+    assert first["hash_scope"] == "raw_pip_freeze_stdout_text_v1"
+    assert [r["line"] for r in first["lines"][:2]] == lines[:2]
+    assert not first["lines"][0]["line_redacted"]
+    for i in range(2, 7):
+        assert first["lines"][i]["line_redacted"]
+        assert first["lines"][i]["line_hash"] == digest(lines[i])
+    assert first["lines"][-1]["line_truncated"]
+    assert_private(first)
+
+
+def test_config_snapshot_hides_index_values_and_paths(monkeypatch):
+    raw = "\n".join([
+        "global.index-url='https://private.example/simple'",
+        "global.extra-index-url='https://secretuser:s3cr3t@private.example/simple'",  # pragma: allowlist secret
+        "global.find-links='/home/alice/projectdir'",
+        r"global.cache-dir='C:\Users\alice\projectdir'",
+        "global.timeout='30'",
+    ]) + "\n"
+    monkeypatch.setattr(provenance.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=raw, stderr=""))
+    first = provenance._pip_config_snapshot()
+    assert first == provenance._pip_config_snapshot()
+    assert first["stdout_sha256"] == digest(raw)
+    assert first["hash_scope"] == "raw_pip_config_list_stdout_text_v1"
+    assert all(line["line_redacted"] for line in first["lines"])
+    assert_private(first)
+
+
+@pytest.mark.parametrize("snapshot", [provenance._pip_freeze_snapshot, provenance._pip_config_snapshot])
+@pytest.mark.parametrize("failure", ["returncode", "timeout", "oserror"])
+def test_errors_do_not_expose_private_diagnostics(monkeypatch, snapshot, failure):
+    diagnostic = "problem https://secretuser:s3cr3t@private.example/projectdir /home/alice/" + "x" * 2000  # pragma: allowlist secret
+
+    def run(*args, **kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args[0], 10, output=diagnostic, stderr=diagnostic.encode())
+        if failure == "oserror":
+            raise OSError(diagnostic)
+        return SimpleNamespace(returncode=1, stdout="raw", stderr=diagnostic)
+
+    monkeypatch.setattr(provenance.subprocess, "run", run)
+    record = snapshot()
+    assert record["status"] == ("timeout" if failure == "timeout" else "error")
+    assert_private(record)
+    if failure == "returncode":
+        assert record["stdout_sha256"] == digest("raw")
+        assert record["stderr_sha256"] == digest(diagnostic)

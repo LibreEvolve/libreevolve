@@ -177,6 +177,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 5. Population/QD
 
+- Available today (standalone, not wired into prompt selection): offline failed
+  proposal retrieval using bounded Python AST bigrams and normalized exception
+  signatures, with held-out filtering (`population/semantic_failure_retrieval.py`).
+  Source must be supplied by the caller.
 - Available today: `ProgramDatabase` combines an island model with migration
   and MAP-Elites cell retention (`population/islands.py`,
   `population/map_elites.py`). Admission and sampling eligibility are distinct.

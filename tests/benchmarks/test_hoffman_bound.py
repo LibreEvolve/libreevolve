@@ -60,10 +60,21 @@ def test_petersen_spectrum():
     assert result.margin == 0
 
 
-def test_witness_lower_bound_is_preserved():
+class MisleadingList(list):
+    def __len__(self):
+        return 30
+
+
+class MisleadingTuple(tuple):
+    def __len__(self):
+        return 1
+
+
+@pytest.mark.parametrize("witness", [[0, 1], MisleadingList([0, 1]), MisleadingTuple([0, 1])])
+def test_witness_lower_bound_is_preserved(witness):
     # Five disjoint copies of K3,3 exceed the exact-search cutoff.
     graph = [[6*k + v for v in row] for k in range(5) for row in bipartite(3)]
-    result = score_hoffman_bound(graph, 3, -3, witness=[0, 1])
+    result = score_hoffman_bound(graph, 3, -3, witness=witness)
     assert result.verification.kind == "lower_bound"
     assert result.verification.fraction == Fraction(1, 15)
     assert result.margin == Fraction(13, 30)

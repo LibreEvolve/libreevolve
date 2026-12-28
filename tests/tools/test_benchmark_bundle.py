@@ -163,6 +163,44 @@ def test_csv_identifiers_escape_reversibly_without_collisions():
     assert len({row['value'] for row in encoded}) == len(values)
 
 
+def test_csv_round_trips_carriage_returns_in_identifiers():
+    template = records()[0][1]
+    problem, baseline, treatment, metric = (
+        'trial\rsecond', 'base\rarm', 'other\rarm', 'quality\rmetric'
+    )
+    data = [
+        (problem, replace(template, arm=arm, seed=seed, metric=metric,
+                          score=seed + offset))
+        for arm, offset in ((baseline, 0), (treatment, 2))
+        for seed in (1, 2, 3)
+    ]
+    bundle = build_bundle(data, baseline_arm=baseline, bootstrap_resamples=100)
+
+    def read(name):
+        return list(csv.DictReader(io.StringIO(bundle[name].decode('utf-8'), newline='')))
+
+    # Quote every field consistently, including on CSV writers that do not
+    # automatically quote bare carriage returns with an LF line terminator.
+    assert bundle['runs.csv'].startswith(b'"problem","arm","seed"\n')
+    runs = read('runs.csv')
+    assert len(runs) == len(data)
+    assert [(r['problem'], r['arm'], int(r['seed'])) for r in runs] == sorted(
+        (p, r.arm, r.seed) for p, r in data
+    )
+    heldout = read('holdout_summary.csv')
+    assert len(heldout) == len(data)
+    assert [(r['problem'], r['arm'], int(r['seed']), r['metric'],
+             float(r['heldout_score'])) for r in heldout] == sorted(
+        (p, r.arm, r.seed, r.metric, r.score) for p, r in data
+    )
+    stats = read('paired_stats.csv')
+    assert len(stats) == 1
+    assert (stats[0]['problem'], stats[0]['baseline_arm'],
+            stats[0]['treatment_arm'], stats[0]['metric']) == (
+        problem, baseline, treatment, metric
+    )
+
+
 def test_minimize_orientation_and_unpaired_or_over_budget_refusal():
     data = [(p, replace(r, metric_direction='minimize')) for p, r in records()]
     bundle = build_bundle(data, baseline_arm='base', bootstrap_resamples=100)

@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+from collections.abc import Mapping
 
 import pytest
 
@@ -65,5 +66,50 @@ def test_reader_enforces_local_limits_and_canonical_order():
         with pytest.raises(ValueError):
             WorkspaceBlobManifest.from_dict(record, **limits)
     record["files"].reverse()
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)
+
+
+def test_builder_snapshots_mutable_values_before_fetching_next_file():
+    class ChangingMapping(Mapping):
+        def __init__(self):
+            self.buffer = bytearray(b"a")
+
+        def __iter__(self):
+            return iter(("a", "b"))
+
+        def __len__(self):
+            return 2
+
+        def __getitem__(self, key):
+            if key == "a":
+                return self.buffer
+            if key == "b":
+                self.buffer.extend(b"bc")
+                return bytearray()
+            raise KeyError(key)
+
+    manifest = WorkspaceBlobManifest.from_files(
+        ChangingMapping(), chunk_size=1, max_bytes=1, max_chunks=1
+    )
+    record = manifest.to_dict()
+    assert record["total_bytes"] == record["chunk_count"] == 1
+    assert record["files"][0]["sha256"] == digest(b"a")
+    assert record["files"][0]["chunks"] == [digest(b"a")]
+    assert WorkspaceBlobManifest.from_dict(record, max_bytes=1, max_chunks=1) == manifest
+
+
+@pytest.mark.parametrize("refs", [[digest(b"")], [digest(b"a"), digest(b"b")]])
+def test_reader_rejects_positive_size_with_empty_file_digest(refs):
+    record = WorkspaceBlobManifest.from_files({"a": b""}, chunk_size=1).to_dict()
+    record.update(total_bytes=len(refs), chunk_count=len(refs))
+    record["files"][0].update(size=len(refs), chunks=refs)
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)
+
+
+def test_reader_rejects_empty_digest_in_multichunk_file():
+    record = WorkspaceBlobManifest.from_files({"a": b"ab"}, chunk_size=1).to_dict()
+    record["files"][0]["chunks"][1] = digest(b"")
     with pytest.raises(ValueError):
         WorkspaceBlobManifest.from_dict(record)

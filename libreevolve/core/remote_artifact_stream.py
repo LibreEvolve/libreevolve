@@ -93,6 +93,12 @@ class WorkspaceBlobManifest:
                 size = _text_size(content)
             elif isinstance(content, (bytes, bytearray)):
                 size = len(content)
+                if (size > max_bytes - total
+                        or (size + chunk_size - 1) // chunk_size > max_chunks - chunks):
+                    raise ValueError("workspace exceeds manifest limits")
+                if isinstance(content, bytearray):
+                    content = bytes(content)
+                    size = len(content)
             else:
                 raise ValueError("file content must be text or bytes")
             total += size
@@ -155,8 +161,9 @@ class WorkspaceBlobManifest:
             if actual_bytes > total or actual_chunks > count or not isinstance(refs, list) or len(refs) != expected:
                 raise ValueError("inconsistent file size or chunk count")
             for ref in refs:
-                _digest(ref)
-            if (size == 0 and sha != _EMPTY_DIGEST) or (expected == 1 and sha != refs[0]):
+                if _digest(ref) == _EMPTY_DIGEST:
+                    raise ValueError("empty chunk digest")
+            if ((size == 0) != (sha == _EMPTY_DIGEST)) or (expected == 1 and sha != refs[0]):
                 raise ValueError("inconsistent file digest")
             entries.append(_File(path, size, sha, tuple(refs)))
         if (actual_bytes != total or actual_chunks != count

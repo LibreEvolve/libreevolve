@@ -1,5 +1,6 @@
 """Malformed saved evidence keeps its position and never leaks into reports."""
 
+import hashlib
 import json
 
 import pytest
@@ -109,3 +110,78 @@ def test_valid_links_null_parent_and_absent_streams(tmp_path):
     empty = tmp_path / "empty"
     write_run(empty, [{"id": PROGRAM, "parent_id": None}])
     assert audit_run_identifiers(empty).ok
+
+
+@pytest.mark.parametrize(
+    ("field", "path"),
+    [
+        ("parent_id", "/0/parent_id"),
+        ("prompt_program_id", "/0/metadata/prompt_program_id"),
+    ],
+)
+@pytest.mark.parametrize("nested", [False, True])
+def test_pair_keeps_private_reference_keys_out_of_paths(tmp_path, field, path, nested):
+    left, right = tmp_path / "left", tmp_path / "right"
+    for root, obj in ((left, {"private_label": 1}), (right, {})):
+        reference = {field: [obj] if nested else obj}
+        fields = reference if field == "parent_id" else {"metadata": reference}
+        write_run(root, [{"id": PROGRAM, **fields}])
+
+    pair = audit_replay_pair(left, right)
+    assert "private_label" not in json.dumps(pair.to_record())
+    assert ("identity_drift", "history.jsonl", path) in findings(pair)
+
+
+@pytest.mark.parametrize(
+    ("left_row", "right_row", "path"),
+    [
+        ([{"private_label": 1}], [{}], "/0"),
+        ({"metadata": [{"private_label": 1}]}, {"metadata": [{}]}, "/0/metadata"),
+    ],
+)
+def test_pair_stops_at_malformed_record_or_metadata(tmp_path, left_row, right_row, path):
+    left, right = tmp_path / "left", tmp_path / "right"
+    write_run(left, [left_row])
+    write_run(right, [right_row])
+    pair = audit_replay_pair(left, right)
+    assert "private_label" not in json.dumps(pair.to_record())
+    assert ("content_drift", "history.jsonl", path) in findings(pair)
+
+
+def test_null_metadata_is_unreadable_but_omission_is_valid(tmp_path):
+    left, right = tmp_path / "left", tmp_path / "right"
+    write_run(left, [{"id": PROGRAM, "metadata": None}])
+    write_run(right, [{"id": PROGRAM}])
+    pair = audit_replay_pair(left, right)
+    assert findings(pair.left) == {("artifact_unreadable", "history.jsonl", "/0/metadata")}
+    assert pair.right.ok and not pair.right.findings
+
+
+def test_escaped_surrogate_in_malformed_parent_preserves_findings(tmp_path):
+    left, right = tmp_path / "left", tmp_path / "right"
+    for root in (left, right):
+        write_run(root, [{"id": PROGRAM, "parent_id": ["\ud800"]}])
+    expected = {("artifact_unreadable", "history.jsonl", "/0/parent_id")}
+    single = audit_run_identifiers(left)
+    assert findings(single) == expected
+    pair = audit_replay_pair(left, right)
+    assert findings(pair.left) == findings(pair.right) == expected
+    assert pair.left.digests.lineage == pair.right.digests.lineage == single.digests.lineage
+    json.dumps(pair.to_record(), ensure_ascii=False).encode("utf-8")
+
+
+def test_pair_keeps_malformed_program_and_prompt_ids_private(tmp_path):
+    left, right = tmp_path / "left", tmp_path / "right"
+    for root, value in ((left, {"private_label": 1}), (right, {})):
+        write_run(root, [{"id": value}], [{"event": "add", "program": {"id": value}}])
+    pair = audit_replay_pair(left, right)
+    assert "private_label" not in json.dumps(pair.to_record())
+    assert ("identity_drift", "history.jsonl", "/0/id") in findings(pair)
+    assert ("identity_drift", "prompt_history.jsonl", "/0/program/id") in findings(pair)
+
+
+def test_lineage_digest_preserves_utf8_for_opaque_ids(tmp_path):
+    root = tmp_path / "run"
+    write_run(root, [{"id": "café"}, {"id": PROGRAM, "parent_id": "café"}])
+    lineage = json.dumps([["café", None], [PROGRAM, "café"]], ensure_ascii=False, separators=(",", ":"))
+    assert audit_run_identifiers(root).digests.lineage == hashlib.sha256(lineage.encode()).hexdigest()

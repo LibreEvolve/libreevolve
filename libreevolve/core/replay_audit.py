@@ -343,7 +343,10 @@ def _canonical(value: object) -> str:
 
 
 def _sha256_json(value: object) -> str:
-    return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+    # JSON escapes can decode to lone surrogates. Escape only those code
+    # points so all previously encodable inputs retain their exact digests.
+    data = _canonical(value).encode("utf-8", errors="backslashreplace")
+    return hashlib.sha256(data).hexdigest()
 
 
 def _volatile_rule(artifact: str, path: tuple[str, ...]) -> str | None:
@@ -414,12 +417,33 @@ def _drift_code(path: tuple[str, ...]) -> str:
     return FINDING_CONTENT_DRIFT
 
 
+def _malformed_container(artifact: str, path: tuple[str, ...], value: object) -> bool:
+    """Keep arbitrary keys inside malformed evidence out of finding paths."""
+    if len(path) == 1 and artifact in {
+        "history.jsonl", "prompt_history.jsonl", "archive_events.jsonl"
+    }:
+        return not isinstance(value, Mapping)
+    if artifact == "history.jsonl":
+        if path[1:] == ("metadata",):
+            return not isinstance(value, Mapping)
+        if path[1:] in {("id",), ("parent_id",), ("metadata", "prompt_program_id")}:
+            return isinstance(value, (Mapping, list))
+    if artifact == "prompt_history.jsonl" and path[1:] == ("program", "id"):
+        return isinstance(value, (Mapping, list))
+    return False
+
+
 def _diff(
+    artifact: str,
     left: object,
     right: object,
     path: tuple[str, ...],
     out: list[tuple[tuple[str, ...], str]],
 ) -> None:
+    if _malformed_container(artifact, path, left) or _malformed_container(artifact, path, right):
+        if _canonical(left) != _canonical(right):
+            out.append((path, "value differs"))
+        return
     if isinstance(left, Mapping) and isinstance(right, Mapping):
         for key in sorted(set(left) | set(right)):
             child = (*path, key)
@@ -428,11 +452,11 @@ def _diff(
             elif key not in right:
                 out.append((child, "missing in right run"))
             else:
-                _diff(left[key], right[key], child, out)
+                _diff(artifact, left[key], right[key], child, out)
         return
     if isinstance(left, list) and isinstance(right, list) and len(left) == len(right):
         for index, (a, b) in enumerate(zip(left, right)):
-            _diff(a, b, (*path, str(index)), out)
+            _diff(artifact, a, b, (*path, str(index)), out)
         return
     if type(left) is not type(right) or left != right:
         if isinstance(left, list) and isinstance(right, list):
@@ -494,7 +518,7 @@ def _compare_artifact(
     ]
     differences: list[tuple[tuple[str, ...], str]] = []
     for index, (a, b) in enumerate(zip(left_projected, right_projected)):
-        _diff(a, b, (str(index),), differences)
+        _diff(artifact, a, b, (str(index),), differences)
     for path, detail in differences[:_MAX_FINDINGS_PER_ARTIFACT]:
         findings.append(_finding(_drift_code(path), artifact, _pointer(path), detail))
     if len(differences) > _MAX_FINDINGS_PER_ARTIFACT:
@@ -631,9 +655,7 @@ def audit_run_identifiers(
     for index, row in enumerate(history):
         if not isinstance(row, Mapping):
             continue
-        metadata = row.get("metadata")
-        if metadata is None:
-            continue
+        metadata = row.get("metadata", {})
         if not isinstance(metadata, Mapping):
             findings.append(
                 _finding(FINDING_ARTIFACT_UNREADABLE, "history.jsonl",

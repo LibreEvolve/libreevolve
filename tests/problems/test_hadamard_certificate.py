@@ -96,3 +96,25 @@ def test_numpy_durations_are_invalid(unit):
 def test_numpy_integer_signs_are_valid(entry):
     result = verify_hadamard([[entry]], 1)
     assert result.valid and result.hadamard and result.penalty == 0
+
+
+@pytest.mark.parametrize("container", [list, tuple])
+@pytest.mark.parametrize("outer", [True, False])
+def test_container_subclasses_cannot_hide_extra_entries(container, outer):
+    class MisleadingLength(container):
+        def __len__(self):
+            return 1
+
+    matrix = MisleadingLength([[1], [1]]) if outer else [MisleadingLength([1, 1])]
+    result = verify_hadamard(matrix, 1)
+    assert not result.valid and result.penalty is None
+
+
+def test_int_subclass_is_scored_using_its_actual_integer_value():
+    class MisleadingInt(int):
+        def __int__(self):
+            return -1
+
+    result = verify_hadamard([[1, 1], [1, MisleadingInt(1)]], 2)
+    assert result.valid and not result.hadamard
+    assert result.penalty == 4

@@ -1,12 +1,13 @@
 """Bounded, exact verification of supplied Hadamard matrices.
 
-The input is a list or tuple of list or tuple rows of integer signs.  The
+The input is a built-in list or tuple of built-in list or tuple rows of integer signs.  The
 penalty counts both triangles of the Gram matrix. Invalid inputs have no
 penalty; skew reports the additional matrix condition even for a near miss.
 """
 
 from dataclasses import dataclass
 from numbers import Integral
+from operator import index
 
 import numpy as np
 
@@ -41,21 +42,25 @@ def verify_hadamard(matrix: object, order: int) -> HadamardResult:
     invalid = HadamardResult(False, False, None, False)
     if type(order) is not int or not 1 <= order <= MAX_ORDER:
         return invalid
-    if not isinstance(matrix, (list, tuple)) or len(matrix) != order:
+    if type(matrix) not in (list, tuple) or len(matrix) != order:
         return invalid
     rows: list[list[int]] = []
     for row in matrix:
-        if not isinstance(row, (list, tuple)) or len(row) != order:
+        if type(row) not in (list, tuple) or len(row) != order:
             return invalid
-        if any(
-            isinstance(x, bool)
-            or not isinstance(x, Integral)
-            or (isinstance(x, np.generic) and x.dtype.kind not in ("i", "u"))
-            or x not in (-1, 1)
-            for x in row
-        ):
-            return invalid
-        rows.append([int(x) for x in row])
+        normalized = []
+        for x in row:
+            if (isinstance(x, bool) or not isinstance(x, Integral)
+                    or (isinstance(x, np.generic) and x.dtype.kind not in ("i", "u"))):
+                return invalid
+            try:
+                value = index(x)
+            except (TypeError, ValueError, OverflowError):
+                return invalid
+            if value not in (-1, 1):
+                return invalid
+            normalized.append(value)
+        rows.append(normalized)
 
     penalty = 2 * sum(
         abs(sum(a * b for a, b in zip(rows[i], rows[j])))

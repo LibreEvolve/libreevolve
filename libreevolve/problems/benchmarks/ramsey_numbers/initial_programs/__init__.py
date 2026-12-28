@@ -1,0 +1,1 @@
+"""Editable Ramsey construction seeds."""

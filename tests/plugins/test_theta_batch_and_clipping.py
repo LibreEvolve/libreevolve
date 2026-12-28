@@ -26,10 +26,27 @@ def test_interleaved_parents_repeated_groups_and_incomplete_tails():
     assert [e["advantage"] for e in examples] == [-1, -1, 1, 1, 0, 0, 0, 0]
     assert [e["group_size"] for e in examples] == [2, 2, 2, 2, 2, 1, 2, 1]
     assert [e["sequence"] for e in examples] == list(range(1, 9))
+    keys = [e["group_key"] for e in examples]
+    assert keys[0] == keys[2] and keys[1] == keys[3] and keys[4] == keys[6]
+    assert len({keys[0], keys[1], keys[4], keys[5], keys[7]}) == 5
+    assert all(e["advantage_policy"] == "group_relative_by_prompt_sha256_parent_batch"
+               for e in examples)
+    assert plugin.run_artifacts_metadata()["advantage_policy"] == examples[0]["advantage_policy"]
     assert records == snapshot
     assert format_training_examples(records, group_size=2) == examples
     # The unset mode preserves the previous digest-only grouping across parents.
-    assert all(e["group_size"] == 8 for e in format_training_examples(records))
+    unsized = format_training_examples(records)
+    assert all(e["group_size"] == 8 for e in unsized)
+    assert all(e["group_key"] == records[0]["prompt_sha256"] for e in unsized)
+    assert all(e["advantage_policy"] == "group_relative_by_prompt_sha256" for e in unsized)
+    assert TTTRLPlugin(opt_in=True).run_artifacts_metadata()["advantage_policy"] == unsized[0]["advantage_policy"]
+
+
+def test_fractional_ties_have_zero_advantage_in_sized_groups():
+    plugin = TTTRLPlugin(opt_in=True, group_size=3)
+    for reward in (0.1, 0.1, 0.1, 0.9):
+        plugin.on_evaluated(candidate(), reward)
+    assert [e["advantage"] for e in plugin.training_examples()] == [0.0] * 4
 
 
 def test_parent_and_digest_both_define_groups_and_invalid_records_do_not_count():
@@ -42,6 +59,9 @@ def test_parent_and_digest_both_define_groups_and_invalid_records_do_not_count()
     examples = format_training_examples(iter(records), group_size=2)
     assert [e["advantage"] for e in examples] == [-1, 0, 1, 0]
     assert [e["group_size"] for e in examples] == [2, 1, 2, 1]
+    keys = [e["group_key"] for e in examples]
+    assert keys[0] == keys[2]
+    assert len({keys[0], keys[1], keys[3]}) == 3
 
 
 @pytest.mark.parametrize("size", [0, -1, True, False, 1.5, "2"])

@@ -30,6 +30,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 import copy
 import hashlib
+import json
 import math
 from numbers import Real
 from pathlib import Path
@@ -52,6 +53,7 @@ TRAINING_EXAMPLE_SCHEMA = "libreevolve.ttt_rl_training_example.v1"
 EXPORT_SCHEMA = "libreevolve.ttt_rl_export.v1"
 REWARD_POLICY = "clip(raw_score - duplicate_penalty, clip_min, clip_max)"
 ADVANTAGE_POLICY = "group_relative_by_prompt_sha256"
+SIZED_ADVANTAGE_POLICY = "group_relative_by_prompt_sha256_parent_batch"
 PAYLOAD_POLICY = "redact_sensitive_text_then_truncate_field_and_total_chars"
 ARTIFACT_DIRNAME = "ttt_rl"
 TRAJECTORY_FILENAME = "trajectories.jsonl"
@@ -226,7 +228,9 @@ class TTTRLPlugin(PluginBase):
             "group_size": self._group_size,
             "clipped_trajectories": self._clipped,
             "clipped_fraction": self._clipped / self._collected if self._collected else 0.0,
-            "advantage_policy": ADVANTAGE_POLICY,
+            "advantage_policy": (
+                SIZED_ADVANTAGE_POLICY if self._group_size is not None else ADVANTAGE_POLICY
+            ),
             "payload_policy": PAYLOAD_POLICY,
             "redaction_schema": REDACTION_GRAMMAR_VERSION,
             "holdout_guard_active": bool(
@@ -446,8 +450,10 @@ def format_training_examples(
     spread). With ``group_size``, each prompt digest and parent ID is split
     into consecutive batches in input order; an incomplete tail is standardized
     using its actual size. Missing parent IDs share a group for that digest.
-    Grouping is local to this call, including each trainer flush or retained
-    snapshot. Invalid records are ignored. Inputs are not mutated.
+    Sized group keys are opaque hashes of the digest, parent and batch index.
+    Grouping and keys are local to this call, including each trainer flush or
+    retained snapshot; keys should not be used to combine separate calls.
+    Invalid records are ignored. Inputs are not mutated.
     """
     if group_size is not None:
         _require_positive_int("group_size", group_size)
@@ -467,10 +473,17 @@ def format_training_examples(
         keys.append(key)
         groups.setdefault(key, []).append(float(item["reward"]))
     stats: dict[tuple, tuple[float, float, int]] = {}
+    group_keys: dict[tuple, str] = {}
     for key, rewards in groups.items():
         mean = math.fsum(rewards) / len(rewards)
-        variance = math.fsum((reward - mean) ** 2 for reward in rewards) / len(rewards)
+        variance = 0.0
+        if any(reward != rewards[0] for reward in rewards):
+            variance = math.fsum((reward - mean) ** 2 for reward in rewards) / len(rewards)
         stats[key] = (mean, math.sqrt(variance), len(rewards))
+        group_keys[key] = (
+            hashlib.sha256(json.dumps(key, ensure_ascii=True).encode("utf-8")).hexdigest()
+            if group_size is not None else key[0]
+        )
     examples = []
     for item, key in zip(valid, keys):
         mean, std, size = stats[key]
@@ -484,9 +497,11 @@ def format_training_examples(
                 "response": item["response"],
                 "reward": reward,
                 "advantage": advantage,
-                "group_key": item["prompt_sha256"],
+                "group_key": group_keys[key],
                 "group_size": size,
-                "advantage_policy": ADVANTAGE_POLICY,
+                "advantage_policy": (
+                    SIZED_ADVANTAGE_POLICY if group_size is not None else ADVANTAGE_POLICY
+                ),
             }
         )
     return examples

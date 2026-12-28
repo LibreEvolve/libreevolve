@@ -59,6 +59,7 @@ def _check_calls(calls: object, id_key: str) -> None:
 
 def _validated_lineage(
     row: Mapping[str, object], pid: str, parent: str | None,
+    producer_backends: dict[str, int],
 ) -> ProposalLineage:
     # The legacy reader defaults or discards malformed evidence during parsing.
     generation = row.get("generation", 0)
@@ -72,6 +73,13 @@ def _validated_lineage(
     backend = metadata.get("backend_idx")
     _check_backend(backend)
     _check_calls(metadata.get("llm_calls"), "id")
+    selection = metadata.get("inspiration_selection")
+    if selection is not None and not isinstance(selection, Mapping):
+        raise TraceExportError("invalid inspiration selection")
+    selected = selection.get("selected_program_ids") if selection is not None else None
+    if selected is not None and (not isinstance(selected, list) or
+                                 any(not isinstance(item, str) or not item for item in selected)):
+        raise TraceExportError("invalid inspiration ids")
     stored = metadata.get("proposal_lineage")
     if stored is not None:
         if not isinstance(stored, Mapping):
@@ -87,6 +95,8 @@ def _validated_lineage(
         lineage = lineage_from_history_record(row)
     except (ValueError, TypeError) as exc:
         raise TraceExportError("invalid proposal lineage") from exc
+    if selected is not None and tuple(selected) != lineage.inspiration_ids:
+        raise TraceExportError("proposal lineage inspirations disagree with history")
     if lineage.parent_id != parent:
         raise TraceExportError("proposal lineage parent disagrees with history")
     if "generation" in row and lineage.generation != generation:
@@ -114,9 +124,15 @@ def _validated_lineage(
     indices = {backend, lineage.backend_idx}
     if producer is not None:
         indices.add(producer.backend_idx)
+    # A shared producing call can lack its own index even when proposals supply one.
+    producer_id = producer.call_id if producer is not None else None
+    if producer_id is not None:
+        indices.add(producer_backends.get(producer_id))
     indices.discard(None)
     if len(indices) > 1:
         raise TraceExportError("conflicting proposal backend indices")
+    if producer_id is not None and indices:
+        producer_backends[producer_id] = indices.pop()
     return lineage
 
 
@@ -126,6 +142,7 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
     parents: dict[str, str | None] = {}
     lineages = {}
     calls_by_id: dict[str, CallLineage] = {}
+    producer_backends: dict[str, int] = {}
     for row in rows:
         if not isinstance(row, Mapping):
             raise TraceExportError("history row must be an object")
@@ -137,7 +154,7 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
         parent = row.get("parent_id")
         if parent is not None and (not isinstance(parent, str) or not parent):
             raise TraceExportError("invalid parent identity")
-        lineage = _validated_lineage(row, pid, parent)
+        lineage = _validated_lineage(row, pid, parent, producer_backends)
         for call in lineage.calls:
             if call.call_id is None:
                 continue
@@ -169,6 +186,11 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
     for pid, row in by_id.items():
         parent = parents[pid]
         lineage = lineages[pid]
+        for order, inspiration in enumerate(lineage.inspirations):
+            if inspiration.order != order:
+                raise TraceExportError("invalid inspiration order")
+            if inspiration.program_id == pid or inspiration.program_id not in by_id:
+                raise TraceExportError("invalid inspiration reference")
         metadata = row.get("metadata")
         metadata = metadata if isinstance(metadata, Mapping) else {}
         for candidate_type in (lineage.candidate_type, metadata.get("candidate_type")):

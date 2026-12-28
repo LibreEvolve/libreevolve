@@ -325,3 +325,72 @@ def test_invalid_stored_call_id():
 def test_invalid_lineage_evidence_is_not_missing(fields):
     with pytest.raises(TraceExportError):
         export_history_jsonl([row("root"), row("child", "root", **fields)])
+
+
+@pytest.mark.parametrize("mode", ["derived", "stored_only", "metadata_backend"])
+@pytest.mark.parametrize("role", ["mutation", None])
+def test_shared_producer_backend_must_agree(mode, role):
+    def sibling(pid, backend):
+        child = row(pid, "root", metadata={"backend_idx": backend, "llm_calls": [
+            {"id": "shared", "role": role}, {"role": "review"}]})
+        if mode == "stored_only":
+            child["metadata"] = {"proposal_lineage": record_lineage(child)}
+        elif mode == "metadata_backend":
+            record_lineage(child)["backend_idx"] = None
+        return child
+
+    rows = [row("root"), sibling("a", None), sibling("b", 0), sibling("c", None)]
+    assert export_history_jsonl(rows + [sibling("d", 0)])
+    with pytest.raises(TraceExportError, match="backend"):
+        export_history_jsonl(rows + [sibling("d", 1)])
+
+
+def test_shared_auxiliary_calls_do_not_bind_proposal_backends():
+    calls = [{"id": "earlier"}, {"role": "mutation"}, {"id": "review", "role": "review"}]
+    assert export_history_jsonl([row("root"), row("a", "root", metadata={
+        "backend_idx": 0, "llm_calls": calls}), row("b", "root", metadata={
+        "backend_idx": 1, "llm_calls": calls})])
+
+
+@pytest.mark.parametrize("mode", ["derived", "stored_only", "both"])
+@pytest.mark.parametrize("invalid", ["child", "missing"])
+def test_inspirations_must_reference_other_programs(mode, invalid):
+    selection = {"selected_program_ids": ["later"]}
+    child = row("child", "root", metadata={"inspiration_selection": selection})
+    if mode != "derived":
+        stored = record_lineage(child)
+        if mode == "stored_only":
+            del child["metadata"]["inspiration_selection"]
+    rows = [child, row("root"), row("later")]
+    assert export_history_jsonl(rows)
+    if mode == "stored_only":
+        stored["inspirations"][0]["program_id"] = invalid
+    else:
+        selection["selected_program_ids"] = [invalid]
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("selection", [7, {"selected_program_ids": "root"},
+                                       {"selected_program_ids": [7]}])
+def test_malformed_inspiration_selection_rejected(selection):
+    child = row("child", "root", metadata={"inspiration_selection": selection})
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl([row("root"), child])
+
+
+def test_recorded_inspirations_must_match_supplied_selection():
+    selection = {"selected_program_ids": ["a", "b"]}
+    child = row("child", "root", metadata={"inspiration_selection": selection})
+    record_lineage(child)
+    selection["selected_program_ids"].reverse()
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl([row("root"), row("a"), row("b"), child])
+
+
+def test_recorded_inspiration_order_must_be_sequential():
+    child = row("child", "root", metadata={
+        "inspiration_selection": {"selected_program_ids": ["other"]}})
+    record_lineage(child)["inspirations"][0]["order"] = 1
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl([row("root"), row("other"), child])

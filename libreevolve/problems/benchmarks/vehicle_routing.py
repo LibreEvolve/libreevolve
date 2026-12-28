@@ -3,10 +3,10 @@
 Coordinates use Euclidean distance; travel speed is one distance unit per time
 unit. Vehicles depart their assigned depot at time zero and return to it after
 service. A time window bounds the start of service, inclusively; early arrivals
-wait. Each Euclidean leg is rounded to a float, then elapsed time is accumulated
-exactly from those leg values and the supplied service and ready times. Reported
-times are rounded to floats. Demands are non-negative deliveries accumulated
-over the whole route.
+wait. Each Euclidean leg is rounded to a float, then summed exactly for route and
+fleet distances. Elapsed time uses the same legs and exact service and ready
+times. Reported distances and times are rounded to floats. Demands are
+non-negative deliveries accumulated over the whole route.
 Routes list customer IDs only, and each vehicle can have at most one route.
 Invalid maps raise ValueError; invalid tours return a verdict without partial
 metrics. Empty routes are allowed and do not count as used vehicles.
@@ -130,10 +130,12 @@ def _validate_map(case: RoutingMap) -> tuple[dict, dict, dict]:
     return depots, customers, vehicles
 
 
-def _distance(x1: float, y1: float, x2: float, y2: float) -> float:
+def _distance(x1: float, y1: float, x2: float, y2: float) -> Fraction:
     """Subtract coordinates exactly before rounding the displacement for hypot."""
-    return math.hypot(float(Fraction(x1) - Fraction(x2)),
-                      float(Fraction(y1) - Fraction(y2)))
+    dx = float(Fraction(x1) - Fraction(x2))
+    dy = float(Fraction(y1) - Fraction(y2))
+    # Fraction preserves the rounded leg and raises OverflowError for infinity.
+    return Fraction(math.hypot(dx, dy))
 
 
 def check_tours(case: RoutingMap, tours: Sequence[Route]) -> TourResult:
@@ -177,12 +179,12 @@ def check_tours(case: RoutingMap, tours: Sequence[Route]) -> TourResult:
 
     try:
         results = []
-        total = 0.0
+        total = Fraction(0)
         for route in snapshot:
             depot = depots[route.depot_id]
             vehicle = vehicles[route.vehicle_id]
             x, y = depot.x, depot.y
-            distance = 0.0
+            distance = Fraction(0)
             time = Fraction(0)
             load = Fraction(0)
             integer_load = True
@@ -190,16 +192,14 @@ def check_tours(case: RoutingMap, tours: Sequence[Route]) -> TourResult:
             for stop in route.stops:
                 customer = customers[stop]
                 leg = _distance(customer.x, customer.y, x, y)
-                if not math.isfinite(leg):
-                    return invalid("non_finite_simulation")
                 distance += leg
-                arrival = time + Fraction(leg)
+                arrival = time + leg
                 start = max(arrival, Fraction(customer.ready))
                 waiting = start - arrival
                 time = start + Fraction(customer.service)
                 load += Fraction(customer.demand)
                 integer_load = integer_load and type(customer.demand) is int
-                if not all(math.isfinite(v) for v in (leg, distance, arrival, start, waiting, time)):
+                if not all(math.isfinite(v) for v in (arrival, start, waiting, time)):
                     return invalid("non_finite_simulation")
                 if load > vehicle.capacity:
                     return invalid("capacity")
@@ -209,17 +209,15 @@ def check_tours(case: RoutingMap, tours: Sequence[Route]) -> TourResult:
                                         float(start), float(time)))
                 x, y = customer.x, customer.y
             leg = _distance(depot.x, depot.y, x, y)
-            if not math.isfinite(leg):
-                return invalid("non_finite_simulation")
             distance += leg
-            time += Fraction(leg)
+            time += leg
             total += distance
-            if not all(math.isfinite(v) for v in (leg, distance, time, total)):
-                return invalid("non_finite_simulation")
             reported_load = int(load) if integer_load else float(load)
             if not math.isfinite(reported_load):
                 return invalid("non_finite_simulation")
-            results.append(RouteResult(route.vehicle_id, distance, float(time), reported_load, tuple(stops)))
+            results.append(RouteResult(route.vehicle_id, float(distance), float(time),
+                                       reported_load, tuple(stops)))
+        total_distance = float(total)
     except OverflowError:
         return invalid("non_finite_simulation")
-    return TourResult(True, None, total, sum(bool(route.stops) for route in snapshot), tuple(results))
+    return TourResult(True, None, total_distance, sum(bool(route.stops) for route in snapshot), tuple(results))

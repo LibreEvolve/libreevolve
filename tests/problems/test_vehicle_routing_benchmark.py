@@ -1,4 +1,5 @@
 import copy
+import sys
 from dataclasses import replace
 
 import pytest
@@ -163,3 +164,35 @@ def test_mixed_coordinate_difference_on_both_legs():
     result = check_tours(case, tours)
     assert result.valid and result.total_distance == 2
     assert result.routes[0].distance == 2 and result.routes[0].return_time == 2
+
+
+@pytest.mark.parametrize("route_count,unit_steps", [(1, 4), (3, 2)])
+def test_short_legs_survive_distance_accumulation(route_count, unit_steps):
+    vehicles = tuple(Vehicle(str(i), "d", 0) for i in range(route_count))
+    routes = [Route(v.id, "d", tuple(f"{v.id}-{j}" for j in range(unit_steps + 1)))
+              for v in vehicles]
+    customers = tuple(Customer(stop, 2**53, j % 2, 0, 0, 2**55, 0)
+                      for route in routes for j, stop in enumerate(route.stops))
+    result = check_tours(RoutingMap((Depot("d", 0, 0),), customers, vehicles), routes)
+
+    assert result.valid
+    expected = 2**54 + unit_steps
+    for route in result.routes:
+        assert route.distance == route.return_time == float(expected)
+    # Two extra units round away per route but six round to eight across three routes.
+    assert result.total_distance == float(route_count * expected)
+
+
+@pytest.mark.parametrize("longest_first", [True, False])
+def test_fleet_overflow_is_independent_of_route_order(longest_first):
+    limit = sys.float_info.max
+    customers = tuple(Customer(str(i), x, 0, 0, 0, limit, 0)
+                      for i, x in enumerate((limit / 2, 2**968, 2**968)))
+    vehicles = tuple(Vehicle(c.id, "d", 0) for c in customers)
+    case = RoutingMap((Depot("d", 0, 0),), customers, vehicles)
+    routes = [Route(c.id, "d", (c.id,)) for c in customers]
+    result = check_tours(case, routes if longest_first else routes[::-1])
+
+    assert not result.valid and result.issue == "non_finite_simulation"
+    assert result.total_distance is None and result.used_vehicles is None
+    assert result.routes == ()

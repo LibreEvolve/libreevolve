@@ -186,7 +186,11 @@ offline tests and the "Available today" lists are updated.
   and a fresh run-local incumbent path. Before expiry, callers can capture a
   complete length-and-SHA-256 witnessed snapshot and independently recompute
   its score over the retained bytes. Recovery preserves the last verified
-  snapshot and reports absent, partial, stale, or mismatched records otherwise.
+  snapshot. Without one, a missing file is `absent` and an inaccessible or
+  replaced destination is `partial`. An uncaptured file is `partial` before
+  expiry and `stale` afterward. A failed capture can give a more specific
+  reason such as `score_mismatch`. After close, recovery uses only the
+  verified snapshot or the last capture result (defaulting to `absent`).
   The caller must supply an independent verifier, serialize capture with its
   completion records, close the budget (or use it as a context manager) to
   release its pinned directory handle, and clean up the destination. Process launch, budget

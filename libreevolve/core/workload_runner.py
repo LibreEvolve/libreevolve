@@ -19,6 +19,7 @@ from typing import Literal
 
 from libreevolve.core.artifact_source_identity import (
     MAX_READ_BYTES,
+    ArtifactSourceSelection,
     ArtifactSourceSelectionError,
     canonical_sha256,
     read_selected_artifact,
@@ -117,21 +118,12 @@ class WorkloadBudget:
             raise ValueError('verifier must be callable')
         if self._directory_handle is None:
             raise ValueError('workload budget is closed')
+        source = self._select_incumbent()
+        if isinstance(source, IncumbentResult):
+            return self._record(source)
         if self._clock() >= self.deadline:
             return self._record(IncumbentResult('stale'))
-        try:
-            if _directory_key(self.incumbent_artifact_path.parent) != self._directory_identity:
-                return self._record(IncumbentResult('partial'))
-            selected, skipped = select_artifact_sources(
-                self.incumbent_artifact_path.parent, ['incumbent'], max_files=1
-            )
-        except (ArtifactSourceSelectionError, OSError):
-            return self._record(IncumbentResult('partial'))
-        if not selected:
-            return self._record(IncumbentResult('partial' if skipped else 'absent'))
-        if _identity_key(selected[0].root_identity) != self._directory_identity:
-            return self._record(IncumbentResult('partial'))
-        read = read_selected_artifact(selected[0], max_bytes=self.max_bytes)
+        read = read_selected_artifact(source, max_bytes=self.max_bytes)
         if not read.ok or read.data is None:
             return self._record(IncumbentResult('partial'))
         if len(read.data) != witness.size:
@@ -150,6 +142,24 @@ class WorkloadBudget:
         self._verified = result
         return self._record(result)
 
+    def _select_incumbent(self) -> ArtifactSourceSelection | IncumbentResult:
+        """Check the pinned destination without reading incumbent bytes."""
+        root = self.incumbent_artifact_path.parent
+        try:
+            if _directory_key(root) != self._directory_identity:
+                return IncumbentResult('partial')
+            selected, skipped = select_artifact_sources(root, ['incumbent'], max_files=1)
+            # An empty selection has no root snapshot to check for replacement.
+            if _directory_key(root) != self._directory_identity:
+                return IncumbentResult('partial')
+        except (ArtifactSourceSelectionError, OSError):
+            return IncumbentResult('partial')
+        if not selected:
+            return IncumbentResult('partial' if skipped else 'absent')
+        if _identity_key(selected[0].root_identity) != self._directory_identity:
+            return IncumbentResult('partial')
+        return selected[0]
+
     def _record(self, result: IncumbentResult) -> IncumbentResult:
         self._last = result
         return result
@@ -158,13 +168,14 @@ class WorkloadBudget:
         """Return the last verified snapshot, or a reason it cannot be recovered."""
         if self._verified is not None:
             return self._verified
-        if self._last.status == 'absent' and self._clock() >= self.deadline:
-            try:
-                if self.incumbent_artifact_path.exists():
-                    return IncumbentResult('stale')
-            except OSError:
-                return IncumbentResult('partial')
-        return self._last
+        if self._directory_handle is None:
+            return self._last
+        source = self._select_incumbent()
+        if isinstance(source, IncumbentResult):
+            return source
+        if self._last.status != 'absent':
+            return self._last
+        return IncumbentResult('stale' if self._clock() >= self.deadline else 'partial')
 
 
 def prepare_workload(

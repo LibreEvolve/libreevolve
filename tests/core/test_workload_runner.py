@@ -1,7 +1,6 @@
 from hashlib import sha256
 import math
 import os
-from pathlib import Path
 
 import pytest
 
@@ -202,15 +201,88 @@ def test_context_manager_closes_budget(tmp_path):
         run.capture(witness(b'1', 1), verify)
 
 
-def test_recover_inaccessible_path_is_partial(tmp_path, monkeypatch):
+def test_expired_capture_tracks_missing_and_late_incumbent(tmp_path):
     clock = Clock()
-    run = prepare_workload('inner_search', 1, 20, tmp_path, clock=clock)
-    clock.now = 11
-    def denied(_):
-        raise PermissionError('inaccessible')
-    monkeypatch.setattr(Path, 'exists', denied)
-    assert run.recover().status == 'partial'
-    run.close()
+    with prepare_workload('inner_search', 1, 20, tmp_path, clock=clock) as run:
+        clock.now = run.deadline
+        def forbidden(_):
+            pytest.fail('expired capture reached verifier')
+
+        assert run.capture(witness(b'1', 1), forbidden).status == 'absent'
+        assert run.recover().status == 'absent'
+        run.incumbent_artifact_path.write_bytes(b'1')
+        assert run.recover().status == 'stale'
+        assert run.capture(witness(b'1', 1), forbidden).status == 'stale'
+        run.incumbent_artifact_path.unlink()
+        assert run.recover().status == 'absent'
+
+
+def test_uncaptured_file_is_partial_until_expiry(tmp_path):
+    clock = Clock()
+    with prepare_workload('ml_training', 1, 20, tmp_path, clock=clock) as run:
+        assert run.capture(witness(b'123', 123), verify).status == 'absent'
+        run.incumbent_artifact_path.write_bytes(b'1')
+        assert run.recover().status == 'partial'
+        clock.now = run.deadline
+        assert run.recover().status == 'stale'
+
+
+@pytest.mark.parametrize('problem', ['denied', 'replaced', 'during_selection', 'symlink'])
+def test_unusable_destination_is_partial_even_after_expiry(tmp_path, monkeypatch, problem):
+    import libreevolve.core.workload_runner as runner
+
+    clock = Clock()
+    with prepare_workload('inner_search', 1, 20, tmp_path, clock=clock) as run:
+        path = run.incumbent_artifact_path
+        root = path.parent
+
+        def replace():
+            root.rename(tmp_path / 'original')
+            root.mkdir()
+
+        if problem == 'denied':
+            scan = os.scandir
+            def denied(directory):
+                if directory == root:
+                    raise PermissionError('inaccessible')
+                return scan(directory)
+            monkeypatch.setattr(os, 'scandir', denied)
+        elif problem == 'during_selection':
+            select = runner.select_artifact_sources
+            def redirected(*args, **kwargs):
+                replace()
+                return select(*args, **kwargs)
+            monkeypatch.setattr(runner, 'select_artifact_sources', redirected)
+        elif problem == 'replaced':
+            replace()
+            path.write_bytes(b'1')
+        else:
+            path.symlink_to(tmp_path / 'missing')
+
+        assert run.recover().status == 'partial'
+        clock.now = run.deadline
+        assert run.recover().status == 'partial'
+        assert run.capture(witness(b'1', 1), verify).status == 'partial'
+
+
+def test_closed_budget_ignores_late_file(tmp_path):
+    clock = Clock()
+    with prepare_workload('inner_search', 1, 20, tmp_path, clock=clock) as run:
+        assert run.capture(witness(b'1', 1), verify).status == 'absent'
+    clock.now = run.deadline
+    run.incumbent_artifact_path.write_bytes(b'1')
+    assert run.recover().status == 'absent'
+
+
+def test_verified_snapshot_survives_missing_file_at_expiry(tmp_path):
+    clock = Clock()
+    with prepare_workload('inner_search', 1, 20, tmp_path, clock=clock) as run:
+        run.incumbent_artifact_path.write_bytes(b'1')
+        snapshot = run.capture(witness(b'1', 1), verify)
+        run.incumbent_artifact_path.unlink()
+        clock.now = run.deadline
+        assert run.capture(witness(b'1', 1), verify).status == 'absent'
+        assert run.recover() == snapshot
 
 
 @pytest.mark.parametrize('elapsed,expected', [(2, 3), (5, None), (6, None)])

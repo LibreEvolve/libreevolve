@@ -158,8 +158,8 @@ as a hash by default (`provider_response_retention_mode: hash_only`). See
 
 `llm_role_routes` (default `{}`) gives a role family its own route through
 the configured backends. Its keys are the roles `mutation`, `critique`,
-`feedback` and `meta_prompt`; a label such as `feedback:correctness` uses the
-`feedback` route. Each route accepts:
+`feedback`, `meta_prompt` and `planner`; a label such as
+`feedback:correctness` uses the `feedback` route. Each route accepts:
 
 | Key | Meaning |
 |---|---|
@@ -187,8 +187,8 @@ behaviour. A role cannot be configured in both `llm_role_routes` and
 block.
 
 Current limits:
-- Nothing in the run loop calls the `critique` role yet, so a `critique` route
-  has no effect.
+- Nothing in the run loop calls the `planner` or `critique` role yet, so these
+  routes have no effect on the loop.
 - The manifest's config summary does not list the routes.
 - Prompt-token-counter discovery for the mutation role uses
   `llm_role_backend_indices`, not the mutation route.

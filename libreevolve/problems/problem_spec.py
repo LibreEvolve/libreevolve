@@ -79,7 +79,7 @@ class ObjectiveSpec:
             raise ValueError("objective name must be a valid metric identifier")
         if self.name in RESERVED_OBJECTIVE_NAMES:
             raise ValueError(f"objective name {self.name!r} is reserved")
-        if self.direction not in OBJECTIVE_DIRECTIONS:
+        if not isinstance(self.direction, str) or self.direction not in OBJECTIVE_DIRECTIONS:
             raise ValueError(
                 f"objective {self.name!r} direction must be 'maximize' or 'minimize'"
             )
@@ -91,7 +91,7 @@ class ObjectiveSpec:
         if lo >= hi:
             raise ValueError(f"objective {self.name!r} bounds must be strictly increasing")
         object.__setattr__(self, "bounds", (lo, hi))
-        if self.source not in OBJECTIVE_SOURCES:
+        if not isinstance(self.source, str) or self.source not in OBJECTIVE_SOURCES:
             raise ValueError(
                 f"objective {self.name!r} source must be 'evaluator' or 'final_fitness'"
             )

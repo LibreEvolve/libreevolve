@@ -38,6 +38,8 @@ def _payoffs(value: object) -> np.ndarray:
         # Inspect original scalars before NumPy promotion can lose precision.
         original = np.asarray(value, dtype=object)
         for item in original.flat:
+            if isinstance(item, np.ndarray) and item.ndim == 0:
+                item = item[()]
             if isinstance(item, Integral) and int(float(item)) != int(item):
                 raise ValueError("integer payoffs must be exactly representable as floats")
             if (isinstance(item, (float, np.floating)) and np.isfinite(item)

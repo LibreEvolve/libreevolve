@@ -42,36 +42,33 @@ def test_scores_preserve_small_terms_when_large_rewards_cancel():
     assert result.external_regret == (1, large)
 
 
+def unexpected_callback(*args):
+    pytest.fail("policy called before payoff validation")
+
+
 @pytest.mark.parametrize("payoffs", [
     [[[2**53], [2**53 + 1]], [[-(2**53)], [-(2**53)]]],
     [[[2**53], [2**53 + 1]], [[0.0], [0.0]]],
+    [[[np.array(2**53)], [np.array(2**53 + 1)]], [[-(2**53)], [-(2**53)]]],
 ])
 def test_lossy_integer_payoffs_rejected_before_callbacks(payoffs):
-    calls = []
-    def select(state, rng):
-        calls.append(True)
-        return 0
     with pytest.raises(ValueError, match="payoffs"):
-        run_game(payoffs, 1, 0, (select, select), (update, update), ({}, {}))
-    assert not calls
+        run_game(payoffs, 1, 0, (unexpected_callback,) * 2, (unexpected_callback,) * 2, ({}, {}))
 
 
 @pytest.mark.skipif(np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant,
                     reason="longdouble has no extra precision")
-@pytest.mark.parametrize("as_array", [False, True])
-def test_lossy_wide_float_payoffs_rejected_before_callbacks(as_array):
+@pytest.mark.parametrize("representation", ["scalars", "matrix", "zero_dimensional"])
+def test_lossy_wide_float_payoffs_rejected_before_callbacks(representation):
     d = np.longdouble(2) ** -60
     payoffs = [[[np.longdouble(1) + d], [np.longdouble(1) + 2*d]],
                [[-1], [-1]]]
-    if as_array:
+    if representation == "zero_dimensional":
+        payoffs[0] = [[np.array(row[0])] for row in payoffs[0]]
+    elif representation == "matrix":
         payoffs = np.array(payoffs, dtype=np.longdouble)
-    calls = []
-    def select(state, rng):
-        calls.append(True)
-        return 0
     with pytest.raises(ValueError, match="payoffs"):
-        run_game(payoffs, 1, 0, (select, select), (update, update), ({}, {}))
-    assert not calls
+        run_game(payoffs, 1, 0, (unexpected_callback,) * 2, (unexpected_callback,) * 2, ({}, {}))
 
 
 def test_exact_wide_float_payoffs_are_accepted():

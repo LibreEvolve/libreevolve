@@ -79,6 +79,13 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_offline_reward_gate_is_listed_as_available_today():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1]
+    available = plugins.split("Available today:", 1)[1].split("- Planned:", 1)[0]
+    assert "libreevolve/plugins/adaptive_reward_shaping.py" in available
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

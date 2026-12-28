@@ -81,6 +81,24 @@ def test_regression_rolls_back_and_restores_previous_rule():
     assert gate.active_rule is None
 
 
+@pytest.mark.parametrize("direction", ["maximize", "minimize"])
+@pytest.mark.parametrize("higher_reward", [1, 2])
+def test_validation_rolls_back_lost_strict_order(direction, higher_reward):
+    gate = AdaptiveRewardGate(direction)
+    assert gate.promote("one", *evidence()).accepted
+    assert gate.promote("two", *evidence()).accepted
+    control = [obs("a", 1, 1), obs("b", 1, 1), obs("c", 2, 2)]
+    proposed = [obs("c", 2, 3), obs("a", 1, 2), obs("b", 1, 0)]
+    assert gate.validate(control, proposed, rule="two").accepted
+
+    proposed[0] = replace(proposed[0], shaped=higher_reward)
+    decision = gate.validate(control, proposed, rule="two")
+    assert not decision.accepted and decision.reason == "ordering_changed"
+    assert (decision.total, decision.control_valid, decision.proposed_valid) == (3, 3, 3)
+    assert gate.decisions[-1] == decision
+    assert gate.active_rule == "one"
+
+
 def test_invalid_monitoring_does_not_trigger_rollback():
     gate = AdaptiveRewardGate("maximize")
     control, proposed = evidence()

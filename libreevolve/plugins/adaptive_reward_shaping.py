@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from itertools import pairwise
 from math import isfinite
 from threading import RLock
 from typing import Sequence
@@ -34,6 +35,15 @@ class Decision:
     total: int
     control_valid: int
     proposed_valid: int
+
+
+def _ordering_changed(values: list[tuple[float, float]]) -> bool:
+    # Tuple sorting puts each group's maximum next to the next group's minimum.
+    # Minimization reverses both comparisons, so the same check applies.
+    return any(
+        primary < next_primary and shaped >= next_shaped
+        for (primary, shaped), (next_primary, next_shaped) in pairwise(sorted(values))
+    )
 
 
 class AdaptiveRewardGate:
@@ -122,25 +132,10 @@ class AdaptiveRewardGate:
                 return self._record(False, reason, total, cv, pv)
             if pv < cv:
                 return self._record(False, "validity_regression", total, cv, pv)
-            # Sorting by primary makes the lowest shaped value of each group
-            # sufficient to check against the maximum of all preceding groups.
-            values.sort()
             if len({primary for primary, _ in values}) < 2:
                 return self._record(False, "insufficient_ordering_evidence", total, cv, pv)
-            previous_max = None
-            group_primary = None
-            group_max = None
-            for primary, shaped in values:
-                # Both directions require shaped scores to rise with primary:
-                # minimization reverses both comparisons together.
-                if primary != group_primary:
-                    if group_max is not None:
-                        previous_max = group_max if previous_max is None else max(previous_max, group_max)
-                    group_primary, group_max = primary, shaped
-                else:
-                    group_max = max(group_max, shaped)
-                if previous_max is not None and shaped <= previous_max:
-                    return self._record(False, "ordering_changed", total, cv, pv)
+            if _ordering_changed(values):
+                return self._record(False, "ordering_changed", total, cv, pv)
             self._previous, self._active = self._active, rule
             return self._record(True, "promoted", total, cv, pv)
 
@@ -152,12 +147,16 @@ class AdaptiveRewardGate:
                 return self._record(False, "no_active_rule")
             if rule != self._active:
                 return self._record(False, "stale_rule")
-            reason, total, cv, pv, _ = self._evidence(control, proposed)
+            reason, total, cv, pv, values = self._evidence(control, proposed)
             if reason:
                 return self._record(False, reason, total, cv, pv)
             if not cv:
                 return self._record(False, "insufficient_valid_control", total, cv, pv)
             if pv < cv:
-                self._active, self._previous = self._previous, None
-                return self._record(False, "validity_regression", total, cv, pv)
-            return self._record(True, "validated", total, cv, pv)
+                reason = "validity_regression"
+            elif _ordering_changed(values):
+                reason = "ordering_changed"
+            else:
+                return self._record(True, "validated", total, cv, pv)
+            self._active, self._previous = self._previous, None
+            return self._record(False, reason, total, cv, pv)

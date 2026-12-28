@@ -228,6 +228,11 @@ offline tests and the "Available today" lists are updated.
   [fictional duplicate-admission replay](research/thetaevolve/README.md#mock-duplicate-admission-replay)
   validates and replays pre-scored batch slots; it is not a plugin adapter or
   evidence of ThetaEvolve parity.
+- Available today: the offline reward shaping gate
+  (`libreevolve/plugins/adaptive_reward_shaping.py`) checks supplied paired
+  observations before promoting a rule. It rolls back on a later loss of
+  validity or strict primary ordering. It does not execute rules, train
+  models or change archive fitness.
 - Planned: an optional, separately installed plugin interface, including
   ThetaEvolve-style extensions. Plugins will not be part of the default install
   or the offline CI lane.

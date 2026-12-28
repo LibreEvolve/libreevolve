@@ -59,6 +59,19 @@ def test_duplicate_normalized_lock_paths_are_invalid(example, paths):
     }
 
 
+@pytest.mark.parametrize("path", [
+    "./toolchain.lock", "deps//other.lock", "/other.lock", "deps/other.lock/",
+    "deps/./other.lock", "deps/../other.lock", "../other.lock",
+])
+def test_noncanonical_lock_components_are_invalid(example, path):
+    validator, record = example
+    lock = record["dependency_locks"][0]
+    record["dependency_locks"].append(dict(lock, path=path))
+    assert validator.evaluate("", "", {"candidate_runner": record}) == {
+        "score": 0.0, "is_valid": False,
+    }
+
+
 @pytest.mark.parametrize(("path", "value"), [
     (("candidate_runner",), []),
     (("candidate_runner",), "bad"),

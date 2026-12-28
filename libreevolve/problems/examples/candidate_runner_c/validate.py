@@ -40,6 +40,7 @@ def _locks_match(execution: dict) -> bool:
             not isinstance(path, str)
             or not path
             or path != unicodedata.normalize("NFC", path.replace("\\", "/"))
+            or any(part in ("", ".", "..") for part in path.split("/"))
             or path in paths
             or entry.get("status") != "match"
             or not isinstance(expected, str)

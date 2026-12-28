@@ -1,0 +1,120 @@
+"""Exact metric-closure TSP oracle for small undirected multigraphs.
+
+Vertices are integers 0..n-1. Edges are [u, v] or [u, v, weight],
+with a default weight of one. Weight inputs use the neighboring MAX-k-CUT
+verifier's exact rational conventions (including exact binary floats).
+The position of each edge in the returned tuple is its identity; parallel
+edges are retained even when they do not affect shortest paths.
+
+The returned tour starts and ends at zero and visits each vertex once.
+Among minimum-cost tours it is the lexicographically smallest such tuple.
+This is an unconstrained metric tour oracle, not a gadget reduction verifier.
+"""
+
+from dataclasses import dataclass
+from fractions import Fraction
+from itertools import islice
+from typing import Iterable, Mapping
+
+from .gadget_verifier import GadgetInputError, _as_int, _parse_rational
+
+MAX_VERTICES = 10
+MAX_EDGES = 512
+
+
+class MetricTSPInputError(ValueError):
+    """The graph is malformed, disconnected, or exceeds the oracle's bounds."""
+
+
+@dataclass(frozen=True)
+class MetricTour:
+    """Immutable input edges, shortest-path distances, and optimal tour."""
+
+    edges: tuple[tuple[int, int, Fraction], ...]
+    distances: tuple[tuple[Fraction, ...], ...]
+    tour: tuple[int, ...]
+    cost: Fraction
+
+
+def _bounded_list(value: object, limit: int, where: str) -> list:
+    tolist = getattr(value, "tolist", None)
+    if callable(tolist):
+        value = tolist()
+    if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Iterable):
+        raise MetricTSPInputError(f"{where} must be a sequence")
+    items = list(islice(value, limit + 1))
+    if len(items) > limit:
+        raise MetricTSPInputError(f"{where} exceeds the limit of {limit}")
+    return items
+
+
+def solve_metric_tsp(n: object, edges: object) -> MetricTour:
+    """Validate a bounded multigraph and solve its metric-closure tour exactly.
+
+    Raises MetricTSPInputError for invalid input. At most MAX_VERTICES vertices
+    and MAX_EDGES edges are supported. Loops and disconnected graphs are
+    rejected. The dynamic program takes O(n^2 2^n) states/transitions.
+    """
+    try:
+        count = _as_int(n, "n")
+        if not 2 <= count <= MAX_VERTICES:
+            raise MetricTSPInputError(f"n must be between 2 and {MAX_VERTICES}")
+        rows = _bounded_list(edges, MAX_EDGES, "edges")
+        if not rows:
+            raise MetricTSPInputError("at least one edge is required")
+        parsed = []
+        for i, row in enumerate(rows):
+            items = _bounded_list(row, 3, f"edges[{i}]")
+            if len(items) not in (2, 3):
+                raise MetricTSPInputError(f"edges[{i}] must have two or three items")
+            u = _as_int(items[0], f"edges[{i}][0]")
+            v = _as_int(items[1], f"edges[{i}][1]")
+            if not (0 <= u < count and 0 <= v < count) or u == v:
+                raise MetricTSPInputError(f"edges[{i}] has invalid endpoints")
+            weight = _parse_rational(items[2], f"edges[{i}][2]") if len(items) == 3 else Fraction(1)
+            if weight <= 0:
+                raise MetricTSPInputError(f"edges[{i}] weight must be positive")
+            parsed.append((u, v, weight))
+    except GadgetInputError as exc:
+        raise MetricTSPInputError(str(exc)) from exc
+
+    dist: list[list[Fraction | None]] = [[None] * count for _ in range(count)]
+    for i in range(count):
+        dist[i][i] = Fraction(0)
+    for u, v, weight in parsed:
+        old = dist[u][v]
+        if old is None or weight < old:
+            dist[u][v] = dist[v][u] = weight
+    for k in range(count):
+        for i in range(count):
+            for j in range(count):
+                left, right = dist[i][k], dist[k][j]
+                if left is not None and right is not None:
+                    candidate = left + right
+                    if dist[i][j] is None or candidate < dist[i][j]:
+                        dist[i][j] = candidate
+    if any(value is None for row in dist for value in row):
+        raise MetricTSPInputError("graph is disconnected")
+    metric = tuple(tuple(value for value in row if value is not None) for row in dist)
+
+    # Each state retains the cheapest prefix, breaking ties lexicographically.
+    states: dict[tuple[int, int], tuple[Fraction, tuple[int, ...]]] = {
+        (1, 0): (Fraction(0), (0,))
+    }
+    for mask in range(1, 1 << count, 2):
+        for last in range(count):
+            state = states.get((mask, last))
+            if state is None:
+                continue
+            cost, path = state
+            for nxt in range(1, count):
+                if mask & (1 << nxt):
+                    continue
+                key = (mask | (1 << nxt), nxt)
+                candidate = (cost + metric[last][nxt], (*path, nxt))
+                if key not in states or candidate < states[key]:
+                    states[key] = candidate
+    full = (1 << count) - 1
+    cost, tour = min((value + metric[last][0], (*path, 0))
+                     for (mask, last), (value, path) in states.items() if mask == full)
+    return MetricTour(tuple(parsed), metric, tour, cost)

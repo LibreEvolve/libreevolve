@@ -346,6 +346,8 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  An offline three-tier storage simulator scores caller-supplied synthetic traces;
+  it is not a registered example or a measurement of real devices.
   An exact rational 2D star-discrepancy utility supports up to 64 points;
   a runnable low-discrepancy example is not yet bundled.
   A standalone cache-policy simulator supports set-associative traces and a

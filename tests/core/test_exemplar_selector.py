@@ -184,3 +184,38 @@ def test_signature_change_after_comment_keeps_python_rows(newline, separator):
     guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
     renamed = 'import random\ndef other(y=2):\n    return y * 7\n'
     assert guard.check({}, {'other.py': renamed})['action'] == 'rejected'
+
+
+@pytest.mark.parametrize('body', [
+    '    log(x)\n    process(x)\n',
+    '    process(x)\n    log(x)\n',
+])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_shorter_definition_guarded_on_either_side_of_edit(body, reverse):
+    longer = 'import math\nclass Engine:\n    @staticmethod\n    async def run(x):\n' + (
+        ''.join('    ' + line for line in body.splitlines(keepends=True)))
+    shorter = longer.replace('        log(x)\n', '')
+    before, after = (shorter, longer) if reverse else (longer, shorter)
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    copied = 'import random\n@staticmethod\nasync def other(y):\n    process(y)\n'
+    assert guard.check({}, {'other.py': copied})['action'] == 'rejected'
+    assert guard.check({}, {'other.py': copied.replace('@staticmethod\n', '')}) is None
+
+
+@pytest.mark.parametrize('statement', ['é = 1', 'b = 7'])
+@pytest.mark.parametrize('prefix', ['', 'def run():\n    '])
+def test_guard_separates_statements_sharing_a_line(statement, prefix):
+    before = 'import math\n' + prefix + 'é = 0; b = 2\n'
+    after = 'import math\n' + prefix + 'é = 1; b = 7\n'
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    assert guard.check({}, {'other.py': statement})['action'] == 'rejected'
+
+
+def test_removing_sibling_does_not_guard_unchanged_definition():
+    after = 'import math\ndef keep():\n    return 123\n'
+    before = after + 'def removed():\n    return 456\n'
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    assert guard.check({}, {'other.py': 'def keep():\n    return 123\n'}) is None

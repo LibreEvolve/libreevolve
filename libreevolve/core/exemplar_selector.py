@@ -78,6 +78,50 @@ def _valid(record: HistoricalRecord) -> bool:
                     for k, v in record.files.items()))
 
 
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _python_regions(text: str, lines: list[str]) -> list[tuple[ast.stmt, int, int]]:
+    """Locate top-level statements, nested definitions and same-line statements."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    selected = set(tree.body)
+    for parent in ast.walk(tree):
+        for _, body in ast.iter_fields(parent):
+            if not isinstance(body, list) or not body or not isinstance(body[0], ast.stmt):
+                continue
+            for left, right in zip(body, body[1:]):
+                if left.end_lineno == right.lineno:
+                    selected.update((left, right))
+    regions = []
+    for node in ast.walk(tree):
+        if not isinstance(node, _DEFINITIONS) and node not in selected:
+            continue
+        if node.end_lineno is None or node.end_col_offset is None:
+            continue
+        start = node.lineno - 1
+        if isinstance(node, _DEFINITIONS):
+            if node.decorator_list:
+                # A parenthesized decorator expression can start below its @.
+                start = node.decorator_list[0].lineno - 1
+                while start and not lines[start].lstrip().startswith('@'):
+                    start -= 1
+        regions.append((node, start, node.end_lineno))
+    return regions
+
+
+def _statement_text(lines: list[str], node: ast.stmt, start: int, end: int) -> str:
+    # AST columns count UTF-8 bytes. Keep definition indentation until dedent
+    # so its decorators and body retain their relative indentation.
+    rows = lines[start:end]
+    rows[-1] = rows[-1].encode('utf-8')[:node.end_col_offset].decode('utf-8')
+    if not isinstance(node, _DEFINITIONS):
+        rows[0] = rows[0].encode('utf-8')[node.col_offset:].decode('utf-8')
+    return dedent(''.join(rows))
+
+
 def _changed_regions(path: str, before: str | None, after: str | None):
     """Yield changed statements for Python and changed line runs otherwise."""
     sides = (before or '', after or '')
@@ -88,36 +132,43 @@ def _changed_regions(path: str, before: str | None, after: str | None):
     else:
         lines = [side.splitlines(keepends=True) for side in sides]
     opcodes = SequenceMatcher(None, *lines, autojunk=False).get_opcodes()
-    for side, text in enumerate(sides):
-        spans = [(op[1 + side * 2], op[2 + side * 2]) for op in opcodes
-                 if op[0] != 'equal' and op[1 + side * 2] < op[2 + side * 2]]
-        if not spans:
-            continue
-        if is_python:
-            try:
-                tree = ast.parse(text)
-            except (SyntaxError, ValueError, RecursionError, MemoryError):
-                tree = None
-            if tree is not None:
-                nodes = list(tree.body)
-                nodes.extend(node for node in ast.walk(tree)
-                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                             and node not in tree.body)
-                covered = set()
-                for node in nodes:
-                    start = min([node.lineno, *(d.lineno for d in getattr(node, 'decorator_list', []))]) - 1
-                    end = node.end_lineno
-                    if end is not None:
-                        overlaps = {index for index, (a, b) in enumerate(spans)
-                                    if start < b and a < end}
-                        if overlaps:
-                            covered.update(overlaps)
-                            yield dedent(''.join(lines[side][start:end]))
-                for index, (start, end) in enumerate(spans):
-                    if index not in covered:
-                        yield dedent(''.join(lines[side][start:end]))
-                continue
-        for start, end in spans:
+    spans = [[(op[i], op[i + 1]) for op in opcodes if op[0] != 'equal' and op[i] < op[i + 1]]
+             for i in (1, 3)]
+    if is_python:
+        regions = [_python_regions(text, lines[i]) for i, text in enumerate(sides)]
+        # Match surviving definitions by unchanged header row. A deletion has
+        # no rows on the shorter side and can move the end of the definition.
+        # Carry edits across that gap without including an adjacent sibling.
+        matching_rows = {a + offset: b + offset
+                         for tag, a, end, b, _ in opcodes if tag == 'equal'
+                         for offset in range(end - a)}
+        children = {node.lineno - 1: node for node, _, _ in regions[1]
+                    if isinstance(node, _DEFINITIONS)}
+        partners = {}
+        for node, _, _ in regions[0]:
+            if isinstance(node, _DEFINITIONS):
+                child = children.get(matching_rows.get(node.lineno - 1))
+                if child is not None:
+                    partners[node] = child
+                    partners[child] = node
+
+        changed = set()
+        for side, nodes in enumerate(regions):
+            covered = set()
+            for node, start, end in nodes:
+                overlaps = {i for i, (a, b) in enumerate(spans[side]) if start < b and a < end}
+                if overlaps:
+                    covered.update(overlaps)
+                    changed.add(node)
+                    if node in partners:
+                        changed.add(partners[node])
+            spans[side] = [span for i, span in enumerate(spans[side]) if i not in covered]
+        for side, nodes in enumerate(regions):
+            for node, start, end in nodes:
+                if node in changed:
+                    yield _statement_text(lines[side], node, start, end)
+    for side, runs in enumerate(spans):
+        for start, end in runs:
             yield dedent(''.join(lines[side][start:end]))
 
 

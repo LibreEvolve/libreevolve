@@ -99,6 +99,10 @@ offline tests and the "Available today" lists are updated.
   and continue a run from one in a new run directory, restoring the archive,
   evaluation cache, RNG, budget and LLM scheduler. Prompt-bandit, plugin and
   reward state start fresh, and lookahead and meta-prompt runs are refused.
+- Available today: [`FairScheduler`](../libreevolve/distributed/fair_scheduler.py)
+  is a standalone local queue that limits pending and active jobs separately.
+  Priority aging bounds how long accepted jobs wait for dispatch when service
+  times are bounded and at least one worker keeps polling promptly.
 - Planned: an asynchronous pipeline in which proposal and evaluation overlap,
   and a controller with distributed evaluation workers, with archive and
   accounting mutations kept ordered.

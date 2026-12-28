@@ -43,6 +43,15 @@ def test_asymmetric_matrix_and_independent_denominators(matrix):
     assert build_report({**matrix, "cells": list(reversed(matrix["cells"]))}) == report
 
 
+def test_signed_delta_contract_when_all_evolvers_lose(matrix):
+    doc = " ".join(build_report.__doc__.split())
+    assert "cell score minus the matched task-agent baseline score" in doc
+
+    matrix["baselines"]["a"]["score"] = 0.5
+    report = build_report(matrix)
+    assert report["harness_benefit_max"]["a"] == pytest.approx(-0.2)
+
+
 def test_unavailable_rates_and_ceiling(matrix):
     for cell in matrix["cells"]:
         cell.pop("prompt_loaded", None)

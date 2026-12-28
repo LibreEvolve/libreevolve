@@ -118,8 +118,9 @@ def _rate(cells: list[Cell], key: Literal["prompt_loaded", "trace_adherence"]) -
 def build_report(data: MatrixInput) -> AttributionReport:
     """Validate a complete rectangular matrix and return its attribution report.
 
-    Deltas are absolute score differences. Updating is the row mean and benefit
-    is the column maximum over the supplied anchors, not a population estimate.
+    Each signed delta is the cell score minus the matched task-agent baseline
+    score. Updating is the row mean of these deltas and benefit is the column
+    maximum. Both summarize only the supplied anchors.
     Rates use each field's observed cells as its own denominator.
     """
     if not isinstance(data, Mapping):

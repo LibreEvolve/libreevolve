@@ -75,7 +75,12 @@ eval_stages:
   `speculative_pruned_count` and `max_queue_depth`.
 
 Stages of one candidate are scheduled in one process. A running stage is not
-interrupted, and stages are not overlapped across candidates.
+interrupted. The search loop does not overlap stages across candidates. A
+standalone `StagePipelineCoordinator` can overlap caller-supplied fast and
+heavy callables, with ordered release and bounded outstanding candidates; its
+heavy callable can use `StageScheduler`. It does not reserve evaluator budgets
+or dispatch work in the search loop. Closing an abandoned iterator cancels
+queued work and waits for already-running callables to finish.
 
 ## Evaluator work limits
 

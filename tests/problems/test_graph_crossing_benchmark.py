@@ -10,13 +10,15 @@ from libreevolve.problems.benchmarks.graph_crossing import (
 )
 
 
-def test_roadmap_preserves_both_standalone_benchmark_descriptions():
-    roadmap = (Path(__file__).resolve().parents[2] / 'docs' / 'roadmap.md').read_text()
+def test_roadmap_preserves_standalone_benchmark_descriptions():
+    roadmap = (Path(__file__).resolve().parents[2] / 'docs' / 'roadmap.md').read_text(encoding='utf-8')
     benchmarks = roadmap.split('### 7. Math & Systems Benchmarks', 1)[1].split('### 8.', 1)[0]
     text = ' '.join(benchmarks.split())
     assert 'Exact graph crossing utilities count adjacent-layer inversions' in text
     assert 'models do not establish graph crossing-number optima' in text
     assert 'They do not include a runnable graph crossing task' in text
+    assert 'standalone cache-policy simulator supports set-associative traces' in text
+    assert 'reference LRU policy. A runnable cache benchmark is still planned' in text
     assert 'standalone binary codebook verifier checks exact Hamming distances' in text
     assert 'optional constant weight; it is not a runnable benchmark example' in text
     assert 'standalone integer van der Waerden coloring verifier' in text

@@ -24,6 +24,7 @@ def test_issue_examples_and_eligibility():
     ([1, 2, 1], 2, False), ([-1, 1], 3, False),
     ([True, 1], 2, False), ([1.0, 1], 2, False),
     ([1] * 33, 2, False), ([1, 1], True, False),
+    (range(2**100), 2, False),
     ([1, 1], 7, False), ([1, 1], 2, 1),
     ("11", 2, False), (None, 2, False),
 ])
@@ -31,6 +32,11 @@ def test_malformed_inputs(coefficients, p, require):
     result = verify_polynomial(coefficients, p, require_primitive=require)
     assert result.status == "invalid_input"
     assert not result.eligible and result.weight is None and result.diagnostic
+
+
+def test_oversized_sequence_has_degree_diagnostic():
+    result = verify_polynomial(range(2**100), 2)
+    assert result.diagnostic == "degree must be between 1 and 31"
 
 
 def _remainder(poly, divisor, p):

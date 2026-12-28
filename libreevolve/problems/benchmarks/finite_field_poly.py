@@ -220,7 +220,11 @@ def verify_polynomial(
         return invalid("require_primitive must be a boolean")
     if not isinstance(coefficients, Sequence) or isinstance(coefficients, (str, bytes, bytearray)):
         return invalid("coefficients must be a sequence")
-    if not 2 <= len(coefficients) <= 32:
+    try:
+        length = len(coefficients)
+    except OverflowError:
+        return invalid("degree must be between 1 and 31")
+    if not 2 <= length <= 32:
         return invalid("degree must be between 1 and 31")
     if any(type(c) is not int or not 0 <= c < p for c in coefficients):
         return invalid("coefficients must be canonical integers in the field")

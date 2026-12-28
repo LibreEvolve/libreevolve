@@ -4,7 +4,9 @@ The container is centered at the origin, with vertices at side length L times
 (1, 0), (1/2, sqrt(3)/2), ..., in counterclockwise order. Each witness
 specifies a center and an exact cosine/sine rotation pair. Scalars are integers,
 Fractions, rational strings, or Quadratic values a + b*sqrt(3), with rational
-coefficients. Floating-point inputs are rejected, including rotation estimates.
+coefficients. String rationals use integers, fractions, or decimals with at
+most 64 digits per component; exponent notation is not supported. Floating-point
+inputs are rejected, including rotation estimates.
 The rotation pair must satisfy cos² + sin² = 1 exactly. Boundary contact is
 permitted. A valid result establishes only the supplied packing, not optimality
 or reproduction of a published result.
@@ -15,11 +17,17 @@ from dataclasses import dataclass
 from fractions import Fraction
 from functools import total_ordering
 from itertools import combinations
+import re
+
+
+_RATIONAL_RE = re.compile(r"[+-]?[0-9]{1,64}(?:/[0-9]{1,64}|\.[0-9]{1,64})?")
 
 
 def _rational(value: object) -> Fraction:
     if isinstance(value, bool) or not isinstance(value, (int, Fraction, str)):
         raise ValueError("expected an exact rational (floats are unsupported)")
+    if isinstance(value, str) and (len(value) > 130 or not _RATIONAL_RE.fullmatch(value)):
+        raise ValueError("invalid exact rational string")
     try:
         return Fraction(value)
     except (ValueError, ZeroDivisionError) as exc:

@@ -87,3 +87,21 @@ def test_all_container_sides(direction):
     assert verify_hexagon_packing(items, 20).valid
     items[0] = Hexagon(((19 + F(1, 10**25)) * x, (19 + F(1, 10**25)) * y), x, y)
     assert any("outside" in issue for issue in verify_hexagon_packing(items, 20).issues)
+
+
+@pytest.mark.parametrize("value", ["1e1000000000", "1e-1000000000", "9" * 65, "1/" + "9" * 65])
+def test_oversized_rational_strings_are_rejected(value):
+    assert not verify_hexagon_packing(grid(), value).valid
+    items = grid()
+    items[0] = Hexagon((value, 0))
+    assert not verify_hexagon_packing(items, 20).valid
+    items[0] = Hexagon((0, 0), value, 0)
+    assert not verify_hexagon_packing(items, 20).valid
+    with pytest.raises(ValueError):
+        Quadratic(0, value)
+
+
+def test_bounded_rational_strings_are_supported():
+    assert Quadratic("-" + "9" * 64 + "/" + "9" * 64) == -1
+    assert Quadratic("1.25") == F(5, 4)
+    assert verify_hexagon_packing(grid(), "20").valid

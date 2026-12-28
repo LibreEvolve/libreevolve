@@ -31,6 +31,10 @@ from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 
+from libreevolve.core.jsonl import (
+    DuplicateJsonObjectNameError,
+    reject_duplicate_json_object_names,
+)
 from libreevolve.core.prompt_context_snapshot import (
     PROGRAM_ROLE_INSPIRATION,
     PROMPT_CONTEXT_SNAPSHOT_SCHEMA,
@@ -364,6 +368,8 @@ class RunLineage:
                 continue
             call_id = row.get("id")
             if isinstance(call_id, str):
+                if call_id in self._calls:
+                    raise LineageReadError(f"duplicate LLM call ID {call_id!r}")
                 self._calls[call_id] = row
 
     @classmethod
@@ -649,15 +655,23 @@ def _template_selection(
 
 def _read_jsonl(path: Path) -> Iterator[dict]:
     try:
-        with path.open("r", encoding="utf-8") as stream:
+        with path.open("rb") as stream:
             for line_number, line in enumerate(stream, start=1):
                 if not line.strip():
                     continue
-                row = json.loads(line)
+                try:
+                    row = json.loads(
+                        line.decode("utf-8"),
+                        object_pairs_hook=reject_duplicate_json_object_names,
+                    )
+                except (UnicodeDecodeError, json.JSONDecodeError, DuplicateJsonObjectNameError):
+                    raise LineageReadError(
+                        f"cannot decode {path.name}:{line_number}"
+                    ) from None
                 if not isinstance(row, dict):
                     raise LineageReadError(f"{path.name}:{line_number} is not a JSON object")
                 yield row
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except OSError as exc:
         raise LineageReadError(f"cannot read {path.name}: {exc}") from exc
 
 

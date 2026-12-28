@@ -39,10 +39,18 @@ def test_convergence_recovery_and_finite_rescue():
     assert not monitor.observe(cells, ["alpha", "beta"]).rescue_active
 
 
-def test_default_threshold_boundary_does_not_collapse_and_rearms():
+@pytest.mark.parametrize("boundary", [
+    ["a b c d e f g h i", "a b c d e f g h i j"],
+    # Pair distances of 0, 3/20 and 3/20 average to exactly 1/10.
+    [
+        "a b c d e f g h i j k l m n o p q",
+        "q p o n m l k j i h g f e d c b a",
+        "a b c d e f g h i j k l m n o p q r s t",
+    ],
+], ids=["single-pair", "three-pairs"])
+def test_default_threshold_boundary_does_not_collapse_and_rearms(boundary):
     monitor = DiversityMonitor()
     cells = [(0,), (1,)]
-    boundary = ["a b c d e f g h i", "a b c d e f g h i j"]
 
     fresh = monitor.observe(cells, boundary)
     assert fresh.metrics.token_diversity == 0.1

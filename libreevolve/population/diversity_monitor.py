@@ -12,9 +12,9 @@ distance of the first max_pairs pairs in input order, using identifier/number an
 punctuation tokens. It is None with fewer than two programs; two empty token
 sets have distance zero. This bounded prefix is deterministic but can be biased.
 
-Collapse means measurable token diversity strictly below the threshold. On
-entry, the warning and rescue signal last for the entry observation and at most
-rescue_interval - 1 further observations. Continued collapse does not extend
+Collapse means measurable token diversity strictly below the threshold. The
+warning fires only on entry. Rescue lasts for the entry observation and at
+most rescue_interval - 1 further observations. Continued collapse does not extend
 or retrigger the interval; a measurable recovery rearms it and ends rescue.
 Insufficient data ends rescue but does not count as recovery. The caller owns
 sampling changes, event persistence, ordering, and synchronization.
@@ -22,6 +22,7 @@ sampling changes, event persistence, ordering, and synchronization.
 
 from collections import Counter
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import combinations, islice
 import math
 import re
@@ -89,16 +90,20 @@ def measure_diversity(
         if not isinstance(text, str):
             raise ValueError("eligible program texts must be strings")
         token_sets.append(set(_TOKEN.findall(text)))
-    distances = []
+    # Round only the final mean so an exact threshold match counts as recovery.
+    distance_sum = Fraction()
+    pairs_compared = 0
     for left, right in islice(combinations(token_sets, 2), max_pairs):
         union = left | right
-        distances.append(len(left ^ right) / len(union) if union else 0.0)
+        if union:
+            distance_sum += Fraction(len(left ^ right), len(union))
+        pairs_compared += 1
     return DiversityMetrics(
         cell_entropy=entropy,
-        token_diversity=math.fsum(distances) / len(distances) if distances else None,
+        token_diversity=float(distance_sum / pairs_compared) if pairs_compared else None,
         cell_churn=churn,
         occupied_cells=len(active),
-        pairs_compared=len(distances),
+        pairs_compared=pairs_compared,
     )
 
 

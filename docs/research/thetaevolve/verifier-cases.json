@@ -1,0 +1,582 @@
+{
+  "description": "Fictional declarations; no outputs or verifier runs are represented.",
+  "cases": [
+    {
+      "name": "strict-match",
+      "left": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-strict",
+          "direction": "maximize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "right": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-strict",
+          "direction": "maximize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "compatible": true
+    },
+    {
+      "name": "tolerant-match",
+      "left": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-tolerant",
+          "direction": "maximize",
+          "tolerance": "0.000001"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "right": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-tolerant",
+          "direction": "maximize",
+          "tolerance": "0.000001"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "compatible": true
+    },
+    {
+      "name": "c3-earlier-match",
+      "left": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.4"
+        },
+        "evaluator": {
+          "identifier": "fictional-c3-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "c3-earlier",
+          "direction": "minimize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "right": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.4"
+        },
+        "evaluator": {
+          "identifier": "fictional-c3-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "c3-earlier",
+          "direction": "minimize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "compatible": true
+    },
+    {
+      "name": "c3-corrected-match",
+      "left": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.4"
+        },
+        "evaluator": {
+          "identifier": "fictional-c3-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "c3-corrected",
+          "direction": "minimize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "right": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.4"
+        },
+        "evaluator": {
+          "identifier": "fictional-c3-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "c3-corrected",
+          "direction": "minimize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "compatible": true
+    },
+    {
+      "name": "circle-convention-mismatch",
+      "left": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-strict",
+          "direction": "maximize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "right": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-tolerant",
+          "direction": "maximize",
+          "tolerance": "0.000001"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "compatible": false
+    },
+    {
+      "name": "c3-convention-mismatch",
+      "left": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.4"
+        },
+        "evaluator": {
+          "identifier": "fictional-c3-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "c3-earlier",
+          "direction": "minimize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "right": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.4"
+        },
+        "evaluator": {
+          "identifier": "fictional-c3-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "c3-corrected",
+          "direction": "minimize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "compatible": false
+    },
+    {
+      "name": "tolerance-mismatch",
+      "left": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-tolerant",
+          "direction": "maximize",
+          "tolerance": "0.000001"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "right": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-tolerant",
+          "direction": "maximize",
+          "tolerance": "0.000002"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "compatible": false
+    },
+    {
+      "name": "missing-evaluator",
+      "left": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-strict",
+          "direction": "maximize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "right": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-strict",
+          "direction": "maximize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "compatible": false
+    },
+    {
+      "name": "missing-input",
+      "left": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-strict",
+          "direction": "maximize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "right": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-strict",
+          "direction": "maximize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "compatible": false
+    },
+    {
+      "name": "missing-provenance",
+      "left": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-strict",
+          "direction": "maximize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "producer": "fictional-producer",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "right": {
+        "schema": "libreevolve.verifier_declaration.v1",
+        "source": {
+          "paper_id": "2511.23473",
+          "version": "v1",
+          "pdf_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "locator": "A.1"
+        },
+        "evaluator": {
+          "identifier": "fictional-circle-evaluator",
+          "revision": "fictional-revision-1"
+        },
+        "objective": {
+          "convention": "circle-strict",
+          "direction": "maximize",
+          "tolerance": "0"
+        },
+        "input": {
+          "identifier": "fictional-input-1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "output": {
+          "claim_id": "fictional-claim-1",
+          "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      },
+      "compatible": false
+    }
+  ]
+}

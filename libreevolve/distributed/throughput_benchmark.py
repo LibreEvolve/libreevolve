@@ -91,8 +91,8 @@ def _simulate(
                   (budget + 1))
         manager = WorkerLeaseManager(ttl_seconds=ttl, max_attempts_per_item=2,
                                      max_dispatches=budget, clock=lambda: clock[0])
-        for task in tasks:
-            manager.add(task.candidate_id, task)
+        for index, task in enumerate(tasks):
+            manager.add(f"work-{index}", task)
     events = []
     free = list(range(min(workers, budget, len(tasks))))
     heapq.heapify(free)
@@ -130,7 +130,7 @@ def _simulate(
         else:
             useful += task.duration
             if manager:
-                decision = manager.complete(task.candidate_id, grant.generation,
+                decision = manager.complete(grant.work_id, grant.generation,
                                             grant.worker_id, None)
                 if not decision.accepted:
                     raise RuntimeError("simulated completion was fenced")

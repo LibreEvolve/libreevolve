@@ -41,6 +41,16 @@ def test_retry_consumes_budget_and_distinguishes_attempts():
     assert all(limited[m].throughput is None and limited[m].speedup is None for m in limited)
 
 
+def test_arbitrary_candidate_ids_survive_lease_retries():
+    ids = ("candidate/1", "work-0", "é" * 150)
+    tasks = tuple(Task(candidate_id, 2) for candidate_id in ids)
+    result = compare(tasks, workers=2, max_attempts=4, retry_ids=frozenset({ids[0]}))
+    assert all(r.completed_ids == ids for r in result.values())
+    leased = result["leased"]
+    assert (leased.attempts, leased.useful_time, leased.wasted_time) == (4, 6, 2)
+    assert leased.throughput == pytest.approx(3 / leased.makespan)
+
+
 @pytest.mark.parametrize("tasks,kwargs", [
     ((), {"workers": 1, "max_attempts": 1}),
     ((Task("a", 1), Task("a", 2)), {"workers": 1, "max_attempts": 2}),

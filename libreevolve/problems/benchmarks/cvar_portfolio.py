@@ -8,6 +8,7 @@ not execute candidates or enforce that operational separation.
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from numbers import Integral, Real
 
 import numpy as np
@@ -80,16 +81,22 @@ def validate_allocation(
         if np.any(arr < 0):
             raise ValueError(f"{name} must be nonnegative")
         try:
-            residual = math.fsum([*arr, -1.0])
+            # Include each bound before rounding the sum.
+            above = math.fsum([*arr, -1.0, -SIMPLEX_TOLERANCE]) > 0
+            below = math.fsum([*arr, -1.0, SIMPLEX_TOLERANCE]) < 0
         except OverflowError:
             raise ValueError(f"{name} must sum to one") from None
-        if abs(residual) > SIMPLEX_TOLERANCE:
+        if above or below:
             raise ValueError(f"{name} must sum to one")
         return arr
 
     current = allocation(weights, "weights")
     previous = allocation(prev_weights, "prev_weights")
-    if math.fsum(np.abs(current - previous)) > turnover_limit:
+    # Keep both operands of each absolute difference until the final sum.
+    terms = [-float(turnover_limit)]
+    for a, b in zip(current, previous):
+        terms.extend((max(a, b), -min(a, b)))
+    if math.fsum(terms) > 0:
         raise ValueError("turnover limit exceeded")
     return current
 
@@ -108,16 +115,12 @@ def empirical_cvar(portfolio_returns: object) -> float:
     losses = np.sort(-returns)[::-1]
     # Count the 5% tail in twentieths to keep the fractional weight exact.
     whole, remainder = divmod(returns.size, 20)
-    tail = losses[:whole + bool(remainder)]
-    scale = float(np.max(np.abs(tail)))
-    if scale == 0:
-        return 0.0
-    terms = [20 * (float(loss) / scale) for loss in losses[:whole]]
+    # Exact ratios avoid overflow and preserve cancellation until division.
+    total = sum((Fraction.from_float(float(x)) for x in losses[:whole]), Fraction())
+    weighted = 20 * total
     if remainder:
-        terms.append(remainder * (float(losses[whole]) / scale))
-    mean = math.fsum(terms) / returns.size
-    # Rounding can put the normalized mean just outside its mathematical range.
-    return max(-1.0, min(1.0, mean)) * scale
+        weighted += remainder * Fraction.from_float(float(losses[whole]))
+    return float(weighted / returns.size)
 
 
 def score_allocation(

@@ -52,6 +52,12 @@ def test_fractional_tail_cancels_exactly():
     assert score_allocation([1], [0], returns[:, None], [1], 0) == 0.0
 
 
+def test_two_whole_losses_cancel_half_the_next_loss():
+    returns = np.array([-2e16, -1e16] + [6e16] * 48)
+    assert empirical_cvar(returns) == 0.0
+    assert score_allocation([1], [0], returns[:, None], [1], 0) == 0.0
+
+
 def test_inverse_volatility_fixture_beats_equal_weights():
     scenarios = np.array([[-0.20, -0.02], [0.20, 0.02]] * 20)
     expected = [0.01, 0.01]
@@ -73,6 +79,25 @@ def test_turnover_cap_is_inclusive_in_every_asset_order():
         validate_allocation(weights, 5, prior, 0.5)
         with pytest.raises(ValueError, match="turnover"):
             validate_allocation(weights, 5, prior, below)
+
+
+def test_turnover_cap_preserves_small_weights_in_differences():
+    t = 2**-56
+    weights = [t, 3 * t, 0.75, 0.25 - 4 * t]
+    cap = 2 - 16 * t
+    validate_allocation(weights, 4, weights[::-1], cap)
+    with pytest.raises(ValueError, match="turnover"):
+        validate_allocation(weights, 4, weights[::-1], np.nextafter(cap, 0.0))
+
+
+def test_turnover_just_above_cap_cannot_round_down_to_it():
+    with pytest.raises(ValueError, match="turnover"):
+        validate_allocation([0.75, 0.25, 2**-56], 3, [1, 0, 0], 0.5)
+
+
+def test_simplex_excess_cannot_round_down_to_tolerance():
+    with pytest.raises(ValueError, match="sum"):
+        validate_allocation([1, 1e-7, 2**-80], 3, [1, 0, 0], 1)
 
 
 def test_turnover_and_simplex_boundaries():

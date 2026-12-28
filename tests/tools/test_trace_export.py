@@ -46,7 +46,9 @@ def test_privacy_counts_metrics_and_attribution(tmp_path):
                 metadata={"island_id": 4, "model": sentinel, "prompt": sentinel,
                           "llm_calls": [{"model": sentinel}]} )]
     (tmp_path / "history.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    text = export_run_jsonl(tmp_path)
+    with pytest.raises(TraceExportError, match="cannot read history"):
+        export_run_jsonl(tmp_path)
+    text = export_history_jsonl(rows)
     assert sentinel not in text and "other" not in text and "NaN" not in text
     records = [json.loads(line) for line in text.splitlines()]
     child = next(r for r in records if r["parent_id"] is not None)
@@ -1058,3 +1060,167 @@ def test_malformed_semantic_delta_ids():
     with pytest.raises(TraceExportError, match="semantic delta"):
         export_history_jsonl([row("root"), row("peer", "root"),
                               row("child", "root", metadata={"prompt_diagnostics": diagnostics})])
+
+
+def test_cache_source_identity_and_local_ancestry():
+    attempt = {"program_id": "child", "run_id": "run", "workspace_sha256": "current"}
+    original = {"program_id": "source", "run_id": "run", "parent_id": "other",
+                "lineage": ["other"], "lineage_status": "resolved_from_run_history"}
+    cache = {"source_program_id": "source", "source_run_id": "run",
+             "workspace_sha256": "current", "stored_workspace_sha256": "old"}
+    duplicate = duplicate_work(attempt)
+    duplicate["original_evaluation"] = original
+    rows = [row("root"), row("other"), row("source", "other"),
+            row("child", "root", metadata={"duplicate_work_lineage": duplicate,
+                                          "evaluation_cache": cache})]
+    assert export_history_jsonl(rows)
+    for obj, key, bad in [(cache, "source_program_id", "other"),
+                          (cache, "source_run_id", "elsewhere"),
+                          (cache, "workspace_sha256", "wrong"),
+                          (original, "parent_id", "root"),
+                          (original, "lineage", ["root"])]:
+        old = obj[key]
+        obj[key] = bad
+        with pytest.raises(TraceExportError):
+            export_history_jsonl(rows)
+        obj[key] = old
+    cache["source_program_id"] = original["program_id"] = "child"
+    with pytest.raises(TraceExportError):
+        export_history_jsonl(rows)
+    original["run_id"] = cache["source_run_id"] = "external"
+    original["lineage_status"] = "not_in_run_history"
+    assert export_history_jsonl(rows)
+
+
+def test_snapshot_delta_matches_index_and_allows_truncation():
+    diagnostics = {"semantic_delta_context": {"schema": "libreevolve.semantic_delta_context.v1",
+                                             "rendered_child_ids": ["a", "b"]},
+                   "prompt_context_snapshot": {"schema": "libreevolve.prompt_context_snapshot.v1",
+                     "programs_truncated": 1, "programs": [{"role": "semantic_delta_child",
+                                                            "program_id": "a", "visible_index": 0}]}}
+    rows = [row("root"), row("a", "root"), row("b", "root"),
+            row("child", "root", metadata={"prompt_diagnostics": diagnostics})]
+    assert export_history_jsonl(rows)
+    diagnostics["prompt_context_snapshot"]["programs"][0]["program_id"] = "b"
+    with pytest.raises(TraceExportError, match="semantic delta"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("source", ["snapshot", "provenance", "selection_roles"])
+def test_prompt_roles_and_snapshot_belong_to_selection(source):
+    selection = {"selected_program_ids": ["a"]}
+    diagnostics = {}
+    entry = {"program_id": "b", "role": "inspiration"}
+    if source == "snapshot":
+        diagnostics["prompt_context_snapshot"] = {"schema": "libreevolve.prompt_context_snapshot.v1", "programs": [entry]}
+    elif source == "provenance":
+        diagnostics["inspiration_provenance"] = {"schema": "libreevolve.inspiration_role_provenance.v1", "selected_inspiration_roles": [entry]}
+    else:
+        selection["selected_inspiration_roles"] = [entry]
+    rows = [row("root"), row("a", "root"), row("b", "root"),
+            row("child", "root", metadata={"inspiration_selection": selection, "prompt_diagnostics": diagnostics})]
+    with pytest.raises(TraceExportError, match="selection"):
+        export_history_jsonl(rows)
+    del selection["selected_program_ids"]
+    assert export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_provenance_strategy_matches_selection(recorded):
+    metadata = {"inspiration_selection": {"strategy": "metric"}, "prompt_diagnostics": {
+        "inspiration_provenance": {"schema": "libreevolve.inspiration_role_provenance.v1", "selection_strategy": "metric"}}}
+    child = row("child", "root", metadata=metadata)
+    if recorded:
+        record_lineage(child)
+    rows = [row("root"), child]
+    assert export_history_jsonl(rows)
+    metadata["prompt_diagnostics"]["inspiration_provenance"]["selection_strategy"] = "exploit"
+    with pytest.raises(TraceExportError, match="strategy"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("source", ["selection", "selection_diversity", "diagnostics_diversity"])
+def test_metric_leader_references_checked_even_when_not_visible(source):
+    targets = [{"metric": "score", "program_id": "b"}]
+    selection = {"selected_program_ids": ["a"]}
+    diagnostics = {}
+    if source == "selection":
+        selection["target_metrics"] = targets
+    elif source == "selection_diversity":
+        selection["metric_diversity"] = {"schema": "libreevolve.metric_diverse_inspiration.v1", "target_metrics": targets}
+    else:
+        diagnostics["metric_diverse_inspiration"] = {"schema": "libreevolve.metric_diverse_inspiration.v1", "target_metrics": targets}
+    child = row("child", "root", generation=2, metadata={"inspiration_selection": selection, "prompt_diagnostics": diagnostics})
+    rows = [row("root"), row("a", "root", generation=1), row("b", "root", generation=1), child]
+    assert export_history_jsonl(rows)
+    for bad in ("missing", "child"):
+        targets[0]["program_id"] = bad
+        with pytest.raises(TraceExportError):
+            export_history_jsonl(rows)
+    targets[0]["program_id"] = "b"
+    rows[2]["generation"] = 3
+    with pytest.raises(TraceExportError, match="generation"):
+        export_history_jsonl(rows)
+    rows[2]["generation"] = 2
+    rows[2]["metadata"] = {"inspiration_selection": {"target_metrics": [{"program_id": "child"}]}}
+    with pytest.raises(TraceExportError, match="cycle"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("calls", [True, False])
+@pytest.mark.parametrize("field", ["prompt_context_policy_sha256", "mutation_instruction_variant", "prompt_alternative_selection"])
+def test_recorded_template_matches_derived_when_both_present(calls, field):
+    diagnostics = {"prompt_context_policy": {"sha256": "digest", "mutation_instruction_variant": "one"},
+                   "prompt_alternative_selection": {"choice": "a"}}
+    metadata = {"prompt_diagnostics": diagnostics}
+    if calls:
+        metadata["llm_calls"] = []
+    child = row("child", "root", metadata=metadata)
+    stored = record_lineage(child)
+    rows = [row("root"), child]
+    assert export_history_jsonl(rows)
+    stored["template_selection"][field] = {"choice": "b"} if field == "prompt_alternative_selection" else "wrong"
+    with pytest.raises(TraceExportError, match="template"):
+        export_history_jsonl(rows)
+    del stored["template_selection"][field]
+    assert export_history_jsonl(rows)
+
+
+def test_crossover_decision_has_one_partner_but_standalone_list_can_have_multiple():
+    from libreevolve.core.mutation_operators import CROSSOVER_DECISION_SCHEMA
+    metadata = {"secondary_parent_ids": ["b", "c"]}
+    rows = [row("a"), row("b"), row("c"), row("child", "a", metadata=metadata)]
+    assert export_history_jsonl(rows)
+    metadata["crossover_decision"] = {"schema": CROSSOVER_DECISION_SCHEMA, "kind": "crossover"}
+    with pytest.raises(TraceExportError, match="secondary"):
+        export_history_jsonl(rows)
+    metadata["secondary_parent_ids"] = ["b"]
+    assert export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("conflict", ["self", "resolved_self", "source", "source_parent", "source_ancestry", "workspace"])
+def test_cache_conflicts_individually(conflict):
+    attempt = {"run_id": "run", "program_id": "child", "workspace_sha256": "current"}
+    original = {"run_id": "run", "program_id": "source", "parent_id": "other", "lineage": ["other"]}
+    duplicate = duplicate_work(attempt)
+    duplicate["original_evaluation"] = original
+    cache = {"source_run_id": "run", "source_program_id": "source", "workspace_sha256": "current", "stored_workspace_sha256": "old"}
+    rows = [row("root"), row("other"), row("source", "other"),
+            row("child", "root", metadata={"duplicate_work_lineage": duplicate, "evaluation_cache": cache})]
+    assert export_history_jsonl(rows)
+    if conflict == "self":
+        original["program_id"] = cache["source_program_id"] = "child"
+    elif conflict == "resolved_self":
+        del attempt["run_id"]
+        original["lineage_status"] = "resolved_from_run_history"
+        original["program_id"] = cache["source_program_id"] = "child"
+    elif conflict == "source":
+        cache["source_program_id"] = "other"
+    elif conflict == "source_parent":
+        original["parent_id"] = "root"
+    elif conflict == "source_ancestry":
+        original["lineage"] = ["root"]
+    else:
+        cache["workspace_sha256"] = "different"
+    with pytest.raises(TraceExportError):
+        export_history_jsonl(rows)

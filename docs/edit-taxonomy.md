@@ -71,7 +71,8 @@ opaque, deterministic labels local to the complete input. Sorting by original
 identity assigns these labels; adding a program, file or metric can renumber
 them. They are not cross-run identities.
 
-The file reader rejects repeated JSON field names, including in nested objects.
+The file reader rejects repeated JSON field names, including in nested objects,
+and non-finite JSON numbers.
 Before returning any rows, the exporter checks the complete graph for duplicate
 identities, invalid or absent parents, cycles and conflicting lineage evidence.
 It derives missing legacy ancestry from the primary parent graph. When both
@@ -87,9 +88,10 @@ This also applies to every parent-role ID in a v1
 must match the history row ID. Recorded parent and inspiration selection
 strategies must agree with the corresponding selection metadata when both
 are supplied. This includes the inspiration strategy in v1 metric diversity
-records.
+records and v1 inspiration provenance. Overlapping recorded and derived
+template choices and policy digests must agree.
 
-A v1 crossover must identify the same partner across the decision, prompt
+A v1 crossover must identify exactly one partner and the same partner across the decision, prompt
 context, `metadata.secondary_parent_ids` and any `secondary_parent` roles
 that name it. Secondary parents must be distinct from the primary parent
 and child and belong to the same or an earlier generation. Point-mutation
@@ -99,7 +101,10 @@ exported `parent_id` and `root_id`.
 For a cache hit, the v1 `metadata.duplicate_work_lineage.attempt` describes
 the current proposal. Its supplied program ID, parent, full ancestor chain
 and generation must match the history graph. The cached
-`original_evaluation` can come from a different parent or run.
+`original_evaluation` can come from a different parent or run. Supplied source
+identities and current workspace digests must agree across records; a stored
+workspace may differ. Same-run self-reuse is invalid, and resolved local source
+ancestry must match the source program.
 
 Supplied generations must be non-negative integers. A call ID may appear
 only once per proposal. Across proposals it must identify the same normalized
@@ -117,7 +122,9 @@ with recorded inspirations. A `visible_program_ids` list may include only a
 subset of the selection. Both copies must agree on the visible set when
 supplied. Metric records must refer to visible programs, or to selected
 programs when only the selection is available. Any recorded generation
-must match the referenced program.
+must match the referenced program. Snapshot inspirations and provenance roles
+must belong to an explicit selection. Metric leaders may be filtered out but
+must still reference valid programs and participate in cycle checks.
 
 For each inspiration, a known recorded `prompt_visible` must agree with the
 v1 prompt snapshot. Any `included: true` entry for that inspiration counts
@@ -128,6 +135,7 @@ or snapshots, even when omitted from the rendered prompt. It also checks
 prior edits identified by v1 `semantic_delta_child` snapshot entries and
 `semantic_delta_context.rendered_child_ids`. Each must reference another
 program from the same or an earlier generation, even with a truncated snapshot.
+Snapshot delta IDs must match supplied rendered-child positions.
 
 Recorded `prompt_program_id` and `prompt_sha256` must agree with
 `metadata.prompt_program_id` and `metadata.prompt_diagnostics.prompt_sha256`

@@ -82,6 +82,7 @@ def _record(value: object, schema: str | None = None) -> Mapping[str, object]:
 
 def _check_attempt(
     metadata: Mapping[str, object], lineage: ProposalLineage, ancestors: tuple[str, ...],
+    parents: Mapping[str, str | None],
 ) -> Mapping[str, object]:
     # Only the attempt describes this proposal. The cached evaluation can be
     # from another branch or even another run.
@@ -106,6 +107,34 @@ def _check_attempt(
                           _record(metadata.get("proposal_lineage")).get("prompt_program_id"),
                           metadata.get("prompt_program_id"), attempt.get("prompt_program_id"))
     _check_backend(attempt.get("backend_idx"))
+    cache = _record(metadata.get("evaluation_cache"))
+    original = _record(duplicate.get("original_evaluation"))
+    _check_identity_field("cache source program", cache.get("source_program_id"), original.get("program_id"))
+    _check_identity_field("cache source run", cache.get("source_run_id"), original.get("run_id"))
+    _check_identity_field("workspace_sha256", cache.get("workspace_sha256"), attempt.get("workspace_sha256"))
+    source = original.get("program_id") or cache.get("source_program_id")
+    source_run = original.get("run_id") or cache.get("source_run_id")
+    attempt_run = attempt.get("run_id")
+    if source_run is not None and attempt_run is not None and source_run == attempt_run and source == lineage.program_id:
+        raise TraceExportError("attempt reuses its own evaluation")
+    resolved = original.get("lineage_status") == "resolved_from_run_history"
+    local = source_run is not None and source_run == attempt_run and source in parents
+    if resolved or local:
+        if source == lineage.program_id:
+            raise TraceExportError("attempt reuses its own evaluation")
+        if source not in parents:
+            raise TraceExportError("missing resolved cache source")
+        if source_run is not None and attempt_run is not None and source_run != attempt_run:
+            raise TraceExportError("resolved cache source is external")
+        if "parent_id" in original and original["parent_id"] != parents[source]:
+            raise TraceExportError("cache source parent disagrees with history")
+        chain = []
+        cursor = parents[source]
+        while cursor is not None:
+            chain.append(cursor)
+            cursor = parents[cursor]
+        if original.get("lineage") is not None and original["lineage"] != list(reversed(chain)):
+            raise TraceExportError("cache source ancestry disagrees with history")
     return attempt
 
 
@@ -153,8 +182,8 @@ def _secondary_parents(
             raise TraceExportError("conflicting secondary parent role")
     except CrossoverError as exc:
         raise TraceExportError("invalid crossover secondary parent") from exc
-    if kind == MUTATION_KIND_CROSSOVER and not parents:
-        raise TraceExportError("crossover has no secondary parent")
+    if kind == MUTATION_KIND_CROSSOVER and len(parents) != 1:
+        raise TraceExportError("crossover must have one secondary parent")
     if parents and (lineage.parent_id is None or fallback):
         raise TraceExportError("unexpected secondary parent")
     for pid in parents:
@@ -174,10 +203,13 @@ def _prompt_dependencies(
     diversity = [_record(value, "libreevolve.metric_diverse_inspiration.v1") for value in (
         selection.get("metric_diversity"), diagnostics.get("metric_diverse_inspiration"))]
 
+    provenance = _record(diagnostics.get("inspiration_provenance"),
+                         "libreevolve.inspiration_role_provenance.v1")
+
     # Per-call request digests have a different scope from the rendered prompt.
     stored = _record(metadata.get("proposal_lineage"))
     _check_identity_field("inspiration_strategy", stored.get("inspiration_strategy"),
-                          selection.get("strategy"),
+                          selection.get("strategy"), provenance.get("selection_strategy"),
                           *(source.get("selection_strategy") for source in diversity))
     _check_identity_field("prompt_sha256", stored.get("prompt_sha256"),
                           diagnostics.get("prompt_sha256"),
@@ -202,7 +234,8 @@ def _prompt_dependencies(
         return pid
 
     # Only full selections preserve the sample order. Visibility can be partial.
-    selected = lineage.inspiration_ids if lineage.source == LINEAGE_SOURCE_RECORDED else None
+    selected = (lineage.inspiration_ids if lineage.source == LINEAGE_SOURCE_RECORDED
+                and lineage.inspiration_ids else None)
     for source in (selection, *diversity):
         if "selected_program_ids" not in source:
             continue
@@ -231,7 +264,12 @@ def _prompt_dependencies(
         if not isinstance(entry, Mapping):
             raise TraceExportError("invalid prompt_context_snapshot program")
         if entry.get("role") == PROGRAM_ROLE_SEMANTIC_DELTA:
-            check_reference(entry.get("program_id"), "semantic delta child")
+            child = check_reference(entry.get("program_id"), "semantic delta child")
+            if "rendered_child_ids" in delta and "visible_index" in entry:
+                index = entry["visible_index"]
+                if (isinstance(index, bool) or not isinstance(index, int) or index < 0
+                        or index >= len(children) or children[index] != child):
+                    raise TraceExportError("semantic delta snapshot disagrees with context")
             continue
         if "program_id" not in entry:
             continue
@@ -239,6 +277,8 @@ def _prompt_dependencies(
             raise TraceExportError("parent in prompt_context_snapshot disagrees with history")
         if entry.get("role") == PROGRAM_ROLE_INSPIRATION:
             pid = check_inspiration(entry["program_id"])
+            if selected is not None and pid not in selected:
+                raise TraceExportError("snapshot inspiration outside selection")
             included = entry.get("included")
             if isinstance(included, bool):
                 rendered[pid] = included or rendered.get(pid, False)
@@ -276,6 +316,8 @@ def _prompt_dependencies(
                 continue
             pid = check_inspiration(entry.get("program_id"), entry.get("role"))
             if not metric:
+                if selected_ids is not None and pid not in selected_ids:
+                    raise TraceExportError("inspiration role outside selection")
                 continue
             allowed = visible_ids if visible_ids is not None else selected_ids
             if allowed is not None and pid not in allowed:
@@ -286,10 +328,17 @@ def _prompt_dependencies(
                         or generation < 0 or generation != lineages[pid].generation):
                     raise TraceExportError("inspiration generation disagrees with history")
 
-    provenance = _record(diagnostics.get("inspiration_provenance"),
-                         "libreevolve.inspiration_role_provenance.v1")
     check_records(selection.get("selected_inspiration_roles", []))
     check_records(provenance.get("selected_inspiration_roles", []))
+    for source in (selection, *diversity):
+        targets = source.get("target_metrics", [])
+        if not isinstance(targets, list):
+            raise TraceExportError("invalid target metrics")
+        for target in targets:
+            if not isinstance(target, Mapping):
+                raise TraceExportError("invalid target metric")
+            if "program_id" in target:
+                check_reference(target["program_id"], "metric leader")
     for source in diversity:
         check_records(source.get("records", []), metric=True)
     references.update(_secondary_parents(row, lineage, lineages, secondary_roles))
@@ -358,15 +407,22 @@ def _validated_lineage(
     if stored is not None:
         if "llm_call_ids" in stored and lineage.llm_call_ids != call_ids:
             raise TraceExportError("proposal lineage calls disagree with call ids")
-        if "llm_calls" in metadata:
-            try:
-                derived = ProposalLineage.from_record(build_proposal_lineage(
-                    program_id=pid, generation=lineage.generation, parent_id=parent,
-                    lineage=[], metadata=metadata))
-            except (ValueError, TypeError) as exc:
-                raise TraceExportError("invalid history call attribution") from exc
-            if lineage.calls != derived.calls or lineage.llm_call_ids != derived.llm_call_ids:
-                raise TraceExportError("proposal lineage calls disagree with history")
+        try:
+            derived = ProposalLineage.from_record(build_proposal_lineage(
+                program_id=pid, generation=lineage.generation, parent_id=parent,
+                lineage=[], metadata=metadata))
+        except (ValueError, TypeError) as exc:
+            raise TraceExportError("invalid history call attribution") from exc
+        def compare_templates(left: Mapping[str, object], right: Mapping[str, object]) -> None:
+            for key in left.keys() & right.keys():
+                a, b = left[key], right[key]
+                if isinstance(a, Mapping) and isinstance(b, Mapping):
+                    compare_templates(a, b)
+                elif a is not None and b is not None and a != b:
+                    raise TraceExportError("conflicting template selection")
+        compare_templates(_record(lineage.template_selection), _record(derived.template_selection))
+        if "llm_calls" in metadata and (lineage.calls != derived.calls or lineage.llm_call_ids != derived.llm_call_ids):
+            raise TraceExportError("proposal lineage calls disagree with history")
 
     return lineage
 
@@ -467,7 +523,7 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
             chain.append(cursor)
             cursor = parents[cursor]
         expected = tuple(reversed(chain))
-        attempt = _check_attempt(metadata, lineage, expected)
+        attempt = _check_attempt(metadata, lineage, expected, parents)
         _check_backends(metadata, attempt, lineage, producer_backends)
         roots[pid] = expected[0] if expected else pid
         # Empty ancestry and null roots occur in legacy records with no evidence.

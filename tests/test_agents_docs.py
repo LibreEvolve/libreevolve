@@ -79,6 +79,13 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_lattice_verifier_is_listed_with_its_standalone_scope():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next(line for line in available.splitlines() if "`erdos_szekeres_points`" in line)
+    assert "standalone" in entry
+    assert "not a registered benchmark" in entry
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

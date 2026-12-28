@@ -1,0 +1,61 @@
+# Supply BASE_IMAGE as a verified Debian-compatible image reference ending in
+# @sha256:<64 lowercase hex digits>. The base must not set BASE_IMAGE or
+# LIBREEVOLVE_APT_* in ENV because inherited values can override build args.
+# Supply each stage's LIBREEVOLVE_APT_* argument as an exact package version
+# available in the base's apt repositories. These pins do not lock repository
+# state or transitive dependencies.
+# Select the desired final stage with --target. Classic Docker also builds earlier stages.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE} AS systems_cpp_rust
+ARG BASE_IMAGE
+ARG LIBREEVOLVE_APT_GCC_VERSION
+ARG LIBREEVOLVE_APT_GXX_VERSION
+ARG LIBREEVOLVE_APT_MAKE_VERSION
+ARG LIBREEVOLVE_APT_RUSTC_VERSION
+ARG LIBREEVOLVE_APT_CARGO_VERSION
+RUN : \
+        "${BASE_IMAGE:?}" \
+        "${LIBREEVOLVE_APT_GCC_VERSION:?}" \
+        "${LIBREEVOLVE_APT_GXX_VERSION:?}" \
+        "${LIBREEVOLVE_APT_MAKE_VERSION:?}" \
+        "${LIBREEVOLVE_APT_RUSTC_VERSION:?}" \
+        "${LIBREEVOLVE_APT_CARGO_VERSION:?}" \
+    && printf '%s\n' "$BASE_IMAGE" | grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$' \
+    && for version in \
+        "$LIBREEVOLVE_APT_GCC_VERSION" \
+        "$LIBREEVOLVE_APT_GXX_VERSION" \
+        "$LIBREEVOLVE_APT_MAKE_VERSION" \
+        "$LIBREEVOLVE_APT_RUSTC_VERSION" \
+        "$LIBREEVOLVE_APT_CARGO_VERSION"; do \
+        dpkg --validate-version -- "$version" || exit 1; \
+    done \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        "gcc=${LIBREEVOLVE_APT_GCC_VERSION}" \
+        "g++=${LIBREEVOLVE_APT_GXX_VERSION}" \
+        "make=${LIBREEVOLVE_APT_MAKE_VERSION}" \
+        "rustc=${LIBREEVOLVE_APT_RUSTC_VERSION}" \
+        "cargo=${LIBREEVOLVE_APT_CARGO_VERSION}" \
+    && rm -rf /var/lib/apt/lists/*
+USER 65534:65534
+
+FROM ${BASE_IMAGE} AS rtl_verilog
+ARG BASE_IMAGE
+ARG LIBREEVOLVE_APT_IVERILOG_VERSION
+ARG LIBREEVOLVE_APT_YOSYS_VERSION
+RUN : \
+        "${BASE_IMAGE:?}" \
+        "${LIBREEVOLVE_APT_IVERILOG_VERSION:?}" \
+        "${LIBREEVOLVE_APT_YOSYS_VERSION:?}" \
+    && printf '%s\n' "$BASE_IMAGE" | grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$' \
+    && for version in \
+        "$LIBREEVOLVE_APT_IVERILOG_VERSION" \
+        "$LIBREEVOLVE_APT_YOSYS_VERSION"; do \
+        dpkg --validate-version -- "$version" || exit 1; \
+    done \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        "iverilog=${LIBREEVOLVE_APT_IVERILOG_VERSION}" \
+        "yosys=${LIBREEVOLVE_APT_YOSYS_VERSION}" \
+    && rm -rf /var/lib/apt/lists/*
+USER 65534:65534

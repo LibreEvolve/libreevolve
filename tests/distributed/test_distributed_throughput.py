@@ -80,3 +80,12 @@ def test_matched_partial_workload_is_comparable():
     result = compare((Task("a", 2), Task("b", 3)), workers=2, max_attempts=1)
     assert all(r.completed_ids == ("a",) for r in result.values())
     assert all(r.throughput == 0.5 and r.speedup == 1 for r in result.values())
+
+
+def test_roadmap_retains_both_standalone_capabilities():
+    from pathlib import Path
+
+    roadmap = (Path(__file__).resolve().parents[2] / "docs" / "roadmap.md").read_text(encoding="utf-8")
+    core_loop = roadmap.split("### 2. LLM Ensemble", 1)[0]
+    assert "distributed/throughput_benchmark.py" in core_loop
+    assert "core/evaluation_patience.py" in core_loop

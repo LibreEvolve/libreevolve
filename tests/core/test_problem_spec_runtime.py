@@ -90,6 +90,47 @@ def test_invalid_objective_is_rejected(kwargs):
         ObjectiveSpec(**values)
 
 
+@pytest.mark.parametrize("constructor", ["direct", "mapping"])
+@pytest.mark.parametrize("field", ["direction", "source"])
+@pytest.mark.parametrize("value", [[], {}, ["maximize"], {"value": "evaluator"}, None, 1, "invalid"])
+def test_objective_rejects_invalid_direction_and_source(constructor, field, value):
+    values = {"name": "score", "direction": "maximize", "bounds": (0, 1), "source": "evaluator"}
+    values[field] = value
+    expected = (
+        "objective 'score' direction must be 'maximize' or 'minimize'"
+        if field == "direction"
+        else "objective 'score' source must be 'evaluator' or 'final_fitness'"
+    )
+    with pytest.raises(ValueError) as exc:
+        if constructor == "direct":
+            ObjectiveSpec(**values)
+        else:
+            ObjectiveSpec.from_mapping(values)
+    assert str(exc.value) == expected
+
+
+@pytest.mark.parametrize("direction", ["maximize", "minimize"])
+@pytest.mark.parametrize("source", ["evaluator", "final_fitness"])
+def test_objective_accepts_declared_vocabulary(direction, source):
+    values = {"name": "score", "direction": direction, "source": source, "bounds": (0, 1)}
+    assert ObjectiveSpec(**values) == ObjectiveSpec.from_mapping(values)
+
+
+def test_mapped_objective_copies_bounds_and_can_be_non_first_primary():
+    bounds = [0, 10]
+    objective = ObjectiveSpec.from_mapping({"name": "cost", "direction": "minimize", "bounds": bounds})
+    bounds[:] = [100, 200]
+    assert objective.bounds == (0.0, 10.0)
+    assert objective.source == "evaluator"
+    assert objective.weight == 1.0
+    with pytest.raises(FrozenInstanceError):
+        objective.bounds = (1, 2)
+    spec = ProblemSpec("task", (_objective(), objective), "cost")
+    assert spec.primary is objective
+    assert ObjectiveSpec.from_mapping({"name": "default"}).direction == "maximize"
+    assert ObjectiveSpec.from_mapping({"name": "default"}).bounds == (0.0, 1.0)
+
+
 # --- StageSpec -------------------------------------------------------------
 
 

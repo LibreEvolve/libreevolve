@@ -185,6 +185,7 @@ def test_build_command_exact_argv(tmp_path):
         "--memory-swap=256m",
         "--cpus=0.5",
         "--pids-limit=32",
+        "--ulimit=core=0:0",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--user=65534:65534",

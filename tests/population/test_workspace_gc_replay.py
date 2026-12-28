@@ -10,6 +10,23 @@ GC_ID = "a" * 32
 OTHER_ID = "b" * 32
 
 
+def _symlink_or_skip(link, target, *, target_is_directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+
+@pytest.mark.parametrize("error", [PermissionError, NotImplementedError])
+def test_unavailable_symlinks_skip_setup(tmp_path, monkeypatch, error):
+    def unavailable(*args, **kwargs):
+        raise error("unavailable")
+
+    monkeypatch.setattr(type(tmp_path), "symlink_to", unavailable)
+    with pytest.raises(pytest.skip.Exception, match="symlinks unavailable"):
+        _symlink_or_skip(tmp_path / "link", "data")
+
+
 def mark(gc_id=GC_ID, victims=None):
     return {"schema": wr.WORKSPACE_GC_JOURNAL_SCHEMA, "op": "mark", "gc_id": gc_id,
             "policy": "elites_only", "victims": victims if victims is not None else ["one"],
@@ -149,7 +166,7 @@ def test_incomplete_recovered_commit_preserves_pinned_trash(tmp_path, dry_run, t
     elif trash_kind == "file":
         trash.write_bytes(b"pinned")
     else:
-        trash.symlink_to("missing")
+        _symlink_or_skip(trash, "missing")
     (store / wr.GC_JOURNAL_NAME).write_bytes(
         lines(mark(victims=["one", "two"]), commit(deleted=["one"], recovered=True))
     )
@@ -166,9 +183,9 @@ def test_recovery_keeps_linked_live_copy_with_single_outcome(tmp_path, link_at_r
     store = setup_store(tmp_path)
     if link_at_root:
         shutil.rmtree(store / "one")
-        (store / "one").symlink_to("missing")
+        _symlink_or_skip(store / "one", "missing")
     else:
-        (store / "one" / "link").symlink_to("data")
+        _symlink_or_skip(store / "one" / "link", "data")
     (store / wr.GC_JOURNAL_NAME).write_bytes(lines(mark()))
     roots = wr.RetentionRoots()
     result = wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots)
@@ -186,7 +203,7 @@ def test_recovery_keeps_linked_live_copy_with_single_outcome(tmp_path, link_at_r
 
 def test_legacy_recovery_commit_with_overlapping_outcomes(tmp_path):
     store = setup_store(tmp_path)
-    (store / "one" / "link").symlink_to("data")
+    _symlink_or_skip(store / "one" / "link", "data")
     journal = store / wr.GC_JOURNAL_NAME
     journal.write_bytes(lines(mark()))
     # Reproduce main's old unretained-victim recovery and journal writer.
@@ -276,7 +293,7 @@ def test_pinned_recovery_requires_real_live_directory(tmp_path, dry_run, pending
     if kind == "file":
         live.touch()
     else:
-        live.symlink_to("two", target_is_directory=True)
+        _symlink_or_skip(live, "two", target_is_directory=True)
     records = [mark()]
     if not pending:
         records.append(commit(deleted=[], restored=["one"], recovered=True))
@@ -316,11 +333,11 @@ def test_redundant_trash_must_be_removable(tmp_path, dry_run, pending, kind):
     store = setup_store(tmp_path)
     trash = store / f".trash-{GC_ID}-one"
     if kind == "nested_link":
-        (trash / "link").symlink_to("data")
+        _symlink_or_skip(trash / "link", "data")
     else:
         shutil.rmtree(trash)
         if kind == "root_link":
-            trash.symlink_to("missing")
+            _symlink_or_skip(trash, "missing")
         else:
             trash.touch()
     records = [mark()]
@@ -375,7 +392,7 @@ def test_pending_trash_checked_before_recovering_any_victim(tmp_path, dry_run):
     store = setup_store(tmp_path)
     trash = store / f".trash-{OTHER_ID}-two"
     (store / "two").rename(trash)
-    (trash / "link").symlink_to("data")
+    _symlink_or_skip(trash / "link", "data")
     (store / wr.GC_JOURNAL_NAME).write_bytes(lines(mark(), mark(OTHER_ID, ["two"])))
     before = snapshot(store)
     with pytest.raises(wr.WorkspaceRetentionError):
@@ -413,7 +430,7 @@ def test_pinned_restore_requires_real_trash_directory(tmp_path, dry_run, kind):
         trash.write_bytes(b"pinned")
     else:
         target = "missing" if kind == "dangling_link" else "two"
-        trash.symlink_to(target, target_is_directory=True)
+        _symlink_or_skip(trash, target, target_is_directory=True)
     (store / wr.GC_JOURNAL_NAME).write_bytes(lines(mark()))
     roots = wr.RetentionRoots(pinned_ids=frozenset({"one"}))
     before = snapshot(store)

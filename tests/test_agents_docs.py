@@ -87,13 +87,24 @@ def test_roadmap_distinguishes_local_scheduler_from_distributed_workers():
     assert "distributed evaluation workers" in " ".join(planned.split())
 
 
-def test_roadmap_keeps_scheduler_and_evaluation_patience_available():
+def test_roadmap_keeps_scheduler_throughput_and_evaluation_patience_available():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
     available = core.split("- Planned:", 1)[0]
     assert "`FairScheduler`" in available
+    assert "`distributed/throughput_benchmark.py`" in available
+    assert "do not measure real machine throughput" in " ".join(available.split())
     assert "`core/evaluation_patience.py`" in available
     assert "not wired into the loop" in available
+
+
+def test_roadmap_lists_both_standalone_benchmark_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+    assert "cache-policy simulator" in section and "LRU" in section
+    assert "van der Waerden coloring verifier" in section
+    assert "binary codebook verifier" in section
 
 
 def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
@@ -102,6 +113,17 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     text = " ".join(entry.lower().split())
     assert "standalone scorer" in text
     assert "runnable benchmark is pending" in text
+
+
+def test_population_roadmap_keeps_both_standalone_components():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
+    assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+    entries = section.split("\n- ")
+    novelty = next(entry for entry in entries if "`population/novelty_archive.py`" in entry)
+    graph = next(entry for entry in entries if "`population/mcgs.py`" in entry)
+    assert "training evidence" in novelty and "not wired" in novelty
+    assert "not connected" in graph and "archive sampling" in graph
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
@@ -306,3 +328,12 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
         "libreevolve/core/evaluator.py"
     ).read_text(encoding="utf-8")
+
+
+def test_math_roadmap_keeps_both_certificate_and_sign_checks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    available = " ".join(math.split("- Planned:", 1)[0].split())
+    assert "Hoffman certificates" in available
+    assert "radial Fourier verifier" in available
+    assert "subdivision budget" in available

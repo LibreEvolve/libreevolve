@@ -36,6 +36,12 @@ python -m libreevolve.tools.release_artifact_provenance run-inventory RUN_DIR RE
 python -m libreevolve.tools.release_artifact_provenance run-verify RUN_DIR RECEIPT.json
 ```
 
+On POSIX, both commands require Python's UTF-8 or ASCII filesystem encoding
+with `surrogateescape` to preserve the bytes of both command-line paths.
+Other encodings such as Big5 can map distinct paths to the same name.
+If the command rejects the encoding, run it with `python -X utf8 -m` in place
+of `python -m`.
+
 The receipt records sorted relative file paths, byte sizes and SHA-256 hashes;
 its aggregate hashes the canonical JSON file list. File timestamps are not
 included, but all file contents are hashed exactly as stored. Links and

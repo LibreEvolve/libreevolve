@@ -129,12 +129,13 @@ def test_posix_invalid_utf8_name_round_trip(run, tmp_path):
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX filename semantics required')
 @pytest.mark.parametrize('invalid_byte', [False, True])
 def test_cli_receipt_across_locales(run, tmp_path, invalid_byte):
-    folder = run / 'é'
+    name = os.fsdecode('é'.encode('utf-8'))
+    folder = run / name
     folder.mkdir()
     if invalid_byte:
         make_raw_file(folder, b'\xc3\xa9-\xff', b'evidence')
     else:
-        (folder / 'é').write_bytes(b'evidence')
+        (folder / name).write_bytes(b'evidence')
 
     def invoke(action, receipt, locale):
         env = dict(os.environ, LC_ALL=locale, PYTHONCOERCECLOCALE='0',
@@ -178,14 +179,75 @@ def test_distinct_big5_aliases_keep_byte_paths(run, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX filename semantics required')
-def test_big5_locale_matches_utf8_inventory(run, tmp_path):
+@pytest.mark.parametrize('action', ['run-inventory', 'run-verify'])
+def test_cli_rejects_ambiguous_encoding_before_path_access(action, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'getfilesystemencoding', lambda: 'shift_jis')
+    monkeypatch.setattr(provenance, '_receipt_outside_run', lambda *_: pytest.fail('used paths'))
+    with pytest.raises(SystemExit) as error:
+        provenance.main([action, 'run', 'receipt.json'])
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert captured.err == 'Run paths require UTF-8 or ASCII on POSIX. Use python -X utf8.\n'
+
+
+@pytest.fixture
+def big5_env(tmp_path):
     env = dict(os.environ, LC_ALL='zh_TW.BIG5', PYTHONCOERCECLOCALE='0', PYTHONUTF8='0')
     probe = subprocess.run(
-        [sys.executable, '-c', 'import locale; locale.setlocale(locale.LC_ALL, "")'],
+        [sys.executable, '-c', 'import sys; print(sys.getfilesystemencoding())'],
         env=env, capture_output=True, timeout=10,
     )
-    if probe.returncode:
-        pytest.skip('Big5 locale is unavailable')
+    if probe.returncode or probe.stdout.strip() != b'big5':
+        pytest.skip('Big5 filesystem encoding is unavailable')
+    # Some filesystems reject the non-UTF-8 bytes used in these aliases.
+    make_raw_file(tmp_path, b'probe-\xa2\xcc-\xa4\x51', b'')
+    return env
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX filename semantics required')
+@pytest.mark.parametrize('operand', ['root', 'receipt'])
+@pytest.mark.parametrize('action', ['run-inventory', 'run-verify'])
+def test_cli_rejects_big5_aliases(run, tmp_path, big5_env, operand, action):
+    first = os.fsencode(tmp_path) + b'/\xa2\xcc'
+    second = os.fsencode(tmp_path) + b'/\xa4\x51'
+    if operand == 'root':
+        for directory, contents in [(first, b'a'), (second, b'bb')]:
+            os.mkdir(directory)
+            make_raw_file(directory, b'child', contents)
+        receipt = os.fsencode(tmp_path / 'receipt.json')
+        requested = (first, receipt)
+        sibling = (second, receipt)
+    else:
+        requested = (os.fsencode(run), first)
+        sibling = (os.fsencode(run), second)
+
+    def invoke(command, paths, *flags):
+        return subprocess.run(
+            [sys.executable, *flags, '-m', provenance.__name__, command, *paths],
+            env=big5_env, capture_output=True, timeout=10,
+        )
+
+    if action == 'run-verify':
+        # Only the sibling should verify. Big5 used to select it silently.
+        assert invoke('run-inventory', sibling, '-X', 'utf8').returncode == 0
+    result = invoke(action, requested)
+    assert result.returncode == 2
+    assert result.stdout == b''
+    assert result.stderr == b'Run paths require UTF-8 or ASCII on POSIX. Use python -X utf8.\n'
+    if action == 'run-inventory':
+        assert not os.path.exists(requested[1])
+        assert not os.path.exists(sibling[1])
+        assert invoke(action, requested, '-X', 'utf8').returncode == 0
+        assert os.path.exists(requested[1])
+        assert invoke('run-verify', sibling, '-X', 'utf8').returncode == 1
+    else:
+        assert invoke(action, requested, '-X', 'utf8').returncode == 1
+        assert invoke(action, sibling, '-X', 'utf8').returncode == 0
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX filename semantics required')
+def test_big5_locale_matches_utf8_inventory(run, tmp_path, big5_env):
     for name, contents in [(b'\xa2\xcc', b'first'), (b'\xa4\x51', b'second')]:
         make_raw_file(run, name, contents)
     (run / 'folders').mkdir()
@@ -195,14 +257,19 @@ def test_big5_locale_matches_utf8_inventory(run, tmp_path):
         make_raw_file(directory, b'child', name)
     big5_receipt = tmp_path / 'big5.json'
     utf8_receipt = tmp_path / 'utf8.json'
-    subprocess.run([sys.executable, '-m', provenance.__name__, 'run-inventory',
-                    str(run), str(big5_receipt)], env=env, check=True, timeout=10)
-    env.update(LC_ALL='C', PYTHONUTF8='1')
-    subprocess.run([sys.executable, '-m', provenance.__name__, 'run-inventory',
-                    str(run), str(utf8_receipt)], env=env, check=True, timeout=10)
+    # The Python API can still inventory raw entries under an ASCII-named root.
+    subprocess.run(
+        [sys.executable, '-c',
+         'import sys\n'
+         'from libreevolve.tools import release_artifact_provenance as provenance\n'
+         'provenance.write_run_output_attestation(*sys.argv[1:])\n'
+         'assert not provenance.verify_run_output_attestation(*sys.argv[1:])',
+         str(run), str(big5_receipt)],
+        env=big5_env, check=True, timeout=10,
+    )
+    subprocess.run([sys.executable, '-X', 'utf8', '-m', provenance.__name__, 'run-inventory',
+                    str(run), str(utf8_receipt)], env=big5_env, check=True, timeout=10)
     assert big5_receipt.read_bytes() == utf8_receipt.read_bytes()
-    subprocess.run([sys.executable, '-m', provenance.__name__, 'run-verify',
-                    str(run), str(big5_receipt)], env=env, check=True, timeout=10)
 
 
 @pytest.mark.parametrize('mutation', ['duplicate', 'digest', 'size', 'schema', 'order', 'extra'])
@@ -310,7 +377,13 @@ def test_receipt_rejected_through_mixed_case_alias(run, relative, monkeypatch):
     assert provenance.verify_run_output_attestation(run, receipt) == ['Unable to verify run receipt']
 
 
-def test_cli_inventory_and_verification(run, tmp_path, capsys):
+@pytest.fixture
+def utf8_cli(monkeypatch):
+    # These in-process tests pass paths directly and exercise behavior after parsing.
+    monkeypatch.setattr(sys, 'getfilesystemencoding', lambda: 'utf-8')
+
+
+def test_cli_inventory_and_verification(run, tmp_path, capsys, utf8_cli):
     receipt = tmp_path / 'receipt.json'
     assert provenance.main(['run-inventory', str(run), str(receipt)]) == 0
     assert provenance.main(['run-verify', str(run), str(receipt)]) == 0
@@ -366,7 +439,7 @@ def test_cli_verify_rejects_fifo_without_writer(run, tmp_path):
     receipt = tmp_path / 'receipt.json'
     os.mkfifo(receipt)
     result = subprocess.run(
-        [sys.executable, '-m', provenance.__name__, 'run-verify', str(run), str(receipt)],
+        [sys.executable, '-X', 'utf8', '-m', provenance.__name__, 'run-verify', str(run), str(receipt)],
         capture_output=True, text=True, timeout=5,
     )
     assert result.returncode == 1
@@ -374,7 +447,7 @@ def test_cli_verify_rejects_fifo_without_writer(run, tmp_path):
     assert result.stderr == 'Unable to verify run receipt\n'
 
 
-def test_cli_inventory_walk_recursion_error(run, tmp_path, monkeypatch, capsys):
+def test_cli_inventory_walk_recursion_error(run, tmp_path, monkeypatch, capsys, utf8_cli):
     receipt = tmp_path / 'receipt.json'
 
     def fail(*args, **kwargs):

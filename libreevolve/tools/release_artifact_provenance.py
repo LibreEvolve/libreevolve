@@ -292,6 +292,13 @@ def _run_attestation_main(argv: list[str]) -> int:
     parser.add_argument("root", help="Completed run directory")
     parser.add_argument("receipt", help="Receipt path outside the run directory")
     args = parser.parse_args(argv)
+    # Python has already decoded argv. With codecs such as Big5, distinct
+    # byte paths can now be identical, so re-encoding either operand is unsafe.
+    if os.name == "posix" and (
+        sys.getfilesystemencoding() not in {"utf-8", "ascii"}
+        or sys.getfilesystemencodeerrors() != "surrogateescape"
+    ):
+        parser.exit(2, "Run paths require UTF-8 or ASCII on POSIX. Use python -X utf8.\n")
     if args.action == "run-inventory":
         try:
             write_run_output_attestation(args.root, args.receipt)

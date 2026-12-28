@@ -13,7 +13,11 @@ def test_real_scipy_bounded_run():
     assert report['kind'] == 'nlp_baseline_report_v1'
     assert (row['arm'], row['seed'], row['budget_seconds']) == ('scipy_slsqp', 17, 5)
     assert row['starts'] == 1
-    assert row['status'] in ('completed', 'budget_exhausted')
+    if row['status'] != 'budget_exhausted':
+        result, = row['solver_results']
+        assert row['status'] == ('completed' if result['success'] else 'solver_failed')
+        assert isinstance(result['status'], int)
+        assert result['message']
     assert row['best_public_score'] is not None and row['best_public_score'] > 0
     assert row['elapsed_seconds'] >= 0
     json.dumps(report, allow_nan=False)
@@ -23,7 +27,7 @@ def test_infeasible_solver_success_is_never_scored(monkeypatch):
     import scipy.optimize
 
     def fake_minimize(fun, x0, **kwargs):
-        return SimpleNamespace(success=True, x=[0.5, 0.5, 0.4] * 26)
+        return SimpleNamespace(success=True, status=0, message='OK', x=[0.5, 0.5, 0.4] * 26)
 
     monkeypatch.setattr(scipy.optimize, 'minimize', fake_minimize)
     report = baseline.run_circle_packing(seed=1, budget_seconds=10, max_starts=1)
@@ -70,7 +74,7 @@ def test_late_solver_return_does_not_verify_or_score_improvement(monkeypatch):
         now[0] = 2.0
         circles = [(0.083 + (i % 6) / 6, 0.083 + (i // 6) / 6, 0.083)
                    for i in range(26)]
-        return SimpleNamespace(x=[v for circle in circles for v in circle])
+        return SimpleNamespace(success=True, status=0, message='OK', x=[v for circle in circles for v in circle])
 
     monkeypatch.setattr(validate, 'verify', record_verify)
     monkeypatch.setattr(scipy.optimize, 'minimize', fake_minimize)
@@ -78,6 +82,7 @@ def test_late_solver_return_does_not_verify_or_score_improvement(monkeypatch):
                                       clock=lambda: now[0])['runs'][0]
     assert row['status'] == 'budget_exhausted'
     assert row['best_public_score'] == pytest.approx(2.08)
+    assert row['solver_results'] == [{'success': True, 'status': 0, 'message': 'OK'}]
     assert len(verified) == 1
 
 
@@ -132,6 +137,33 @@ def test_reject_invalid_inputs(kwargs):
         baseline.run_circle_packing(**args)
 
 
+@pytest.mark.parametrize('successes', [(False,), (True, False), (False, True)])
+def test_unsuccessful_result_keeps_verified_improvement(monkeypatch, successes):
+    import scipy.optimize
+
+    outcomes = iter(successes)
+    improved = [(0.083 + (i % 6) / 6, 0.083 + (i // 6) / 6, 0.083)
+                for i in range(26)]
+
+    def fake_minimize(fun, x0, **kwargs):
+        if next(outcomes):
+            return scipy.optimize.OptimizeResult(x=x0, success=True, status=0, message='OK')
+        return scipy.optimize.OptimizeResult(
+            x=[v for circle in improved for v in circle], success=False,
+            status=9, message='Iteration limit reached')
+
+    monkeypatch.setattr(scipy.optimize, 'minimize', fake_minimize)
+    row = baseline.run_circle_packing(seed=1, budget_seconds=10, max_starts=len(successes))['runs'][0]
+    assert row['status'] == 'solver_failed'
+    assert row['starts'] == len(successes)
+    assert row['solver_results'] == [
+        {'success': True, 'status': 0, 'message': 'OK'} if success else
+        {'success': False, 'status': 9, 'message': 'Iteration limit reached'}
+        for success in successes
+    ]
+    assert row['best_public_score'] == pytest.approx(26 * 0.083)
+
+
 def test_solver_failure_keeps_verified_incumbent(monkeypatch):
     import scipy.optimize
 
@@ -150,7 +182,7 @@ def test_starts_are_seeded_and_different(monkeypatch):
 
     def fake(fun, x0, **kwargs):
         seen.append(x0.copy())
-        return SimpleNamespace(x=x0)
+        return SimpleNamespace(success=True, status=0, message='OK', x=x0)
 
     monkeypatch.setattr(scipy.optimize, 'minimize', fake)
     for seed in (5, 5, 6):

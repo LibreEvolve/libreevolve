@@ -31,9 +31,12 @@ def run_circle_packing(*, seed: int, budget_seconds: float, max_starts: int,
                        maxiter: int = 200, clock: Callable[[], float] = time.monotonic) -> dict:
     """Run bounded SLSQP starts and return a table of independently verified scores.
 
-    ``completed`` means the start limit was reached, not that global optimality
-    was established. ``budget_exhausted`` and ``solver_failed`` retain any
-    verified incumbent. Elapsed time is measured even on interruption.
+    ``solver_results`` lists SLSQP success flags, status codes and messages in
+    start order. An interrupted start without a result adds no entry. A failed
+    result sets ``solver_failed`` but still undergoes verification and allows
+    further starts. Exceptions stop the run with ``solver_failed``. A deadline
+    takes precedence as ``budget_exhausted``. Only runs where all requested
+    starts succeed are ``completed``. All outcomes retain verified incumbents.
     """
     if (type(seed) is not int or seed < 0 or type(max_starts) is not int
             or max_starts < 1 or type(maxiter) is not int or maxiter < 1
@@ -49,6 +52,7 @@ def run_circle_packing(*, seed: int, budget_seconds: float, max_starts: int,
     start = clock()
     deadline = start + budget_seconds
     starts = 0
+    solver_results = []
     best = None
     status = 'completed'
 
@@ -99,6 +103,13 @@ def run_circle_packing(*, seed: int, budget_seconds: float, max_starts: int,
                               bounds=[(0.0, 1.0), (0.0, 1.0), (1e-12, 0.5)] * 26,
                               constraints=[{'type': 'ineq', 'fun': constraints}],
                               callback=callback, options={'maxiter': maxiter})
+            solver_results.append({
+                'success': bool(result.success),
+                'status': int(result.status),
+                'message': str(result.message),
+            })
+            if not result.success:
+                status = 'solver_failed'
             check_deadline()
             consider(result.x)
             check_deadline()
@@ -112,6 +123,7 @@ def run_circle_packing(*, seed: int, budget_seconds: float, max_starts: int,
         'kind': 'nlp_baseline_report_v1',
         'runs': [{'arm': 'scipy_slsqp', 'seed': seed, 'budget_seconds': budget_seconds,
                   'starts': starts, 'max_starts': max_starts, 'maxiter': maxiter,
+                  'solver_results': solver_results,
                   'elapsed_seconds': elapsed, 'status': status, 'best_public_score': best}],
         'optional_scip': {'status': 'not_run' if _scip_available() else 'unavailable'},
     }

@@ -203,23 +203,30 @@ def test_population_roadmap_keeps_standalone_components():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
     assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
-    entries = section.split("\n- ")
+    available = section.split("- Planned:", 1)[0]
+    for module in ("diversity_monitor.py", "lexicase.py", "novelty_archive.py", "mcgs.py"):
+        assert f"`population/{module}`" in available
+        assert (Path("libreevolve/population") / module).is_file()
+    entries = available.split("\n- ")
+    monitor = next(entry for entry in entries if "`population/diversity_monitor.py`" in entry)
     lexicase = next(entry for entry in entries if "`population/lexicase.py`" in entry)
     novelty = next(entry for entry in entries if "`population/novelty_archive.py`" in entry)
     graph = next(entry for entry in entries if "`population/mcgs.py`" in entry)
+    assert "Island sampling and persistent events are not connected" in " ".join(monitor.split())
     assert "epsilon-lexicase selection" in lexicase
     assert "not yet wired into parent selection" in lexicase
     assert "training evidence" in novelty and "not wired" in novelty
     assert "not connected to mutation execution" in graph and "archive sampling" in graph
 
 
-def test_population_roadmap_lists_ast_and_lexicase_separately():
+def test_population_roadmap_lists_monitor_ast_and_lexicase_separately():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
     entries = section.split("\n- ")
     ast, = [entry for entry in entries if "`population/descriptors.py`" in entry]
     lexicase, = [entry for entry in entries if "`population/lexicase.py`" in entry]
-    assert ast != lexicase
+    monitor, = [entry for entry in entries if "`population/diversity_monitor.py`" in entry]
+    assert len({monitor, ast, lexicase}) == 3
     assert "AST structural descriptor" in ast and "not connected" in ast
 
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from unicodedata import category
 from urllib.parse import urlparse
 
 
@@ -87,6 +88,13 @@ def _text(value: object) -> bool:
 
 def _https_url(value: object) -> bool:
     if not _text(value):
+        return False
+    # Inspect the authority before urlparse removes tabs and newlines.
+    scheme, separator, remainder = value.partition("://")
+    if not separator or scheme.lower() != "https":
+        return False
+    authority = remainder.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if any(char.isspace() or category(char) == "Cc" for char in authority):
         return False
     try:
         parsed = urlparse(value)
@@ -171,18 +179,11 @@ def validate_graph(graph: Graph) -> Result:
             if not incoming[ident]:
                 errors.append(f"{ident}: missing {parents[kind]} parent")
 
-    paths: list[Path] = []
     for ident, (kind, record) in records.items():
         if kind != "finding" or not isinstance(record, Finding) or record.promoted is not True:
             continue
         for component in sorted(outgoing[ident]):
             for issue in sorted(outgoing[component]):
-                for test in sorted(outgoing[issue]):
-                    for source in sorted(incoming[ident]):
-                        source_record = records[source][1]
-                        test_record = records[test][1]
-                        assert isinstance(source_record, SourceLocator) and isinstance(test_record, NamedTest)
-                        paths.append(Path(source_record, ident, component, issue, test, test_record.name))
                 if not outgoing[issue]:
                     errors.append(f"{ident}: issue {issue} missing test")
             if not outgoing[component]:
@@ -192,4 +193,16 @@ def validate_graph(graph: Graph) -> Result:
 
     if errors:
         return Result((), tuple(sorted(errors)))
+    paths: list[Path] = []
+    for ident, (kind, record) in records.items():
+        if kind != "finding" or not isinstance(record, Finding) or record.promoted is not True:
+            continue
+        for component in outgoing[ident]:
+            for issue in outgoing[component]:
+                for test in outgoing[issue]:
+                    for source in incoming[ident]:
+                        source_record = records[source][1]
+                        test_record = records[test][1]
+                        assert isinstance(source_record, SourceLocator) and isinstance(test_record, NamedTest)
+                        paths.append(Path(source_record, ident, component, issue, test, test_record.name))
     return Result(tuple(sorted(paths, key=lambda p: (p.source.id, p.finding, p.component, p.issue, p.test))), ())

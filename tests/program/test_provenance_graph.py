@@ -1,6 +1,7 @@
 """Offline inventory joins for promoted findings."""
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import pytest
 
@@ -127,6 +128,9 @@ def test_malformed_source_url_is_reported(graph):
 @pytest.mark.parametrize("url", [
     "https://:443/paper", "https://example.org:abc/paper",
     "https://example.org:65536/paper", "https://example.org:-1/paper",
+    "https:// /paper", "https://exa mple.org/paper", "https://example.\torg/paper",
+    "https://example.org\n:443/paper", "https://example.org\x00/paper",
+    "https://example.org\x7f/paper", "https://example.org\u0085/paper",
 ])
 def test_source_url_requires_hostname_and_valid_port(graph, url):
     bad = replace(graph, sources=(replace(graph.sources[0], url=url),))
@@ -159,3 +163,13 @@ def test_duplicate_promotion_does_not_change_traversal_with_order(graph):
 def test_source_url_accepts_valid_explicit_port(graph):
     source = replace(graph.sources[0], url="https://example.org:443/paper")
     assert validate_graph(replace(graph, sources=(source,))).diagnostics == ()
+
+
+@pytest.mark.parametrize("bad_edge", [Edge("f", "missing"), Edge("c", "incomplete")])
+def test_invalid_graph_does_not_construct_paths(graph, bad_edge):
+    bad = replace(graph, issues=graph.issues + (Issue("incomplete"),),
+                  edges=graph.edges + (bad_edge,))
+    with patch("libreevolve.tools.provenance_graph.Path", side_effect=AssertionError("constructed a path")):
+        result = validate_graph(bad)
+    assert result.paths == ()
+    assert result.diagnostics

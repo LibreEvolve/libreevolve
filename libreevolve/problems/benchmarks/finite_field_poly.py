@@ -225,7 +225,7 @@ def verify_polynomial(
         if isinstance(coefficients, memoryview) and coefficients.ndim != 1:
             return invalid("coefficients must be one-dimensional")
         length = len(coefficients)
-    except ValueError:
+    except (TypeError, ValueError):
         return invalid("coefficients must be readable")
     except OverflowError:
         return invalid("degree must be between 1 and 31")
@@ -239,7 +239,7 @@ def verify_polynomial(
                 return invalid("unsupported coefficient format")
         else:
             modulus = list(islice(coefficients, length + 1))
-    except ValueError:
+    except (TypeError, ValueError, OverflowError):
         return invalid("coefficients must be readable")
     if not isinstance(coefficients, memoryview) and len(modulus) != length:
         return invalid("coefficient count differs from sequence length")

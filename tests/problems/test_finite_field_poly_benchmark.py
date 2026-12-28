@@ -61,7 +61,19 @@ def test_forward_only_sequence():
     assert verify_polynomial(ForwardOnly(), 2) == verify_polynomial([1, 1], 2)
 
 
-def test_coefficient_read_value_error():
+def test_unreadable_sequence_length():
+    class InvalidLength(list):
+        def __len__(self):
+            return None
+
+    result = verify_polynomial(InvalidLength([1, 1]), 2)
+    assert result.status == "invalid_input"
+    assert result.weight is None and not result.eligible
+    assert result.diagnostic == "coefficients must be readable"
+
+
+@pytest.mark.parametrize("value", ["invalid", None, float("inf")])
+def test_coefficient_read_conversion_error(value):
     class Unreadable(Sequence):
         def __len__(self):
             return 2
@@ -69,7 +81,7 @@ def test_coefficient_read_value_error():
         def __getitem__(self, index):
             if index == 0:
                 return 1
-            raise ValueError("unreadable coefficient")
+            return int(value)
 
     result = verify_polynomial(Unreadable(), 2)
     assert result.status == "invalid_input"

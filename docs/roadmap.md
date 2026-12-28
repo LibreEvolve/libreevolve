@@ -207,8 +207,12 @@ offline tests and the "Available today" lists are updated.
   bounds above that cutoff. It does not provide spectral scoring or a registered
   benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: offline unsigned multiply and multiply-accumulate vector
+  generation and result comparison (`libreevolve/problems/benchmarks/verilog_rtl_harness.py`),
+  with exhaustive or sampled coverage and explicit output truncation.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
+  RTL simulator execution and synthesis remain future work.
 
 ### 8. Multi-Language Runners
 

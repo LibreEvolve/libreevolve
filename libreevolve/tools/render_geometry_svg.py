@@ -15,7 +15,7 @@ from fractions import Fraction
 from hashlib import sha256
 from html import escape
 import math
-from numbers import Integral, Real
+from numbers import Rational, Real
 from typing import Iterable
 
 
@@ -34,20 +34,29 @@ def _number(value: Real) -> float:
         raise ValueError('coordinates and radii must be finite') from exc
     if not math.isfinite(result):
         raise ValueError('coordinates and radii must be finite')
-    if isinstance(value, Integral) and int(result) != value:
+    if isinstance(value, Rational) and value.denominator == 1 and int(result) != int(value.numerator):
         raise ValueError('integer coordinate cannot be represented exactly')
     if result == 0 and value != 0:
         raise ValueError('coordinate is too small to represent')
     return result
 
 
-def _row(value: Iterable[Real], length: int) -> tuple[float, ...]:
+_Seen = dict[tuple[int, float], Real]
+
+
+def _row(value: Iterable[Real], length: int, seen: _Seen) -> tuple[float, ...]:
     try:
-        row = tuple(_number(item) for item in value)
+        original = tuple(value)
+        row = tuple(_number(item) for item in original)
     except TypeError as exc:
         raise ValueError('invalid construction data') from exc
     if len(row) != length:
         raise ValueError(f'expected {length} values')
+    # Compare within each field so unrelated axes can share a float.
+    for column, number in enumerate(row):
+        item = original[column]
+        if seen.setdefault((column, number), item) != item:
+            raise ValueError('distinct values round to the same coordinate')
     return row
 
 
@@ -119,8 +128,9 @@ def _artifact(shapes: list[str], bounds: list[tuple[Fraction, Fraction]], title:
 def render_circle_packing_svg(circles: Iterable[Iterable[Real]], *, title: str = 'Circle packing') -> SVGArtifact:
     shapes: list[str] = []
     bounds: list[tuple[Fraction, Fraction]] = []
+    seen: _Seen = {}
     for circle in circles:
-        x, y, radius = _row(circle, 3)
+        x, y, radius = _row(circle, 3, seen)
         if radius < 0:
             raise ValueError('radius must be nonnegative')
         dx, dy, dr = map(_decimal, (x, y, radius))
@@ -130,7 +140,8 @@ def render_circle_packing_svg(circles: Iterable[Iterable[Real]], *, title: str =
 
 
 def render_point_set_svg(points: Iterable[Iterable[Real]], *, title: str = 'Point set') -> SVGArtifact:
-    coords = [_row(point, 2) for point in points]
+    seen: _Seen = {}
+    coords = [_row(point, 2, seen) for point in points]
     if not coords:
         raise ValueError('construction must not be empty')
     xs, ys = zip(*coords)
@@ -153,8 +164,9 @@ def render_point_set_svg(points: Iterable[Iterable[Real]], *, title: str = 'Poin
 def render_hexagon_packing_svg(hexagons: Iterable[Iterable[Iterable[Real]]], *, title: str = 'Hexagon packing') -> SVGArtifact:
     shapes: list[str] = []
     bounds: list[tuple[Fraction, Fraction]] = []
+    seen: _Seen = {}
     for hexagon in hexagons:
-        vertices = [_row(point, 2) for point in hexagon]
+        vertices = [_row(point, 2, seen) for point in hexagon]
         if len(vertices) != 6:
             raise ValueError('hexagons must have six vertices')
         bounds.extend((_decimal(x), _decimal(y)) for x, y in vertices)
@@ -168,7 +180,8 @@ def render_step_function_svg(bins: Iterable[Iterable[Real]], *, title: str = 'St
         original = [tuple(step) for step in bins]
     except TypeError as exc:
         raise ValueError('invalid construction data') from exc
-    steps = [_row(step, 3) for step in original]
+    seen: _Seen = {}
+    steps = [_row(step, 3, seen) for step in original]
     shapes: list[str] = []
     bounds: list[tuple[Fraction, Fraction]] = []
     for index, (start, end, height) in enumerate(steps):

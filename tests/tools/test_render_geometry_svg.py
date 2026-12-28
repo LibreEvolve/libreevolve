@@ -109,11 +109,35 @@ def test_point_markers_reject_underflowed_radius():
 
 @pytest.mark.parametrize('render,data', [
     (render_point_set_svg, [(2**53, 0), (2**53 + 1, 0)]),
+    (render_point_set_svg, [(2**53, 0), (Fraction(2**53 + 1, 1), 0)]),
+    (render_circle_packing_svg, [(0, 0, Fraction(2**53 + 1, 1))]),
     (render_step_function_svg, [(2**53 - 2, 2**53, 1), (2**53 + 1, 2**53 + 4, 2)]),
 ])
 def test_rejects_integer_coordinates_rounded_by_float_conversion(render, data):
     with pytest.raises(ValueError, match='integer coordinate'):
         render(data)
+
+
+NEAR_ONE = 1 + Fraction(1, 10**20)
+
+
+@pytest.mark.parametrize('render,data', [
+    (render_point_set_svg, [(1, 0), (NEAR_ONE, 0)]),
+    (render_point_set_svg, [(0, NEAR_ONE), (2, 3), (0, 1)]),
+    (render_circle_packing_svg, [(1, 0, 1), (NEAR_ONE, 0, 1)]),
+    (render_circle_packing_svg, [(0, 0, 1), (0, 0, NEAR_ONE)]),
+    (render_hexagon_packing_svg, [[(0, 0), (1, 0), (NEAR_ONE, 0), (2, 1), (1, 2), (0, 1)]]),
+    (render_step_function_svg, [(0, 1, 1), (1, 2, NEAR_ONE)]),
+])
+def test_rejects_distinct_values_that_round_to_the_same_coordinate(render, data):
+    with pytest.raises(ValueError, match='distinct'):
+        render(data)
+
+
+def test_equal_points_and_independent_axes_can_share_float_values():
+    points = [(1, NEAR_ONE), (Fraction(1), NEAR_ONE)]
+    root = ET.fromstring(render_point_set_svg(map(iter, points)).svg)
+    assert len(root.findall('s:circle', NS)) == 2
 
 
 def test_accepts_exactly_representable_large_integers():

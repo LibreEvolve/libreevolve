@@ -54,6 +54,11 @@ def imports_test_helper(modules):
         if not any(name.encode() in code for name in modules):
             continue
         for node in ast.walk(ast.parse(code)):
+            # Dynamic imports can take a module name stored in a constant.
+            # Treat matching strings as possible imports without executing tests.
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value.rsplit(".", 1)[-1] in modules:
+                    return True
             if isinstance(node, ast.ImportFrom) and node.module:
                 if node.module.split(".")[-1] in modules:
                     return True

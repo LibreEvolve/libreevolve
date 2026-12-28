@@ -51,6 +51,7 @@ def test_uncertain_or_shared_change_requires_every_job(path):
     "libreevolve/problems/examples/workspace_math/source_setup/fixture_lib_v1/pkg/helpers.py",
     "libreevolve/problems/examples/bin_packing/validate.py",
     "libreevolve/problems/benchmarks/matrix_cascade_fixture.py",
+    "tests/core/test_core_dump_suppression.py",  # Imported via importlib using MODULE.
 ])
 def test_shared_python_inputs_require_full_plan(path, monkeypatch):
     monkeypatch.setattr(ci, "changed", lambda base: [path])

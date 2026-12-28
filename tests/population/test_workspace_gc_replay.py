@@ -65,6 +65,7 @@ def lines(*records):
 ])
 def test_bad_complete_journal_never_changes_store(tmp_path, dry_run, bad):
     store = setup_store(tmp_path)
+    shutil.rmtree(store / f".trash-{GC_ID}-one")
     journal = store / wr.GC_JOURNAL_NAME
     journal.write_bytes(bad + b'{"torn":')
     before = snapshot(store)
@@ -98,6 +99,7 @@ def test_interrupted_sweep_restores_new_pin_once(tmp_path):
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_incomplete_normal_commit_preserves_pinned_trash(tmp_path, dry_run):
     store = setup_store(tmp_path)
+    shutil.rmtree(store / f".trash-{GC_ID}-one")
     shutil.rmtree(store / "one")
     (store / "two").rename(store / f".trash-{GC_ID}-two")
     (store / wr.GC_JOURNAL_NAME).write_bytes(
@@ -128,6 +130,7 @@ def test_recovery_can_omit_already_deleted_victim(tmp_path):
 
 def test_crlf_journal_accepts_complete_mixed_commit(tmp_path):
     store = setup_store(tmp_path)
+    shutil.rmtree(store / f".trash-{GC_ID}-one")
     records = [mark(victims=["one", "two"]), commit(restored=["two"])]
     (store / wr.GC_JOURNAL_NAME).write_bytes(lines(*records).replace(b"\n", b"\r\n"))
     assert list(wr.read_workspace_gc_journal(tmp_path)) == records
@@ -137,6 +140,7 @@ def test_crlf_journal_accepts_complete_mixed_commit(tmp_path):
 @pytest.mark.parametrize("trash_kind", ["directory", "file", "dangling_link"])
 def test_incomplete_recovered_commit_preserves_pinned_trash(tmp_path, dry_run, trash_kind):
     store = setup_store(tmp_path)
+    shutil.rmtree(store / f".trash-{GC_ID}-one")
     shutil.rmtree(store / "two")
     trash = store / f".trash-{GC_ID}-two"
     if trash_kind == "directory":
@@ -178,3 +182,61 @@ def test_recovery_keeps_linked_live_copy_with_single_outcome(tmp_path, link_at_r
     )
     assert wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots).recovered == ()
     assert link.is_symlink()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("recovered", [False, True])
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("live", [False, True])
+def test_commit_with_remaining_trash(tmp_path, dry_run, recovered, restored, live):
+    store = setup_store(tmp_path)
+    trash = f".trash-{GC_ID}-one"
+    if not live:
+        shutil.rmtree(store / "one")
+    outcome = commit(
+        deleted=[] if restored else ["one"],
+        restored=["one"] if restored else [],
+        recovered=recovered,
+    )
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(mark(), outcome))
+    roots = wr.RetentionRoots(pinned_ids=frozenset({"one"}))
+    before = snapshot(store)
+    if recovered and restored and live:
+        report = wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=roots, dry_run=dry_run
+        )
+        assert trash in report.removed_staging
+        assert (store / trash).exists() == dry_run
+        assert (store / "one" / "data").read_bytes() == b"one"
+        if dry_run:
+            assert snapshot(store) == before
+    else:
+        with pytest.raises(wr.WorkspaceRetentionError, match="line 2"):
+            wr.collect_workspace_garbage(
+                tmp_path, policy="elites_only", roots=roots, dry_run=dry_run
+            )
+        assert snapshot(store) == before
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize("kind", ["file", "link"])
+def test_pinned_recovery_requires_real_live_directory(tmp_path, dry_run, pending, kind):
+    store = setup_store(tmp_path)
+    live = store / "one"
+    shutil.rmtree(live)
+    if kind == "file":
+        live.touch()
+    else:
+        live.symlink_to("two", target_is_directory=True)
+    records = [mark()]
+    if not pending:
+        records.append(commit(deleted=[], restored=["one"], recovered=True))
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(*records))
+    roots = wr.RetentionRoots(pinned_ids=frozenset({"one"}))
+    before = snapshot(store)
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=roots, dry_run=dry_run
+        )
+    assert snapshot(store) == before

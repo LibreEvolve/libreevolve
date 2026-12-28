@@ -525,6 +525,18 @@ def _plan(
     retained = compute_retained_ids(
         policy, roots, lineage_index, set(indexed) | pending_victims
     ) | frozenset(pid for pid in pending_victims if pid not in lineage_index)
+    # A file or link blocking restoration cannot stand in for a kept
+    # workspace. Refuse before recovery writes a conflicting commit.
+    for tx in pending:
+        for victim in tx["victims"]:
+            if victim not in retained:
+                continue
+            live = store / victim
+            trash = store / _trash_name(tx["gc_id"], victim)
+            if (is_path_link(live) or (live.exists() and not live.is_dir())) and (
+                is_path_link(trash) or trash.exists()
+            ):
+                raise WorkspaceRetentionError("cannot restore retained workspace")
     victims: list[str] = []
     reclaimable = 0
     for program_id in indexed:
@@ -770,15 +782,22 @@ def _read_journal(journal: Path) -> list[dict[str, Any]]:
                     deleted_set & restored_set
                     or not accounted <= marked
                     or (not record["recovered"] and accounted != marked)
-                    or any(
-                        path.exists() or is_path_link(path)
-                        for path in (
-                            journal.parent / _trash_name(gc_id, victim)
-                            for victim in marked - accounted
-                        )
-                    )
                 ):
                     raise ValueError("commit does not match mark")
+                for victim in marked:
+                    trash = journal.parent / _trash_name(gc_id, victim)
+                    if not (is_path_link(trash) or trash.exists()):
+                        continue
+                    # Recovery records a retained live copy as restored before
+                    # the next plan removes its redundant trash.
+                    live = journal.parent / victim
+                    if not (
+                        record["recovered"]
+                        and victim in restored_set
+                        and not is_path_link(live)
+                        and live.is_dir()
+                    ):
+                        raise ValueError("commit conflicts with transaction trash")
                 del active[gc_id]
             else:
                 raise ValueError("invalid operation")

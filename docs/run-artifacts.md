@@ -88,6 +88,17 @@ uncertain, and work that never started is not charged. The ledger is a record:
 `RunBudget` still charges only released evaluations. LLM calls stay serial, and `async_llm_sampling` is not used by the loop yet. The workers
 are local threads, not a sandbox.
 
+The standalone `tools.evaluation_parallelism.summarize_evaluation_parallelism`
+reader accepts a saved controller report. It calculates cumulative worker time,
+the union of active intervals and the elapsed span from the first start to the
+last finish, including idle gaps. Its work-to-elapsed ratio describes the
+observed window, not a measured serial baseline; active-time compression uses
+the union instead. Missing timings, incomplete releases, truncated records and
+invalid reports make the result partial and suppress the whole-report ratio.
+The sample ratio remains available for the complete timing pairs alone. Zero
+length intervals and an undefined zero-span ratio are reported explicitly.
+This reader does not write manifests or render CLI output.
+
 Python callers can pass `evolve(problem, config, plugins=[...])` with
 `PluginBase` instances. Hooks run on the main thread. `on_prompt_build` text
 fills the prompt's extra-context slot and is recorded per candidate as

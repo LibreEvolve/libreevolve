@@ -10,7 +10,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Literal
 
-from libreevolve.core.candidate import CandidateWorkspace, apply_workspace_mutation
+from libreevolve.core.candidate import MUTATION_MODES, CandidateWorkspace, apply_workspace_mutation
 from libreevolve.core.evaluation_operation import canonical_workspace_sha256
 
 
@@ -69,14 +69,16 @@ def expand_initial_seeds(
         if proposal is None:
             stop_reason = "budget_exhausted"
             break
-        if not isinstance(proposal, Proposal):
+        if (not isinstance(proposal, Proposal) or not isinstance(proposal.mode, str)
+                or proposal.mode not in MUTATION_MODES):
             rejections["invalid"] += 1
             continue
         child, error = apply_workspace_mutation(
             original, proposal.text, proposal.mode, editable_paths=editable_paths
         )
         if error is not None:
-            rejections["unchanged" if error == "no_valid_changes" else "invalid"] += 1
+            unchanged = error == "no_valid_changes" or error.endswith(":no_valid_changes")
+            rejections["unchanged" if unchanged else "invalid"] += 1
             continue
         digest = canonical_workspace_sha256(child)
         if digest == seed_digest:

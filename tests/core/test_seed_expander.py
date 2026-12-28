@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, CandidateWorkspace
 from libreevolve.core.evaluation_operation import canonical_workspace_sha256
 from libreevolve.core.seed_expander import Proposal, expand_initial_seeds
 
@@ -100,3 +100,33 @@ def test_editable_paths_and_malformed_proposals_are_rejected():
     assert result.rejections == {"invalid": 2, "unchanged": 0, "duplicate": 0}
     assert result.variants[0].workspace.files == {"main.py": "x = 2\n", "helper.py": "y = 1\n"}
     assert seed.files == {"main.py": "x = 1\n", "helper.py": "y = 1\n"}
+
+
+def test_oversized_primary_replacement_is_rejected_and_batch_continues():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    proposals = iter([
+        Proposal("x" * (DEFAULT_MAX_CANDIDATE_FILE_CHARS + 1), "full"),
+        Proposal("x = 2\n", "full"),
+    ])
+    result = expand_initial_seeds(seed, 1, 2, lambda *_: next(proposals))
+    assert result.rejections == {"invalid": 1, "unchanged": 0, "duplicate": 0}
+    assert result.variants[0].workspace.code == "x = 2\n"
+    assert seed.code == "x = 1\n"
+
+
+@pytest.mark.parametrize("mode", ["typo", None, []])
+def test_topology_proposals_with_invalid_modes_are_rejected(mode):
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    proposal = Proposal("<<<FILE CREATE extra.py\ny = 2\n>>>FILE", mode)
+    result = expand_initial_seeds(seed, 1, 1, lambda *_: proposal)
+    assert result.rejections == {"invalid": 1, "unchanged": 0, "duplicate": 0}
+    assert not result.variants
+    assert seed.files == {"main.py": "x = 1\n"}
+
+
+def test_unchanged_file_section_is_counted_as_unchanged():
+    seed = CandidateWorkspace({"main.py": "x = 1\n", "empty.py": ""})
+    proposal = Proposal("<<<FILE empty.py\n>>>FILE", "full")
+    result = expand_initial_seeds(seed, 1, 1, lambda *_: proposal)
+    assert result.rejections == {"invalid": 0, "unchanged": 1, "duplicate": 0}
+    assert not result.variants

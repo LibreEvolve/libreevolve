@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+import io
 import math
 import random
 import sys
+import tokenize
 from typing import Callable
 
 
@@ -37,13 +39,17 @@ def _needs_grouping(node: ast.Constant, parent: ast.AST | None) -> bool:
     return False
 
 
+def _line_offsets(source: str) -> list[int]:
+    offsets = [0]
+    for line in source.encode('utf-8').splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(line))
+    return offsets
+
+
 def extract_constants(source: str) -> list[Constant]:
     """Find finite real literals outside patterns, including signed literals."""
     tree = ast.parse(source)
-    lines = source.encode('utf-8').splitlines(keepends=True)
-    offsets = [0]
-    for line in lines:
-        offsets.append(offsets[-1] + len(line))
+    offsets = _line_offsets(source)
     found: list[Constant] = []
 
     def add(node: ast.AST, value: int | float, sign: int,
@@ -100,14 +106,36 @@ def _score(value: object) -> int | float | None:
     return None
 
 
-def _sample(original: int | float, rng: random.Random) -> int | float:
+def _at_nesting_limit(source: str) -> set[int]:
+    """Return byte offsets of numbers with no room for another delimiter pair."""
+    # CPython counts all three delimiter types, excluding comments and strings.
+    limit = 200
+    if sum(source.count(c) for c in '([{') < limit:
+        return set()
+    offsets = _line_offsets(source)
+    starts: set[int] = set()
+    depth = 0
+    for token in tokenize.generate_tokens(io.StringIO(source, newline=None).readline):
+        if token.type == tokenize.OP:
+            if token.string in '([{':
+                depth += 1
+            elif token.string in ')]}':
+                depth -= 1
+        elif token.type == tokenize.NUMBER and depth == limit:
+            line, column = token.start
+            starts.add(offsets[line - 1] + len(token.line[:column].encode('utf-8')))
+    return starts
+
+
+def _sample(original: int | float, rng: random.Random, *, nonnegative: bool = False) -> int | float:
     if isinstance(original, int):
         radius = 2 * max(1, abs(original))
         limit = int(sys.float_info.max)
-        return rng.randint(max(-limit, original - radius), min(limit, original + radius))
+        lower = max(0 if nonnegative else -limit, original - radius)
+        return rng.randint(lower, min(limit, original + radius))
 
     radius = max(1.0, abs(original))
-    multiplier = rng.uniform(-2.0, 2.0)
+    multiplier = rng.uniform(-original / radius if nonnegative else -2.0, 2.0)
     # Combine before scaling so a large intermediate delta cannot
     # overflow when the final sum is still representable.
     factor = original / radius + multiplier
@@ -127,7 +155,8 @@ def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
     Each literal is sampled independently in a finite interval centered on its
     seed value, with radius twice max(1, abs(value)), clipped to finite floats.
     Integer proposals are sampled uniformly from the clipped integer bounds. Numeric
-    literals in match patterns are left unchanged.
+    literals in match patterns are left unchanged. Where a minus requires
+    grouping at the parser nesting limit, sampling is restricted to nonnegative values.
     Evaluator exceptions and non-finite/non-numeric scores consume a call and
     cannot win. With no literals only the seed is evaluated. ``evolved_better``
     is a strict comparison, or None when either valid score is unavailable.
@@ -139,6 +168,7 @@ def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
         if evolved_score is None:
             raise ValueError('evolved_score must be finite')
     constants = extract_constants(source)
+    restricted = _at_nesting_limit(source) if any(c.needs_grouping for c in constants) else set()
     rng = random.Random(seed)
     raw = source.encode('utf-8')
     best_source = None
@@ -151,14 +181,18 @@ def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
             pieces = []
             previous = 0
             for item in constants:
-                value = _sample(item.value, rng)
+                value = _sample(item.value, rng,
+                                nonnegative=item.needs_grouping and item.start in restricted)
                 if item.number_start is None:
                     replacement = repr(value).encode('ascii')
-                    if item.needs_grouping:
+                    if item.needs_grouping and replacement.startswith(b'-'):
                         replacement = b'(' + replacement + b')'
-                    elif item.start and raw[item.start - 1:item.start].isalpha():
-                        # Keep a leading-dot literal separate from e.g. return.5.
-                        replacement = b' ' + replacement
+                    else:
+                        # Keep return.5 and 0x1.imag separate after decimal rendering.
+                        if item.start and raw[item.start - 1:item.start].isalpha():
+                            replacement = b' ' + replacement
+                        if isinstance(value, int) and raw[item.end:item.end + 1] == b'.':
+                            replacement += b' '
                 else:
                     sign = b'-' if math.copysign(1.0, value) < 0 else b'+'
                     replacement = (sign + raw[item.start + 1:item.number_start]

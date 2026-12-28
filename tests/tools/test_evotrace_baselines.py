@@ -260,3 +260,25 @@ def test_replacements_preserve_keyword_boundary_and_attribute_precedence():
     assert isinstance(expression.left, ast.Constant)
     assert isinstance(expression.right, ast.Attribute)
     assert isinstance(expression.right.value, ast.UnaryOp)
+
+
+@pytest.mark.parametrize('inner, seed', [('1 ** n', 6), ('0x1.imag', 6), ('1.0 ** n', 1)])
+def test_bare_base_at_nesting_limit_still_retunes(inner, seed):
+    source = 'x = ' + '(' * 200 + inner + ')' * 200
+    seen = []
+    retune(source, lambda code: seen.append(code) or 0, budget=3, seed=seed)
+    assert len(seen) == 3
+    assert seen[0] == source
+    for code in seen:
+        compile(code, '<proposal>', 'exec')
+    assert any(extract_constants(code)[0].value != 1 for code in seen[1:])
+
+
+def test_grouping_depends_on_sign_and_local_depth():
+    source = '# (\nē = [' + '(' * 198 + '0x1.imag' + ')' * 198 + ']'
+    seen = []
+    retune(source, lambda code: seen.append(code) or 0, budget=3, seed=6)
+    assert '3 .imag' in seen[1]
+    assert '(-1).imag' in seen[2]
+    for code in seen:
+        compile(code, '<proposal>', 'exec')

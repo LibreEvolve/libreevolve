@@ -63,6 +63,10 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
                 raise TraceExportError("proposal lineage identity disagrees with history")
             if "generation" in row and lineage.generation != row["generation"]:
                 raise TraceExportError("proposal lineage generation disagrees with history")
+            if "llm_call_ids" in stored and lineage.llm_call_ids != tuple(
+                call.call_id for call in lineage.calls if call.call_id is not None
+            ):
+                raise TraceExportError("proposal lineage calls disagree with call ids")
             if "llm_calls" in metadata:
                 try:
                     derived = ProposalLineage.from_record(build_proposal_lineage(
@@ -98,13 +102,23 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
         roots.update({node: root for node in path})
 
     for pid, row in by_id.items():
+        parent = parents[pid]
+        lineage = lineages[pid]
+        metadata = row.get("metadata")
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        for candidate_type in (lineage.candidate_type, metadata.get("candidate_type")):
+            if parent is None and candidate_type not in (None, "seed"):
+                raise TraceExportError("non-seed program has no parent")
+            if parent is not None and candidate_type == "seed":
+                raise TraceExportError("seed program has a parent")
+        if parent is not None and lineage.generation < lineages[parent].generation:
+            raise TraceExportError("parent generation exceeds child generation")
         chain = []
         cursor = parents[pid]
         while cursor is not None:
             chain.append(cursor)
             cursor = parents[cursor]
         expected = tuple(reversed(chain))
-        lineage = lineages[pid]
         # Empty ancestry and null roots occur in legacy records with no evidence.
         for ancestors in (lineage.ancestor_ids, row.get("lineage")):
             if ancestors and (not isinstance(ancestors, (list, tuple)) or tuple(ancestors) != expected):
@@ -118,7 +132,16 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
     file_ids = {path: f"file-{i:06d}" for i, path in enumerate(paths, 1)}
     metric_names = sorted({name for row in rows for name in _metrics(row)})
     metric_ids = {name: f"metric-{i:06d}" for i, name in enumerate(metric_names, 1)}
-    ordered = [by_id[pid] for pid in sorted(by_id)]
+    ordered = []
+    for pid in sorted(by_id):
+        row = by_id[pid]
+        fitness = row.get("fitness")
+        if isinstance(fitness, int) and not isinstance(fitness, bool):
+            try:
+                float(fitness)
+            except OverflowError:
+                row = {**row, "fitness": None}
+        ordered.append(row)
     analysis = analyze_history_rows(ordered)
     if analysis.report["issues"]:
         raise TraceExportError("history cannot be analyzed")

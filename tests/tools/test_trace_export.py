@@ -145,3 +145,52 @@ def test_integer_metrics_round_trip_exactly():
                                                     fitness=numbers[0])]))
     assert [metric["value"] for metric in result["metrics"]] == numbers
     assert result["fitness"] == numbers[0]
+
+
+@pytest.mark.parametrize("candidate,parent", [("seed", "root"), ("generated", None)])
+def test_candidate_type_must_agree_with_parent(candidate, parent):
+    child = row("child", parent, metadata={"candidate_type": candidate})
+    with pytest.raises(TraceExportError):
+        export_history_jsonl([row("root"), child])
+
+
+def test_recorded_candidate_type_and_legacy_classification():
+    from libreevolve.core.proposal_lineage import build_proposal_lineage
+
+    stored = build_proposal_lineage(program_id="child", generation=0, parent_id="root",
+                                    lineage=["root"], metadata={"candidate_type": "generated"})
+    child = row("child", "root", metadata={"proposal_lineage": stored})
+    assert export_history_jsonl([row("root", metadata={"candidate_type": "seed"}), child])
+    stored["candidate_type"] = "seed"
+    with pytest.raises(TraceExportError):
+        export_history_jsonl([row("root"), child])
+    stored["candidate_type"] = None
+    assert export_history_jsonl([row("root"), child])
+
+
+def test_parent_generation_cannot_exceed_child():
+    with pytest.raises(TraceExportError, match="generation"):
+        export_history_jsonl([row("root", generation=2), row("child", "root", generation=1)])
+    assert len(export_history_jsonl([row("root", generation=2),
+                                     row("child", "root", generation=2)]).splitlines()) == 2
+
+
+def test_stored_call_ids_must_match_calls_without_metadata_calls():
+    from libreevolve.core.proposal_lineage import build_proposal_lineage
+
+    stored = build_proposal_lineage(
+        program_id="child", generation=0, parent_id="root", lineage=["root"],
+        metadata={"llm_calls": [{"id": "one", "model": "gpt-5.6-luna"},
+                                {"model": "private"}, {"id": "two"}]})
+    child = row("child", "root", metadata={"proposal_lineage": stored})
+    assert export_history_jsonl([row("root"), child])
+    stored["llm_call_ids"] = ["two", "one"]
+    with pytest.raises(TraceExportError, match="calls"):
+        export_history_jsonl([row("root"), child])
+
+
+@pytest.mark.parametrize("fitness", [10**400, -(10**400)])
+def test_large_integer_fitness_round_trips(fitness):
+    records = [json.loads(line) for line in export_history_jsonl(
+        [row("root", fitness=fitness), row("child", "root", fitness=fitness)]).splitlines()]
+    assert all(record["fitness"] == fitness for record in records)

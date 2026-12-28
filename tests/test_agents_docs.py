@@ -46,6 +46,43 @@ EPICS = (
 PROVIDER_SDKS = ("anthropic", "openai", "google-genai", "ollama", "pypdf", "dotenv")
 
 
+def test_roadmap_distinguishes_local_scheduler_from_distributed_workers():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
+    available, planned = core.split("- Planned:", 1)
+    assert "`FairScheduler`" in available
+    assert "distributed evaluation workers" in " ".join(planned.split())
+
+
+def test_roadmap_keeps_scheduler_throughput_and_evaluation_patience_available():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
+    available = core.split("- Planned:", 1)[0]
+    assert "`FairScheduler`" in available
+    assert "`distributed/throughput_benchmark.py`" in available
+    assert "do not measure real machine throughput" in " ".join(available.split())
+    assert "`core/evaluation_patience.py`" in available
+    assert "not wired into the loop" in available
+
+
+def test_roadmap_states_scheduler_capacity_and_wait_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    (entry,) = (item for item in roadmap.split("\n- ") if "`FairScheduler`" in item)
+    entry = " ".join(entry.split())
+    assert "limits pending and active jobs separately" in entry
+    assert "service times are bounded" in entry
+    assert "at least one worker keeps polling promptly" in entry
+
+
+def test_roadmap_distinguishes_local_dispatch_from_offline_attribution():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    entries = [" ".join(item.split()) for item in roadmap.split("\n- ")]
+    scheduler, = (item for item in entries if "`FairScheduler`" in item)
+    attribution, = (item for item in entries if "`tools/harness_attribution.py`" in item)
+    assert "standalone local queue" in scheduler
+    assert "runs no evaluations" in attribution
+
+
 def test_evaluation_roadmap_keeps_workload_wasm_and_validator_limits():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]
@@ -360,6 +397,27 @@ def test_roadmap_lists_standalone_benchmark_tools():
         "exactly and reports pair coverage. A bundled MOLS task is still planned."
     ) in " ".join(section.split())
 
+    entries = [" ".join(item.split()) for item in section.split("\n- Available today: ")[1:]]
+
+    def entry_for(name):
+        matches = [item for item in entries if name in item]
+        assert len(matches) == 1, name
+        return matches[0]
+
+    circle = entry_for("libreevolve.tools.nlp_baseline.run_circle_packing")
+    consensus = entry_for("standalone DNA consensus scorer")
+    assert circle != consensus
+    assert "cooperative elapsed-time budget" in circle
+    assert "only detects SCIP availability" in circle
+    assert "runs separately from the ablation runner" in circle
+    scheduling = entry_for("offline FHE NTT scheduling microbenchmark")
+    assert "simulated cycle and spill model" in scheduling
+    assert "not a measurement of TPU performance or a security assurance" in scheduling
+    knapsack = entry_for("online knapsack simulator and exact offline integer oracle")
+    assert "example task and held-out evaluator are still planned" in knapsack
+    packing = entry_for("binpacking_distributions.py")
+    assert len({circle, packing, scheduling, knapsack}) == 4
+
 
 def test_lattice_verifier_coexists_with_main_benchmark_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
@@ -386,6 +444,20 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     text = " ".join(entry.lower().split())
     assert "standalone scorer" in text
     assert "runnable benchmark is pending" in text
+
+
+def test_math_roadmap_preserves_circle_packing_and_kuhn_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available = epic.split("- Planned:", 1)[0]
+    entries = available.split("\n- Available today:")
+    circle = next(entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry)
+    kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
+    assert circle != kuhn
+    assert "cooperative elapsed-time budget" in circle
+    assert "detects SCIP availability" in circle
+    assert "best-response values" in kuhn
+    assert "exploitability" in kuhn
 
 
 def test_math_roadmap_lists_available_benchmarks_before_planned_work():
@@ -453,6 +525,59 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     assert any("online knapsack simulator" in entry and entry != packing for entry in entries)
 
 
+def test_roadmap_distinguishes_storage_traces_from_bundle_run_records():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    for heading, tool, inputs in (
+        ("7. Math & Systems Benchmarks", "three-tier storage simulator", "caller-supplied synthetic traces"),
+        ("10. Observability & Provenance", "`tools/benchmark_bundle.py`", "validated run records"),
+    ):
+        section = roadmap.split(f"### {heading}", 1)[1].split("- Planned:", 1)[0]
+        entries = section.split("- Available today:")[1:]
+        assert any(tool in entry and inputs in " ".join(entry.split()) for entry in entries), tool
+
+
+def test_roadmap_retains_both_offline_observability_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 10. Observability & Provenance", 1)[1].split("\n## ", 1)[0]
+    assert "<<<<<<<" not in section and ">>>>>>>" not in section
+    assert "`tools/benchmark_bundle.py`" in section
+    assert "`tools/render_geometry_svg.py`" in section
+    assert "does not ingest run directories or publish bundles" in " ".join(section.split())
+    assert "standalone deterministic SVG" in " ".join(section.split())
+
+
+def test_roadmap_documents_bundle_csv_decoding_as_available_today():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 10. Observability & Provenance", 1)[1]
+    available = " ".join(section.split("- Planned:", 1)[0].split())
+    bundle = available.split("`tools/benchmark_bundle.py`", 1)[1].split("- Available today:", 1)[0]
+    assert "remove that first apostrophe to recover the text" in bundle
+
+
+def test_merge_keeps_bundle_and_ntt_benchmark_roadmap_entries():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert "`tools/benchmark_bundle.py`" in roadmap
+    assert "offline FHE NTT scheduling microbenchmark" in " ".join(roadmap.split())
+    manifest = Path("MANIFEST.in").read_text(encoding="utf-8")
+    assert "recursive-include libreevolve/problems/benchmarks/fhe_ntt_scheduling " in manifest
+
+
+def test_roadmap_distinguishes_offline_comparisons_from_held_out_results():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    overview = _available_today_section(roadmap)
+    attribution = overview.split("`tools/harness_attribution.py`", 1)[1].split("\n- ", 1)[0]
+    assert "does not establish held-out performance" in " ".join(attribution.split())
+    entries = [
+        " ".join(item.split())
+        for item in roadmap.split("\n- ")
+        if item.startswith("Available today")
+    ]
+    for tool, scope in (
+        ("`llm/model_mix.py`", "shared fixture seeds and declared compute limits"),
+        ("`problems/benchmarks/marl_coordination.py`", "does not implement grid worlds or held-out evaluation"),
+        ("`tools/benchmark_bundle.py`", "separating held-out scores and effects from run identities"),
+    ):
+        assert any(tool in entry and scope in entry for entry in entries), tool
 def test_prompt_evolution_roadmap_keeps_standalone_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
@@ -482,6 +607,17 @@ def test_roadmap_keeps_ladder_and_attribution_after_merge():
     prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
     assert "`tools/harness_attribution.py`" in overview
     assert "`tools/harness_ladder.py`" in prompt.split("- Planned:", 1)[0]
+
+
+def test_roadmap_keeps_harness_ladder_and_benchmark_bundle_scopes():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("- Planned:", 1)[0]
+    observability = roadmap.split("### 10. Observability & Provenance", 1)[1].split("- Planned:", 1)[0]
+    ladder = " ".join(prompt.split("`tools/harness_ladder.py`", 1)[1].split("- Available today", 1)[0].split())
+    bundle = " ".join(observability.split("`tools/benchmark_bundle.py`", 1)[1].split("- Available today", 1)[0].split())
+    assert "Fixture-reported checks and usage are not independent verification" in ladder
+    assert "validated run records after paired fairness checks" in bundle
+    assert "does not ingest run directories or publish bundles" in bundle
 
 
 def test_population_roadmap_lists_standalone_tools():
@@ -839,6 +975,29 @@ def test_math_roadmap_keeps_both_certificate_and_sign_checks():
     assert "subdivision budget" in available
 
 
+def test_math_roadmap_keeps_routing_and_neighboring_benchmarks_separate():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    assert not any(marker in math for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+    available = math.split("- Planned:", 1)[0]
+    entries = [" ".join(item.split()) for item in available.split("\n- Available today: ")[1:]]
+    routing = next(item for item in entries if "resilient_routing.py" in item)
+    assert "failure sampling and an equal-cost baseline" in routing
+    assert "does not include a training task or held-out topology corpus" in routing
+    packing = next(item for item in entries if "binpacking_distributions.py" in item)
+    assert "training and reporting cases" in packing
+    scheduling = next(item for item in entries if "offline FHE NTT scheduling microbenchmark" in item)
+    knapsack = next(item for item in entries if "online knapsack simulator" in item)
+    assert "exact offline integer oracle" in knapsack
+    schur = next(item for item in entries if "standalone Schur partition checker" in item)
+    assert "coverage and sum-free classes for three, four or five classes" in schur
+    assert "seed generation and bundled CLI integration remain planned" in schur
+    dna = next(item for item in entries if "standalone DNA consensus scorer" in item)
+    assert "Separate synthetic training and held-out fixtures" in dna
+    kuhn = next(item for item in entries if "Kuhn poker oracle" in item)
+    assert len({routing, kuhn, dna, schur, packing, scheduling, knapsack}) == 7
+
+
 def test_roadmap_lists_each_standalone_tool_once_in_its_epic():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     for heading, tool in (
@@ -910,3 +1069,15 @@ def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():
     assert "standalone exact verifier bundle" in witness
     assert "Saved-run witness discovery and CLI integration remain planned" in witness
     assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+
+
+def test_roadmap_preserves_routing_and_main_tools_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    for heading, name in (
+        ("7. Math & Systems Benchmarks", "resilient_routing.py"),
+        ("7. Math & Systems Benchmarks", "quantum_decoder.py"),
+        ("4. Prompt Evolution", "harness_ladder.py"),
+        ("9. Optional Plugins/ThetaEvolve", "evox_meta.advise"),
+    ):
+        section = roadmap.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
+        assert name in section.split("- Planned:", 1)[0]

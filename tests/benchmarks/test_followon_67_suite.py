@@ -44,8 +44,8 @@ def test_status_counts(audit: dict[str, Any]) -> None:
     report = suite.check_audit(audit, REPO_ROOT)
     assert report.status_counts == {
         "bundled_verified": 1,
-        "verifier_only": 6,
-        "contract_only": 54,
+        "verifier_only": 7,
+        "contract_only": 53,
         "not_attempted": 6,
     }
     assert sum(report.status_counts.values()) == 67
@@ -58,8 +58,8 @@ def test_only_tested_verifiers_back_verified_statuses(audit: dict[str, Any]) -> 
         if p["libreevolve"]["status"] in ("bundled_verified", "verifier_only")
     }
     assert set(linked) == {
-        "ae-math-08", "ae-math-13", "ae-math-34", "ae-math-36",
-        "ae-math-44", "ae-math-48", "ae-math-49",
+        "ae-math-08", "ae-math-13", "ae-math-34", "ae-math-35",
+        "ae-math-36", "ae-math-44", "ae-math-48", "ae-math-49",
     }
     assert linked["ae-math-13"]["benchmark"] is None
     assert linked["ae-math-13"]["verifiers"] == [
@@ -73,6 +73,15 @@ def test_only_tested_verifiers_back_verified_statuses(audit: dict[str, Any]) -> 
         assert le["verifiers"] and le["tests"]
 
 
+def test_shape_packing_links_exact_hexagon_verifier(audit: dict[str, Any]) -> None:
+    entry = _problem(audit, "ae-math-35")["libreevolve"]
+    assert entry["status"] == "verifier_only"
+    assert entry["verifiers"] == [
+        "libreevolve/problems/benchmarks/hexagon_packing.py::verify_hexagon_packing"
+    ]
+    assert "tests/benchmarks/test_hexagon_packing.py::test_spacious_grid" in entry["tests"]
+
+
 def test_fourier_smoke_failure_is_reported_independently(
     audit: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -82,6 +91,7 @@ def test_fourier_smoke_failure_is_reported_independently(
     monkeypatch.setattr(cohn_elkies, "verify_signs", lambda *args: invalid)
     results = suite.run_smoke_checks(audit)
     assert not results["libreevolve/problems/benchmarks/cohn_elkies.py::verify_signs"]
+    assert results["libreevolve/problems/benchmarks/hexagon_packing.py::verify_hexagon_packing"]
     assert results["libreevolve/problems/benchmarks/sums_differences/validate.py::verify"]
 
 

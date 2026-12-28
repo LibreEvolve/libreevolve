@@ -62,6 +62,7 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
     evaluator counter limits are reported but not modeled: their consumption
     per evaluation is unknown. Zero counters prevent any evaluation or proposal.
     Missing assumptions propagate as None and are listed per scenario.
+    Only explicit metered pricing permits a cost estimate, even for zero calls.
     Meta-prompt evolution is not modeled and enabled configurations are rejected.
     """
     if config.meta_prompt_interval:
@@ -194,22 +195,18 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
             duration += (seed_evaluations + proposals) * evaluation_seconds
         elapsed = None if any(x.endswith('.seconds') or x == 'evaluation_seconds' for x in missing) else duration
         cost = None
-        if pricing is not None and pricing.kind == "oauth_subscription":
-            status = "cost_unknown"
-        else:
-            status = "estimated"
+        if pricing is None or pricing.kind == "metered":
             if total:
                 if pricing is None or pricing.input_per_million is None:
                     missing.append("pricing.input_per_million")
                 if pricing is None or pricing.output_per_million is None:
                     missing.append("pricing.output_per_million")
-            if total == 0:
+            if total == 0 and pricing is not None:
                 cost = 0.0
             elif (prompt_total is not None and completion_total is not None and pricing is not None
                   and pricing.input_per_million is not None and pricing.output_per_million is not None):
                 cost = (prompt_total * pricing.input_per_million + completion_total * pricing.output_per_million) / 1_000_000
-            else:
-                status = "cost_unknown"
+        status = "estimated" if cost is not None else "cost_unknown"
         unresolved = (feedback_labels is None and calls.get("feedback", 0) > 0
                       and any(scope.startswith("feedback:") and not scope.endswith(":*")
                               for budgets in (config.llm_role_call_limits,

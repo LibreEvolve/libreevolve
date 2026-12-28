@@ -47,6 +47,26 @@ def test_missing_prices_and_assumptions_are_not_zero():
     assert "pricing.input_per_million" in scenario["missing_inputs"]
 
 
+@pytest.mark.parametrize("config", [Config(), Config(max_llm_calls=0)])
+def test_omitted_pricing_keeps_subscription_cost_unknown(config):
+    scenarios = estimate(config, seed_tokens=0, context_tokens=0, seed_count=1,
+                         roles={"mutation": RoleAssumptions(1, 1, 1)},
+                         evaluation_seconds=0)["scenarios"]
+    assert scenarios["minimum"]["calls"]["mutation"] == 0
+    for scenario in scenarios.values():
+        assert scenario["cost_usd"] is None
+        assert scenario["cost_status"] == "cost_unknown"
+
+
+def test_zero_metered_calls_cost_zero_without_rates():
+    minimum = estimate(Config(), seed_tokens=0, context_tokens=0, seed_count=1,
+                       roles={"mutation": RoleAssumptions()}, pricing=Pricing("metered"),
+                       evaluation_seconds=0)["scenarios"]["minimum"]
+    assert minimum["cost_usd"] == 0.0
+    assert minimum["cost_status"] == "estimated"
+    assert minimum["missing_inputs"] == []
+
+
 def test_oauth_never_reports_a_price():
     result = estimate(Config(), seed_tokens=0, context_tokens=0, seed_count=1,
                       roles={"mutation": RoleAssumptions(1, 1, 1)},

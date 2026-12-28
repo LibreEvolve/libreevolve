@@ -1,5 +1,6 @@
 """Offline coverage for the Tests workflow's matrix and merge evidence."""
 
+from pathlib import Path
 import subprocess
 
 import pytest
@@ -9,7 +10,7 @@ from tools import ci_matrix as ci
 
 
 BASE, HEAD, TREE, MERGE = (c * 40 for c in "abcd")
-CHANGES = ["docs/roadmap.md", "libreevolve/core/loop.py", "tests/core/test_loop.py"]
+CHANGES = ["docs/roadmap.md", "libreevolve/core/loop.py", "tests/core/test_async_evaluator_loop_wiring.py"]
 
 
 def pairs(rows):
@@ -44,6 +45,19 @@ def test_matrix_coverage_and_shards():
 ])
 def test_uncertain_or_shared_change_requires_every_job(path):
     assert not ci.ordinary(CHANGES + [path])
+
+
+@pytest.mark.parametrize("path", [
+    "tests/core/test_loop_characterization.py", "tests/core/test_loop.py",
+    "tests/test_cli.py", "tests/benchmarks/test_matrix_rank_witness.py",
+])
+def test_imported_test_helpers_require_every_job(path):
+    assert not ci.ordinary([path])
+
+
+def test_sdist_manifest_includes_planner_for_shipped_tests():
+    manifest = Path("MANIFEST.in").read_text(encoding="utf-8").splitlines()
+    assert "include tools/ci_matrix.py" in manifest
 
 
 def test_diff_includes_removed_paths_and_uses_merge_base(tmp_path, monkeypatch):

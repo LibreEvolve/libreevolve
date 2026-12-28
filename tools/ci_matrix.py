@@ -1,8 +1,10 @@
 """Plan offline CI and partition pytest's ordered collection on each worker."""
 
+import ast
 from http.client import HTTPException
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 from urllib.request import urlopen
@@ -44,11 +46,32 @@ def changed(base):
     return git("diff", "--name-only", "-z", "--no-renames", ancestor, "HEAD").split("\0")[:-1]
 
 
+def imports_test_helper(modules):
+    # Match basenames conservatively to cover both absolute and relative imports.
+    tests = Path(__file__).resolve().parents[1] / "tests"
+    for source in tests.rglob("*.py"):
+        code = source.read_bytes()
+        if not any(name.encode() in code for name in modules):
+            continue
+        for node in ast.walk(ast.parse(code)):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.split(".")[-1] in modules:
+                    return True
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                if any(alias.name.split(".")[-1] in modules for alias in node.names):
+                    return True
+    return False
+
+
 def ordinary(paths):
-    return bool(paths) and all(
+    if not paths or not all(
         re.fullmatch(r"README\.md|docs/.+\.md|libreevolve/.+\.py|tests/(?:.*/)?test_[^/\n]+\.py", p)
         for p in paths
-    )
+    ):
+        return False
+
+    modules = {Path(p).stem for p in paths if p.startswith("tests/")}
+    return not modules or not imports_test_helper(modules)
 
 
 def public_api(path):
@@ -85,7 +108,7 @@ def plan(event, ref, base):
                     return "pr"
                 if verified(public_api, base, parents[1], git("rev-parse", "HEAD^{tree}")):
                     return "remaining"
-    except (HTTPException, OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+    except (HTTPException, OSError, SyntaxError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
         print("Cannot verify coverage, running the full matrix.")
     return "full"
 

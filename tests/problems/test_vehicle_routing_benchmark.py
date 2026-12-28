@@ -132,3 +132,34 @@ def test_tours_and_stops_are_snapshotted(case, tours):
     assert result.valid
     assert result.total_distance == 18 and result.used_vehicles == 2
     assert [len(route.stops) for route in result.routes] == [2, 1]
+
+
+def test_large_service_and_fractional_travel_preserve_deadline():
+    case = RoutingMap((Depot("d", 0, 0),),
+                      (Customer("a", 0, 0, 0, 0, 1, 2**53 + 1),
+                       Customer("b", 0, 0, 0, 0, 2**53, 0)),
+                      (Vehicle("v", "d", 1),))
+    tours = [Route("v", "d", ("a", "b"))]
+    result = check_tours(case, tours)
+    assert result.issue == "time_window" and not result.valid
+    assert result.total_distance is None and result.used_vehicles is None and result.routes == ()
+
+    # Even when service is representable, a small travel leg must not vanish.
+    case = replace(case, customers=(replace(case.customers[0], service=2**53),
+                                    replace(case.customers[1], x=0.5)))
+    result = check_tours(case, tours)
+    assert result.issue == "time_window" and result.routes == ()
+
+
+def test_mixed_coordinate_difference_on_both_legs():
+    case = RoutingMap((Depot("d", float(2**53), 0),),
+                      (Customer("c", 2**53 + 1, 0, 0, 0, 0, 0),),
+                      (Vehicle("v", "d", 1),))
+    tours = [Route("v", "d", ("c",))]
+    result = check_tours(case, tours)
+    assert result.issue == "time_window" and not result.valid
+    assert result.total_distance is None and result.used_vehicles is None and result.routes == ()
+    case = replace(case, customers=(replace(case.customers[0], due=1),))
+    result = check_tours(case, tours)
+    assert result.valid and result.total_distance == 2
+    assert result.routes[0].distance == 2 and result.routes[0].return_time == 2

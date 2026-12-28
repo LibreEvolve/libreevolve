@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import CancelledError
 import logging
 import threading
 
@@ -191,7 +192,7 @@ def test_reviewer_cancellation_propagates():
     run(scenario())
 
 
-@pytest.mark.parametrize("kind", ["provider", "anthropic", "ollama", "grouped"])
+@pytest.mark.parametrize("kind", ["provider", "anthropic", "ollama", "future", "grouped"])
 @pytest.mark.parametrize("origin", ["reviewer", "validator"])
 def test_provider_cancellation_propagates_and_stops_sibling(kind, origin):
     async def scenario():
@@ -209,6 +210,8 @@ def test_provider_cancellation_propagates_and_stops_sibling(kind, origin):
                 token.raise_if_cancelled()
             except ProviderCallCancelled as exc:
                 cancellation = exc
+        elif kind == "future":
+            cancellation = CancelledError()
         elif kind == "anthropic":
             cancellation = AnthropicCancelledError("cancelled")
         else:

@@ -9,6 +9,12 @@ import pytest
 from libreevolve.llm.codex_cli import CodexCLIBackend, CodexCallCancelledError, _resolve_codex_auth
 
 
+def test_codex_cancellation_names_identify_the_same_exception():
+    from libreevolve.llm.codex_cli import CodexCancelledError
+
+    assert CodexCallCancelledError is CodexCancelledError
+
+
 def test_codex_pre_cancelled_call_never_launches_process(tmp_path, monkeypatch):
     event = threading.Event()
     event.set()

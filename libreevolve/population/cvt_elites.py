@@ -419,10 +419,16 @@ class CVTArchive:
         )
         event["cell"] = cell
         event["descriptors"] = dict(descriptors)
-        self._program_descriptors[program.id] = dict(descriptors)
-        self._program_cells[program.id] = cell
         occupant = self._grid.get(cell)
         event["previous_occupant_id"] = occupant.id if occupant is not None else None
+        recorded_cell = self._program_cells.get(program.id)
+        if recorded_cell is not None:
+            recorded_occupant = self._grid.get(recorded_cell)
+            if recorded_occupant is not None and recorded_occupant.id == program.id:
+                event["reason"] = "duplicate_program_id"
+                return event
+        self._program_descriptors[program.id] = dict(descriptors)
+        self._program_cells[program.id] = cell
         if occupant is None or _selection_key(program) > _selection_key(occupant):
             self._grid[cell] = program
             event["entered_cell"] = True
@@ -484,10 +490,39 @@ class CVTArchive:
         """
         if not isinstance(snapshot, Mapping) or snapshot.get("schema") != CVT_ARCHIVE_SCHEMA:
             raise ValueError("CVT archive snapshot schema is unsupported")
-        if snapshot.get("descriptor_space") != self._space.to_dict():
+        space = snapshot.get("descriptor_space")
+        try:
+            if not isinstance(space, Mapping) or set(space) != {"schema", "axes"}:
+                raise ValueError("invalid descriptor space shape")
+            axes = space["axes"]
+            if not isinstance(axes, list):
+                raise ValueError("axes must be a list")
+            for axis in axes:
+                if not isinstance(axis, Mapping) or set(axis) != {"name", "bounds"}:
+                    raise ValueError("invalid axis shape")
+                if not isinstance(axis["bounds"], list):
+                    raise ValueError("axis bounds must be a list")
+            DescriptorSpace.from_config(axes)
+        except ValueError as exc:
+            raise ValueError(f"CVT archive snapshot descriptor_space is invalid: {exc}") from exc
+        if space != self._space.to_dict():
             raise ValueError("CVT archive snapshot descriptor_space must match archive")
         centroids = snapshot.get("centroids")
         expected = self.state_snapshot()["centroids"]
+        try:
+            if not isinstance(centroids, Mapping) or set(centroids) != set(expected):
+                raise ValueError("invalid centroid settings shape")
+            if not isinstance(centroids["algorithm"], str) or not isinstance(
+                centroids["sha256"], str
+            ):
+                raise ValueError("algorithm and digest must be strings")
+            _bounded_int("CVT seed", centroids["seed"], 0, 2**63 - 1)
+            count = _bounded_int("CVT n_centroids", centroids["n_centroids"], 1, MAX_CVT_CENTROIDS)
+            _bounded_int("CVT iterations", centroids["iterations"], 0, 1_000)
+            if centroids["samples"] is not None:
+                _bounded_int("CVT samples", centroids["samples"], count, MAX_CVT_SAMPLES)
+        except ValueError as exc:
+            raise ValueError(f"CVT archive snapshot centroids are invalid: {exc}") from exc
         if centroids != expected:
             raise ValueError("CVT archive snapshot centroids must match archive")
         cells = snapshot.get("cells")
@@ -511,9 +546,18 @@ class CVTArchive:
                 raise ValueError(f"{label}.cell is out of range")
             if cell in grid:
                 raise ValueError(f"{label}.cell is duplicated")
-            program = programs_by_id.get(record["program_id"])
+            program_id = record["program_id"]
+            try:
+                validate_program_identity(program_id)
+            except ValueError as exc:
+                raise ValueError(f"{label}.program_id is invalid: {exc}") from exc
+            if program_id in program_cells:
+                raise ValueError(f"{label}.program_id is duplicated")
+            program = programs_by_id.get(program_id)
             if program is None:
                 raise ValueError(f"{label}.program_id is unknown")
+            if not isinstance(program, Program) or program.id != program_id:
+                raise ValueError(f"{label}.program_id does not match the mapped Program")
             try:
                 descriptors = self._space.validate(record["descriptors"])
             except DescriptorValidationError as exc:

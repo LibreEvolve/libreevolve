@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 import logging
 import math
@@ -31,6 +32,7 @@ MAX_REVIEWERS = 32
 logger = logging.getLogger(__name__)
 Policy = Literal["first_valid", "consensus", "best_ranked"]
 _PROVIDER_CANCELLATIONS = (
+    CancelledError,
     ProviderCallCancelled, AnthropicCancelledError, CodexCallCancelledError, OllamaCallCancelledError,
 )
 

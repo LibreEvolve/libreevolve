@@ -39,8 +39,9 @@ python -m libreevolve.tools.release_artifact_provenance run-verify RUN_DIR RECEI
 The receipt records sorted relative file paths, byte sizes and SHA-256 hashes;
 its aggregate hashes the canonical JSON file list. File timestamps are not
 included, but all file contents are hashed exactly as stored. Links and
-non-regular files are rejected. Keep the run unchanged during inventory or
-verification, and keep the receipt in a trusted location: a hash detects changes
+non-regular files are rejected. Receipt creation requires a new destination and
+does not overwrite an existing file or link. Keep the run unchanged during
+inventory or verification, and keep the receipt in a trusted location: a hash detects changes
 against a trusted receipt but does not authenticate it. File paths in the receipt
 may themselves be sensitive; diagnostics do not print paths or file contents.
 Environment capture is separate from this receipt.

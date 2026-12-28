@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -107,6 +108,41 @@ def test_links_rejected(run, tmp_path, kind):
     with pytest.raises(ValueError, match='link'):
         provenance.collect_run_output_attestation(run)
     assert not (tmp_path / 'receipt.json').exists()
+
+
+@pytest.mark.parametrize('location', ['root', 'entry'])
+def test_junctions_rejected_by_inventory_and_verification(run, tmp_path, monkeypatch, location):
+    receipt = tmp_path / 'receipt.json'
+    provenance.write_run_output_attestation(run, receipt)
+    junction = run if location == 'root' else run / 'nested'
+    # Exercise the shared predicate's junction branch on every platform.
+    monkeypatch.setattr(Path, 'is_junction', lambda path: path == junction, raising=False)
+    with pytest.raises(ValueError, match='link'):
+        provenance.collect_run_output_attestation(run)
+    assert provenance.verify_run_output_attestation(run, receipt) == ['Unable to verify run receipt']
+
+
+@pytest.mark.parametrize('destination', ['receipt', 'symlink', 'dangling_symlink'])
+def test_inventory_does_not_overwrite_existing_destination(run, tmp_path, destination):
+    receipt = tmp_path / 'receipt.json'
+    target = tmp_path / 'target.json'
+    if destination == 'receipt':
+        provenance.write_run_output_attestation(run, receipt)
+        original = receipt.read_bytes()
+        (run / 'best.py').write_bytes(b'changed evidence')
+    else:
+        if destination == 'symlink':
+            target.write_bytes(b'protected evidence')
+        receipt.symlink_to(target)
+        original = target.read_bytes() if target.exists() else None
+    with pytest.raises(ValueError, match='^Unable to write receipt$'):
+        provenance.write_run_output_attestation(run, receipt)
+    if destination == 'receipt':
+        assert receipt.read_bytes() == original
+        assert provenance.verify_run_output_attestation(run, receipt)
+    else:
+        assert receipt.is_symlink()
+        assert (target.read_bytes() if target.exists() else None) == original
 
 
 def test_receipt_must_stay_outside_run(run):

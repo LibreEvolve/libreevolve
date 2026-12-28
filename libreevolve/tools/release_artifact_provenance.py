@@ -12,6 +12,7 @@ import subprocess
 from libreevolve.tools.git_identity_capture import (
     GitIdentityCaptureError, _capture, capture_git_identity,
 )
+from libreevolve.core.path_utils import is_path_link
 from pathlib import Path
 from typing import Any
 
@@ -155,7 +156,7 @@ def collect_run_output_attestation(root: str | Path) -> dict[str, Any]:
     """Inventory a completed, unchanged run; file bytes are never normalized."""
     root_path = Path(root)
     try:
-        if root_path.is_symlink() or not root_path.is_dir():
+        if is_path_link(root_path) or not root_path.is_dir():
             raise ValueError("Run root must be a directory without links")
         paths = []
         for directory, dirs, names in os.walk(root_path, followlinks=False,
@@ -163,7 +164,7 @@ def collect_run_output_attestation(root: str | Path) -> dict[str, Any]:
             for name in dirs + names:
                 path = Path(directory) / name
                 info = path.lstat()
-                if stat.S_ISLNK(info.st_mode):
+                if is_path_link(path):
                     raise ValueError("Run contains a link")
                 if stat.S_ISDIR(info.st_mode):
                     continue
@@ -208,7 +209,8 @@ def write_run_output_attestation(root: str | Path, output: str | Path) -> dict[s
     _receipt_outside_run(root, output)
     record = collect_run_output_attestation(root)
     try:
-        Path(output).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        with Path(output).open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
     except (OSError, UnicodeError):
         raise ValueError("Unable to write receipt") from None
     return record

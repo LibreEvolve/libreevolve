@@ -15,6 +15,7 @@ from fractions import Fraction
 import math
 from numbers import Integral
 import operator
+import sys
 from typing import Any, Callable, Sequence
 
 import numpy as np
@@ -125,10 +126,11 @@ def run_game(
 
     # Round once, since even a finite float total can lose a decisive bit.
     total = sum((Fraction.from_float(x) for reward in rewards for x in reward), Fraction())
-    try:
-        team = float(total / horizon)
-    except OverflowError as exc:
-        raise ValueError("game scores are not finite") from exc
+    limit = Fraction.from_float(sys.float_info.max)
+    mean = total / horizon
+    if abs(mean) > limit:
+        raise ValueError("game scores are not finite")
+    team = float(mean)
 
     try:
         regret = (
@@ -139,9 +141,10 @@ def run_game(
                           for value in (float(tables[1, opponent, a]), -reward[1]))
                 for a in range(tables.shape[2])),
         )
-        if not all(math.isfinite(x) for x in (team, *regret)):
-            raise ValueError("game scores are not finite")
     except OverflowError:
+        regret = (math.inf, math.inf)
+
+    if any(abs(value) >= sys.float_info.max for value in regret):
         # Intermediate regret totals can overflow before later terms cancel.
         exact = lambda x: Fraction.from_float(float(x))
         regret_exact = (
@@ -152,8 +155,7 @@ def run_game(
                      for (opponent, _), reward in zip(actions, rewards)), Fraction())
                 for a in range(tables.shape[2])),
         )
-        try:
-            regret = tuple(float(value) for value in regret_exact)
-        except OverflowError as exc:
-            raise ValueError("game scores are not finite") from exc
+        if any(abs(value) > limit for value in regret_exact):
+            raise ValueError("game scores are not finite")
+        regret = tuple(float(value) for value in regret_exact)
     return GameResult(tuple(actions), tuple(rewards), team, regret)

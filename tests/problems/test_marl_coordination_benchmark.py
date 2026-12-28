@@ -1,5 +1,6 @@
 """Offline checks for the repeated matrix game simulator."""
 import random
+import sys
 
 import numpy as np
 import pytest
@@ -130,6 +131,46 @@ def test_unrepresentable_final_score_is_rejected():
         run_game([[[1e308]], [[1e308]]], 1, 0,
                  (choose, choose), (update, update),
                  (policy([0]), policy([0])))
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_team_mean_rejects_exact_value_just_outside_float_range(sign):
+    maximum = sys.float_info.max
+    with pytest.raises(ValueError, match="scores are not finite"):
+        run_game([[[sign * maximum]], [[sign * float(2**969)]]], 1, 0,
+                 (choose, choose), (update, update), (policy([0]), policy([0])))
+
+
+@pytest.mark.parametrize("player", [0, 1])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_regret_rejects_exact_value_just_outside_float_range(player, fallback):
+    maximum, delta = sys.float_info.max, float(2**969)
+    if fallback:
+        own = [[maximum, -maximum], [-maximum, -delta]]
+        other = [[0, 0], [0, 0]]
+        actions = ([1, 1], [0, 1])
+    else:
+        own = [[maximum], [-delta]]
+        other = [[0], [0]]
+        actions = ([1], [0])
+    if player == 1:
+        own = np.array(own).T
+        other = np.array(other).T
+        actions = actions[::-1]
+    payoffs = (own, other) if player == 0 else (other, own)
+    with pytest.raises(ValueError, match="scores are not finite"):
+        run_game(payoffs, len(actions[0]), 0, (choose, choose), (update, update),
+                 tuple(policy(a) for a in actions))
+
+
+def test_scores_at_float_boundary_are_accepted():
+    maximum = sys.float_info.max
+    result = run_game([[[maximum], [0]], [[0], [0]]], 1, 0,
+                      (choose, choose), (update, update), (policy([1]), policy([0])))
+    assert result.external_regret == (maximum, 0)
+    result = run_game([[[maximum]], [[0]]], 1, 0,
+                      (choose, choose), (update, update), (policy([0]), policy([0])))
+    assert result.mean_team_reward == maximum
 
 
 def test_cooperative_equilibrium_and_separate_player_state():

@@ -138,3 +138,68 @@ def test_oversized_file_and_symlink_never_reach_verifier(tmp_path):
     target.write_bytes(b'12')
     run.incumbent_artifact_path.symlink_to(target)
     assert run.capture(witness(b'12', 12), forbidden).status == 'partial'
+
+
+@pytest.mark.parametrize('replacement', ['symlink', 'directory', 'during_selection'])
+def test_replaced_workload_directory_is_rejected(tmp_path, monkeypatch, replacement):
+    import libreevolve.core.workload_runner as runner
+
+    run = prepare_workload('inner_search', 3, 20, tmp_path, clock=Clock())
+    root = run.incumbent_artifact_path.parent
+    old = tmp_path / 'old'
+    old.mkdir()
+    (old / 'incumbent').write_bytes(b'1')
+
+    def replace():
+        root.rename(tmp_path / 'original')
+        if replacement == 'directory':
+            old.rename(root)
+        else:
+            root.symlink_to(old, target_is_directory=True)
+
+    if replacement == 'during_selection':
+        select = runner.select_artifact_sources
+        def redirected(*args, **kwargs):
+            replace()
+            return select(*args, **kwargs)
+        monkeypatch.setattr(runner, 'select_artifact_sources', redirected)
+    else:
+        replace()
+    def forbidden(_):
+        pytest.fail('redirected bytes reached verifier')
+    assert run.capture(witness(b'1', 1), forbidden).status == 'partial'
+    assert run.recover().data is None
+
+
+@pytest.mark.parametrize('elapsed,expected', [(2, 3), (5, None), (6, None)])
+def test_allocation_time_reduces_allowance_or_cleans_up(tmp_path, monkeypatch, elapsed, expected):
+    import libreevolve.core.workload_runner as runner
+
+    clock = Clock()
+    mkdtemp = runner.tempfile.mkdtemp
+    def slow_mkdtemp(**kwargs):
+        result = mkdtemp(**kwargs)
+        clock.now += elapsed
+        return result
+    monkeypatch.setattr(runner.tempfile, 'mkdtemp', slow_mkdtemp)
+    if expected is None:
+        with pytest.raises(ValueError, match='no remaining time'):
+            prepare_workload('inner_search', 10, 15, tmp_path, clock=clock)
+        assert list(tmp_path.iterdir()) == []
+    else:
+        run = prepare_workload('inner_search', 10, 15, tmp_path, clock=clock)
+        assert run.inner_time_budget_sec == expected
+        assert run.deadline == 15
+
+
+def test_exact_integer_scores_and_overflow_are_handled(tmp_path):
+    run = prepare_workload('inner_search', 3, 20, tmp_path, clock=Clock())
+    run.incumbent_artifact_path.write_bytes(b'1')
+    large = 9007199254740993
+    result = run.capture(witness(b'1', large), lambda _: large)
+    assert result.score == large
+    assert type(result.score) is int
+    assert run.capture(witness(b'1', 1), lambda _: 10**400).status == 'score_mismatch'
+    with pytest.raises(ValueError, match='invalid incumbent witness'):
+        run.capture(witness(b'1', 10**400), lambda _: 10**400)
+    assert run.recover() == result

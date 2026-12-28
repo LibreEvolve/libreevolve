@@ -10,7 +10,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import math
+import os
 from pathlib import Path
+import stat
 import tempfile
 import time
 from typing import Literal
@@ -21,6 +23,9 @@ from libreevolve.core.artifact_source_identity import (
     canonical_sha256,
     read_selected_artifact,
     select_artifact_sources,
+    _identity_key,
+    _identity_snapshot,
+    _windows_snapshot_path,
 )
 
 
@@ -33,20 +38,35 @@ class IncumbentWitness:
 
     size: int
     sha256: str
-    score: float
+    score: int | float
 
 
 @dataclass(frozen=True)
 class IncumbentResult:
     status: Status
     data: bytes | None = None
-    score: float | None = None
+    score: int | float | None = None
     sha256: str | None = None
 
 
 def _finite_number(value: object) -> bool:
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value))
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _directory_key(path: Path) -> tuple[int, int] | None:
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        return None
+    identity = (_windows_snapshot_path(path, directory=True) if os.name == 'nt'
+                else _identity_snapshot(info))
+    if identity.get('directory') is not True or identity.get('reparse_point') is True:
+        return None
+    return _identity_key(identity)
 
 
 @dataclass
@@ -56,10 +76,11 @@ class WorkloadBudget:
     deadline: float
     max_bytes: int
     _clock: Callable[[], float] = field(repr=False)
+    _directory_identity: tuple[int, int] = field(repr=False)
     _last: IncumbentResult = field(default_factory=lambda: IncumbentResult('absent'), repr=False)
     _verified: IncumbentResult | None = field(default=None, repr=False)
 
-    def capture(self, witness: IncumbentWitness, verifier: Callable[[bytes], float]) -> IncumbentResult:
+    def capture(self, witness: IncumbentWitness, verifier: Callable[[bytes], int | float]) -> IncumbentResult:
         """Read and verify one completion witness; never trust the reported score alone.
 
         The verifier must be independent of the candidate and return its computed
@@ -78,13 +99,17 @@ class WorkloadBudget:
         if self._clock() >= self.deadline:
             return self._record(IncumbentResult('stale'))
         try:
+            if _directory_key(self.incumbent_artifact_path.parent) != self._directory_identity:
+                return self._record(IncumbentResult('partial'))
             selected, skipped = select_artifact_sources(
                 self.incumbent_artifact_path.parent, ['incumbent'], max_files=1
             )
-        except ArtifactSourceSelectionError:
+        except (ArtifactSourceSelectionError, OSError):
             return self._record(IncumbentResult('partial'))
         if not selected:
             return self._record(IncumbentResult('partial' if skipped else 'absent'))
+        if _identity_key(selected[0].root_identity) != self._directory_identity:
+            return self._record(IncumbentResult('partial'))
         read = read_selected_artifact(selected[0], max_bytes=self.max_bytes)
         if not read.ok or read.data is None:
             return self._record(IncumbentResult('partial'))
@@ -100,7 +125,7 @@ class WorkloadBudget:
             return self._record(IncumbentResult('stale'))
         if not _finite_number(verified_score) or verified_score != witness.score:
             return self._record(IncumbentResult('score_mismatch'))
-        result = IncumbentResult('verified', read.data, float(verified_score), read.content_sha256)
+        result = IncumbentResult('verified', read.data, verified_score, read.content_sha256)
         self._verified = result
         return self._record(result)
 
@@ -149,4 +174,17 @@ def prepare_workload(
     if not _finite_number(allowance) or allowance <= 0 or deadline <= now:
         raise ValueError('stage has no remaining time')
     directory = Path(tempfile.mkdtemp(prefix='workload-', dir=run_root))
-    return WorkloadBudget(float(allowance), directory / 'incumbent', deadline, max_bytes, clock)
+    try:
+        identity = _directory_key(directory)
+        if identity is None:
+            raise ValueError('workload directory identity unavailable')
+        now = clock()
+        if not _finite_number(now):
+            raise ValueError('clock must return a finite time')
+        allowance = min(allowance, deadline - now)
+        if not _finite_number(allowance) or allowance <= 0:
+            raise ValueError('stage has no remaining time')
+        return WorkloadBudget(float(allowance), directory / 'incumbent', deadline, max_bytes, clock, identity)
+    except Exception:
+        directory.rmdir()
+        raise

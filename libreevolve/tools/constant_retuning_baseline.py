@@ -106,11 +106,14 @@ def _score(value: object) -> int | float | None:
     return None
 
 
-def _at_nesting_limit(source: str) -> set[int]:
+def _at_nesting_limit(source: str, constants: list[Constant]) -> set[int]:
     """Return byte offsets of numbers with no room for another delimiter pair."""
     # CPython counts all three delimiter types, excluding comments and strings.
     limit = 200
     if sum(source.count(c) for c in '([{') < limit:
+        return set()
+    unseen = {c.start: c.end for c in constants if c.needs_grouping}
+    if not unseen:
         return set()
     offsets = _line_offsets(source)
     starts: set[int] = set()
@@ -121,9 +124,23 @@ def _at_nesting_limit(source: str) -> set[int]:
                 depth += 1
             elif token.string in ')]}':
                 depth -= 1
-        elif token.type == tokenize.NUMBER and depth == limit:
+        elif token.type == tokenize.NUMBER:
             line, column = token.start
-            starts.add(offsets[line - 1] + len(token.line[:column].encode('utf-8')))
+            start = offsets[line - 1] + len(token.line[:column].encode('utf-8'))
+            unseen.pop(start, None)
+            if depth == limit:
+                starts.add(start)
+
+    # Python 3.11 tokenizes a whole f-string as one string and parses each
+    # replacement field in implicit parentheses. Probe grouping in context.
+    if unseen:
+        raw = source.encode('utf-8')
+        for start, end in unseen.items():
+            grouped = raw[:start] + b'(' + raw[start:end] + b')' + raw[end:]
+            try:
+                ast.parse(grouped.decode('utf-8'))
+            except SyntaxError:
+                starts.add(start)
     return starts
 
 
@@ -168,7 +185,7 @@ def retune(source: str, evaluator: Callable[[str], int | float], *, budget: int,
         if evolved_score is None:
             raise ValueError('evolved_score must be finite')
     constants = extract_constants(source)
-    restricted = _at_nesting_limit(source) if any(c.needs_grouping for c in constants) else set()
+    restricted = _at_nesting_limit(source, constants)
     rng = random.Random(seed)
     raw = source.encode('utf-8')
     best_source = None

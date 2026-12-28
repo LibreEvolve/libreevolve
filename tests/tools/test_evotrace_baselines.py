@@ -282,3 +282,17 @@ def test_grouping_depends_on_sign_and_local_depth():
     assert '(-1).imag' in seen[2]
     for code in seen:
         compile(code, '<proposal>', 'exec')
+
+
+@pytest.mark.parametrize('depth', [198, 199])
+def test_fstring_power_base_near_nesting_limit(depth):
+    source = '# (\né = f"{' + '(' * depth + '1 ** n' + ')' * depth + '}"'
+    seen = []
+    retune(source, lambda code: seen.append(code) or 0, budget=3, seed=6)
+    assert len(seen) == 3
+    assert seen[0] == source
+    for code in seen:
+        compile(code, '<proposal>', 'exec')
+    assert any(code != source for code in seen[1:])
+    if depth == 198:
+        assert '(-1) ** n' in seen[2]

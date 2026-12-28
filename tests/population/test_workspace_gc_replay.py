@@ -240,3 +240,98 @@ def test_pinned_recovery_requires_real_live_directory(tmp_path, dry_run, pending
             tmp_path, policy="elites_only", roots=roots, dry_run=dry_run
         )
     assert snapshot(store) == before
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("pending", [False, True])
+def test_unlisted_transaction_trash_preserves_only_copy(tmp_path, dry_run, pending):
+    store = setup_store(tmp_path)
+    shutil.rmtree(store / f".trash-{GC_ID}-one")
+    (store / "two").rename(store / f".trash-{GC_ID}-two")
+    records = [mark()] if pending else [mark(), commit()]
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(*records))
+    before = snapshot(store)
+    roots = wr.RetentionRoots(pinned_ids=frozenset({"two"}))
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=roots, dry_run=dry_run
+        )
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.read_workspace_gc_journal(tmp_path)
+    assert snapshot(store) == before
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize("kind", ["nested_link", "root_link", "file"])
+def test_redundant_trash_must_be_removable(tmp_path, dry_run, pending, kind):
+    store = setup_store(tmp_path)
+    trash = store / f".trash-{GC_ID}-one"
+    if kind == "nested_link":
+        (trash / "link").symlink_to("data")
+    else:
+        shutil.rmtree(trash)
+        if kind == "root_link":
+            trash.symlink_to("missing")
+        else:
+            trash.touch()
+    records = [mark()]
+    if not pending:
+        records.append(commit(deleted=[], restored=["one"], recovered=True))
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(*records))
+    before = snapshot(store)
+    pinned = wr.RetentionRoots(pinned_ids=frozenset({"one"}))
+    # A pending recovery must not write a commit that a later sweep can break.
+    # An existing commit still needs its live copy after the pin is dropped.
+    roots = pinned if pending else wr.RetentionRoots()
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=roots, dry_run=dry_run
+        )
+    assert snapshot(store) == before
+    assert wr.read_workspace_gc_journal(tmp_path) == records
+
+    if kind == "nested_link":
+        (trash / "link").unlink()
+    else:
+        trash.unlink()
+    wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=pinned)
+    assert not trash.exists()
+    result = wr.collect_workspace_garbage(
+        tmp_path, policy="elites_only", roots=wr.RetentionRoots()
+    )
+    assert result.deleted_ids == ("one",)
+    assert wr.read_workspace_gc_journal(tmp_path)[-1]["deleted"] == ["one"]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_pending_mark_cannot_remove_live_copy_before_old_cleanup(tmp_path, dry_run):
+    store = setup_store(tmp_path)
+    records = [
+        mark(),
+        commit(deleted=[], restored=["one"], recovered=True),
+        mark(OTHER_ID),
+    ]
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(*records))
+    before = snapshot(store)
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=wr.RetentionRoots(), dry_run=dry_run
+        )
+    assert snapshot(store) == before
+    assert wr.read_workspace_gc_journal(tmp_path) == records
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_pending_trash_checked_before_recovering_any_victim(tmp_path, dry_run):
+    store = setup_store(tmp_path)
+    trash = store / f".trash-{OTHER_ID}-two"
+    (store / "two").rename(trash)
+    (trash / "link").symlink_to("data")
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(mark(), mark(OTHER_ID, ["two"])))
+    before = snapshot(store)
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=wr.RetentionRoots(), dry_run=dry_run
+        )
+    assert snapshot(store) == before

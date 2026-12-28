@@ -486,6 +486,15 @@ class _GcPlan:
     reclaimable: int
 
 
+def _require_removable_trash(trash: Path) -> None:
+    if (
+        is_path_link(trash)
+        or not trash.is_dir()
+        or _tree_size_refusing_links(trash) is None
+    ):
+        raise WorkspaceRetentionError("cannot safely remove transaction trash")
+
+
 def _plan(
     store: Path,
     policy: str,
@@ -529,14 +538,16 @@ def _plan(
     # workspace. Refuse before recovery writes a conflicting commit.
     for tx in pending:
         for victim in tx["victims"]:
-            if victim not in retained:
-                continue
-            live = store / victim
             trash = store / _trash_name(tx["gc_id"], victim)
-            if (is_path_link(live) or (live.exists() and not live.is_dir())) and (
-                is_path_link(trash) or trash.exists()
-            ):
-                raise WorkspaceRetentionError("cannot restore retained workspace")
+            if not (is_path_link(trash) or trash.exists()):
+                continue
+            if victim in retained:
+                live = store / victim
+                if is_path_link(live) or (live.exists() and not live.is_dir()):
+                    raise WorkspaceRetentionError("cannot restore retained workspace")
+                if not live.exists():
+                    continue  # Restore the sole copy instead of deleting trash.
+            _require_removable_trash(trash)
     victims: list[str] = []
     reclaimable = 0
     for program_id in indexed:
@@ -711,7 +722,9 @@ def _journal_ids(value: object) -> bool:
     )
 
 
-def _read_journal(journal: Path) -> list[dict[str, Any]]:
+def _read_journal(
+    journal: Path, *, for_collection: bool = False
+) -> list[dict[str, Any]]:
     if is_path_link(journal):
         raise WorkspaceRetentionError("workspace GC journal is a link")
     if not journal.exists():
@@ -806,12 +819,29 @@ def _read_journal(journal: Path) -> list[dict[str, Any]]:
                 f"workspace GC journal line {number} is malformed"
             ) from exc
         records.append(record)
+    # Check the reverse direction too. A damaged mark can omit the only
+    # copy of a workspace, which would otherwise look like orphan trash.
+    pending_ids = set().union(*active.values())
+    for child in journal.parent.iterdir():
+        if not child.name.startswith(_TRASH_PREFIX):
+            continue
+        gc_id, separator, victim = child.name.removeprefix(_TRASH_PREFIX).partition("-")
+        if not separator or gc_id not in marks:
+            continue
+        if victim not in marks[gc_id]:
+            raise WorkspaceRetentionError("transaction trash missing from GC mark")
+        if for_collection and gc_id not in active:
+            # A recovered commit depends on its live copy until cleanup.
+            # Pending recovery runs before cleanup and could remove it early.
+            if victim in pending_ids:
+                raise WorkspaceRetentionError("pending mark conflicts with recovered trash")
+            _require_removable_trash(child)
     return records
 
 
 def _pending_transactions(journal: Path) -> list[dict[str, Any]]:
     marks: dict[str, dict[str, Any]] = {}
-    for record in _read_journal(journal):
+    for record in _read_journal(journal, for_collection=True):
         if record["op"] == "mark":
             marks[record["gc_id"]] = {
                 "gc_id": record["gc_id"], "victims": list(record["victims"])

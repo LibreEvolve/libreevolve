@@ -116,9 +116,10 @@ class AdaptiveRewardGate:
         pairs = [(left[key], right[key]) for key in left]
         if any(a.valid and b.valid and a.primary != b.primary for a, b in pairs):
             return "primary_mismatch", total, cv, pv, []
+        values = [(a.primary, b.shaped) for a, b in pairs if a.valid and b.valid]
         if any(not a.valid and b.valid for a, b in pairs):
-            return "invalid_gained_eligibility", total, cv, pv, []
-        return None, total, cv, pv, [(a.primary, b.shaped) for a, b in pairs if a.valid and b.valid]
+            return "invalid_gained_eligibility", total, cv, pv, values
+        return None, total, cv, pv, values
 
     def promote(self, rule: str, control: Sequence[Observation],
                 proposed: Sequence[Observation]) -> Decision:
@@ -148,17 +149,17 @@ class AdaptiveRewardGate:
             if rule != self._active:
                 return self._record(False, "stale_rule")
             reason, total, cv, pv, values = self._evidence(control, proposed)
-            if reason == "invalid_gained_eligibility" and pv < cv:
-                self._active, self._previous = self._previous, None
-                return self._record(False, "validity_regression", total, cv, pv)
-            if reason:
+            # Eligibility gains reject the batch but leave matched comparisons usable.
+            if reason and reason != "invalid_gained_eligibility":
                 return self._record(False, reason, total, cv, pv)
-            if not cv:
-                return self._record(False, "insufficient_valid_control", total, cv, pv)
             if pv < cv:
                 reason = "validity_regression"
             elif _ordering_changed(values):
                 reason = "ordering_changed"
+            elif reason:
+                return self._record(False, reason, total, cv, pv)
+            elif not cv:
+                return self._record(False, "insufficient_valid_control", total, cv, pv)
             else:
                 return self._record(True, "validated", total, cv, pv)
             self._active, self._previous = self._previous, None

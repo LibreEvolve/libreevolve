@@ -96,6 +96,25 @@ def test_validation_rolls_back_net_loss_even_with_eligibility_gain():
     assert gate.active_rule == "one"
 
 
+@pytest.mark.parametrize("keep_c_valid", [False, True])
+@pytest.mark.parametrize("reward_b", [1, 2], ids=["inversion", "collapse"])
+def test_eligibility_gain_does_not_mask_ordering_regression(keep_c_valid, reward_b):
+    gate = AdaptiveRewardGate("maximize")
+    assert gate.promote("one", *evidence()).accepted
+    assert gate.promote("two", *evidence()).accepted
+    control = [obs("a", 1, 1), obs("b", 2, 2), obs("c", 3, 3),
+               obs("d", 4, 4, valid=False)]
+    proposed = [obs("a", 1, 2), obs("b", 2, reward_b),
+                obs("c", 3, 3, valid=keep_c_valid), obs("d", 4, 4)]
+    decision = gate.validate(control, proposed, rule="two")
+    assert not decision.accepted and decision.reason == "ordering_changed"
+    assert (decision.total, decision.control_valid, decision.proposed_valid) == (
+        4, 3, 4 if keep_c_valid else 3
+    )
+    assert gate.decisions[-1] == decision
+    assert gate.active_rule == "one"
+
+
 def test_eligibility_gain_and_inconsistent_evidence_do_not_trigger_rollback():
     gate = AdaptiveRewardGate("maximize")
     assert gate.promote("one", *evidence()).accepted

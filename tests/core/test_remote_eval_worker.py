@@ -1,4 +1,5 @@
 """Offline worker-message contract tests with fictional data."""
+import base64
 import hashlib
 import json
 import threading
@@ -73,6 +74,42 @@ def test_request_rejects_corruption_and_duplicates():
     with pytest.raises(ValueError): decode_request(b'{"schema":1,"schema":1}')
     with pytest.raises(ValueError): decode_request(b' ' * (MAX_MESSAGE_BYTES + 1))
     with pytest.raises(ValueError): decode_request(b'\xff')
+
+
+@pytest.mark.parametrize('embedded', [False, True])
+@pytest.mark.parametrize('operation', ['encode', 'decode'])
+def test_request_rejects_source_copy_without_leaking_path(tmp_path, embedded, operation):
+    payload = b'\xff\x00external fixture'
+    source = tmp_path / 'private-fixture.bin'
+    source.write_bytes(payload)
+    record = {'path': 'fixtures/input.bin', 'kind': 'binary',
+              'sha256': hashlib.sha256(payload).hexdigest(), 'bytes': len(payload),
+              'source_copy_path': str(source)}
+    if embedded:
+        record['content_b64'] = base64.b64encode(payload).decode('ascii')
+    ws = CandidateWorkspace(files={'main.py': 'x = 1\n'}, static_files=[record])
+    ws.materialize(tmp_path / 'local')
+    assert (tmp_path / 'local/fixtures/input.bin').read_bytes() == payload
+    ticket = EvaluationTicket(0, 'fictional-1', workspace_digest(ws), 'a' * 32)
+    wire = pack({'schema': 'libreevolve.remote_evaluation_request.v1',
+                 'ticket': vars(ticket), 'workspace': ws.to_dict()})
+    source.unlink()
+    with pytest.raises(ValueError, match='^invalid request$') as exc:
+        if operation == 'encode':
+            encode_request(ticket, ws)
+        else:
+            decode_request(wire)
+    assert str(source) not in str(exc.value)
+
+
+def test_request_round_trip_embedded_binary_materializes(tmp_path):
+    payload = b'\xff\x00portable fixture'
+    ws = CandidateWorkspace(files={'main.py': 'x = 1\n', 'fixtures/input.bin': payload})
+    ticket = EvaluationTicket(0, 'fictional-1', workspace_digest(ws), 'a' * 32)
+    received_ticket, received = decode_request(encode_request(ticket, ws))
+    assert received_ticket == ticket
+    received.materialize(tmp_path / 'worker')
+    assert (tmp_path / 'worker/fixtures/input.bin').read_bytes() == payload
 
 
 @pytest.mark.parametrize('field,value', [('sequence', 1), ('candidate_id', 'other'),

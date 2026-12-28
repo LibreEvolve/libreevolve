@@ -93,7 +93,9 @@ offline tests and the "Available today" lists are updated.
   `core/remote_worker.py` provides offline bounded, versioned request and result
   validation using coordinator tickets and workspace and result digests. These
   digests do not authenticate senders; the module provides no transport,
-  remote execution or lease recovery.
+  remote execution or lease recovery. Requests reject static files with local
+  `source_copy_path` values, even when content is also embedded; callers must
+  prepare portable embedded content before issuing a ticket.
   `core/async_sampler.py` runs proposal requests on bounded asyncio workers
   that each own one LLM, merging results in submission order. It is not wired
   into `core/loop.py` yet, so LLM calls stay serial even when

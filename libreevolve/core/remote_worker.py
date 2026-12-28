@@ -105,13 +105,21 @@ def _parse_result(value: object) -> EvaluationResult:
     return result
 
 
+def _request_workspace_record(workspace: CandidateWorkspace) -> dict:
+    record = workspace.to_dict()
+    if any('source_copy_path' in item for item in record.get('static_files', ())):
+        raise ValueError("source-backed static files are not portable")
+    return record
+
+
 def encode_request(ticket: EvaluationTicket, workspace: CandidateWorkspace) -> bytes:
     try:
         identity = _ticket(asdict(ticket))
+        record = _request_workspace_record(workspace)
         if workspace_digest(workspace) != identity.workspace_sha256:
             raise ValueError()
         return _dump({"schema": REQUEST_SCHEMA, "ticket": asdict(identity),
-                      "workspace": workspace.to_dict()})
+                      "workspace": record})
     except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
         raise ValueError("invalid request") from None
 
@@ -123,7 +131,7 @@ def decode_request(data: bytes) -> tuple[EvaluationTicket, CandidateWorkspace]:
             raise ValueError()
         ticket = _ticket(obj["ticket"])
         workspace = CandidateWorkspace.from_dict(obj["workspace"])
-        if workspace.to_dict() != obj["workspace"] or workspace_digest(workspace) != ticket.workspace_sha256:
+        if _request_workspace_record(workspace) != obj["workspace"] or workspace_digest(workspace) != ticket.workspace_sha256:
             raise ValueError()
         return ticket, workspace
     except (ValueError, TypeError, KeyError, UnicodeError, OverflowError, RecursionError):

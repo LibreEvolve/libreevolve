@@ -2,6 +2,7 @@ from fractions import Fraction
 import math
 import sys
 
+import numpy as np
 import pytest
 
 from libreevolve.plugins.ttt_discover import StateStats, entropic_weights, select_state
@@ -256,6 +257,36 @@ def test_exact_mean_with_a_larger_past_maximum(previous, reward):
 @pytest.mark.parametrize("base", [10**400, Fraction(1, 3) - 10**400], ids=["integer", "fraction"])
 def test_weights_beyond_float_range_preserve_unit_difference(base):
     assert entropic_weights([base, base + 1]) == entropic_weights([0, 1])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_numpy_float_and_adjacent_large_integer_rewards(reverse):
+    rewards = [np.float64(2**54), 2**54 + 1]
+    if reverse:
+        rewards.reverse()
+    state = StateStats(1).record(rewards[0]).record(rewards[1])
+    assert state.max_reward == 2**54 + 1
+    assert state.mean_reward == Fraction(2**55 + 1, 2)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_numpy_float_weights_with_adjacent_large_integer(reverse):
+    rewards = [np.float64(2**54), 2**54 + 1]
+    if reverse:
+        rewards.reverse()
+    assert entropic_weights(rewards, temperature=0.001) == (
+        [1.0, 0.0] if reverse else [0.0, 1.0]
+    )
+
+
+def test_numpy_float_statistics_are_normalized_before_validation():
+    lower = np.float64(2**54)
+    with pytest.raises(ValueError):
+        StateStats(1, 1, lower, 2**54 + 1)
+    state = StateStats(np.float64(0.5), 1, lower, lower)
+    assert type(state.prior) is float
+    assert type(state.max_reward) is float
+    assert type(state.mean_reward) is float
 
 
 @pytest.mark.parametrize("base", [10**400, Fraction(1, 3) - 10**400], ids=["integer", "fraction"])

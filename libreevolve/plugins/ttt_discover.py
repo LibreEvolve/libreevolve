@@ -23,8 +23,10 @@ def _finite(value: object, name: str, *, allow_fraction: bool = False) -> _Rewar
     allowed = _Reward if allow_fraction else (int, float)
     if isinstance(value, bool) or not isinstance(value, allowed):
         raise ValueError(f"{name} must be a finite number")
-    if isinstance(value, float) and not math.isfinite(value):
-        raise ValueError(f"{name} must be a finite number")
+    if isinstance(value, float):
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite number")
     return value
 
 

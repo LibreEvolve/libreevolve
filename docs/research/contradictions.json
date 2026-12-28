@@ -1,0 +1,65 @@
+{
+  "schema": "libreevolve.contradictions.v1",
+  "entries": [
+    {
+      "id": "signed-c3",
+      "topic": "Signed third autocorrelation objective",
+      "sources": [
+        {
+          "name": "ThetaEvolve",
+          "version": "arXiv:2511.23473v1",
+          "locator": "Appendix A.4",
+          "url": "https://arxiv.org/html/2511.23473v1#A1.SS4",
+          "evidence_path": "docs/research/2511-23473-semantics/README.md"
+        },
+        {
+          "name": "AlphaEvolve",
+          "version": "arXiv:2506.13131v1",
+          "locator": "Appendix B, mathematical problem details",
+          "url": "https://arxiv.org/html/2506.13131v1#A2",
+          "evidence_path": "docs/research/2506.13131/methods-results.md"
+        }
+      ],
+      "convention_a": "ThetaEvolve Appendix A.4 describes the earlier comparator as abs(2n * max(c_k) / S^2), where S is the nonzero sum of heights. This is ThetaEvolve's secondary characterization of the earlier convention, not an independently checked AlphaEvolve implementation.",
+      "convention_b": "ThetaEvolve's corrected convention minimizes 2n * max(abs(c_k)) / S^2 for the same discrete convolution samples. Both expressions are minimized; a zero sum makes them undefined.",
+      "comparability": "The corrected value is at least the earlier value for identical samples, but can differ when a negative sample has greater magnitude. Scores under different objectives are not directly comparable; the different definition does not refute an earlier result.",
+      "experiment": {
+        "inputs": "Use identical signed height sequences with nonzero sums, including a case whose negative convolution sample dominates, plus a zero-sum control; pin the discretization and sample indices.",
+        "method": "Independently compute all discrete convolution samples and both formulas, then compare with the versioned evaluator outputs using the same inputs and numerical precision.",
+        "observation": "Record both objective values, the maximizing samples and undefined zero-sum handling; a discrepancy on a valid signed input distinguishes the conventions."
+      },
+      "review_question": "Can the earlier AlphaEvolve evaluator and its sampling convention be independently established and matched to the secondary description before any score comparison?",
+      "status": "unresolved"
+    },
+    {
+      "id": "circle-acceptance",
+      "topic": "Tolerant and strict unit-square circle packing",
+      "sources": [
+        {
+          "name": "ThetaEvolve",
+          "version": "arXiv:2511.23473v1",
+          "locator": "Section 4.1 and Appendix A.1",
+          "url": "https://arxiv.org/html/2511.23473v1#A1.SS1",
+          "evidence_path": "docs/research/2511-23473-comparison/README.md"
+        },
+        {
+          "name": "AlphaEvolve",
+          "version": "arXiv:2506.13131v1",
+          "locator": "Appendix B.12 and Figure 14",
+          "url": "https://arxiv.org/html/2506.13131v1#A2.SS12",
+          "evidence_path": "docs/research/2511-17592/dossier.md"
+        }
+      ],
+      "convention_a": "ThetaEvolve describes CirclePacking-T with absolute tolerance 1e-6 for boundary and overlap deviations, and reports shrinking radii for comparison to the strict task.",
+      "convention_b": "The strict unit-square convention requires nonnegative radii, containment within each boundary and pairwise distances at least the sum of radii, without tolerance. The local AlphaEvolve appendix reference reports circle-packing results; it does not establish the exact verifier tolerance.",
+      "comparability": "A tolerant pass can fail strict containment or non-overlap. Shrinking changes the sum of radii, and neither a tolerant score nor a reported conversion certifies an arbitrary strict solution.",
+      "experiment": {
+        "inputs": "Use a valid strict packing and a near-boundary or overlapping packing with violation 5e-7, plus the original and shrunken coordinates and radii for a candidate conversion.",
+        "method": "Evaluate both acceptance rules independently with recorded precision; check every boundary and pairwise inequality and nonnegative radius before and after the shrink.",
+        "observation": "Record tolerant and strict decisions, all margins and both sums of radii; the near-violation should separate the rules, while a strict certificate requires every inequality to pass."
+      },
+      "review_question": "What exact strict verifier, precision and shrink procedure support a comparable score for the particular reported configurations?",
+      "status": "unresolved"
+    }
+  ]
+}

@@ -160,21 +160,26 @@ def collect_run_output_attestation(root: str | Path) -> dict[str, Any]:
         if is_path_link(root_path) or not root_path.is_dir():
             raise ValueError("Run root must be a directory without links")
         paths = []
-        for directory, dirs, names in os.walk(root_path, followlinks=False,
+        walk_root = os.fsencode(root_path) if os.name == "posix" else str(root_path)
+        for directory, dirs, names in os.walk(walk_root, followlinks=False,
                                                onerror=lambda _: _run_io_error()):
             for name in dirs + names:
-                path = Path(directory) / name
-                info = path.lstat()
-                if is_path_link(path):
+                path = os.path.join(directory, name)
+                info = os.lstat(path)
+                if stat.S_ISLNK(info.st_mode) or (
+                    os.name != "posix" and is_path_link(Path(path))
+                ):
                     raise ValueError("Run contains a link")
                 if stat.S_ISDIR(info.st_mode):
                     continue
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise ValueError("Run contains a link or non-regular file")
-                relative = path.relative_to(root_path).as_posix()
                 if os.name == "posix":
-                    # Undo locale decoding for the receipt only. Keep path for file access.
-                    relative = os.fsencode(relative).decode("utf-8", "surrogateescape")
+                    # os.path.relpath can recode bytes under a legacy locale.
+                    prefix = walk_root.rstrip(b"/") + b"/"
+                    relative = path[len(prefix):].decode("utf-8", "surrogateescape")
+                else:
+                    relative = Path(os.path.relpath(path, walk_root)).as_posix()
                 if not _run_path_valid(relative):
                     raise ValueError("Run contains an invalid path")
                 paths.append((relative, path))
@@ -182,7 +187,7 @@ def collect_run_output_attestation(root: str | Path) -> dict[str, Any]:
         for relative, path in sorted(paths):
             digest = hashlib.sha256()
             size = 0
-            with path.open("rb") as handle:
+            with open(path, "rb") as handle:
                 info = os.fstat(handle.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise ValueError("Run contains a link or non-regular file")

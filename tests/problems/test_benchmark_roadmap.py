@@ -15,4 +15,5 @@ def test_math_benchmark_roadmap_keeps_standalone_utilities():
     assert "standalone integer van der Waerden coloring verifier" in section
     assert "it does not provide a registered benchmark or search" in section
     assert "problems/benchmarks/vehicle_routing.py" in section
+    assert "problems/benchmarks/binpacking_distributions.py" in section
     assert "offline FHE NTT scheduling microbenchmark" in section

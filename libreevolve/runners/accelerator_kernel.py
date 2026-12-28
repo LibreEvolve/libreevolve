@@ -32,10 +32,9 @@ class KernelTiming:
 def _results_match(
     actual: NDArray[Any], expected: NDArray[Any], rtol: float, atol: float
 ) -> bool:
-    if not (rtol or atol):
-        # NumPy can round large integers when promoting mixed dtypes.
-        if actual.dtype != expected.dtype:
-            return np.array_equal(actual.astype(object), expected.astype(object))
+    # Mixed dtypes need exact components even at zero tolerance. Object
+    # equality can still promote integers to extended complex scalars.
+    if not (rtol or atol) and actual.dtype == expected.dtype:
         return np.array_equal(actual, expected)
 
     def exact(value: Any) -> Fraction:
@@ -64,6 +63,30 @@ def _results_match(
     return True
 
 
+def _result_array(value: Any, label: str) -> NDArray[Any]:
+    """Validate leaves before combining them into a common NumPy dtype."""
+    if isinstance(value, (list, tuple)) and len(value):
+        parts = [_result_array(item, label) for item in value]
+        array = np.stack(parts)
+        for part, row in zip(parts, array):
+            if part.dtype != array.dtype and not _results_match(part, np.asarray(row), 0, 0):
+                raise ValueError(f"lossy conversion of {label}")
+        return array
+
+    if np.ma.is_masked(value):
+        raise ValueError(f"masked entries in {label}")
+    if not isinstance(value, (np.ndarray, np.generic, list, tuple)) and type(value) not in (
+        bool, int, float, complex
+    ):
+        raise ValueError(f"unsupported type for {label}")
+    array = np.asarray(value)
+    if array.dtype.kind not in "buifc":
+        raise ValueError(f"unsupported dtype for {label}")
+    if not np.all(np.isfinite(array)):
+        raise ValueError(f"non-finite {label}")
+    return array
+
+
 def measure_kernel(
     kernel: Callable[[NDArray[Any]], Any],
     reference: Callable[[NDArray[Any]], Any],
@@ -84,6 +107,10 @@ def measure_kernel(
     are outside the interval. Median is the middle sample or the mean of the
     two middle samples. P90 is the nearest-rank sample (ceil(0.9 * n), one
     based) after sorting. No timing is returned if any case fails validation.
+    Reference and completed results must be finite numeric or boolean NumPy
+    arrays or scalars, Python bool/int/float/complex values representable by
+    NumPy, or rectangular lists and tuples of these. Masked entries and
+    sequence conversions that change values are rejected.
     The callables are trusted and may raise their own exceptions.
     """
     for name, value, minimum in (("warmups", warmups, 0), ("repeats", repeats, 1)):
@@ -104,9 +131,7 @@ def measure_kernel(
     timings = []
     for shape in cases:
         source = rng.standard_normal(shape)
-        expected = np.array(reference(source.copy()), copy=True)
-        if not np.all(np.isfinite(expected)):
-            raise ValueError(f"non-finite reference result for {shape}")
+        expected = _result_array(reference(source.copy()), f"reference result for {shape}").copy()
         samples = []
         for iteration in range(warmups + repeats):
             inputs = source.copy()
@@ -118,13 +143,12 @@ def measure_kernel(
                 if elapsed < 0:
                     raise ValueError("clock moved backwards")
                 samples.append(elapsed / 1000.0)
-            actual = np.asarray(actual)
+            actual = _result_array(actual, f"kernel result for {shape}")
             if actual.shape != expected.shape:
                 raise ValueError(f"result shape mismatch for {shape}")
-            if not np.all(np.isfinite(actual)) or not _results_match(
-                actual, expected, rtol, atol
-            ):
-                raise ValueError(f"result mismatch or non-finite result for {shape}")
+            if not _results_match(actual, expected, rtol, atol):
+                raise ValueError(f"result mismatch for {shape}")
+            del actual  # Release this result before the next timed assignment.
         ordered = sorted(samples)
         timings.append(KernelTiming(shape, tuple(samples), statistics.median(samples),
                                     ordered[math.ceil(0.9 * len(ordered)) - 1]))

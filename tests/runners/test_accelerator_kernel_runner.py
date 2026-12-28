@@ -1,3 +1,5 @@
+import weakref
+
 import numpy as np
 import pytest
 
@@ -167,3 +169,48 @@ def test_complex_tolerance_combines_absolute_and_relative_terms():
     with pytest.raises(ValueError, match="result mismatch"):
         measure_kernel(lambda x: actual, lambda x: expected,
                        rtol=0.5, atol=2.49, **options)
+
+
+def test_zero_tolerance_preserves_extended_complex_components():
+    actual = np.array([2**64 - 1], dtype=np.uint64)
+    expected = np.array([2**64], dtype=np.clongdouble)
+    with pytest.raises(ValueError, match="result mismatch"):
+        measure_kernel(lambda x: actual, lambda x: expected, shapes=[(1,)],
+                       warmups=0, repeats=1, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("warmups", [0, 1])
+def test_previous_result_cleanup_is_untimed(warmups):
+    clock = Clock()
+
+    def cleanup():
+        clock.now += 50_000
+
+    def kernel(x):
+        clock.now += 1_000
+        result = x.copy()
+        weakref.finalize(result, cleanup)
+        return result
+
+    timings = measure_kernel(kernel, lambda x: x, shapes=[(1,), (2,)],
+                             warmups=warmups, repeats=3, clock_ns=clock)
+    assert [case.samples_us for case in timings] == [(1, 1, 1)] * 2
+
+
+@pytest.mark.parametrize("as_reference", [False, True])
+@pytest.mark.parametrize("invalid, ordinary", [
+    ([2**53 + 1, 0.0], [2**53, 0.0]),
+    (([2**53 + 1], [0j]), [[2**53], [0j]]),
+    (np.ma.array([0], mask=True), np.array([0])),
+    ([np.ma.array([0], mask=True)], [[0]]),
+])
+def test_result_conversion_cannot_hide_values(invalid, ordinary, as_reference):
+    actual, expected = (ordinary, invalid) if as_reference else (invalid, ordinary)
+    with pytest.raises(ValueError):
+        measure_kernel(lambda x: actual, lambda x: expected, shapes=[(1,)],
+                       warmups=0, repeats=1, rtol=0, atol=0)
+
+
+def test_lossless_mixed_sequence_and_unmasked_array_are_supported():
+    measure_kernel(lambda x: [2**53, 0.5], lambda x: np.ma.array([2**53, 0.5]),
+                   shapes=[(1,)], warmups=0, repeats=1, rtol=0, atol=0)

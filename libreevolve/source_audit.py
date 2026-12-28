@@ -1,4 +1,22 @@
-"""Offline comparison of declared source pins with a local inventory."""
+"""Offline byte audit and separate bibliography comparison.
+
+``bibliography(expected, records, base, expected_count=None)`` accepts a
+nonempty list of unique, trimmed expected IDs and exactly one record per ID.
+Each record has exactly ``id``, ``identity`` and ``license``. Each of the
+latter is either ``{"status": "unresolved", "reason": nonempty_string}``,
+or a verified assertion. A verified identity has ``status``, ``candidate``,
+``receipt`` and ``path``: candidate and receipt follow metadata_identity.check;
+path points to the retained raw Crossref response relative to base. A verified
+license has ``status``, ``declared`` and ``evidence``, both nonempty strings;
+they are compared exactly as separately supplied local assertions.
+
+The returned report separates errors, unresolved reasons and fully verified
+count. Unresolved assertions are accepted but never counted as verified;
+contradictions and absent evidence fail. Ordering is deterministic. Neither
+local evidence nor a matching digest authenticates its origin, establishes
+rights, or proves that the expected list represents a real bibliography.
+The byte audit CLI and its pin format are independent of this API.
+"""
 import argparse
 import hashlib
 import json
@@ -70,6 +88,80 @@ def audit(manifest, inventory, base, expected_count=None):
         if hashlib.sha256(data).hexdigest() != pin["sha256"]:
             errors.append(f"sha256 mismatch: {ident}")
     return {"ok": not errors, "count": len(pins), "sources": records, "errors": errors}
+
+
+
+def bibliography(expected, records, base, expected_count=None):
+    """Compare independently supplied citation records and local evidence."""
+    # Imported here because metadata_identity uses this module's JSON loader.
+    from libreevolve.metadata_identity import check
+
+    if expected_count is not None and (type(expected_count) is not int or expected_count <= 0):
+        raise ValueError("expected count must be a positive integer")
+    def valid_string(value):
+        return isinstance(value, str) and bool(value) and value.strip() == value
+
+    if (not isinstance(expected, list) or not expected
+            or any(not valid_string(ident) for ident in expected)
+            or len(set(expected)) != len(expected)):
+        raise ValueError("expected IDs must be a nonempty unique string array")
+    if not isinstance(records, list):
+        raise ValueError("records must be an array")
+    found = {}
+    for row in records:
+        if not isinstance(row, dict) or not valid_string(row.get("id")):
+            raise ValueError("invalid record ID")
+        ident = row["id"]
+        if ident in found:
+            raise ValueError(f"duplicate record ID: {ident}")
+        found[ident] = row
+
+    errors, unresolved = [], []
+    if expected_count is not None and len(expected) != expected_count:
+        errors.append(f"expected count: {expected_count}, declared count: {len(expected)}")
+    errors.extend(f"missing id: {ident}" for ident in sorted(set(expected) - found.keys()))
+    errors.extend(f"unexpected id: {ident}" for ident in sorted(found.keys() - set(expected)))
+    verified_count = 0
+    for ident in sorted(set(expected) & found.keys()):
+        row = found[ident]
+        if set(row) != {"id", "identity", "license"}:
+            errors.append(f"invalid record fields: {ident}")
+            continue
+        valid = True
+        complete = True
+        for field in ("identity", "license"):
+            part = row[field]
+            try:
+                if not isinstance(part, dict):
+                    raise ValueError("invalid fields")
+                if part.get("status") == "unresolved":
+                    if set(part) != {"status", "reason"} or not valid_string(part["reason"]):
+                        raise ValueError("invalid unresolved fields")
+                    unresolved.append(f"{ident}: {field}: {part['reason']}")
+                    complete = False
+                elif part.get("status") == "verified" and field == "identity":
+                    if set(part) != {"status", "candidate", "receipt", "path"} or not valid_string(part["path"]):
+                        raise ValueError("invalid verified identity fields")
+                    result = check(part["candidate"], part["receipt"], (Path(base) / part["path"]).read_bytes())
+                    if not result["ok"]:
+                        raise ValueError(", ".join(result["errors"]))
+                elif part.get("status") == "verified" and field == "license":
+                    if (set(part) != {"status", "declared", "evidence"}
+                            or not valid_string(part["declared"]) or not valid_string(part["evidence"])):
+                        raise ValueError("invalid verified license fields")
+                    if part["declared"] != part["evidence"]:
+                        raise ValueError("license mismatch")
+                else:
+                    raise ValueError("missing or invalid status")
+            except (OSError, ValueError, KeyError, TypeError, UnicodeError) as exc:
+                # Avoid platform-dependent exception text and local path disclosure.
+                reason = "unreadable evidence" if isinstance(exc, OSError) else str(exc)
+                errors.append(f"{ident}: {field}: {reason}")
+                valid = False
+        if valid and complete:
+            verified_count += 1
+    return {"ok": not errors, "expected_count": len(expected),
+            "verified_count": verified_count, "unresolved": unresolved, "errors": errors}
 
 
 def _positive_count(value):

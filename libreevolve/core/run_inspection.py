@@ -199,7 +199,7 @@ def _show_runtime_status(run_dir: Path, history_rows: int) -> str:
     if not isinstance(runtime, dict):
         raise RunInspectionError("Malformed manifest.json: runtime must be an object")
     status = runtime.get("status")
-    if status not in {"completed", "aborted"}:
+    if not isinstance(status, str) or status not in {"completed", "aborted"}:
         raise RunInspectionError(
             "Malformed manifest.json: runtime.status must be 'completed' or 'aborted'"
         )

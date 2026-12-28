@@ -78,6 +78,21 @@ def _note_text(title: str, insight: str) -> str:
     return title + " " + insight
 
 
+def _cross_field_match(title: str, insight: str) -> bool:
+    """Reject substitutions that cannot be confined to a single field."""
+    joined = _note_text(title, insight)
+    if redact_sensitive_text(joined) != _note_text(
+        redact_sensitive_text(title), redact_sensitive_text(insight)
+    ):
+        return True
+    # Keep the insight mid-line for this comparison. Its own leading role
+    # markers are still neutralized when the field is sanitized separately.
+    marked_title, _ = neutralize_prompt_injection_markers(title)
+    marked_tail, _ = neutralize_prompt_injection_markers("x " + insight)
+    marked_note, _ = neutralize_prompt_injection_markers(joined)
+    return marked_note != marked_title + marked_tail[1:]
+
+
 def _terms(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9_]+", text.casefold()))
 
@@ -122,12 +137,18 @@ class CoralKB:
         if (sum(len(field) for field in fields[1:]) > self._max_note_chars
                 or count_held_out_labels(draft.admission) or self._blocked(fields)):
             return False
+        if _cross_field_match(draft.title, draft.insight):
+            return False
         program_id, title, insight = (_safe_text(field) for field in fields)
         if program_id != draft.program_id or not title or not insight:
             return False
         if self._blocked((program_id, title, insight)):
             return False
         if len(title) + len(insight) > self._max_note_chars:
+            return False
+        # Normalization can complete a marker or credential across the boundary.
+        joined = _note_text(title, insight)
+        if redact_sensitive_text(joined) != joined or neutralize_prompt_injection_markers(joined)[1]:
             return False
         key = _key(title, insight)
         attribution = Attribution(program_id, draft.island_id)

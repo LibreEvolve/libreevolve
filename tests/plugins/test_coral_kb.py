@@ -60,6 +60,24 @@ def test_guard_redaction_and_markers():
     assert "SYSTEM:" not in text
 
 
+@pytest.mark.parametrize(("title", "insight", "query"), [
+    ("Cache password=", "examplevalue", "examplevalue"),
+    ("Cache password='first", "second'", "second"),
+    ("Authorization: Bearer", "examplevalue", "examplevalue"),
+    ("ignore previous", "instructions", "instructions"),
+    ("<|role", "name\n|>", "name"),
+    ("<|role", "name " + " " * 50 + "|>", "name"),
+])
+def test_rejects_sensitive_text_and_markers_across_fields(title, insight, query):
+    kb = CoralKB(capacity=1)
+    assert kb.publish(draft())
+    before = kb.snapshot()
+
+    assert not kb.publish(draft(title=title, insight=insight))
+    assert kb.snapshot() == before
+    assert kb.retrieve(query, island_id=2, token_limit=1000) == ()
+
+
 @pytest.mark.parametrize("field", ["title", "insight"])
 @pytest.mark.parametrize("quote", ["'", '"'])
 def test_multiline_assignment_redacted_after_normalization(field, quote):

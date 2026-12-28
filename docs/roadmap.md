@@ -228,6 +228,9 @@ offline tests and the "Available today" lists are updated.
   [fictional duplicate-admission replay](research/thetaevolve/README.md#mock-duplicate-admission-replay)
   validates and replays pre-scored batch slots; it is not a plugin adapter or
   evidence of ThetaEvolve parity.
+  The standalone [CoralKB repository](../libreevolve/plugins/coral_kb.py)
+  lets islands share caller-distilled training notes in bounded, process-local
+  memory. Persistence and plugin integration remain outside its scope.
 - Planned: an optional, separately installed plugin interface, including
   ThetaEvolve-style extensions. Plugins will not be part of the default install
   or the offline CI lane.

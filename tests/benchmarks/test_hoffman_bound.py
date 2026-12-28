@@ -40,6 +40,19 @@ def test_bipartite_singular_certificate():
     assert result.margin == 0
 
 
+def test_row_membership_override_cannot_change_certified_graph():
+    class MisleadingRow(list):
+        def __contains__(self, item):
+            return False
+
+    graph = [MisleadingRow(row) for row in bipartite(3)]
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        score_hoffman_bound(graph, 3, -1)
+    result = score_hoffman_bound(graph, 3, -3)
+    assert result.spectral_kind == "exact"
+    assert result.hoffman_bound == result.verification.fraction == Fraction(1, 2)
+
+
 def test_petersen_spectrum():
     result = score_hoffman_bound(petersen(), 3, "-2", min_girth=5)
     assert result.spectral_kind == "exact"

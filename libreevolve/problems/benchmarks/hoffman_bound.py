@@ -64,6 +64,13 @@ def score_hoffman_bound(
     ``margin`` is the Hoffman upper bound minus the verified fraction; if the
     latter is witness-based, the margin is not the true gap to independence.
     """
+    # Verify and score the same plain immutable rows, even when callers use
+    # list or tuple subclasses with custom membership behavior.
+    if isinstance(adjacency, (list, tuple)):
+        adjacency = tuple(
+            tuple(row) if isinstance(row, (list, tuple)) else row
+            for row in adjacency
+        )
     verification = verify_regular_graph(adjacency, degree, min_girth=min_girth, witness=witness)
     if type(spectral_lower_bound) not in (int, str, Fraction):
         raise ValueError("spectral lower bound must be an exact rational")

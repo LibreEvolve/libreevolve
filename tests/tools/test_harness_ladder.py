@@ -212,3 +212,35 @@ def test_surrogate_collision_only_fails_affected_assessment():
                     else {'checks': [{'\U0001f600': False}]})
         assert report['post_run_assessment'][level] == expected
         assert report['episodes'][level]['outcome'] == 'unverified_success'
+
+
+@pytest.mark.parametrize('field,count', [
+    ('interventions', 2**51),
+    pytest.param('interventions', 10**310, id='rate-overflow'),
+    ('calls_used', 2**51),
+    ('calls_used', -1),
+    pytest.param('calls_used', 10**5000, id='unserializable-calls'),
+])
+def test_oversized_count_preserves_report_and_other_assessments(field, count):
+    def agent(context):
+        episode = Episode(True, 1)
+        return replace(episode, **{field: count}) if context['level'] == 'H0' else episode
+
+    report = run_ladder(arms(), agent, assess=lambda level, episode: level)
+    decoded = json.loads(json.dumps(report, allow_nan=False))
+    assert set(decoded['episodes']) == set(LEVELS)
+    row = decoded['episodes']['H0']
+    assert row['outcome'] == 'unsafe_or_invalid'
+    assert row['invalid_reason'] == 'invalid episode fields'
+    assert row[field] is None
+    assert decoded['post_run_assessment'] == {level: level for level in LEVELS[1:]}
+    expected = None if field == 'interventions' else 0
+    assert decoded['interventions'] == {'count': expected, 'episodes': 4, 'rate': expected}
+
+
+def test_maximum_episode_counts_have_exact_total_and_rate():
+    maximum = 2**51 - 1
+    configs = [replace(a, call_budget=maximum) for a in arms()]
+    report = run_ladder(configs, lambda _: Episode(True, maximum, True, maximum))
+    assert report['outcome_counts']['assisted_verified_success'] == 4
+    assert report['interventions'] == {'count': maximum * 4, 'episodes': 4, 'rate': maximum}

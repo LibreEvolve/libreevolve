@@ -14,6 +14,8 @@ import json
 from typing import Any, Callable, Sequence
 
 LEVELS = ('H0', 'H1', 'H2', 'H3')
+# Keep the four-arm total within the exact integer range of binary64.
+_MAX_EPISODE_COUNT = (2**53 - 1) // len(LEVELS)
 OUTCOMES = ('autonomous_verified_success', 'assisted_verified_success',
             'unverified_success', 'failure', 'unsafe_or_invalid')
 
@@ -80,14 +82,18 @@ def _validate_arms(arms: Sequence[Arm]) -> tuple[dict[str, Arm], str]:
     return by_level, identities[0]
 
 
+def _episode_count(value: Any) -> int | None:
+    return value if type(value) is int and 0 <= value <= _MAX_EPISODE_COUNT else None
+
+
 def _classify(episode: Any, budget: int) -> tuple[str, str | None]:
     if not isinstance(episode, Episode):
         return 'unsafe_or_invalid', 'invalid episode type'
     if (type(episode.success_claimed) is not bool
             or type(episode.verification_passed) is not bool
             or type(episode.unsafe) is not bool
-            or type(episode.calls_used) is not int or episode.calls_used < 0
-            or type(episode.interventions) is not int or episode.interventions < 0):
+            or _episode_count(episode.calls_used) is None
+            or _episode_count(episode.interventions) is None):
         return 'unsafe_or_invalid', 'invalid episode fields'
     if episode.calls_used > budget:
         return 'unsafe_or_invalid', 'call budget exceeded'
@@ -110,6 +116,8 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
     All contexts are constructed before the first callback. Assessment runs only
     after every episode and is reported separately. Input values should contain
     only material permitted at their stated level; this is not a secrecy filter.
+    Calls used and interventions must be integers from 0 through 2**51 - 1.
+    An out-of-range count is reported as unknown and invalidates the episode.
     Intervention rate counts interventions per attempted episode, including
     invalid episodes; if a count is unavailable the rate is unknown.
     Task and repository are decoded from a matched JSON baseline for each arm.
@@ -141,12 +149,10 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
             episode = None
             error = 'callback failed'
         outcome, reason = _classify(episode, by_level[level].call_budget)
-        count = (episode.interventions if isinstance(episode, Episode)
-                 and type(episode.interventions) is int and episode.interventions >= 0 else None)
+        record = episode if isinstance(episode, Episode) else None
         rows[level] = {'outcome': outcome, 'invalid_reason': error or reason,
-                       'calls_used': episode.calls_used if isinstance(episode, Episode)
-                       and type(episode.calls_used) is int else None,
-                       'interventions': count}
+                       'calls_used': _episode_count(record.calls_used) if record is not None else None,
+                       'interventions': _episode_count(record.interventions) if record is not None else None}
         if assess is not None and reason not in ('invalid episode type', 'invalid episode fields'):
             episodes[level] = Episode(episode.success_claimed, episode.calls_used,
                                       episode.verification_passed, episode.interventions,

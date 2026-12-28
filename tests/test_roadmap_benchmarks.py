@@ -10,6 +10,7 @@ def test_roadmap_keeps_standalone_benchmarks():
     assert "binary codebook verifier" in benchmarks
     available = benchmarks.split("- Planned:", 1)[0]
     assert "verilog_rtl_harness.py" in available
+    assert "standalone Schur partition checker" in available
     assert "binpacking_distributions.py" in available
     assert "offline FHE NTT scheduling microbenchmark" in available
     assert not any(line.startswith(("<<<<<<<", "=======", ">>>>>>>")) for line in benchmarks.splitlines())

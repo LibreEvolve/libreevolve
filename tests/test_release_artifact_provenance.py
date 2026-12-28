@@ -261,6 +261,57 @@ class ReproducibilityTests(unittest.TestCase):
                 self.assertIn('Unable to read comparison artifacts or provenance', stderr.getvalue())
                 broken.rmdir()
 
+    def test_cli_rejects_duplicate_json_keys_in_either_record(self):
+        import json
+        from contextlib import redirect_stdout
+        args = ['--root', str(self.root), '--dist', 'first', '--compare-dist', 'second',
+                '--source-date-epoch', '1700000000']
+        for name, record in (('first', self.first), ('second', self.second)):
+            (self.root / name / 'release_artifact_provenance.json').write_text(json.dumps(record))
+        for name in ('first', 'second'):
+            path = self.root / name / 'release_artifact_provenance.json'
+            original = path.read_text()
+            for key in ('tracked_files_dirty', 'schema', 'filename', 'pyproject.toml'):
+                with self.subTest(name=name, key=key):
+                    if key == 'tracked_files_dirty':
+                        bad = original.replace('"tracked_files_dirty": false',
+                                               '"tracked_files_dirty": true, "tracked_files_dirty": false')
+                    else:
+                        bad = original.replace('"' + key + '":', '"' + key + '": null, "' + key + '":', 1)
+                    self.assertNotEqual(bad, original)
+                    path.write_text(bad)
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                        main(args)
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertIn('Invalid comparison provenance JSON', stderr.getvalue())
+                    self.assertNotIn(str(self.root), stderr.getvalue())
+            path.write_text(original)
+
+    def test_cli_rejects_deep_json_without_traceback(self):
+        import json
+        import subprocess
+        import sys
+        for name, record in (('first', self.first), ('second', self.second)):
+            (self.root / name / 'release_artifact_provenance.json').write_text(json.dumps(record))
+        for name in ('first', 'second'):
+            with self.subTest(name=name):
+                path = self.root / name / 'release_artifact_provenance.json'
+                original = path.read_text()
+                path.write_text('[' * 10000 + '0' + ']' * 10000)
+                result = subprocess.run(
+                    [sys.executable, '-m', 'libreevolve.tools.release_artifact_provenance',
+                     '--root', str(self.root), '--dist', 'first', '--compare-dist', 'second',
+                     '--source-date-epoch', '1700000000'], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, '')
+                self.assertIn('Invalid comparison provenance JSON', result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
+                self.assertNotIn(str(self.root), result.stdout + result.stderr)
+                self.assertNotIn(sys.prefix, result.stdout + result.stderr)
+                path.write_text(original)
+
     def test_offline_two_builds_report_actual_bytes(self):
         import hashlib
         import os

@@ -221,13 +221,25 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Invalid comparison provenance JSON")
+        result[key] = value
+    return result
+
+
 def _load_and_verify_directory(root: Path, dist: str, epoch: int) -> dict[str, Any]:
     directory = Path(dist)
     if not directory.is_absolute():
         directory = root / directory
     try:
-        record = json.loads((directory / "release_artifact_provenance.json").read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        record = json.loads(
+            (directory / "release_artifact_provenance.json").read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_json_object,
+        )
+    except (ValueError, RecursionError):
         raise ValueError("Invalid comparison provenance JSON") from None
     compare_release_artifact_provenance(record, record, epoch)
     actual = [_artifact_record(path) for path in sorted(

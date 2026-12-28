@@ -6,7 +6,8 @@ of example texts (joined with a newline). Rendering must budget its own wrapper,
 register the returned copy examples, and run the leak guard on the final prompt.
 The caller must reserve guard capacity for any other configured examples.
 Changed Python statements (including nested definitions) and changed text runs
-are also fingerprinted; edits exceeding the guard limits are skipped. These
+are also fingerprinted. Non-Python files and their changed runs use only token
+matching. Edits exceeding the guard limits are skipped. These
 fingerprints detect whole regions, not arbitrary fragments of a region.
 """
 
@@ -115,11 +116,10 @@ def _statement_text(lines: list[str], node: ast.stmt, start: int, end: int) -> s
 
 
 def _changed_regions(
-    path: str, before: str | None, after: str | None,
+    before: str | None, after: str | None, *, is_python: bool,
 ) -> Iterator[tuple[str, ast.stmt | None]]:
     """Yield changed statements for Python and changed line runs otherwise."""
     sides = (before or '', after or '')
-    is_python = path.lower().endswith('.py')
     # Python AST rows count only universal newlines, even inside comments.
     if is_python:
         lines = [StringIO(side, newline=None).readlines() for side in sides]
@@ -225,13 +225,15 @@ def select_exemplars(
             examples_list = []
             fingerprints = set()
             for i, (path, before_text, after_text) in enumerate(changes):
+                is_python = path.lower().endswith('.py')
                 regions = ((before_text, None), (after_text, None),
-                           *_changed_regions(path, before_text, after_text))
+                           *_changed_regions(before_text, after_text, is_python=is_python))
                 for j, (content, node) in enumerate(regions):
                     if content is None or not content.strip():
                         continue
                     example = PromptExample.from_text(
                         f'exemplar_{digest}_{i}_{j}', content, parsed_statement=node,
+                        token_only=not is_python,
                     )
                     fingerprint = (example.tokens, example.statements)
                     if fingerprint not in fingerprints:

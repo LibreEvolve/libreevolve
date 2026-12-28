@@ -277,3 +277,14 @@ def test_guard_keeps_method_with_multiline_string(literal):
                  '    def extra(self):\n        pass\n')
     assert guard.check({}, {'other.py': candidate})['action'] == 'rejected'
     assert guard.check({}, {'other.py': candidate.replace(literal, '"different"')}) is None
+
+
+def test_non_python_files_and_changed_runs_only_match_verbatim():
+    parent = replace(record('p', 0, ''), files={'settings.ini': 'timeout = 10\nretries = 2\n'})
+    child = replace(record('c', 1, '', 'p'), files={'settings.ini': 'timeout = 10\nretries = 3\n'})
+    example = choose([parent, child])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    for value in (2, 3):
+        assert guard.check({}, {'other.py': f'retries = {value}\n'})['action'] == 'rejected'
+        assert guard.check({}, {'other.py': f'count = {value}\n'}) is None
+        assert guard.check({}, {'other.py': f'limit = 10\ncount = {value}\n'}) is None

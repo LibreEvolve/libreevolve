@@ -466,6 +466,10 @@ offline tests and the "Available today" lists are updated.
   is exhausted. The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: the standalone [symbolic regression scorer](../libreevolve/problems/benchmarks/symbolic_regression.py)
+  scores bounded arithmetic expressions by negative RMSE and inverse node count.
+  Callers supply samples, choose training and holdout splits, and handle archive
+  integration.
 - Available today: the offline register-allocation scoring kernel validates explicit
   synthetic interference graphs and allocations, and reports weighted spill costs
   and move savings with a deterministic greedy baseline. CFG extraction, packaged

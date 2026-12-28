@@ -152,6 +152,13 @@ def _distance(x1: float, y1: float, x2: float, y2: float) -> Fraction:
     return Fraction(float(lower * spacing))  # Raise OverflowError for an unrepresentable leg.
 
 
+def _snapshot(values: list | tuple) -> list | tuple:
+    """Bypass subclass slicing and iteration to preserve single-pass iterators."""
+    if isinstance(values, list):
+        return list.copy(values)
+    return tuple.__getitem__(values, slice(None))
+
+
 def check_tours(case: RoutingMap, tours: Sequence[Route]) -> TourResult:
     """Recompute and verify tours against a map, without modifying either input."""
     depots, customers, vehicles = _validate_map(case)
@@ -164,16 +171,14 @@ def check_tours(case: RoutingMap, tours: Sequence[Route]) -> TourResult:
     snapshot = []
     seen_vehicles: set[str] = set()
     seen_customers: set[str] = set()
-    # Slice the underlying sequences so a single-pass iterator on a list
-    # or tuple subclass is left untouched for subsequent checks.
-    for route in tours[:]:
+    for route in _snapshot(tours):
         if not isinstance(route, Route):
             return invalid("invalid_route")
         vehicle_id, depot_id, stops = route.vehicle_id, route.depot_id, route.stops
         if (type(vehicle_id) is not str or type(depot_id) is not str
                 or not isinstance(stops, (list, tuple))):
             return invalid("invalid_route")
-        route = Route(vehicle_id, depot_id, tuple(stops[:]))
+        route = Route(vehicle_id, depot_id, tuple(_snapshot(stops)))
         snapshot.append(route)
         if route.depot_id not in depots:
             return invalid("unknown_depot")

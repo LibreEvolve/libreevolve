@@ -117,23 +117,29 @@ def test_integer_simulation_overflow_rejected(depot, customer):
     assert result.used_vehicles is None and result.routes == ()
 
 
-class SinglePassList(list):
-    def __init__(self, values):
-        super().__init__(values)
-        self.iterator = super().__iter__()
+@pytest.mark.parametrize("base", [list, tuple])
+def test_tours_and_stops_are_snapshotted(case, tours, base):
+    class SinglePass(base):
+        def __iter__(self):
+            if not hasattr(self, "iterator"):
+                self.iterator = super().__iter__()
+            return self.iterator
 
-    def __iter__(self):
-        return self.iterator
+        def __getitem__(self, key):
+            if key == slice(None):
+                return self
+            return super().__getitem__(key)
 
-
-def test_tours_and_stops_are_snapshotted(case, tours):
-    routes = SinglePassList([Route(route.vehicle_id, route.depot_id,
-                                   SinglePassList(route.stops)) for route in tours])
+    wrapped = [replace(route, stops=SinglePass(route.stops)) for route in tours]
+    routes = SinglePass(wrapped)
     result = check_tours(case, routes)
     assert result.valid
     assert result.total_distance == 18 and result.used_vehicles == 2
     assert [len(route.stops) for route in result.routes] == [2, 1]
     assert check_tours(case, routes) == result
+    assert list(routes) == wrapped
+    for route, original in zip(wrapped, tours, strict=True):
+        assert tuple(iter(route.stops)) == original.stops
 
 
 def test_large_service_and_fractional_travel_preserve_deadline():

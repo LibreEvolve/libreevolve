@@ -84,8 +84,11 @@ def test_ramsey_verifier_is_listed_in_math_benchmarks():
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
     available = section.split("- Planned:", 1)[0].lower()
     assert "available today:" in available
-    assert "<<<<<<<" not in section
+    for marker in ("<<<<<<<", "=======", ">>>>>>>"):
+        assert marker not in section
     assert "van der waerden" in available
+    assert "graph_layout.py" in available
+    assert "cuthill–mckee" in available
     for term in ("ramsey", "standalone", "verifier", "seed"):
         assert term in available
 
@@ -107,6 +110,14 @@ def test_ramsey_dossier_documents_standalone_verifier_and_limits():
     assert f"up to {MAX_VERTICES} vertices" in text
     for term in ("standalone", "offline", "integrated search", "reproduction"):
         assert term in text
+
+
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():

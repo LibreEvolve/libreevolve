@@ -1,5 +1,6 @@
 """Offline checks for the bundled graceful-labeling benchmark."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,83 @@ def test_edge_collisions_earn_only_partial_credit():
     assert result["is_valid"]
     assert result["exact_graceful"] == 0
     assert result["distinct_weight_fraction"] == pytest.approx(1 / 3)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "float_endpoint",
+        "boolean_endpoint",
+        "float_vertices",
+        "boolean_vertices",
+        "changed_adjacency",
+        "missing_vertices",
+        "missing_edges",
+        "extra_field",
+        "tuple_cases",
+        "tuple_edges",
+        "tuple_edge",
+        "wrong_outputs_type",
+    ],
+)
+def test_reference_rejects_malformed_cases(mutation):
+    cases = validate.training_cases()
+    outputs = [solve(graph) for graph in cases]
+    if mutation == "float_endpoint":
+        cases[0]["edges"][0][1] = 1.0
+    elif mutation == "boolean_endpoint":
+        cases[0]["edges"][0][1] = True
+    elif mutation == "float_vertices":
+        cases[0]["vertices"] = 2.0
+    elif mutation == "boolean_vertices":
+        cases[0]["vertices"] = True
+    elif mutation == "changed_adjacency":
+        cases[1]["edges"][0][1] = 2
+    elif mutation == "missing_vertices":
+        del cases[0]["vertices"]
+    elif mutation == "missing_edges":
+        del cases[0]["edges"]
+    elif mutation == "extra_field":
+        cases[0]["extra"] = 1
+    elif mutation == "tuple_cases":
+        cases = tuple(cases)
+    elif mutation == "tuple_edges":
+        cases[0]["edges"] = tuple(cases[0]["edges"])
+    elif mutation == "tuple_edge":
+        cases[0]["edges"][0] = tuple(cases[0]["edges"][0])
+    else:
+        outputs = tuple(outputs)
+
+    assert validate.reference_score("", cases, outputs) == {
+        "is_valid": False,
+        "score": 0.0,
+        "reason": "unexpected_reference_cases_or_outputs",
+        "distinct_weight_fraction": 0.0,
+    }
+
+
+def test_reference_accepts_json_round_trip():
+    cases = json.loads(json.dumps(validate.training_cases()))
+    outputs = [solve(graph) for graph in cases]
+    assert validate.reference_score("", cases, outputs) == {
+        "is_valid": True,
+        "score": 1.0,
+        "reason": None,
+        "distinct_weight_fraction": 1.0,
+    }
+
+
+def test_reference_requires_exact_graceful_labeling():
+    cases = validate.training_cases()
+    outputs = [solve(graph) for graph in cases]
+    outputs[1] = list(range(cases[1]["vertices"]))
+    training = validate.score_labelings(cases, outputs)
+    reference = validate.reference_score("", cases, outputs)
+    assert training["is_valid"]
+    assert 0 < training["distinct_weight_fraction"] < 1
+    assert training["exact_graceful"] == 0
+    assert reference["score"] == 0.0
+    assert reference["reason"] == "duplicate_edge_difference"
 
 
 def test_candidate_cannot_change_graph_or_previous_outputs():

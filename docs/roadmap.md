@@ -140,6 +140,9 @@ offline tests and the "Available today" lists are updated.
   diff, full and adaptive runs offline by problem and seed under matching
   identities and compute limits. It reports attempted edits, failures and
   paired training fitness changes; it does not run models or rank held-out results.
+- Available today (standalone, not wired into the loop): `core/strategic_planner.py`
+  builds guarded planner requests and checks, bounds and hashes advisory guidance.
+  Model role routing, budget accounting and persistence remain planned.
 - Planned: further edit strategies and policies for choosing between them.
 
 ### 4. Prompt Evolution
@@ -225,7 +228,10 @@ offline tests and the "Available today" lists are updated.
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
   inputs, identities, resource bounds, failure handling and review records; it
-  authorizes and performs no training or live evaluation.
+  authorizes and performs no training or live evaluation. A standalone
+  [fictional duplicate-admission replay](research/thetaevolve/README.md#mock-duplicate-admission-replay)
+  validates and replays pre-scored batch slots; it is not a plugin adapter or
+  evidence of ThetaEvolve parity.
 - Planned: an optional, separately installed plugin interface, including
   ThetaEvolve-style extensions. Plugins will not be part of the default install
   or the offline CI lane.

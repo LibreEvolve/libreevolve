@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from decimal import Decimal
 from fractions import Fraction
 import math
 
@@ -30,6 +31,16 @@ class _SnapshotFraction(Fraction):
         object.__setattr__(result, '_numerator', value.numerator)
         object.__setattr__(result, '_denominator', value.denominator)
         return result
+
+    # Python 3.12's Fraction factories assign slots directly, including
+    # when a comparison converts a float. Wrap their results via __new__.
+    @classmethod
+    def from_float(cls, f: float) -> _SnapshotFraction:
+        return cls(Fraction.from_float(f))
+
+    @classmethod
+    def from_decimal(cls, dec: Decimal | int) -> _SnapshotFraction:
+        return cls(Fraction.from_decimal(dec))
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError('snapshot values are read-only')

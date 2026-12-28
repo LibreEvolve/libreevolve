@@ -1,4 +1,5 @@
 """Offline checks for the streaming bin-covering helper."""
+from decimal import Decimal
 from fractions import Fraction
 import random
 
@@ -90,6 +91,33 @@ def test_invalid_item_never_reaches_callback(bad):
     with pytest.raises(ValueError):
         simulate([bad], lambda *args: calls.append(args))
     assert calls == []
+
+
+def test_policy_can_compare_items_and_loads_with_floats():
+    def place(item, loads):
+        if not loads:
+            assert item == 0.25
+            return None
+        assert item > 0.5
+        assert loads[0] == 0.25
+        return 0 if loads[0] < 0.5 else None
+
+    result = simulate([0.25, 0.75], place)
+    assert result.covered_loads == (Fraction(1),)
+    assert result.open_loads == ()
+
+
+@pytest.mark.parametrize('source', [0.1, Decimal('0.1')])
+def test_snapshot_conversions_are_exact_and_read_only(source):
+    def place(item, loads):
+        convert = item.from_float if isinstance(source, float) else item.from_decimal
+        value = convert(source)
+        assert value == Fraction(source)
+        with pytest.raises(AttributeError):
+            value._numerator = 9
+        return None
+
+    simulate([0.1], place)
 
 
 def test_snapshot_and_its_values_are_immutable_and_detached():

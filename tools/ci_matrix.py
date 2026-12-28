@@ -64,6 +64,11 @@ def imports_test_helper(modules):
 
 
 def ordinary(paths):
+    # Example programs and fixtures are shared inputs to integration tests.
+    if any(p.startswith("libreevolve/") and
+           any(part == "examples" or "fixture" in part.lower()
+               for part in Path(p).parts) for p in paths):
+        return False
     if not paths or not all(
         re.fullmatch(r"README\.md|docs/.+\.md|libreevolve/.+\.py|tests/(?:.*/)?test_[^/\n]+\.py", p)
         for p in paths

@@ -48,6 +48,19 @@ def test_uncertain_or_shared_change_requires_every_job(path):
 
 
 @pytest.mark.parametrize("path", [
+    "libreevolve/problems/examples/workspace_math/source_setup/fixture_lib_v1/pkg/helpers.py",
+    "libreevolve/problems/examples/bin_packing/validate.py",
+    "libreevolve/problems/benchmarks/matrix_cascade_fixture.py",
+])
+def test_shared_python_inputs_require_full_plan(path, monkeypatch):
+    monkeypatch.setattr(ci, "changed", lambda base: [path])
+    monkeypatch.setattr(ci, "git", lambda *args: BASE + " " + HEAD)
+    monkeypatch.setattr(ci, "verified", lambda *args: True)
+    assert ci.plan("pull_request", "refs/pull/1/merge", BASE) == "full"
+    assert ci.plan("push", "refs/heads/main", BASE) == "full"
+
+
+@pytest.mark.parametrize("path", [
     "tests/core/test_loop_characterization.py", "tests/core/test_loop.py",
     "tests/test_cli.py", "tests/benchmarks/test_matrix_rank_witness.py",
 ])

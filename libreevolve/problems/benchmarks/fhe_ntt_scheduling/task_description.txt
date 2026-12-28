@@ -1,0 +1,7 @@
+Implement choose_tiles() returning a tuple of two plain Python ints: vector tile
+size (1..32) and register tile size (1..16). The validator executes tiled direct
+modular transforms on fixed small inputs and verifies the forward transform,
+inverse, and polynomial product against independent references. Correct choices
+receive quality 1 / simulated_cycles; invalid candidates receive zero. The model
+and its register spill penalty are described in README.md. Higher quality is
+better. Costs are simulations, not measured hardware performance.

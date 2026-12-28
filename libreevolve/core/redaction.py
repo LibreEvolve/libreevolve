@@ -28,13 +28,22 @@ _AUTHORIZATION_BEARER = re.compile(r"(?i)\b(authorization\s*:\s*bearer\s+)[^\s,;
 _URL_BASIC_AUTH = re.compile(
     r"(?i)\b([a-z][a-z0-9+.-]{1,20}://[^/\s:@]+:)[^@\s/]+(@)"
 )
-_PROVIDER_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9])"
+_PROVIDER_TOKEN_BODY = (
     r"(?:sk(?:-proj)?|ghp|gho|ghu|ghs|ghr|github_pat|glpat|hf|xox[abpcrs]?|xapp)"
-    r"[_-][A-Za-z0-9_\-]{12,}\b",
-    re.IGNORECASE,
+    r"[_-][A-Za-z0-9_\-]{12,}"
 )
-_AWS_ACCESS_KEY_ID = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
+_AWS_KEY_BODY = r"(?:AKIA|ASIA)[A-Z0-9]{16}"
+_PROVIDER_TOKEN = re.compile(r"(?<![A-Za-z0-9])" + _PROVIDER_TOKEN_BODY + r"\b", re.IGNORECASE)
+_AWS_ACCESS_KEY_ID = re.compile(r"\b" + _AWS_KEY_BODY + r"\b")
+
+
+def contains_provider_credential(label: str) -> bool:
+    """Check labels for credentials even when joined directly to other text."""
+    return bool(
+        re.search(_PROVIDER_TOKEN_BODY, label, re.IGNORECASE)
+        or re.search(_AWS_KEY_BODY, label)
+        or re.search(r"AIza[A-Za-z0-9_-]{35}", label)
+    )
 
 
 def _redact_assignment(match: re.Match[str]) -> str:

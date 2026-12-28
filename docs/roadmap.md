@@ -171,8 +171,10 @@ offline tests and the "Available today" lists are updated.
   in `llm/bandit_policies.py` are tested offline; ensemble integration and
   role-specific exploration settings remain planned.
 - Available today: `llm/ensemble.py` schedules calls across configured backends
-  (UCB1 or throughput/depth strategies) with per-role limits and an
-  `llm_calls.jsonl` ledger. `llm/backend_registry.py` builds Codex OAuth
+  with per-role limits and an `llm_calls.jsonl` ledger. Alongside UCB1 and
+  throughput/depth strategies, `LLMEnsemble` supports `lane_schedule` for
+  fast/strong routing with configurable quotas (80/20 by default).
+  `llm/backend_registry.py` builds Codex OAuth
   (`llm/codex_cli.py`) and the optional Anthropic, Gemini, OpenAI and Ollama
   adapters, importing each provider SDK only when its backend is built.
   Per-provider sampling parameters and client context are validated when specs
@@ -187,12 +189,15 @@ offline tests and the "Available today" lists are updated.
   `gemini:gemini-2.5-flash` with an optional `api_key_env` variable name,
   but Config currently rejects that field for Gemini, so the optional CLI
   `--api-key-env` cannot yet be used with it. Literal credentials are rejected.
+- Available today (offline only, not wired into the ensemble):
+  `llm/model_mix.py` compares fixed fast/strong call allocations over shared
+  fixture seeds and declared compute limits, reporting coverage of usage data.
 - Available today (standalone): `llm/response_schema.py` validates a bounded
   schema subset and strictly parses JSON responses with content-free errors.
   Provider requests, feedback parsing and retries do not yet use this contract.
-- Planned: a config-level custom-backend opt-in, and fast/strong model mixes
-  in the spirit of the paper. Provider SDKs stay out of
-  the core dependencies.
+- Planned: a config-level custom-backend opt-in and integration of the
+  fixed-call allocator from `llm/model_mix.py` into the ensemble.
+  Provider SDKs stay out of the core dependencies.
 
 - Available today (standalone, not wired into the loop): `core/critique_pool.py`
   concurrently aggregates controller-authorized reviewer callbacks with active-mode

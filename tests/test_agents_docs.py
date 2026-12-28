@@ -434,6 +434,18 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     ).read_text(encoding="utf-8")
 
 
+def test_ensemble_roadmap_distinguishes_routing_replay_and_gemini_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    ensemble = roadmap.split("### 2. LLM Ensemble", 1)[1].split("\n### ", 1)[0]
+    available, planned = ensemble.rsplit("- Planned:", 1)
+    assert "`lane_schedule`" in available
+    assert "offline only" in available and "`llm/model_mix.py`" in available
+    assert "`api_key_env`" in available and "Config currently rejects" in available
+    assert "fixed-call allocator" in planned
+    assert "`llm/response_schema.py`" in available
+    assert "Provider requests, feedback parsing and retries do not yet use this contract." in available
+
+
 def test_roadmap_keeps_standalone_benchmarks_after_merge():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]

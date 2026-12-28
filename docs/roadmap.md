@@ -205,6 +205,10 @@ offline tests and the "Available today" lists are updated.
   graph verifier checks simple 3- and 4-regular graphs of up to 64 vertices,
   girth, exact independence fractions up to 24 vertices and witness lower
   bounds above that cutoff. It does not provide spectral scoring or a registered
+  benchmark. A standalone radial Fourier verifier checks strict positivity
+  at the origin and half-line signs for bounded rational Laguerre coefficients
+  in dimensions 4, 8 and 24. Root isolation can be inconclusive when its
+  subdivision budget is exhausted; it supplies no density score or registered
   benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
 - Planned: mathematical-construction and systems tasks with documented

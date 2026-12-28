@@ -1,5 +1,9 @@
 """Exact, offline tests for the radial polynomial sign verifier."""
 from fractions import Fraction as F
+import inspect
+from typing import get_type_hints
+
+from libreevolve.problems.benchmarks import cohn_elkies
 
 import pytest
 
@@ -69,3 +73,11 @@ def test_endpoint_roots_and_invalid_budget():
     assert _nonnegative_on_halfline((F(0), F(2), F(-3), F(1)), F(0), 100) == "invalid"
     assert verify_signs([5, 1], 8, 9, max_intervals=-1).status == "invalid"
     assert verify_signs([5, 1], 8, 9, max_intervals=True).status == "invalid"
+
+
+def test_verifier_functions_have_resolvable_type_contracts():
+    for name, function in inspect.getmembers(cohn_elkies, inspect.isfunction):
+        if function.__module__ != cohn_elkies.__name__:
+            continue
+        hints = get_type_hints(function)
+        assert set(hints) == {*inspect.signature(function).parameters, "return"}, name

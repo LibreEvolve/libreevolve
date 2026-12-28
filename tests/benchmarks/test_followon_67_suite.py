@@ -44,8 +44,8 @@ def test_status_counts(audit: dict[str, Any]) -> None:
     report = suite.check_audit(audit, REPO_ROOT)
     assert report.status_counts == {
         "bundled_verified": 1,
-        "verifier_only": 4,
-        "contract_only": 56,
+        "verifier_only": 5,
+        "contract_only": 55,
         "not_attempted": 6,
     }
     assert sum(report.status_counts.values()) == 67
@@ -57,7 +57,14 @@ def test_only_tested_verifiers_back_verified_statuses(audit: dict[str, Any]) -> 
         for p in audit["problems"]
         if p["libreevolve"]["status"] in ("bundled_verified", "verifier_only")
     }
-    assert set(linked) == {"ae-math-08", "ae-math-34", "ae-math-36", "ae-math-48", "ae-math-49"}
+    assert set(linked) == {"ae-math-08", "ae-math-13", "ae-math-34", "ae-math-36", "ae-math-48", "ae-math-49"}
+    assert linked["ae-math-13"]["benchmark"] is None
+    assert linked["ae-math-13"]["verifiers"] == [
+        "libreevolve/problems/benchmarks/cohn_elkies.py::verify_signs"
+    ]
+    assert linked["ae-math-13"]["tests"] == [
+        "tests/benchmarks/test_cohn_elkies_signs.py::test_dimension_eight_linear_witness"
+    ]
     assert linked["ae-math-36"]["benchmark"] == "circle_packing"
     for le in linked.values():
         assert le["verifiers"] and le["tests"]

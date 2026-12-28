@@ -9,6 +9,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 
+Polynomial = tuple[Fraction, ...]
+Rational = int | Fraction
+
 
 @dataclass(frozen=True)
 class SignVerification:
@@ -18,36 +21,36 @@ class SignVerification:
     reason: str
 
 
-def _trim(p):
-    p = list(p)
-    while len(p) > 1 and p[-1] == 0:
-        p.pop()
-    return tuple(p)
+def _trim(p: Sequence[Fraction]) -> Polynomial:
+    values = list(p)
+    while len(values) > 1 and values[-1] == 0:
+        values.pop()
+    return tuple(values)
 
 
-def _derivative(p):
+def _derivative(p: Polynomial) -> Polynomial:
     return _trim([i * p[i] for i in range(1, len(p))] or [Fraction(0)])
 
 
-def _remainder(p, q):
-    p = list(_trim(p))
-    while len(p) >= len(q) and any(p):
-        factor = p[-1] / q[-1]
-        shift = len(p) - len(q)
+def _remainder(p: Polynomial, q: Polynomial) -> Polynomial:
+    remainder = list(_trim(p))
+    while len(remainder) >= len(q) and any(remainder):
+        factor = remainder[-1] / q[-1]
+        shift = len(remainder) - len(q)
         for i, value in enumerate(q):
-            p[i + shift] -= factor * value
-        p = list(_trim(p))
-    return tuple(p)
+            remainder[i + shift] -= factor * value
+        remainder = list(_trim(remainder))
+    return tuple(remainder)
 
 
-def _evaluate(p, x):
+def _evaluate(p: Polynomial, x: Fraction) -> Fraction:
     value = Fraction(0)
     for coefficient in reversed(p):
         value = value * x + coefficient
     return value
 
 
-def _side_sign(p, x, direction):
+def _side_sign(p: Polynomial, x: Fraction, direction: int) -> int:
     """Sign immediately to the given side, including at polynomial roots."""
     order = 0
     while any(p):
@@ -59,13 +62,15 @@ def _side_sign(p, x, direction):
     return 0
 
 
-def _variations(sturm, x, direction):
+def _variations(sturm: Sequence[Polynomial], x: Fraction, direction: int) -> int:
     signs = [_side_sign(p, x, direction) for p in sturm]
     signs = [s for s in signs if s]
     return sum(a != b for a, b in zip(signs, signs[1:]))
 
 
-def _nonnegative_on_halfline(polynomial, start, max_intervals):
+def _nonnegative_on_halfline(
+    polynomial: Sequence[Fraction], start: Fraction, max_intervals: int
+) -> str:
     """Certify a rational polynomial on [start, infinity) by Sturm isolation."""
     p = _trim(polynomial)
     if not any(p):
@@ -104,7 +109,9 @@ def _nonnegative_on_halfline(polynomial, start, max_intervals):
     return "valid"
 
 
-def _laguerre_factors(coefficients, dimension):
+def _laguerre_factors(
+    coefficients: Sequence[Fraction], dimension: int
+) -> tuple[Polynomial, Polynomial]:
     """Return f and Fourier polynomial factors via the Laguerre recurrence."""
     alpha = dimension // 2 - 1
     count = len(coefficients)
@@ -128,13 +135,17 @@ def _laguerre_factors(coefficients, dimension):
     return _trim(normal), _trim(fourier)
 
 
-def _bounded_rational(value):
-    return (type(value) in (int, Fraction)
+def _bounded_rational(value: object) -> bool:
+    return (isinstance(value, (int, Fraction))
+            and type(value) in (int, Fraction)
             and value.numerator.bit_length() <= 256
             and value.denominator.bit_length() <= 256)
 
 
-def verify_signs(coefficients, dimension, cutoff, *, max_intervals=4096):
+def verify_signs(
+    coefficients: list[Rational] | tuple[Rational, ...], dimension: int, cutoff: Rational,
+    *, max_intervals: int = 4096
+) -> SignVerification:
     """Verify f(0), Fourier f(0)>0, f<=0 beyond cutoff, Fourier f>=0.
 
     Coefficients and cutoff must be exact bounded ints or Fractions; at most

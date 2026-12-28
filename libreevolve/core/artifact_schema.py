@@ -250,39 +250,76 @@ def validate_run_artifact_bundle_report(report: object) -> dict:
         }
     if report.get("schema") != "libreevolve.run_artifact_bundle_report.v1":
         issues.append({"code": "invalid_schema", "message": "invalid report schema"})
-    if not isinstance(report.get("accepted_stream_count"), int) or isinstance(
-        report.get("accepted_stream_count"), bool
+    schema_families = run_artifact_schema()
+    for family, schema_key in (
+        ("accepted", "jsonl_records"),
+        ("quarantine", "quarantine_jsonl_records"),
     ):
-        issues.append(
-            {
-                "code": "invalid_accepted_stream_count",
-                "message": "accepted stream count must be an integer",
-            }
-        )
-    streams = report.get("accepted_streams")
-    if not isinstance(streams, list) or not all(
-        isinstance(item, str) and item for item in streams
-    ):
-        issues.append(
-            {
-                "code": "invalid_accepted_streams",
-                "message": "accepted streams must be a list of names",
-            }
-        )
-        streams = []
+        count = report.get(f"{family}_stream_count")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            issues.append(
+                {
+                    "code": f"invalid_{family}_stream_count",
+                    "message": f"{family} stream count must be a non-negative integer",
+                }
+            )
+        streams = report.get(f"{family}_streams")
+        if not isinstance(streams, list):
+            issues.append(
+                {
+                    "code": f"invalid_{family}_streams",
+                    "message": f"{family} streams must be a list of names",
+                }
+            )
+            continue
+        if isinstance(count, int) and not isinstance(count, bool) and count != len(streams):
+            issues.append(
+                {
+                    "code": f"{family}_stream_count_mismatch",
+                    "message": f"{family} stream count must match {family} streams",
+                }
+            )
+        seen: set[str] = set()
+        for name in streams:
+            if not isinstance(name, str) or not name:
+                issues.append(
+                    {
+                        "code": f"invalid_{family}_streams",
+                        "message": f"{family} streams must be a list of names",
+                    }
+                )
+                continue
+            if name not in schema_families[schema_key]:
+                issues.append(
+                    {
+                        "code": f"unknown_{family}_stream",
+                        "message": f"{family} stream is not in its schema family: {name}",
+                    }
+                )
+            if name in seen:
+                issues.append(
+                    {
+                        "code": f"duplicate_{family}_stream",
+                        "message": f"{family} stream is listed more than once: {name}",
+                    }
+                )
+            seen.add(name)
+    quarantine_streams = report.get("quarantine_streams")
+    quarantine_records = report.get("quarantine_record_count")
     if (
-        isinstance(report.get("accepted_stream_count"), int)
-        and not isinstance(report.get("accepted_stream_count"), bool)
-        and report["accepted_stream_count"] != len(streams)
+        isinstance(quarantine_streams, list)
+        and not quarantine_streams
+        and isinstance(quarantine_records, int)
+        and not isinstance(quarantine_records, bool)
+        and quarantine_records > 0
     ):
         issues.append(
             {
-                "code": "accepted_stream_count_mismatch",
-                "message": "accepted stream count must match accepted streams",
+                "code": "quarantine_record_count_without_streams",
+                "message": "quarantine records require a quarantine stream",
             }
         )
     for field in (
-        "quarantine_stream_count",
         "quarantine_record_count",
         "non_jsonl_checked_artifact_count",
     ):

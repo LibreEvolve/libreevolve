@@ -96,15 +96,18 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
-def test_population_roadmap_keeps_both_standalone_components():
+def test_population_roadmap_keeps_standalone_components():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
     assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
     entries = section.split("\n- ")
+    lexicase = next(entry for entry in entries if "`population/lexicase.py`" in entry)
     novelty = next(entry for entry in entries if "`population/novelty_archive.py`" in entry)
     graph = next(entry for entry in entries if "`population/mcgs.py`" in entry)
+    assert "epsilon-lexicase selection" in lexicase
+    assert "not yet wired into parent selection" in lexicase
     assert "training evidence" in novelty and "not wired" in novelty
-    assert "not connected" in graph and "archive sampling" in graph
+    assert "not connected to mutation execution" in graph and "archive sampling" in graph
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():

@@ -112,6 +112,9 @@ offline tests and the "Available today" lists are updated.
   If the credential variable is also `OPENAI_BASE_URL`, `OPENAI_ORG_ID`, or
   `OPENAI_PROJECT_ID`, the corresponding public setting must be explicit.
   This policy is standalone and is not yet connected to a backend or config.
+- Available today: direct Anthropic backend callers can opt into ephemeral
+  caching for an exact supplied prompt prefix. This is tested with a fake SDK;
+  prompt boundary discovery and configuration integration remain planned.
 - Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
   in `llm/bandit_policies.py` are tested offline; ensemble integration and
   role-specific exploration settings remain planned.
@@ -231,7 +234,10 @@ offline tests and the "Available today" lists are updated.
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
   inputs, identities, resource bounds, failure handling and review records; it
-  authorizes and performs no training or live evaluation.
+  authorizes and performs no training or live evaluation. A standalone
+  [fictional duplicate-admission replay](research/thetaevolve/README.md#mock-duplicate-admission-replay)
+  validates and replays pre-scored batch slots; it is not a plugin adapter or
+  evidence of ThetaEvolve parity.
 - Planned: an optional, separately installed plugin interface, including
   ThetaEvolve-style extensions. Plugins will not be part of the default install
   or the offline CI lane.

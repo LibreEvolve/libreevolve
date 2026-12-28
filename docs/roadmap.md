@@ -234,6 +234,10 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: standalone `population/novelty_archive.py` scores fixed named
+  training descriptors by behavioral k-nearest-neighbor distance and retains a
+  bounded deterministic archive. It is not wired into database selection or
+  the search loop; callers must ensure descriptors come from training evidence.
 - Available today: standalone `population/mcgs.py` provides a code-state DAG,
   reference provenance and budget-scheduled UCB selection with path updates.
   It is not connected to mutation execution, plugins or archive sampling.

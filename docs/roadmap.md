@@ -353,6 +353,8 @@ offline tests and the "Available today" lists are updated.
   a runnable low-discrepancy example is not yet bundled.
   A standalone cache-policy simulator supports set-associative traces and a
   reference LRU policy. A runnable cache benchmark is still planned.
+  The standalone MOLS verifier checks Latin squares and pairwise orthogonality
+  exactly and reports pair coverage. A bundled MOLS task is still planned.
   The standalone binary codebook verifier checks exact Hamming distances and
   optional constant weight; it is not a runnable benchmark example.
   A standalone integer van der Waerden coloring verifier checks supplied

@@ -107,13 +107,18 @@ def test_unit_distance_graph_roadmap_describes_standalone_scope():
     assert "benchmark registration remains planned" in entry
 
 
-def test_roadmap_lists_both_standalone_benchmark_tools():
+def test_roadmap_lists_standalone_benchmark_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
     assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
     assert "cache-policy simulator" in section and "LRU" in section
     assert "van der Waerden coloring verifier" in section
-    assert "binary codebook verifier" in section
+    assert "standalone binary codebook verifier" in section
+
+    assert (
+        "standalone MOLS verifier checks Latin squares and pairwise orthogonality "
+        "exactly and reports pair coverage. A bundled MOLS task is still planned."
+    ) in " ".join(section.split())
 
 
 def test_lattice_verifier_coexists_with_main_benchmark_tools():

@@ -50,7 +50,7 @@ class EvaluationPatience:
             self._direction = ScoreDirection(direction)
         except (ValueError, TypeError) as exc:
             raise ValueError("direction must be maximize or minimize") from exc
-        self._patience = patience
+        self._patience = int(patience)
         self._best_score: float | None = None
         self._count = 0
         self._latched = False
@@ -109,7 +109,11 @@ class EvaluationPatience:
         if not isinstance(state, Mapping) or set(state) != _FIELDS or state["schema"] != _SCHEMA:
             raise ValueError("invalid evaluation patience state")
         saved_patience = state["patience"]
-        if type(saved_patience) is not int or saved_patience != patience or state["direction"] != tracker._direction.value:
+        if (
+            type(saved_patience) is not int
+            or saved_patience != tracker._patience
+            or state["direction"] != tracker._direction.value
+        ):
             raise ValueError("evaluation patience settings do not match")
         best = state["best_score"]
         number = _finite_score(best)
@@ -119,9 +123,9 @@ class EvaluationPatience:
             (best is not None and number is None)
             or type(count) is not int
             or count < 0
-            or count > patience
+            or count > tracker._patience
             or type(latched) is not bool
-            or latched != (count == patience)
+            or latched != (count == tracker._patience)
             or (best is None and count != 0)
         ):
             raise ValueError("inconsistent evaluation patience state")

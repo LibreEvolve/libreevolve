@@ -1,5 +1,6 @@
 """Offline evaluation-count patience and resume behavior."""
 
+from enum import IntEnum
 import json
 import math
 
@@ -84,6 +85,20 @@ def test_missing_or_mismatched_state_rejected():
         EvaluationPatience.restore(state, 4, "maximize")
     with pytest.raises(ValueError):
         EvaluationPatience.restore(state, 3, "minimize")
+
+
+def test_intenum_patience_restores_directly_from_snapshot():
+    class Patience(IntEnum):
+        SHORT = 2
+
+    tracker = EvaluationPatience(Patience.SHORT, "maximize")
+    tracker.observe(1)
+    tracker.observe(1)
+    state = tracker.snapshot()
+    resumed = EvaluationPatience.restore(state, Patience.SHORT, "maximize")
+    assert type(state["patience"]) is int
+    assert resumed.count == 1
+    assert resumed.observe(1)
 
 
 @pytest.mark.parametrize("split", range(9))

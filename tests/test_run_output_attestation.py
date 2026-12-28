@@ -66,14 +66,39 @@ def test_forged_aggregate(run, tmp_path):
     assert provenance.verify_run_output_attestation(run, receipt)
 
 
-@pytest.mark.parametrize('bad_path', ['/absolute', '../escape', 'a/../b', 'a//b', './a', 'C:/escape', 'a\\b'])
+@pytest.mark.parametrize('bad_path', ['/absolute', '../escape', 'a/../b', 'a//b', './a', 'a/./b', 'a\x00b', '\ud800'])
 def test_reject_bad_manifest_paths_before_scan(run, tmp_path, monkeypatch, bad_path):
     receipt = tmp_path / 'receipt.json'
     record = provenance.write_run_output_attestation(run, receipt)
     record['files'][0]['path'] = bad_path
+    record['aggregate_sha256'] = provenance._run_aggregate(record['files'])
     receipt.write_text(json.dumps(record))
     monkeypatch.setattr(provenance, 'collect_run_output_attestation', lambda _: pytest.fail('scanned invalid receipt'))
     assert provenance.verify_run_output_attestation(run, receipt)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX filename semantics required')
+def test_posix_nonportable_names_round_trip(run, tmp_path):
+    names = ['notes:final.txt', 'back\\slash', 'line\nbreak', 'control\x01', 'C:', 'é']
+    for index, name in enumerate(names):
+        (run / name).write_bytes(str(index).encode())
+    (run / 'dir:with\\characters').mkdir()
+    (run / 'dir:with\\characters' / 'child\tname').write_bytes(b'nested')
+    # POSIX filenames may contain bytes that are not valid UTF-8.
+    raw_name = b'non-utf8-\xff'
+    fd = os.open(os.fsencode(run) + b'/' + raw_name, os.O_WRONLY | os.O_CREAT, 0o600)
+    os.write(fd, b'raw')
+    os.close(fd)
+    receipt = tmp_path / 'receipt.json'
+    record = provenance.write_run_output_attestation(run, receipt)
+    paths = [entry['path'] for entry in record['files']]
+    assert set(names).issubset(paths)
+    assert 'dir:with\\characters/child\tname' in paths
+    assert os.fsdecode(raw_name) in paths
+    assert json.loads(receipt.read_text(encoding='utf-8')) == record
+    assert provenance.verify_run_output_attestation(run, receipt) == []
+    (run / names[0]).write_bytes(b'changed')
+    assert provenance.verify_run_output_attestation(run, receipt) == ['Run inventory does not match receipt']
 
 
 @pytest.mark.parametrize('mutation', ['duplicate', 'digest', 'size', 'schema', 'order', 'extra'])

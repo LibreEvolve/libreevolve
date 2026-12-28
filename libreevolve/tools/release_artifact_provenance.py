@@ -134,15 +134,16 @@ RUN_OUTPUT_ATTESTATION_SCHEMA = "libreevolve.run_output_attestation.v1"
 
 
 def _run_path_valid(value: object) -> bool:
-    if not isinstance(value, str) or not value or "\\" in value or ":" in value:
+    if not isinstance(value, str) or not value or "\x00" in value:
         return False
     if any(part in ("", ".", "..") for part in value.split("/")):
         return False
     try:
-        value.encode("utf-8")
+        # POSIX undecodable filename bytes use Python's surrogateescape encoding.
+        value.encode("utf-8", errors="surrogateescape")
     except UnicodeEncodeError:
         return False
-    return not any(ord(char) < 32 for char in value)
+    return True
 
 
 def _run_aggregate(files: list[dict[str, Any]]) -> str:

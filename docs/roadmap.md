@@ -82,6 +82,12 @@ offline tests and the "Available today" lists are updated.
 
 ### 1. Core Loop & Async Distributed
 
+- Available today: `core/rubric_evolution.py` provides a standalone offline
+  criterion pool for explicitly labeled training batches. It compares each
+  criterion with trusted primary rankings and leave-one-out peer votes, and
+  reports insufficient evidence separately from pruning. Callers must establish
+  data provenance; the pool is not connected to the runtime or a model.
+
 - Available today: `core/exploration_schedule.py` provides standalone,
   deterministic constant, linear decay, cosine annealing and plateau boost
   exploration policies with offline tests. The loop and run artifacts do not

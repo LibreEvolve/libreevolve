@@ -11,6 +11,9 @@ import json
 import math
 from pathlib import Path
 
+from libreevolve.core.prompt_context_snapshot import (
+    PROGRAM_ROLE_PARENT, PROMPT_CONTEXT_SNAPSHOT_SCHEMA,
+)
 from libreevolve.core.proposal_lineage import (
     build_proposal_lineage, CallLineage, lineage_from_history_record, ProposalLineage,
 )
@@ -57,6 +60,23 @@ def _check_calls(calls: object, id_key: str) -> None:
         _check_backend(call.get("backend_idx"))
 
 
+def _check_snapshot_parent(diagnostics: object, parent: str | None) -> None:
+    if not isinstance(diagnostics, Mapping):
+        return
+    snapshot = diagnostics.get("prompt_context_snapshot")
+    if not isinstance(snapshot, Mapping) or snapshot.get("schema") != PROMPT_CONTEXT_SNAPSHOT_SCHEMA:
+        return
+    programs = snapshot.get("programs", [])
+    if not isinstance(programs, list):
+        raise TraceExportError("invalid prompt_context_snapshot programs")
+    for entry in programs:
+        if not isinstance(entry, Mapping):
+            raise TraceExportError("invalid prompt_context_snapshot program")
+        if (entry.get("role") == PROGRAM_ROLE_PARENT and "program_id" in entry
+                and entry["program_id"] != parent):
+            raise TraceExportError("parent in prompt_context_snapshot disagrees with history")
+
+
 def _validated_lineage(
     row: Mapping[str, object], pid: str, parent: str | None,
     producer_backends: dict[str, int],
@@ -70,6 +90,13 @@ def _validated_lineage(
         metadata = {}
     if not isinstance(metadata, Mapping):
         raise TraceExportError("invalid history metadata")
+    admission = metadata.get("archive_admission")
+    if admission is not None:
+        if not isinstance(admission, Mapping):
+            raise TraceExportError("invalid archive_admission")
+        if "program_id" in admission and admission["program_id"] != pid:
+            raise TraceExportError("archive_admission identity disagrees with history")
+    _check_snapshot_parent(metadata.get("prompt_diagnostics"), parent)
     for field, key in (("parent_selection", "selected_program_id"),
                        ("causal_reward_baseline", "parent_id")):
         evidence = metadata.get(field)

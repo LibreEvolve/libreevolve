@@ -75,6 +75,10 @@ and conflicts in supplied parent, ancestry, root, identity, generation or call
 evidence are errors. Missing legacy ancestry is derived from the parent graph.
 Parent IDs supplied in `metadata.parent_selection.selected_program_id` and
 `metadata.causal_reward_baseline.parent_id` must match the history parent.
+The same check applies to every parent-role program ID in a v1
+`metadata.prompt_diagnostics.prompt_context_snapshot`, even for omitted
+programs. Legacy histories may omit the snapshot. If supplied,
+`metadata.archive_admission.program_id` must match the history row ID.
 Supplied generations must be non-negative integers. A call ID may appear
 only once per proposal. Across proposals it must identify the same normalized
 call. Backend indices in history metadata, recorded lineage and the last

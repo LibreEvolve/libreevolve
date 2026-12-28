@@ -436,3 +436,55 @@ def test_inspiration_generation_cannot_exceed_proposal(recorded):
         record_lineage(sibling)
     with pytest.raises(TraceExportError, match="inspiration generation"):
         export_history_jsonl(rows)
+
+
+def test_archive_admission_must_belong_to_program(tmp_path):
+    admission = {"program_id": "a", "island_id": 3}
+    sibling = row("b", "root", metadata={"archive_admission": {"island_id": 2}})
+    rows = [row("root"), row("a", "root", metadata={"archive_admission": admission}), sibling]
+    assert [json.loads(line)["island"] for line in export_history_jsonl(rows).splitlines()] == [
+        3, 2, None]
+    sibling["metadata"]["archive_admission"] = admission.copy()
+    (tmp_path / "history.jsonl").write_text(
+        "".join(json.dumps(item) + "\n" for item in rows), encoding="utf-8")
+    with pytest.raises(TraceExportError, match="archive_admission"):
+        export_run_jsonl(tmp_path)
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_snapshot_parents_must_match_history(recorded):
+    from libreevolve.core.prompt_context_snapshot import PROMPT_CONTEXT_SNAPSHOT_SCHEMA
+
+    metadata = {"parent_selection": {"selected_program_id": "a"},
+                "causal_reward_baseline": {"parent_id": "a"}}
+    child = row("child", "a", metadata=metadata)
+    if recorded:
+        record_lineage(child)
+    rows = [child, row("a"), row("b")]
+    legacy = export_history_jsonl(rows)
+    programs = [{"role": "parent", "program_id": "a", "included": True},
+                {"role": "inspiration", "program_id": "b", "included": True}]
+    snapshot = {"schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA, "programs": programs}
+    metadata["prompt_diagnostics"] = {"prompt_context_snapshot": snapshot}
+    assert export_history_jsonl(rows) == legacy
+    programs.append({"role": "parent", "program_id": "b", "included": False})
+    with pytest.raises(TraceExportError, match="parent"):
+        export_history_jsonl(rows)
+    snapshot["schema"] = "unknown"
+    assert export_history_jsonl(rows) == legacy
+
+
+@pytest.mark.parametrize("admission", [[], {"program_id": None}])
+def test_invalid_archive_admission_rejected(admission):
+    with pytest.raises(TraceExportError, match="archive_admission"):
+        export_history_jsonl([row("root", metadata={"archive_admission": admission})])
+
+
+@pytest.mark.parametrize("programs", [{}, [None]])
+def test_invalid_snapshot_programs_rejected(programs):
+    from libreevolve.core.prompt_context_snapshot import PROMPT_CONTEXT_SNAPSHOT_SCHEMA
+
+    snapshot = {"schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA, "programs": programs}
+    metadata = {"prompt_diagnostics": {"prompt_context_snapshot": snapshot}}
+    with pytest.raises(TraceExportError, match="prompt_context_snapshot"):
+        export_history_jsonl([row("root", metadata=metadata)])

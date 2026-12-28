@@ -9,6 +9,7 @@ record the returned expectation before performing an edit.
 
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 import math
 
@@ -78,8 +79,8 @@ def index_trace(trace: bytes) -> Trajectory:
     failures = []
     offset = 0
     total_failures = 0
-    rows = trace.splitlines(keepends=True)
-    for row in rows:
+    total_records = 0
+    for row in io.BytesIO(trace):
         try:
             record = json.loads(
                 row.decode("utf-8"), object_pairs_hook=_object,
@@ -100,13 +101,14 @@ def index_trace(trace: bytes) -> Trajectory:
             count, failures = 0, []
         current = generation
         count += 1
+        total_records += 1
         if status == "fail":
             failures.append(Failure(offset, len(row), _sha(row)))
             total_failures += 1
         offset += len(row)
     if current is not None:
         batches.append(Generation(current, count, tuple(failures)))
-    return Trajectory(trace_sha256, len(rows), total_failures, tuple(batches))
+    return Trajectory(trace_sha256, total_records, total_failures, tuple(batches))
 
 
 def _number(value) -> int | float:

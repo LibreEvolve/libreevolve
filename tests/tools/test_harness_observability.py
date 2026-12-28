@@ -36,6 +36,33 @@ def test_tiers_keep_distinct_exact_byte_pointers_and_are_stable():
     assert digest != index_trace(TRACE.replace(b'secret', b'changed', 1))
 
 
+def test_lf_delimits_rows_and_pointers_preserve_original_bytes():
+    rows = [
+        b'{"generation":0,\r"status":"fail"}\n',
+        b'{"generation":0,"status":"fail"}\r\n',
+        b'{"generation":1,"status":"fail"}',
+    ]
+    trace = b''.join(rows)
+    digest = index_trace(trace)
+    assert digest.record_count == digest.failure_count == 3
+    failures = [failure for batch in digest.generations for failure in batch.failures]
+    offset = 0
+    for row, failure in zip(rows, failures):
+        assert (failure.offset, failure.length, failure.sha256) == (offset, len(row), sha(row))
+        assert trace[failure.offset:failure.offset + failure.length] == row
+        offset += len(row)
+    plan = prepare_edit(trace, b'original', b'edited', minimum=1)
+    assert review_edit(plan, trace, b'original', b'edited', observation=1).passed
+
+
+def test_cr_alone_does_not_separate_records():
+    trace = b'{"generation":0,"status":"fail"}\r{"generation":1,"status":"fail"}'
+    with pytest.raises(ValueError):
+        index_trace(trace)
+    with pytest.raises(ValueError):
+        prepare_edit(trace, b'original', b'edited', minimum=1)
+
+
 def test_edit_pass_and_regression_bound_to_pre_edit_evidence():
     plan = prepare_edit(TRACE, b'original', b'edited', minimum=0.9)
     passed = review_edit(plan, TRACE, b'original', b'edited', observation=0.95)

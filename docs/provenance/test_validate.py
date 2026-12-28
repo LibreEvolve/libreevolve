@@ -44,6 +44,7 @@ class GraphTests(unittest.TestCase):
                      'bad|host.example', 'bad..example', '-bad.example',
                      'bad%20host.example', '[2001:db8::1]extra', 'example.org:',
                      'bad.example\\@good.example', 'bad@user@good.example',
+                     '☃.example', 'xn--n3h.example',
                      'bad%zz@good.example', 'xn--a.example', 'xn--.example'):
             with self.subTest(host=host):
                 graph['records'][0]['url'] = f'https://{host}/paper'
@@ -56,6 +57,8 @@ class GraphTests(unittest.TestCase):
     def test_versioned_https_urls_with_fragments_are_valid(self):
         for url in ('https://example.org/paper/v2#section-1',
                     'https://[2001:db8::1]:443/v2#section-1',
+                    'https://faß.de/v2#section-1',
+                    'https://xn--fa-hia.de/v2#section-1',
                     'https://user:pass%40word@xn--bcher-kva.example/v2#section-1'):
             with self.subTest(url=url):
                 self.graph['records'][0]['url'] = url

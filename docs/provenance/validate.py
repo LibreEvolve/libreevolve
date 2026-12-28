@@ -6,10 +6,11 @@ import re
 import sys
 from urllib.parse import urlparse
 
+import idna
+
 KINDS = {'source', 'interpretation', 'requirement', 'work', 'validation'}
 EDGES = {'interpretation': 'source', 'requirement': 'interpretation',
          'work': 'requirement', 'validation': 'work'}
-HOST_LABEL = re.compile(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?')
 USERINFO = re.compile(r"(?:[a-zA-Z0-9._~!$&'()*+,;=:-]|%[0-9a-fA-F]{2})*")
 ID = re.compile(r'^[a-z][a-z0-9-]*$')
 
@@ -39,16 +40,11 @@ def valid_source_url(url):
                 return False
             IPv6Address(hostname)
             return True
-        # Check DNS labels after converting internationalized names to ASCII.
-        domain = hostname.encode('idna').decode('ascii').removesuffix('.')
-        for label in domain.split('.'):
-            if label.lower().startswith('xn--'):
-                decoded = label.lower().encode('ascii').decode('idna')
-                if decoded.encode('idna').decode('ascii').lower() != label.lower():
-                    return False
+        # Nontransitional UTS #46 preserves ß and validates existing A-labels.
+        idna.encode(hostname, uts46=True)
+        return True
     except ValueError:
         return False
-    return len(domain) <= 253 and all(HOST_LABEL.fullmatch(label) for label in domain.split('.'))
 
 
 def validate(graph):

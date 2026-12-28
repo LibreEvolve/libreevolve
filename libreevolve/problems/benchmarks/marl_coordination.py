@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 import math
 from numbers import Integral
+import operator
 from typing import Any, Callable, Sequence
 
 import numpy as np
@@ -33,7 +34,25 @@ class GameResult:
     external_regret: tuple[float, float]
 
 
+def _has_masked_payoff(value: object) -> bool:
+    # Array conversion can drop masks on the game or on individual rows.
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return any(_has_masked_payoff(item) for item in value)
+    return np.ma.is_masked(value)
+
+
+def _integer_index(value: object, message: str) -> int:
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(message)
+    try:
+        return operator.index(value)
+    except TypeError as exc:
+        raise ValueError(message) from exc
+
+
 def _payoffs(value: object) -> np.ndarray:
+    if _has_masked_payoff(value):
+        raise ValueError("payoffs must not contain masked entries")
     try:
         # Inspect original scalars before NumPy promotion can lose precision.
         original = np.asarray(value, dtype=object)
@@ -76,7 +95,8 @@ def run_game(
     the finite float range are rejected after the episode.
     """
     tables = _payoffs(payoffs)
-    if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, Integral) or horizon <= 0:
+    horizon = _integer_index(horizon, "horizon must be a positive integer")
+    if horizon <= 0:
         raise ValueError("horizon must be a positive integer")
     if len(select_action) != 2 or len(update_policy) != 2 or len(initial_states) != 2:
         raise ValueError("two callbacks and initial states are required")
@@ -89,18 +109,25 @@ def run_game(
     for _ in range(horizon):
         selected = [select_action[i](states[i], rngs[i]) for i in range(2)]
         for i, action in enumerate(selected):
-            if (isinstance(action, (bool, np.bool_)) or not isinstance(action, Integral)
-                    or not 0 <= action < tables.shape[i + 1]):
-                raise ValueError(f"invalid action for player {i}")
-        joint = (int(selected[0]), int(selected[1]))
+            message = f"invalid action for player {i}"
+            selected[i] = _integer_index(action, message)
+            if not 0 <= selected[i] < tables.shape[i + 1]:
+                raise ValueError(message)
+        joint = (selected[0], selected[1])
         reward = (float(tables[0, *joint]), float(tables[1, *joint]))
         actions.append(joint)
         rewards.append(reward)
         for i in range(2):
             update_policy[i](states[i], joint, reward, rngs[i])
 
+    # Round once, since even a finite float total can lose a decisive bit.
+    total = sum((Fraction.from_float(x) for reward in rewards for x in reward), Fraction())
     try:
-        team = math.fsum(value for reward in rewards for value in reward) / horizon
+        team = float(total / horizon)
+    except OverflowError as exc:
+        raise ValueError("game scores are not finite") from exc
+
+    try:
         regret = (
             max(math.fsum(value for (_, opponent), reward in zip(actions, rewards)
                           for value in (float(tables[0, a, opponent]), -reward[0]))
@@ -112,10 +139,8 @@ def run_game(
         if not all(math.isfinite(x) for x in (team, *regret)):
             raise ValueError("game scores are not finite")
     except OverflowError:
-        # fsum can overflow on an intermediate total even if later terms
-        # cancel, or if dividing the total yields a finite mean.
+        # Intermediate regret totals can overflow before later terms cancel.
         exact = lambda x: Fraction.from_float(float(x))
-        team_exact = sum((exact(value) for reward in rewards for value in reward), Fraction()) / horizon
         regret_exact = (
             max(sum((exact(tables[0, a, opponent]) - exact(reward[0])
                      for (_, opponent), reward in zip(actions, rewards)), Fraction())
@@ -125,7 +150,6 @@ def run_game(
                 for a in range(tables.shape[2])),
         )
         try:
-            team = float(team_exact)
             regret = tuple(float(value) for value in regret_exact)
         except OverflowError as exc:
             raise ValueError("game scores are not finite") from exc

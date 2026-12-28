@@ -42,8 +42,29 @@ def test_scores_preserve_small_terms_when_large_rewards_cancel():
     assert result.external_regret == (1, large)
 
 
+def test_team_mean_rounds_only_after_division():
+    payoffs = [[[2**53, 1, 0]], [[0, 0, 0]]]
+    result = run_game(payoffs, np.int64(3), 0, (choose, choose), (update, update),
+                      (policy([0, 0, 0]), policy([0, 1, 2])))
+    assert result.mean_team_reward == 3002399751580331
+
+
 def unexpected_callback(*args):
     pytest.fail("policy called before payoff validation")
+
+
+@pytest.mark.parametrize("level", ["game", "table", "row", "scalar"])
+def test_masked_payoffs_rejected_before_callbacks(level):
+    game = np.ma.array([[[100], [1]], [[0], [0]]], mask=False)
+    game[0, 0, 0] = np.ma.masked
+    payoffs = {
+        "game": game,
+        "table": (game[0], game[1]),
+        "row": [list(game[0]), list(game[1])],
+        "scalar": [[[np.ma.array(100, mask=True)], [1]], [[0], [0]]],
+    }[level]
+    with pytest.raises(ValueError, match="payoffs"):
+        run_game(payoffs, 1, 0, (unexpected_callback,) * 2, (unexpected_callback,) * 2, ({}, {}))
 
 
 @pytest.mark.parametrize("payoffs", [
@@ -165,13 +186,14 @@ def test_bad_payoffs_rejected_before_callbacks(payoffs):
     assert not called
 
 
-@pytest.mark.parametrize("horizon", [0, -1, True, 1.5, float('nan'), '2'])
+@pytest.mark.parametrize("horizon", [0, -1, True, 1.5, float('nan'), '2', np.timedelta64(1, 'ns')])
 def test_invalid_horizons(horizon):
     with pytest.raises(ValueError):
         run_game(PAYOFFS, horizon, 0, (choose, choose), (update, update), ({}, {}))
 
 
-@pytest.mark.parametrize("action", [True, False, -1, 2, 0.0, float('nan'), '0'])
+@pytest.mark.parametrize("action", [True, False, -1, 2, 0.0, float('nan'), '0',
+                                    np.bool_(True), np.timedelta64(1, 'ns')])
 @pytest.mark.parametrize("player", [0, 1])
 def test_bad_actions_rejected_without_updates(action, player):
     updated = []

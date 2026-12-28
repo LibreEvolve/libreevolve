@@ -11,7 +11,9 @@ import json
 import math
 from pathlib import Path
 
-from libreevolve.core.proposal_lineage import lineage_from_history_record
+from libreevolve.core.proposal_lineage import (
+    build_proposal_lineage, lineage_from_history_record, ProposalLineage,
+)
 from libreevolve.tools.evotrace import _read_jsonl, _row_island, _row_sources, analyze_history_rows
 
 TRACE_SCHEMA = "libreevolve.trace_projection.v1"
@@ -23,14 +25,14 @@ class TraceExportError(ValueError):
     """A history cannot be projected without losing graph integrity."""
 
 
-def _number(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _number(value: object) -> int | float | None:
+    if isinstance(value, bool):
         return None
-    try:
-        result = float(value)
-    except (OverflowError, ValueError):
-        return None
-    return result if math.isfinite(result) else None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return value
+    return None
 
 
 def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
@@ -53,6 +55,23 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
             lineage = lineage_from_history_record(row)
         except (ValueError, TypeError) as exc:
             raise TraceExportError("invalid proposal lineage") from exc
+        metadata = row.get("metadata")
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        stored = metadata.get("proposal_lineage")
+        if isinstance(stored, Mapping):
+            if stored.get("program_id") != pid:
+                raise TraceExportError("proposal lineage identity disagrees with history")
+            if "generation" in row and lineage.generation != row["generation"]:
+                raise TraceExportError("proposal lineage generation disagrees with history")
+            if "llm_calls" in metadata:
+                try:
+                    derived = ProposalLineage.from_record(build_proposal_lineage(
+                        program_id=pid, generation=lineage.generation, parent_id=parent,
+                        lineage=[], metadata=metadata))
+                except (ValueError, TypeError) as exc:
+                    raise TraceExportError("invalid history call attribution") from exc
+                if lineage.calls != derived.calls or lineage.llm_call_ids != derived.llm_call_ids:
+                    raise TraceExportError("proposal lineage calls disagree with history")
         if lineage.parent_id != parent:
             raise TraceExportError("proposal lineage parent disagrees with history")
         by_id[pid] = row
@@ -77,6 +96,21 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
             cursor = parent
         root = roots[cursor]
         roots.update({node: root for node in path})
+
+    for pid, row in by_id.items():
+        chain = []
+        cursor = parents[pid]
+        while cursor is not None:
+            chain.append(cursor)
+            cursor = parents[cursor]
+        expected = tuple(reversed(chain))
+        lineage = lineages[pid]
+        # Empty ancestry and null roots occur in legacy records with no evidence.
+        for ancestors in (lineage.ancestor_ids, row.get("lineage")):
+            if ancestors and (not isinstance(ancestors, (list, tuple)) or tuple(ancestors) != expected):
+                raise TraceExportError("ancestry disagrees with history graph")
+        if lineage.root_seed_id is not None and lineage.root_seed_id != roots[pid]:
+            raise TraceExportError("root seed disagrees with history graph")
 
     ids = {pid: f"program-{i:06d}" for i, pid in enumerate(sorted(by_id), 1)}
     sources = {pid: _row_sources(row) for pid, row in by_id.items()}
@@ -116,7 +150,7 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
                                separators=(",", ":")) + "\n" for record in records)
 
 
-def _metrics(row: Mapping[str, object]) -> dict[str, float]:
+def _metrics(row: Mapping[str, object]) -> dict[str, int | float]:
     metrics = row.get("metrics")
     if not isinstance(metrics, Mapping):
         return {}

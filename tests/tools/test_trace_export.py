@@ -89,3 +89,59 @@ def test_model_allowlist_and_opaque_file_identity():
     children = [r for r in records if r["parent_id"]]
     assert {tuple(r["models"]) for r in children} == {("gpt-5.6-luna",), ("unknown",)}
     assert children[0]["changes"][0]["file_id"] == children[1]["changes"][0]["file_id"]
+
+
+def test_copied_sibling_lineage_and_conflicting_evidence_rejected():
+    from copy import deepcopy
+    from libreevolve.core.proposal_lineage import build_proposal_lineage
+
+    first = row("first", "root", generation=1,
+                metadata={"llm_calls": [{"id": "one", "model": "gpt-5.6-luna"}]})
+    second = row("second", "root", generation=2,
+                 metadata={"llm_calls": [{"id": "two", "model": "private"}]})
+    first["metadata"]["proposal_lineage"] = build_proposal_lineage(
+        program_id="first", generation=1, parent_id="root", lineage=["root"],
+        metadata=first["metadata"])
+    second["metadata"]["proposal_lineage"] = deepcopy(first["metadata"]["proposal_lineage"])
+    with pytest.raises(TraceExportError, match="identity"):
+        export_history_jsonl([row("root"), first, second])
+    second["metadata"]["proposal_lineage"]["program_id"] = "second"
+    with pytest.raises(TraceExportError, match="generation"):
+        export_history_jsonl([row("root"), first, second])
+    second["metadata"]["proposal_lineage"]["generation"] = 2
+    with pytest.raises(TraceExportError, match="calls"):
+        export_history_jsonl([row("root"), first, second])
+
+
+@pytest.mark.parametrize("conflict", ["stored_ancestors", "stored_root", "history_ancestors"])
+def test_ancestry_evidence_must_match_graph(conflict):
+    from libreevolve.core.proposal_lineage import build_proposal_lineage
+
+    child = row("child", "a", lineage=["a"])
+    stored = build_proposal_lineage(program_id="child", generation=0, parent_id="a",
+                                    lineage=["a"], metadata={})
+    child["metadata"]["proposal_lineage"] = stored
+    if conflict == "stored_ancestors":
+        stored["ancestor_ids"] = ["b"]
+    elif conflict == "stored_root":
+        stored["root_seed_id"] = "b"
+    else:
+        child["lineage"] = ["b"]
+    with pytest.raises(TraceExportError):
+        export_history_jsonl([row("a"), row("b"), child])
+
+
+def test_missing_legacy_ancestry_is_derived():
+    records = [json.loads(line) for line in export_history_jsonl(
+        [row("a"), row("b"), row("child", "a"), row("grandchild", "child")]
+    ).splitlines()]
+    by_id = {record["id"]: record for record in records}
+    assert by_id["program-000004"]["root_id"] == "program-000001"
+
+
+def test_integer_metrics_round_trip_exactly():
+    numbers = [9007199254740993, 10**400]
+    result = json.loads(export_history_jsonl([row("a", metrics={"a": numbers[0], "b": numbers[1]},
+                                                    fitness=numbers[0])]))
+    assert [metric["value"] for metric in result["metrics"]] == numbers
+    assert result["fitness"] == numbers[0]

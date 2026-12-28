@@ -74,6 +74,8 @@ Each directory must contain `release_artifact_provenance.json`. The command
 checks its artifact inventory against that saved record and compares the clean
 source identities and artifact bytes. The epoch is a declaration, not evidence
 that it was used; v1 records do not capture toolchains or untracked inputs.
+Receipts and matching artifact paths must resolve to regular files; special
+files are rejected without including their paths in the error.
 
 ## Repository and CI boundaries
 

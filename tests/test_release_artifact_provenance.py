@@ -261,6 +261,45 @@ class ReproducibilityTests(unittest.TestCase):
                 self.assertIn('Unable to read comparison artifacts or provenance', stderr.getvalue())
                 broken.rmdir()
 
+    @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX FIFOs')
+    def test_cli_rejects_fifo_receipts_and_artifacts_without_blocking(self):
+        import json
+        import os
+        import subprocess
+        import sys
+
+        for name, record in (('first', self.first), ('second', self.second)):
+            (self.root / name / 'release_artifact_provenance.json').write_text(json.dumps(record))
+        for directory in ('first', 'second'):
+            for target in ('release_artifact_provenance.json', 'extra.whl', 'fixture.whl'):
+                for symlink in (False, True):
+                    with self.subTest(directory=directory, target=target, symlink=symlink):
+                        path = self.root / directory / target
+                        original = path.read_bytes() if path.exists() else None
+                        path.unlink(missing_ok=True)
+                        fifo = path.with_name('pipe') if symlink else path
+                        os.mkfifo(fifo)
+                        if symlink:
+                            path.symlink_to(fifo.name)
+                        try:
+                            result = subprocess.run(
+                                [sys.executable, '-m', 'libreevolve.tools.release_artifact_provenance',
+                                 '--root', str(self.root), '--dist', 'first', '--compare-dist', 'second',
+                                 '--source-date-epoch', '1700000000'],
+                                capture_output=True, text=True, timeout=5)
+                            self.assertEqual(result.returncode, 2)
+                            self.assertEqual(result.stdout, '')
+                            self.assertIn('Unable to read comparison artifacts or provenance', result.stderr)
+                            self.assertNotIn(str(self.root), result.stderr)
+                            self.assertNotIn(target, result.stderr)
+                            self.assertNotIn('Traceback', result.stderr)
+                        finally:
+                            path.unlink()
+                            if symlink:
+                                fifo.unlink()
+                            if original is not None:
+                                path.write_bytes(original)
+
     def test_cli_rejects_duplicate_json_keys_in_either_record(self):
         import json
         from contextlib import redirect_stdout

@@ -5,7 +5,9 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
+from contextlib import contextmanager
 
 from libreevolve.tools.git_identity_capture import (
     GitIdentityCaptureError, _capture, capture_git_identity,
@@ -240,15 +242,14 @@ def _load_and_verify_directory(root: Path, dist: str, epoch: int) -> dict[str, A
     if not directory.is_absolute():
         directory = root / directory
     try:
-        record = json.loads(
-            (directory / "release_artifact_provenance.json").read_text(encoding="utf-8"),
-            object_pairs_hook=_unique_json_object,
-            parse_constant=_reject_json_constant,
-        )
+        with _open_comparison_file(directory / "release_artifact_provenance.json") as handle:
+            record = json.loads(handle.read().decode("utf-8"),
+                                object_pairs_hook=_unique_json_object,
+                                parse_constant=_reject_json_constant)
     except (ValueError, RecursionError):
         raise ValueError("Invalid comparison provenance JSON") from None
     compare_release_artifact_provenance(record, record, epoch)
-    actual = [_artifact_record(path) for path in sorted(
+    actual = [_comparison_artifact_record(path) for path in sorted(
         [*directory.glob("*.whl"), *directory.glob("*.tar.gz")]
     )]
     fields = ("filename", "kind", "size_bytes", "sha256")
@@ -257,6 +258,37 @@ def _load_and_verify_directory(root: Path, dist: str, epoch: int) -> dict[str, A
     if sorted(saved) != sorted(observed):
         raise ValueError("Artifact inventory does not match saved provenance")
     return record
+
+
+@contextmanager
+def _open_comparison_file(path: Path):
+    """Open only regular files, without blocking if the path changes to a FIFO."""
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise OSError("Comparison input is not a regular file")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Comparison input is not a regular file")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            yield handle
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
+def _comparison_artifact_record(path: Path) -> dict[str, Any]:
+    with _open_comparison_file(path) as handle:
+        size = os.fstat(handle.fileno()).st_size
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return {
+        "filename": path.name,
+        "kind": "sdist" if path.name.endswith(".tar.gz") else "wheel",
+        "size_bytes": size,
+        "sha256": digest.hexdigest(),
+    }
 
 
 def _artifact_record(path: Path) -> dict[str, Any]:

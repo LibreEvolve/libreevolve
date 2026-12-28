@@ -25,12 +25,34 @@ TOPICS = {
 }
 
 
+# Only inputs needed to exercise these two MANIFEST.in entries.  In particular,
+# do not copy a contributor's checkout or follow links into unrelated trees.
+PACKAGING_INPUTS = (
+    "pyproject.toml",
+    "MANIFEST.in",
+    "README.md",
+    "LICENSE",
+    "libreevolve/__init__.py",
+    "docs/research/2602.15951/comparison.json",
+    "docs/research/2506.13131/SHA256SUMS",
+)
+
+
+def stage_packaging_inputs(root, destination):
+    destination.mkdir()
+    for name in PACKAGING_INPUTS:
+        relative = Path(name)
+        parts = [root / Path(*relative.parts[:i]) for i in range(1, len(relative.parts) + 1)]
+        if any(part.is_symlink() for part in parts) or not parts[-1].is_file():
+            continue
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(parts[-1], target)
+
+
 def test_sdist_contains_comparison_data(tmp_path):
     source = tmp_path / "source"
-    shutil.copytree(
-        ROOT, source,
-        ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", "*.egg-info", "build", "dist"),
-    )
+    stage_packaging_inputs(ROOT, source)
     dist = tmp_path / "dist"
     subprocess.run(
         [sys.executable, "-m", "build", "--sdist", "--no-isolation", "--outdir", str(dist)],
@@ -42,6 +64,32 @@ def test_sdist_contains_comparison_data(tmp_path):
         "docs/research/2602.15951/comparison.json",
         "docs/research/2506.13131/SHA256SUMS",
     } <= names
+
+
+def test_staging_excludes_private_files_and_symlinks(tmp_path):
+    source = tmp_path / "checkout"
+    source.mkdir()
+    (source / "pyproject.toml").write_text("project metadata")
+    (source / ".env").write_text("private")
+    (source / ".venv").mkdir()
+    (source / ".venv" / "private").write_text("private")
+    (source / "runs").mkdir()
+    (source / "runs" / "private").write_text("private")
+    (source / ".worktrees").mkdir()
+    (source / ".worktrees" / "private").write_text("private")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "2602.15951").mkdir()
+    (outside / "2602.15951" / "comparison.json").write_text("private")
+    (source / "docs").mkdir()
+    (source / "docs" / "research").symlink_to(outside, target_is_directory=True)
+    (source / "unrelated").symlink_to(outside, target_is_directory=True)
+
+    staged = tmp_path / "staged"
+    stage_packaging_inputs(source, staged)
+    assert (staged / "pyproject.toml").read_text() == "project metadata"
+    assert {p.relative_to(staged).as_posix() for p in staged.rglob("*") if p.is_file()} == {"pyproject.toml"}
+    assert not (staged / "docs").exists()
 
 
 def validate(record):

@@ -481,6 +481,8 @@ class StageScheduler:
 def _checked_verdict(verdict: object) -> StageVerdict:
     if not isinstance(verdict, StageVerdict):
         raise TypeError("stage executor must return a StageVerdict")
+    if not isinstance(verdict.passed, bool):
+        raise TypeError("StageVerdict.passed must be a bool")
     return verdict
 
 

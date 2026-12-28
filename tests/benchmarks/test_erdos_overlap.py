@@ -79,6 +79,7 @@ def test_roadmap_lists_available_math_verifiers():
     available = section.split("Available today", 1)[1].split("- Planned:", 1)[0]
     assert "libreevolve/problems/benchmarks/erdos_overlap" in available
     assert "exact verifier" in available
+    assert "binary codebook verifier" in available
     assert "van der Waerden coloring verifier" in available
     assert not any(line.startswith(("<<<<<<<", "=======", ">>>>>>>")) for line in section.splitlines())
 
@@ -202,8 +203,9 @@ def test_installed_distribution_loads_benchmark(tmp_path):
     (sdist,) = dist.glob("*.tar.gz")
     with tarfile.open(sdist) as archive:
         names = archive.getnames()
-        for filename in ("task_description.txt", "metrics.yaml"):
-            assert any(name.endswith("/erdos_overlap/" + filename) for name in names)
+        for task in ("erdos_overlap", "sums_differences"):
+            for filename in ("task_description.txt", "metrics.yaml"):
+                assert any(name.endswith(f"/{task}/{filename}") for name in names)
 
     (wheel,) = dist.glob("*.whl")
     target = tmp_path / "installed"
@@ -216,12 +218,14 @@ import pathlib, sys
 sys.path.insert(0, sys.argv[1])
 import libreevolve
 from libreevolve.problems.loader import load_problem
-from libreevolve.problems.benchmarks.erdos_overlap.validate import evaluate
-problem_dir = pathlib.Path(libreevolve.__file__).parent / "problems/benchmarks/erdos_overlap"
-assert problem_dir.is_relative_to(pathlib.Path(sys.argv[1]))
-problem = load_problem(problem_dir)
-assert problem.task_description
-assert evaluate(problem.initial_workspaces[0].code)["is_valid"]
+from libreevolve.problems.benchmarks.erdos_overlap.validate import evaluate as overlap
+from libreevolve.problems.benchmarks.sums_differences.validate import evaluate as sums
+benchmarks = pathlib.Path(libreevolve.__file__).parent / "problems/benchmarks"
+assert benchmarks.is_relative_to(pathlib.Path(sys.argv[1]))
+for task, evaluate in (("erdos_overlap", overlap), ("sums_differences", sums)):
+    problem = load_problem(benchmarks / task)
+    assert problem.task_description and problem.initial_workspaces
+    assert evaluate(problem.initial_workspaces[0].code)["is_valid"]
 '''
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)

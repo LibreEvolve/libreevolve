@@ -175,9 +175,25 @@ def _smoke_erdos_overlap() -> bool:
     return maximum_overlap(construct()) == (Fraction(1, 2), Fraction(0))
 
 
+def _smoke_sums_differences() -> bool:
+    import math
+
+    from libreevolve.problems.benchmarks.sums_differences import validate
+
+    result = validate.verify([0, 1, 3, 7])
+    return (
+        result["is_valid"]
+        and result["sum_count"] == 10
+        and result["difference_count"] == 13
+        and result["maximum"] == 7
+        and math.isclose(result["theta"], 1 + math.log(13 / 10) / math.log(15))
+    )
+
+
 #: One deterministic valid-baseline run per verifier reference the audit may name.
 SMOKE_CHECKS: Mapping[str, Callable[[], bool]] = {
     "libreevolve/problems/benchmarks/erdos_overlap/validate.py::maximum_overlap": _smoke_erdos_overlap,
+    "libreevolve/problems/benchmarks/sums_differences/validate.py::verify": _smoke_sums_differences,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_kissing_benchmark": _smoke_kissing,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_circle_packing_benchmark": _smoke_circle_packing,
     "libreevolve/problems/benchmarks/combinatorial_geometry.py::verify_heilbronn": _smoke_heilbronn,

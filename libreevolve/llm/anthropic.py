@@ -245,11 +245,15 @@ class AnthropicBackend:
         retry_max_delay_sec: float = DEFAULT_RETRY_MAX_DELAY_SEC,
         api_key_env: str = ANTHROPIC_API_KEY_ENV,
         prompt_roles: dict | None = None,
+        prompt_prefix_caching: bool = False,
         seed: int | None = None,
         client: object | None = None,
         sleep: Callable[[float], None] | None = None,
     ) -> None:
         self._model = validate_backend_model_id(model)
+        if not isinstance(prompt_prefix_caching, bool):
+            raise ValueError("prompt_prefix_caching must be a bool")
+        self._prompt_prefix_caching = prompt_prefix_caching
         self._max_tokens = validate_backend_max_tokens(max_tokens)
         self._request_parameters = _validate_request_parameters(
             temperature=temperature,
@@ -303,7 +307,12 @@ class AnthropicBackend:
         return f"anthropic/{self._model}"
 
     def generate(self, prompt: str, **kwargs) -> str:
-        return self._generate(prompt, role=kwargs.get("role"), cancel_event=None)
+        return self._generate(
+            prompt,
+            role=kwargs.get("role"),
+            prefix_text=kwargs.get("prefix_text"),
+            cancel_event=None,
+        )
 
     def generate_cancellable(
         self,
@@ -311,6 +320,7 @@ class AnthropicBackend:
         *,
         cancel_event: threading.Event,
         role: str | None = None,
+        prefix_text: str | None = None,
         **_kwargs,
     ) -> str:
         """Generate with cooperative cancellation between attempts.
@@ -320,7 +330,9 @@ class AnthropicBackend:
         backoff waits.
         """
 
-        return self._generate(prompt, role=role, cancel_event=cancel_event)
+        return self._generate(
+            prompt, role=role, prefix_text=prefix_text, cancel_event=cancel_event
+        )
 
     # -- introspection ---------------------------------------------------------
 
@@ -357,14 +369,35 @@ class AnthropicBackend:
     def prompt_role_policy_for_role(self, role: str) -> dict:
         return prompt_role_policy_record(self._prompt_roles, role)
 
-    def build_request(self, prompt: str, *, role: str | None = None) -> dict:
-        """Return the Messages API keyword arguments for ``prompt``."""
+    def build_request(
+        self, prompt: str, *, role: str | None = None, prefix_text: str | None = None
+    ) -> dict:
+        """Build a request, optionally marking an exact caller-supplied prefix for caching."""
 
         prompt = validate_llm_prompt(prompt)
+        content: object = prompt
+        if self._prompt_prefix_caching and prefix_text is not None:
+            if (
+                not isinstance(prefix_text, str)
+                or not prefix_text
+                or not prompt.startswith(prefix_text)
+            ):
+                raise ValueError("prefix_text must be a nonempty exact prefix of the prompt")
+            blocks = [
+                {
+                    "type": "text",
+                    "text": prefix_text,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ]
+            suffix = prompt[len(prefix_text) :]
+            if suffix:
+                blocks.append({"type": "text", "text": suffix})
+            content = blocks
         payload: dict[str, object] = {
             "model": self._model,
             "max_tokens": self._max_tokens,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [{"role": "user", "content": content}],
         }
         system = _system_text(self._prompt_roles, role or "mutation")
         if system is not None:
@@ -379,9 +412,10 @@ class AnthropicBackend:
         prompt: str,
         *,
         role: str | None,
+        prefix_text: str | None,
         cancel_event: threading.Event | None,
     ) -> str:
-        payload = self.build_request(prompt, role=role)
+        payload = self.build_request(prompt, role=role, prefix_text=prefix_text)
         self._provider_response_metadata = {}
         self._last_usage = None
         failures: list[dict] = []

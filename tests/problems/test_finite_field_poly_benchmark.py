@@ -61,6 +61,27 @@ def test_forward_only_sequence():
     assert verify_polynomial(ForwardOnly(), 2) == verify_polynomial([1, 1], 2)
 
 
+@pytest.mark.parametrize("items", [[], [1], [1, 1, 1]])
+def test_inconsistent_coefficient_count(items):
+    class Miscounted(list):
+        def __len__(self):
+            return 2
+
+    result = verify_polynomial(Miscounted(items), 2)
+    assert result.status == "invalid_input"
+    assert not result.eligible and result.weight is None and result.diagnostic
+
+
+def test_stops_after_first_extra_coefficient():
+    class Overlong(list):
+        def __iter__(self):
+            yield from super().__iter__()
+            yield 1
+            pytest.fail("read beyond the first extra coefficient")
+
+    assert verify_polynomial(Overlong([1, 1]), 2).status == "invalid_input"
+
+
 def test_flat_integer_memoryview():
     assert verify_polynomial(memoryview(bytes([1, 1])), 2) == verify_polynomial([1, 1], 2)
 

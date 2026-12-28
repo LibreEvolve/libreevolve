@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import islice
 from typing import Literal
 
 
@@ -236,7 +237,9 @@ def verify_polynomial(
         except NotImplementedError:
             return invalid("unsupported coefficient format")
     else:
-        modulus = list(coefficients)
+        modulus = list(islice(coefficients, length + 1))
+        if len(modulus) != length:
+            return invalid("coefficient count differs from sequence length")
     if any(type(c) is not int or not 0 <= c < p for c in modulus):
         return invalid("coefficients must be canonical integers in the field")
     if modulus[-1] != 1:

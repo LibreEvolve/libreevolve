@@ -127,3 +127,41 @@ def test_numeric_types_and_nonfinite_in_extra_field():
     with pytest.raises(ResponseSchemaError) as err:
         parse_response('{"unexpected": 1e9999}', validate_schema({"type": "object", "properties": {}}))
     assert err.value.category == "invalid_json"
+
+
+@pytest.mark.parametrize(("allowed", "text"), [
+    (0, '1e-9999'),
+    (9007199254740992, '9007199254740993.0'),
+    (0.1, '0.10000000000000001'),
+])
+def test_number_enum_rejects_values_rounded_to_an_allowed_value(allowed, text):
+    schema = validate_schema({"type": "array", "items": {"type": "number", "enum": [allowed]}})
+    with pytest.raises(ResponseSchemaError) as err:
+        parse_response('[' + text + ']', schema)
+    assert err.value.category == "schema_mismatch"
+
+
+def test_number_enum_accepts_equivalent_decimal_and_returns_builtin_floats():
+    schema = validate_schema({"type": "object", "properties": {
+        "x": {"type": "number", "enum": [0.1]},
+        "y": {"type": "number", "enum": [2]},
+    }})
+    result = parse_response('{"x": 0.10, "y": 2e0}', schema)
+    assert result == {"x": 0.1, "y": 2.0}
+    assert type(result["x"]) is float
+    assert type(result["y"]) is float
+
+
+def test_number_enum_compares_integer_and_decimal_tokens_consistently():
+    schema = validate_schema({"type": "number", "enum": [1.0000000000000001e18]})
+    assert parse_response('1000000000000000100', schema) == 1000000000000000100
+    assert parse_response('1000000000000000100.0', schema) == 1.0000000000000001e18
+    with pytest.raises(ResponseSchemaError) as err:
+        parse_response('1000000000000000128', schema)
+    assert err.value.category == "schema_mismatch"
+
+
+def test_number_enum_rejects_duplicate_serialized_numeric_values():
+    with pytest.raises(ResponseSchemaError) as err:
+        validate_schema({"type": "number", "enum": [1.0000000000000001e18, 1000000000000000100]})
+    assert err.value.category == "invalid_schema"

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 MAX_DEPTH = 8  # schema/value nodes, including the root
@@ -48,7 +49,7 @@ def _matches(value: object, kind: str) -> bool:
     if kind == "integer":
         return type(value) is int
     if kind == "number":
-        return type(value) is int or (type(value) is float and math.isfinite(value))
+        return type(value) is int or (type(value) in (float, _ParsedFloat) and math.isfinite(value))
     if kind == "string":
         return type(value) is str
     if kind == "object":
@@ -118,7 +119,8 @@ def validate_schema(schema: object) -> ResponseSchema:
                         raise ResponseSchemaError("invalid_schema")
                     if text_size > MAX_SCHEMA_TEXT:
                         raise ResponseSchemaError("invalid_schema")
-                if len(set(enum)) != len(enum):
+                enum_keys = [Decimal(str(value)) for value in enum] if kind == "number" else enum
+                if len(set(enum_keys)) != len(enum):
                     raise ResponseSchemaError("invalid_schema")
                 return ResponseSchema(kind, enum=tuple(enum))
             return ResponseSchema(kind)
@@ -165,11 +167,18 @@ def _nonfinite(_: str) -> object:
     raise ResponseSchemaError("invalid_json")
 
 
-def _finite_float(token: str) -> float:
-    value = float(token)
-    if not math.isfinite(value):
-        raise ResponseSchemaError("invalid_json")
-    return value
+class _ParsedFloat(float):
+    """Keep the JSON decimal for enum checks until validation is complete."""
+
+    def __new__(cls, token: str) -> _ParsedFloat:
+        value = super().__new__(cls, token)
+        if not math.isfinite(value):
+            raise ResponseSchemaError("invalid_json")
+        try:
+            value.decimal = Decimal(token)
+        except InvalidOperation:
+            raise ResponseSchemaError("invalid_json") from None
+        return value
 
 
 def parse_response(text: object, schema: ResponseSchema) -> object:
@@ -177,6 +186,9 @@ def parse_response(text: object, schema: ResponseSchema) -> object:
 
     Raises :class:`ResponseSchemaError` with a content-free category. No
     provider request or retry is performed. JSON whitespace is permitted.
+    Number enums compare exact JSON decimals against integer schema values or
+    the shortest round-trippable decimal representation of float schema values.
+    Parsed decimal numbers are returned as floats after validation.
     """
     if type(text) is not str:
         raise ResponseSchemaError("invalid_json")
@@ -184,7 +196,7 @@ def parse_response(text: object, schema: ResponseSchema) -> object:
         raise ResponseSchemaError("response_limit")
     _preflight(text)
     try:
-        value = json.loads(text, object_pairs_hook=_pairs, parse_constant=_nonfinite, parse_float=_finite_float)
+        value = json.loads(text, object_pairs_hook=_pairs, parse_constant=_nonfinite, parse_float=_ParsedFloat)
     except ResponseSchemaError:
         raise
     except (ValueError, RecursionError):
@@ -199,8 +211,16 @@ def parse_response(text: object, schema: ResponseSchema) -> object:
             raise ResponseSchemaError("response_limit")
         if not _matches(item, node.kind):
             raise ResponseSchemaError("schema_mismatch")
-        if node.enum is not None and item not in node.enum:
-            raise ResponseSchemaError("schema_mismatch")
+        if node.enum is not None:
+            if node.kind == "number":
+                # Float schema values use their shortest round-trippable decimal,
+                # as when they are serialized to JSON.
+                number = item.decimal if type(item) is _ParsedFloat else Decimal(item)
+                matches = any(number == Decimal(str(option)) for option in node.enum)
+            else:
+                matches = item in node.enum
+            if not matches:
+                raise ResponseSchemaError("schema_mismatch")
         if node.kind == "object":
             properties = dict(node.properties)
             if not node.required.issubset(item) or any(k not in properties for k in item):
@@ -213,4 +233,14 @@ def parse_response(text: object, schema: ResponseSchema) -> object:
                 check(child, node.items, depth + 1)
 
     check(value, schema, 1)
-    return value
+
+    def plain(item: object) -> object:
+        if type(item) is _ParsedFloat:
+            return float(item)
+        if type(item) is list:
+            return [plain(child) for child in item]
+        if type(item) is dict:
+            return {key: plain(child) for key, child in item.items()}
+        return item
+
+    return plain(value)

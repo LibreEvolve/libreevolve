@@ -153,3 +153,47 @@ def test_single_candidate_batches_do_not_prove_zero_variance():
     assert result.retained == ("x",)
     assert result.diagnostics[0].reason == "insufficient_observations"
     assert result.diagnostics[0].variance is None
+
+
+def test_unequal_batches_at_variance_cutoff():
+    pool = CriterionPool(["x", "y"])
+    for name, values in [("small", [0, 2]), ("large", [0] * 5 + [10] * 5)]:
+        rows = tuple((str(i), value) for i, value in enumerate(values))
+        pool.add_batch(batch(name, rows, [("x", rows), ("y", rows)]))
+    result = pool.prune(PruningPolicy(min_variance=21))
+    assert result.retained == ()
+    for diagnostic in result.diagnostics:
+        assert diagnostic.variance == 21
+        assert diagnostic.reason == "low_variance"
+
+
+def test_unrepresentable_variance_rejected_before_admission():
+    pool = CriterionPool(["x", "y"])
+    rows = scores([1, 2, 3, 4])
+    extreme = scores([0.0, 1e200] * 2)
+    pool.add_batch(batch("first", rows, [("x", rows), ("y", rows)]))
+    before = pool.prune(PruningPolicy())
+    with pytest.raises(ValueError, match="variance"):
+        pool.add_batch(batch("next", rows, [("x", rows), ("y", extreme)]))
+    assert pool.prune(PruningPolicy()) == before
+    pool.add_batch(batch("next", rows, [("x", rows), ("y", rows)]))
+
+
+def test_large_finite_variance_survives_weighting():
+    pool = CriterionPool(["x"])
+    rows = scores([-1e154, 1e154] * 2)
+    pool.add_batch(batch("large", rows, [("x", rows)]))
+    diagnostic = pool.prune(PruningPolicy()).diagnostics[0]
+    assert diagnostic.variance == pytest.approx(1e308)
+
+
+def test_adjacent_large_integers_keep_their_order():
+    pool = CriterionPool(["x", "y"])
+    rows = scores([2**53, 2**53 + 1] * 2)
+    pool.add_batch(batch("large", rows, [("x", rows), ("y", rows)]))
+    result = pool.prune(PruningPolicy())
+    assert result.retained == ("x", "y")
+    for diagnostic in result.diagnostics:
+        assert diagnostic.variance == 0.25
+        assert diagnostic.primary_pairs == diagnostic.peer_pairs == 4
+        assert diagnostic.primary_agreement == diagnostic.peer_agreement == 1

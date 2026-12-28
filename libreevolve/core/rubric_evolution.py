@@ -11,10 +11,20 @@ from __future__ import annotations
 import math
 import statistics
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import combinations
 from typing import Iterable
 
-ScoreRows = tuple[tuple[str, float], ...]
+Score = int | float
+ScoreRows = tuple[tuple[str, Score], ...]
+Scores = dict[str, Score]
+
+
+@dataclass(frozen=True)
+class _Evidence:
+    primary: Scores
+    grades: dict[str, Scores]
+    variances: dict[str, Fraction]
 
 
 @dataclass(frozen=True)
@@ -77,7 +87,7 @@ def _identity(value: object) -> str:
     return value
 
 
-def _number(value: object) -> float:
+def _number(value: object) -> Score:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("scores and thresholds must be finite numbers")
     try:
@@ -86,11 +96,11 @@ def _number(value: object) -> float:
         raise ValueError("scores and thresholds must be finite numbers") from None
     if not math.isfinite(result):
         raise ValueError("scores and thresholds must be finite numbers")
-    return result
+    return int(value) if isinstance(value, int) else result
 
 
-def _rows(rows: ScoreRows) -> dict[str, float]:
-    result: dict[str, float] = {}
+def _rows(rows: ScoreRows) -> Scores:
+    result: Scores = {}
     for identity, value in rows:
         identity = _identity(identity)
         if identity in result:
@@ -101,16 +111,19 @@ def _rows(rows: ScoreRows) -> dict[str, float]:
     return result
 
 
-def _direction(a: float, b: float) -> int:
+def _direction(a: Score, b: Score) -> int:
     return (a > b) - (a < b)
 
 
 class CriterionPool:
     """A pool of named criteria and complete, separately identified batches.
 
-    Batches are validated and copied before admission. Pruning is a read-only,
-    simultaneous decision: peer votes use all other criteria, including ones
-    also marked for exclusion. Within-batch population variance is averaged
+    Batches are validated and copied before admission. Each criterion's
+    population variance must fit in a finite float. Integer scores retain
+    their precision for ranking and variance calculation.
+
+    Pruning uses all other criteria for peer votes, including those marked
+    for exclusion in the same pass. Within-batch population variance is averaged
     weighted by candidate count, excluding single-candidate batches and avoiding
     artificial variance between batches.
     For each candidate pair, peers vote on ordering; tied or absent votes are
@@ -122,7 +135,7 @@ class CriterionPool:
         if len(set(names)) != len(names):
             raise ValueError("duplicate criterion identity")
         self._criteria = tuple(sorted(names))
-        self._batches: dict[str, tuple[dict[str, float], dict[str, dict[str, float]]]] = {}
+        self._batches: dict[str, _Evidence] = {}
 
     def add_batch(self, batch: Batch) -> None:
         name = _identity(batch.batch_id)
@@ -131,7 +144,7 @@ class CriterionPool:
         if batch.partition != "training":
             raise ValueError("only training evidence is accepted")
         primary = _rows(batch.primary)
-        grades: dict[str, dict[str, float]] = {}
+        grades: dict[str, Scores] = {}
         for criterion, rows in batch.criteria:
             criterion = _identity(criterion)
             if criterion in grades:
@@ -141,21 +154,33 @@ class CriterionPool:
                 raise ValueError("candidate sets must match")
         if set(grades) != set(self._criteria):
             raise ValueError("criterion sets must match")
-        self._batches[name] = (primary, grades)
+        # Keep exact variances so weighting cannot overflow or round a cutoff.
+        variances = {}
+        for criterion, scores in grades.items():
+            variance = statistics.pvariance(map(Fraction, scores.values()))
+            try:
+                float(variance)
+            except OverflowError:
+                raise ValueError("criterion variance exceeds float range") from None
+            variances[criterion] = variance
+        self._batches[name] = _Evidence(primary, grades, variances)
 
     def prune(self, policy: PruningPolicy) -> PruningResult:
         diagnostics = []
         for criterion in self._criteria:
             observations = 0
-            variances = []
+            variance_observations = 0
+            weighted_variance = Fraction()
             primary_count = primary_matches = peer_count = peer_matches = 0
             for batch_id in sorted(self._batches):
-                primary, grades = self._batches[batch_id]
+                evidence = self._batches[batch_id]
+                primary, grades = evidence.primary, evidence.grades
                 candidates = sorted(primary)
-                values = [grades[criterion][c] for c in candidates]
-                observations += len(values)
-                if len(values) >= 2:
-                    variances.append((statistics.pvariance(values), len(values)))
+                count = len(candidates)
+                observations += count
+                if count >= 2:
+                    variance_observations += count
+                    weighted_variance += evidence.variances[criterion] * count
                 for a, b in combinations(candidates, 2):
                     own = _direction(grades[criterion][a], grades[criterion][b])
                     reference = _direction(primary[a], primary[b])
@@ -167,8 +192,7 @@ class CriterionPool:
                     if own and votes:
                         peer_count += 1
                         peer_matches += own == (1 if votes > 0 else -1)
-            variance_observations = sum(n for _, n in variances)
-            variance = (math.fsum(v * (n / variance_observations) for v, n in variances)
+            variance = (float(weighted_variance / variance_observations)
                         if variance_observations else None)
             primary_agreement = primary_matches / primary_count if primary_count else None
             peer_agreement = peer_matches / peer_count if peer_count else None

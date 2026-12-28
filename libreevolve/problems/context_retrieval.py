@@ -36,6 +36,7 @@ from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.problems.context_roles import CONTEXT_SOURCE_ROLES
 
 CONTEXT_RETRIEVAL_MANIFEST_SCHEMA = "libreevolve.context_retrieval_manifest.v1"
 CONTEXT_RETRIEVAL_RANKINGS = frozenset({"bm25", "tfidf"})
@@ -146,6 +147,7 @@ class ContextDocument:
     sha256_basis: str
     kind: str
     byte_count: int | None = None
+    source_role: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.path, str) or not self.path:
@@ -160,6 +162,10 @@ class ContextDocument:
             raise ContextRetrievalError("context document sha256_basis is invalid")
         if self.kind not in {"text", "pdf"}:
             raise ContextRetrievalError("context document kind must be 'text' or 'pdf'")
+        if self.source_role is not None and (
+            not isinstance(self.source_role, str) or self.source_role not in CONTEXT_SOURCE_ROLES
+        ):
+            raise ContextRetrievalError("context document source_role is invalid")
 
     @property
     def pages(self) -> list[str]:
@@ -226,6 +232,7 @@ def document_from_text(
     *,
     sha256: str | None = None,
     byte_count: int | None = None,
+    source_role: str | None = None,
 ) -> ContextDocument:
     """Wrap already-loaded text, keeping a known source-byte SHA-256 if given.
 
@@ -241,6 +248,7 @@ def document_from_text(
             sha256_basis="source_bytes",
             kind=kind,
             byte_count=byte_count,
+            source_role=source_role,
         )
     encoded = text.encode("utf-8")
     return ContextDocument(
@@ -250,6 +258,7 @@ def document_from_text(
         sha256_basis="loaded_text_utf8",
         kind=kind,
         byte_count=len(encoded),
+        source_role=source_role,
     )
 
 
@@ -651,28 +660,43 @@ def documents_from_context_files(
     """Build documents for ``order`` from a problem's loaded context files.
 
     A matching ``context_sources`` entry's ``sha256`` (exact source bytes) is
-    kept when present; otherwise the hash covers the loaded UTF-8 text.
+    kept when present; otherwise the hash covers the loaded UTF-8 text. A
+    recognized source role is carried independently of the hash.
     """
+    sources: dict[str, Mapping] = {}
     hashes: dict[str, tuple[str, int | None]] = {}
     if isinstance(context_sources, list):
         for source in context_sources:
             if not isinstance(source, Mapping):
                 continue
             path = source.get("path")
-            digest = source.get("sha256")
-            if isinstance(path, str) and isinstance(digest, str):
-                size = source.get("bytes", source.get("byte_count"))
-                hashes.setdefault(
-                    path,
-                    (digest, size if isinstance(size, int) and not isinstance(size, bool) else None),
-                )
+            if isinstance(path, str):
+                sources.setdefault(path, source)
+                digest = source.get("sha256")
+                if isinstance(digest, str):
+                    size = source.get("bytes", source.get("byte_count"))
+                    hashes.setdefault(
+                        path,
+                        (digest, size if isinstance(size, int) and not isinstance(size, bool) else None),
+                    )
     documents = []
     for name in order:
         if name not in context_files:
             continue
+        source = sources.get(name, {})
         digest, size = hashes.get(name, (None, None))
+        role_metadata = source.get("source_role")
+        role = role_metadata.get("role") if isinstance(role_metadata, Mapping) else None
+        if not isinstance(role, str) or role not in CONTEXT_SOURCE_ROLES:
+            role = None
         documents.append(
-            document_from_text(name, context_files[name], sha256=digest, byte_count=size)
+            document_from_text(
+                name,
+                context_files[name],
+                sha256=digest,
+                byte_count=size,
+                source_role=role,
+            )
         )
     return documents
 
@@ -709,9 +733,10 @@ def _render_chunks(
             content = redact_sensitive_text(chunk.text)
             lines = [
                 f"Context-Source: {redact_sensitive_text(doc.path)}",
-                f"Source-SHA256: {doc.sha256}",
-                f"Citation: {chunk.citation}",
             ]
+            if doc.source_role is not None:
+                lines.append(f"Source-Role: {doc.source_role}")
+            lines.extend([f"Source-SHA256: {doc.sha256}", f"Citation: {chunk.citation}"])
             scored = score_by_key.get((chunk.path, chunk.chunk_index))
             if scored is not None:
                 lines.append(f"Relevance-Rank: {scored.rank}")

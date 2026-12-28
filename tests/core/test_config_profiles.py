@@ -23,6 +23,7 @@ from libreevolve.core.config_profiles import (
     CREDENTIAL_ENV_REFERENCES_SCHEMA,
     ConfigProfile,
     ConfigProfileError,
+    apply_cli_config_layers,
     build_effective_config_mapping,
     credential_env_references,
     find_literal_credentials,
@@ -43,6 +44,7 @@ from tests.llm.provider_fakes import offline_providers  # noqa: F401
 FAKE_ENV_NAME = "LIBREEVOLVE_TEST_FAKE_PROVIDER_KEY"
 FAKE_ENV_VALUE = "fake-env-value-7f3c9a1e-never-persist"  # pragma: allowlist secret
 FAKE_KEY_SHAPED = "sk-proj-FAKEFAKEFAKEFAKEFAKE0000"  # pragma: allowlist secret
+TOKEN_SHAPED_ENV_NAME = "GHP_" + "A" * 16
 EDIT = "<<<SEARCH\nx=1\n===\nx=2\n>>>REPLACE"
 
 
@@ -225,6 +227,55 @@ def test_backend_shorthand_with_model_and_env_reference():
     }
 
 
+@pytest.mark.parametrize("env_name", [None, FAKE_ENV_NAME])
+def test_gemini_shorthand_preserves_model_and_optional_env(env_name):
+    expected = {"type": "gemini", "model": "gemini-2.5-Flash"}
+    if env_name is not None:
+        expected["api_key_env"] = env_name
+    backend = parse_backend_shorthand("gemini:gemini-2.5-Flash", api_key_env=env_name)
+    assert backend == expected
+    if env_name is None:
+        assert Config(backends=[backend]).backends == [expected]
+    else:
+        with pytest.raises(ConfigError, match="unsupported fields.*api_key_env"):
+            Config(backends=[backend])
+
+
+def test_gemini_override_replaces_profile_backend_and_records_only_env_name(tmp_path, monkeypatch):
+    monkeypatch.setenv(FAKE_ENV_NAME, FAKE_ENV_VALUE)
+    profile = _write(tmp_path / "profile.yaml", "backends:\n  - type: openai\n    model: old\n")
+    effective, source = apply_cli_config_layers(
+        {}, {}, allowed_keys={"backends"}, profile_path=profile,
+        backend="gemini:gemini-2.5-Flash", api_key_env=FAKE_ENV_NAME,
+    )
+    expected = {"type": "gemini", "model": "gemini-2.5-Flash", "api_key_env": FAKE_ENV_NAME}
+    assert effective["backends"] == [expected]
+    with pytest.raises(ConfigError, match="unsupported fields.*api_key_env"):
+        Config(**effective)
+    assert source["backend_override"] == expected
+    references = credential_env_references(effective["backends"])
+    assert references["references"] == [{
+        "backend_index": 0, "type": "gemini", "field": "api_key_env",
+        "env_var": FAKE_ENV_NAME, "present": True,
+    }]
+    assert FAKE_ENV_VALUE not in json.dumps([effective, source, references])
+
+
+@pytest.mark.parametrize("backend", ["gemini:gemini-2.5-flash", "openai:gpt-4.1", "anthropic:c"])
+def test_backend_override_rejects_token_shaped_env_name_without_echoing_it(backend):
+    with pytest.raises(ConfigProfileError, match="--api-key-env") as exc:
+        apply_cli_config_layers(
+            {}, {}, allowed_keys={"backends"}, backend=backend, api_key_env=TOKEN_SHAPED_ENV_NAME
+        )
+    assert TOKEN_SHAPED_ENV_NAME not in str(exc.value)
+
+
+@pytest.mark.parametrize("env_name", ["lowercase", "1INVALID", "BAD-NAME", ""])
+def test_gemini_shorthand_rejects_invalid_env_names(env_name):
+    with pytest.raises(ConfigProfileError, match="upper-case environment variable"):
+        parse_backend_shorthand("gemini:gemini-2.5-flash", api_key_env=env_name)
+
+
 def test_ollama_shorthand_supplies_an_explicit_loopback_host(monkeypatch):
     monkeypatch.setenv("OLLAMA_HOST", "https://remote.example.test")
     backend = parse_backend_shorthand("ollama:llama3.1")
@@ -238,10 +289,13 @@ def test_ollama_shorthand_supplies_an_explicit_loopback_host(monkeypatch):
         ("", {}, "TYPE or TYPE:MODEL"),
         ("openai", {}, "needs a model"),
         ("openai:", {}, "needs a model after"),
+        ("gemini", {}, "needs a model"),
+        ("gemini:", {}, "needs a model after"),
         ("OpenAI:gpt", {}, "lower-case backend type"),
         ("custom:pkg.mod:Cls", {}, "cannot select a custom backend"),
         (f"openai:{FAKE_KEY_SHAPED}", {}, "secret-looking"),
         ("ollama:llama3.1", {"api_key_env": FAKE_ENV_NAME}, "not supported for the ollama"),
+        ("codex", {"api_key_env": FAKE_ENV_NAME}, "not supported for the codex"),
         ("openai:gpt-4.1", {"api_key_env": "not a name"}, "upper-case environment variable"),  # pragma: allowlist secret
     ],
 )
@@ -312,6 +366,11 @@ def test_every_layer_is_scanned_for_credentials():
 
 
 # -- env references and redaction -------------------------------------------
+
+
+def test_credential_env_references_skip_token_shaped_names():
+    backends = [{"type": "gemini", "api_key_env": TOKEN_SHAPED_ENV_NAME}]
+    assert credential_env_references(backends)["references"] == []
 
 
 def test_credential_env_references_report_presence_never_values(monkeypatch):

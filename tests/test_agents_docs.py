@@ -91,6 +91,27 @@ def test_benchmark_roadmap_keeps_both_standalone_tools_and_limits():
     assert "does not provide spectral scoring or a registered benchmark" in section
 
 
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
+
+
+def test_benchmark_roadmap_retains_merged_verifier_descriptions():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    section = " ".join(section.split())
+    assert "symbolic regression scorer" in section
+    assert "Callers supply samples, choose training and holdout splits" in section
+    assert "standalone binary codebook verifier" in section
+    assert "optional constant weight; it is not a runnable benchmark example" in section
+    assert "standalone integer van der Waerden coloring verifier" in section
+    assert "does not provide a registered benchmark or search" in section
+    assert "problems/benchmarks/graph_layout.py" in section
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

@@ -17,6 +17,11 @@ on `main`.
 
 - CPU-only tiled matmul shape harness: `problems/benchmarks/kernel_shape_matrix.py` checks all output-axis divisibility quadrants and independent contraction tails against an untiled oracle, with poisoned padding and negative controls. It does not validate accelerator execution or performance.
 - Source installation from the public checkout.
+- A standalone offline single-task gym contract (`ttt/gym_contract.py`) binds
+  an injected trusted verifier and run-local seed to each episode, verifies
+  the initial program and gates archive insertion on episode-bound results.
+  Prompts use caller-supplied training material; this is not a sandbox or a
+  training loop and is not connected to inference.
 - Python-only [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)
   with caller-supplied callbacks.
 - `core/human_steering.py` reads a bounded JSON snapshot as a standalone
@@ -463,6 +468,10 @@ offline tests and the "Available today" lists are updated.
   [docs](README.md#research) are documentation only.
 - Available today: the local kissing-numbers task checks strict integer
   separation and independently verifies angles, with a dimension-11 seed.
+- Available today: the offline register-allocation scoring kernel validates explicit
+  synthetic interference graphs and allocations, and reports weighted spill costs
+  and move savings with a deterministic greedy baseline. CFG extraction, packaged
+  tasks, and held-out generation are still planned.
 - Available today: `libreevolve.tools.nlp_baseline.run_circle_packing` runs
   offline SciPy SLSQP starts under a cooperative elapsed-time budget. It only
   detects SCIP availability and runs separately from the ablation runner.

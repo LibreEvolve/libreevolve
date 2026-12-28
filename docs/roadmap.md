@@ -248,6 +248,15 @@ offline tests and the "Available today" lists are updated.
   snapshots); it is not yet wired into the prompt or loop (#366).
   `core/context_pruner.py` provides standalone optional-context selection with
   redundancy and stale-detail checks; it is not wired into prompt rendering.
+- Available today (offline fixtures only): `tools/harness_ladder.py` compares
+  H0–H3 scripted callbacks with matched task, repository, seed and call
+  budget, isolated progressive context, five outcomes and intervention
+  counts. Each arm gets fresh copies of the JSON data visible at its level.
+  Guidance starts at H1, memory at H2 and verification at H3. The harness
+  rejects non-serializable inputs such as bound methods before callbacks run.
+  Post-run assessment is separate from agent-visible context.
+  Fixture-reported checks and usage are not independent verification or
+  evidence about live models.
 - Available today (prompt only, not yet wired into the loop): context-policy
   `mutation_instruction_variant` values `exploratory` (breadth) and
   `depth_refinement` (depth on near-optimal elites), plus a `crossover` variant
@@ -449,6 +458,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: the standalone DNA consensus scorer reports exact edit
   distance, bounded accuracy and a capped Phred-like score. Separate synthetic
   training and held-out fixtures provide aligned reads and quality scores.
+- Available today: the standalone `quantum_decoder.py` recovery checker checks
+  the X component of Pauli errors for repetition and rotated planar surface codes.
+  Candidate execution, scoring and held-out evaluation remain planned.
 - Available today: the standalone Schur partition checker verifies exact
   coverage and sum-free classes for three, four or five classes; seed
   generation and bundled CLI integration remain planned.
@@ -490,6 +502,12 @@ offline tests and the "Available today" lists are updated.
   labels with and without hints. It reports coverage and rejection counts
   and leaves evaluator scores unchanged. The hook has no registry activation
   and performs no live generation or training.
+- Available today: the standalone offline advisor
+  `libreevolve.plugins.evox_meta.advise` reads saved training summaries and
+  current settings. It uses rolling best-fitness gains and archive occupancy
+  entropy to return bounded policy proposals with reasons and supporting
+  evidence. It does not apply or persist changes or validate them against
+  live models.
 - Available today: an explicit, standalone TTT-Discover-inspired state selector
   and entropic reward weighting helper (`libreevolve/plugins/ttt_discover.py`).
   These helpers do not register a plugin, alter default sampling, train a model,

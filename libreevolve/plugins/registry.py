@@ -176,18 +176,22 @@ def validate_plugin_specs(specs: list[object]) -> list[dict]:
 
 
 def validate_plugin_spec(spec: object, *, index: int = 0) -> dict:
+    return _validate_plugin_spec(spec, index=index)[0]
+
+
+def _validate_plugin_spec(spec: object, *, index: int = 0) -> tuple[dict, type[PluginBase] | None]:
     label, options = _split_plugin_spec(spec, index=index)
     registry = builtin_plugin_registry()
     if label == _ENTRY_POINT_LABEL:
         validated_options = _validate_options(label, options, _ENTRY_POINT_SCHEMA)
-        entry_point = _resolve_entry_point_spec(validated_options, load_target=True)
+        entry_point, target = _resolve_entry_point_spec(validated_options)
         return {
             "label": label,
             "options": validated_options,
             "paper_inspiration": entry_point["paper_inspiration"],
             "schema": "libreevolve.plugin_config.v1",
             "entry_point": entry_point,
-        }
+        }, target
     if label not in registry:
         raise _unknown_plugin(label, registry)
     definition = registry[label]
@@ -196,17 +200,18 @@ def validate_plugin_spec(spec: object, *, index: int = 0) -> dict:
         "options": _validate_options(label, options, definition.option_schema),
         "paper_inspiration": definition.paper_inspiration,
         "schema": "libreevolve.plugin_config.v1",
-    }
+    }, None
 
 
 def load_plugins(specs: list[object], run_dir: Path | None = None) -> list[PluginBase]:
-    resolved = validate_plugin_specs(specs)
+    resolved = [_validate_plugin_spec(spec, index=index) for index, spec in enumerate(specs)]
     registry = builtin_plugin_registry()
     plugins: list[PluginBase] = []
-    for spec in resolved:
+    for spec, target in resolved:
         label = spec["label"]
         if label == _ENTRY_POINT_LABEL:
-            plugins.append(_load_entry_point_plugin(spec["entry_point"]))
+            assert target is not None
+            plugins.append(_load_entry_point_plugin(spec["entry_point"], target))
             continue
         kwargs = dict(spec["options"])
         _apply_run_scoped_defaults(registry[label], kwargs, run_dir)
@@ -316,7 +321,7 @@ def _validate_option(
     raise AssertionError(f"Unhandled plugin option schema: {kind}")
 
 
-def _resolve_entry_point_spec(options: dict, *, load_target: bool) -> dict:
+def _resolve_entry_point_spec(options: dict) -> tuple[dict, type[PluginBase]]:
     group = options["group"]
     name = options["name"]
     entry_points = metadata.entry_points()
@@ -338,20 +343,18 @@ def _resolve_entry_point_spec(options: dict, *, load_target: bool) -> dict:
         )
     entry_point = matches[0]
     constructor_options = dict(options.get("constructor_options", {}))
-    constructor_schema = None
-    if load_target:
-        target = _load_entry_point_target(entry_point, group=group, name=name)
-        constructor_schema = _entry_point_constructor_option_schema(
-            target,
-            label=f"Plugin entry point {group!r}:{name!r}",
+    target = _load_entry_point_target(entry_point, group=group, name=name)
+    constructor_schema = _entry_point_constructor_option_schema(
+        target,
+        label=f"Plugin entry point {group!r}:{name!r}",
+    )
+    if constructor_schema is not None:
+        constructor_options = _validate_constructor_options(
+            _ENTRY_POINT_LABEL,
+            "constructor_options",
+            constructor_options,
+            schema=constructor_schema,
         )
-        if constructor_schema is not None:
-            constructor_options = _validate_constructor_options(
-                _ENTRY_POINT_LABEL,
-                "constructor_options",
-                constructor_options,
-                schema=constructor_schema,
-            )
     record = {
         "schema": "libreevolve.plugin_entry_point.v1",
         "group": group,
@@ -373,30 +376,14 @@ def _resolve_entry_point_spec(options: dict, *, load_target: bool) -> dict:
         record["constructor_option_schema"] = constructor_schema
     if "constructor_options" in options:
         record["constructor_options"] = constructor_options
-    if load_target:
-        record["loaded"] = True
-    return record
+    record["loaded"] = True
+    return record, target
 
 
-def _load_entry_point_plugin(entry_point_spec: dict) -> PluginBase:
+def _load_entry_point_plugin(entry_point_spec: dict, target: type[PluginBase]) -> PluginBase:
     group = entry_point_spec["group"]
     name = entry_point_spec["name"]
     constructor_options = entry_point_spec.get("constructor_options", {})
-    entry_points = metadata.entry_points()
-    if hasattr(entry_points, "select"):
-        matches = list(entry_points.select(group=group, name=name))
-    else:
-        matches = [
-            item
-            for item in entry_points.get(group, [])
-            if getattr(item, "name", None) == name
-        ]
-    if len(matches) != 1:
-        raise PluginRegistryError(
-            f"Plugin entry point {group!r}:{name!r} is no longer uniquely available"
-        )
-    entry_point = matches[0]
-    target = _load_entry_point_target(entry_point, group=group, name=name)
     try:
         plugin = target(**constructor_options)
     except Exception as exc:

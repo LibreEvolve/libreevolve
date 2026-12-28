@@ -21,9 +21,10 @@ dispatcher at ``close``, with the coordinator status and whether the evaluator
 had started. Charging follows ``core/controller_checkpoint.py``: evaluated,
 failed and timed-out attempts are charged; a candidate cancelled or left
 unresolved after its evaluator started is *uncertain* and charged as one
-consumed evaluation (like a ``lost`` dispatch); one that never started is
-``not_started`` and not charged. Over-dispatch beyond the caps is refused with
-:class:`~libreevolve.core.async_coordinator.QueueFull` and counted.
+consumed evaluation (like a ``lost`` dispatch); cancelled or unresolved work
+that never started is ``not_started`` and not charged. Over-dispatch beyond
+the caps is refused with :class:`~libreevolve.core.async_coordinator.QueueFull`
+and counted.
 
 The cumulative ledger can be saved with :meth:`dispatch_state` while nothing is
 in flight and restored with ``restore_state=`` in a later segment
@@ -177,6 +178,8 @@ def validate_dispatch_ledger(ledger: object) -> dict[str, Any]:
         return {"ok": False, "issues": ["ledger_not_mapping"]}
     if ledger.get("schema") != ASYNC_EVALUATION_DISPATCH_LEDGER_SCHEMA:
         issues.append("unknown_schema")
+    if not _count(ledger.get("segments")):
+        issues.append("invalid_segments")
     counts = {name: _count(ledger.get(name)) for name in _LEDGER_COUNTERS}
     dispositions = ledger.get("dispositions")
     expected_keys = set(empty_dispatch_ledger()["dispositions"])
@@ -192,6 +195,12 @@ def validate_dispatch_ledger(ledger: object) -> dict[str, Any]:
         return {"ok": False, "issues": issues}
     assert isinstance(dispositions, Mapping)
     accounted = sum(dispositions.values())
+    if _count(ledger.get("accounted")) != accounted:
+        issues.append("accounted_does_not_reconcile")
+    if not isinstance(ledger.get("exactly_once"), bool) or ledger.get(
+        "exactly_once"
+    ) != (accounted == counts["dispatched"]):
+        issues.append("exactly_once_does_not_reconcile")
     if accounted != counts["dispatched"]:
         issues.append("dispatch_not_accounted_exactly_once")
     if counts["started"] > counts["dispatched"]:  # type: ignore[operator]
@@ -201,6 +210,15 @@ def validate_dispatch_ledger(ledger: object) -> dict[str, Any]:
         for disposition in (DISPOSITION_RELEASED, DISPOSITION_SETTLED_AT_CLOSE)
         for status in _CHARGED_STATUSES
     )
+    uncertain = counts["uncertain_evaluations_charged"]
+    started = counts["started"]
+    uncharged_statuses = accounted - charged_by_status
+    if uncertain > uncharged_statuses:  # type: ignore[operator]
+        issues.append("uncertain_exceeds_cancelled_or_unresolved")
+    if counts["not_started"] != uncharged_statuses - uncertain:  # type: ignore[operator]
+        issues.append("not_started_does_not_reconcile")
+    if not uncertain <= started <= uncertain + charged_by_status:  # type: ignore[operator]
+        issues.append("started_does_not_reconcile")
     if (
         counts["charged_evaluations"]
         != charged_by_status + counts["uncertain_evaluations_charged"]  # type: ignore[operator]

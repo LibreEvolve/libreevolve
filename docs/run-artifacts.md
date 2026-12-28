@@ -84,7 +84,9 @@ with interval-overlap telemetry and its validation result) and an exactly-once
 dispatch ledger (`libreevolve.async_evaluation_dispatch_ledger.v1`). The ledger
 puts every dispatched candidate in one disposition. Evaluated, failed and
 timed-out attempts are charged. Work cancelled after it started is charged as
-uncertain, and work that never started is not charged. The ledger is a record:
+uncertain, and cancelled or unresolved work that never started is not charged.
+Restore checks the displayed totals, segment counts and accounting combinations
+against the dispositions. The ledger is a record:
 `RunBudget` still charges only released evaluations. LLM calls stay serial, and `async_llm_sampling` is not used by the loop yet. The workers
 are local threads, not a sandbox.
 

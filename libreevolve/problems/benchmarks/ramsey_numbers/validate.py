@@ -40,10 +40,10 @@ def verify(matrix: object, red_size: int, blue_size: int) -> Result:
         for k in (red_size, blue_size)
     ):
         return Result(False, -1, "invalid_target")
-    if not isinstance(matrix, (list, tuple)) or not 1 <= len(matrix) <= MAX_VERTICES:
+    if type(matrix) not in (list, tuple) or not 1 <= len(matrix) <= MAX_VERTICES:
         return Result(False, -1, "invalid_matrix")
     n = len(matrix)
-    if any(not isinstance(row, (list, tuple)) or len(row) != n for row in matrix):
+    if any(type(row) not in (list, tuple) or len(row) != n for row in matrix):
         return Result(False, -1, "invalid_matrix")
     if any(type(cell) is not int or cell not in (0, 1) for row in matrix for cell in row):
         return Result(False, -1, "invalid_matrix")

@@ -43,6 +43,29 @@ def test_malformed_matrix_rejected(matrix):
     assert result.vertices == () and result.color is None
 
 
+@pytest.mark.parametrize("container", [list, tuple])
+@pytest.mark.parametrize("outer", [True, False])
+def test_container_subclasses_cannot_hide_invalid_cells(container, outer):
+    class HiddenItems(container):
+        def __iter__(self):
+            return iter(())
+
+    matrix = [[0, 2], [2, 0]]
+    if outer:
+        matrix = HiddenItems(matrix)
+    else:
+        matrix = [HiddenItems(row) for row in matrix]
+    result = verify(matrix, 3, 3)
+    assert not result.is_valid and result.score == -1
+    assert result.reason == "invalid_matrix"
+
+
+@pytest.mark.parametrize("container", [list, tuple])
+def test_builtin_list_and_tuple_matrices_are_accepted(container):
+    matrix = container(container(row) for row in [[0, 1], [1, 0]])
+    assert verify(matrix, 3, 3).is_valid
+
+
 @pytest.mark.parametrize("red,blue", [(1, 3), (3, 1), (True, 3), (3, 2.0), (65, 3)])
 def test_invalid_parameters(red, blue):
     result = verify([[0]], red, blue)

@@ -79,6 +79,17 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_unit_distance_graph_roadmap_describes_standalone_scope():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entries = [item for item in available.split("\n- ") if "`unit_distance_graph`" in item]
+    assert len(entries) == 1
+    entry = " ".join(entries[0].split())
+    assert "`cyclic_difference_set`" not in entry
+    assert "standalone verifier" in entry
+    assert "bounded coloring search" in entry
+    assert "benchmark registration remains planned" in entry
+
+
 def test_roadmap_lists_both_standalone_benchmark_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
@@ -101,16 +112,20 @@ def test_population_roadmap_lists_standalone_tools():
     section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
     assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
     available = section.split("- Planned:", 1)[0]
-    for module in ("diversity_monitor.py", "novelty_archive.py", "mcgs.py"):
+    for module in ("diversity_monitor.py", "lexicase.py", "novelty_archive.py", "mcgs.py"):
         assert f"`population/{module}`" in available
         assert (Path("libreevolve/population") / module).is_file()
     entries = available.split("\n- ")
     monitor = next(entry for entry in entries if "`population/diversity_monitor.py`" in entry)
-    assert "Island sampling and persistent events are not connected" in " ".join(monitor.split())
+    lexicase = next(entry for entry in entries if "`population/lexicase.py`" in entry)
     novelty = next(entry for entry in entries if "`population/novelty_archive.py`" in entry)
     graph = next(entry for entry in entries if "`population/mcgs.py`" in entry)
+    assert "Island sampling and persistent events are not connected" in " ".join(monitor.split())
+    assert "epsilon-lexicase selection" in lexicase
+    assert "not yet wired into parent selection" in lexicase
     assert "training evidence" in novelty and "not wired" in novelty
-    assert "not connected" in graph and "archive sampling" in graph
+    assert "not connected to mutation execution" in graph and "archive sampling" in graph
+
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
@@ -315,6 +330,23 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
         "libreevolve/core/evaluator.py"
     ).read_text(encoding="utf-8")
+
+
+def test_merge_keeps_benchmark_manifest_and_roadmap_entries():
+    manifest = Path("MANIFEST.in").read_text(encoding="utf-8").splitlines()
+    for benchmark in ("fhe_ntt_scheduling", "sums_differences"):
+        assert (
+            f"recursive-include libreevolve/problems/benchmarks/{benchmark} "
+            "*.md *.txt *.yaml *.py"
+        ) in manifest
+    assert "recursive-include libreevolve/problems/examples/kernel_tiling *.txt *.yaml *.py" in manifest
+
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    available = " ".join(math.split("- Planned:", 1)[0].split())
+    assert "offline FHE NTT scheduling microbenchmark" in available
+    assert "online knapsack simulator and exact offline integer oracle" in available
+    assert "problems/benchmarks/graph_layout.py" in available
 
 
 def test_math_roadmap_keeps_both_certificate_and_sign_checks():

@@ -6,6 +6,34 @@ from libreevolve.core.config import Config
 from libreevolve.tools.budget_estimator import RoleAssumptions, Pricing, estimate
 
 
+@pytest.mark.parametrize("attempts,top_cap,expected_calls,expected_proposals", [
+    (0, 10, {"mutation": 0, "critique": 0}, 0),
+    (3, 10, {"mutation": 2, "critique": 1}, 2),
+    (10, 2, {"mutation": 1, "critique": 1}, 1),
+])
+def test_compute_budget_attempt_cap_and_report(attempts, top_cap, expected_calls, expected_proposals):
+    config = Config(max_generations=4, proposals_per_generation=1, max_evaluations=10,
+                    max_llm_calls=top_cap, compute_budget={"enabled": True, "limits": {
+                        "max_provider_attempts": attempts, "max_tokens": 0,
+                        "max_cost_microusd": 12, "max_compute_hours": 2}})
+    role = RoleAssumptions(1, 1, 1)
+    result = estimate(config, seed_tokens=0, context_tokens=0, seed_count=1,
+                      roles={"mutation": role, "critique": role})
+    assert result["limits"]["compute_budget"] == config.compute_budget["limits"]
+    assert result["scenarios"]["worst"]["calls"] == expected_calls
+    assert result["scenarios"]["worst"]["proposals"] == expected_proposals
+    result["limits"]["compute_budget"]["max_tokens"] = 99
+    assert config.compute_budget["limits"]["max_tokens"] == 0
+
+
+@pytest.mark.parametrize("budget", [None, {"enabled": False}])
+def test_inactive_compute_budget_does_not_limit_calls(budget):
+    result = estimate(Config(compute_budget=budget), seed_tokens=0, context_tokens=0,
+                      seed_count=1, roles={"mutation": RoleAssumptions(1, 1, 1)})
+    assert result["limits"]["compute_budget"] is None
+    assert result["scenarios"]["worst"]["calls"]["mutation"] == 3
+
+
 @pytest.mark.parametrize("call_cap", [3, 10])
 @pytest.mark.parametrize("interval", [1, 2])
 def test_meta_prompt_evolution_is_rejected(call_cap, interval):

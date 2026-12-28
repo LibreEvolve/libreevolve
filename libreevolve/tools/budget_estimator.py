@@ -55,6 +55,9 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
     serial sum of projected model calls and seed/candidate evaluations, excluding
     all other overhead. Configured time, token and cost limits are reported,
     but do not clamp projections: they may stop work or overshoot in flight.
+    Enabled compute-budget limits are reported under limits["compute_budget"];
+    only max_provider_attempts clips calls, assuming one attempt per call.
+    Other compute limits are not modeled. An absent or disabled budget is None.
     Feedback labels are grader names in call order, one per assumed feedback
     call per proposal. Wildcard feedback limits share a counter across graders;
     the feedback route limit also applies to the whole family. If exact grader
@@ -117,6 +120,9 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
     limits["llm_role_token_limits"] = dict(config.llm_role_token_limits)
     limits["llm_role_cost_microusd_limits"] = dict(config.llm_role_cost_microusd_limits)
     limits["llm_role_seconds_limits"] = dict(config.llm_role_seconds_limits)
+    compute_limits = (dict(config.compute_budget["limits"])
+                      if config.compute_budget and config.compute_budget["enabled"] else None)
+    limits["compute_budget"] = compute_limits
 
     # Pick an anonymous role that cannot accidentally match a configured exact
     # grader scope. It still matches the shared feedback wildcard.
@@ -130,7 +136,9 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
         total = 0
         logical_calls: dict[str, int] = {}
         proposals = 0
-        global_caps = [x for x in (config.max_llm_calls, config.max_llm_provider_attempts) if x is not None]
+        global_caps = [x for x in (config.max_llm_calls, config.max_llm_provider_attempts,
+                                    compute_limits["max_provider_attempts"] if compute_limits else None)
+                       if x is not None]
         global_cap = min(global_caps) if global_caps else None
         for _ in range(target):
             mutation_caps = [d["mutation"] for d in (config.llm_role_call_limits,

@@ -22,7 +22,11 @@ import sys
 from libreevolve.core.database import (
     DUPLICATE_WORK_LINEAGE_METADATA_KEY, DUPLICATE_WORK_LINEAGE_SCHEMA,
 )
+from libreevolve.core.export_validator_boundary import EXPORT_VALIDATOR_BOUNDARY_BINDING_SCHEMA
 from libreevolve.core.jsonl import iter_strict_jsonl_objects, load_strict_json_object
+from libreevolve.core.mutation_operators import CROSSOVER_DECISION_METADATA_KEY, CROSSOVER_DECISION_SCHEMA
+from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
+from libreevolve.core.prompt_context_snapshot import PROGRAM_ROLE_PARENT, PROMPT_CONTEXT_SNAPSHOT_SCHEMA
 from libreevolve.core.proposal_lineage import lineage_from_history_record
 from libreevolve.tools.evotrace import EDIT_TAXONOMY_VERSION, classify_edit
 
@@ -109,13 +113,39 @@ def _diff(path: str, old: str | None, new: str | None) -> str:
     return "".join(output)
 
 
+def _check_prompt_parents(metadata: dict, pid: str, parent: str | None) -> None:
+    diagnostics = _object(metadata.get("prompt_diagnostics"))
+    snapshot = _object(diagnostics.get("prompt_context_snapshot"))
+    if snapshot.get("schema") == PROMPT_CONTEXT_SNAPSHOT_SCHEMA:
+        programs = snapshot.get("programs", [])
+        if not isinstance(programs, list):
+            raise LineageExportError(f"invalid prompt_context_snapshot programs for {pid!r}")
+        for entry in programs:
+            if not isinstance(entry, dict):
+                raise LineageExportError(f"invalid prompt_context_snapshot program for {pid!r}")
+            if entry.get("role") == PROGRAM_ROLE_PARENT and entry.get("program_id", parent) != parent:
+                raise LineageExportError(f"conflicting parent in prompt_context_snapshot for {pid!r}")
+
+    for container, field, schema in (
+        (diagnostics, "crossover_context", CROSSOVER_PROMPT_CONTEXT_SCHEMA),
+        (metadata, CROSSOVER_DECISION_METADATA_KEY, CROSSOVER_DECISION_SCHEMA),
+    ):
+        evidence = _object(container.get(field))
+        if evidence.get("schema") == schema and evidence.get("primary_parent_id", parent) != parent:
+            raise LineageExportError(f"conflicting parent in {field} for {pid!r}")
+
+
 def _check_lineage(row: dict, ancestors: list[str]) -> None:
     pid = row["id"]
     metadata = _object(row.get("metadata"))
+    admission = metadata.get("archive_admission")
+    if admission is not None and (not isinstance(admission, dict) or admission.get("program_id", pid) != pid):
+        raise LineageExportError(f"conflicting archive_admission for {pid!r}")
     stored = metadata.get("proposal_lineage")
     if stored is not None and (not isinstance(stored, dict) or stored.get("program_id") != pid):
         raise LineageExportError(f"ambiguous program id for {pid!r}")
     parent = row.get("parent_id")
+    _check_prompt_parents(metadata, pid, parent)
     for field, key in (("proposal_lineage", "parent_id"),
                        ("parent_selection", "selected_program_id"),
                        ("causal_reward_baseline", "parent_id")):
@@ -155,6 +185,10 @@ def _check_lineage(row: dict, ancestors: list[str]) -> None:
     root = ancestors[0] if ancestors else pid
     if proposal.get("root_seed_id") not in (None, root):
         raise LineageExportError(f"conflicting root_seed_id for {pid!r}")
+    digest = proposal.get("seed_digest")
+    pinned = _object(metadata.get("seed_validation")).get("pinned_workspace_sha256")
+    if digest is not None and pinned is not None and digest != pinned:
+        raise LineageExportError(f"conflicting seed_digest for {pid!r}")
     for evidence in (metadata, proposal):
         kind = evidence.get("candidate_type")
         if kind is not None and (kind == "seed") != (not ancestors):
@@ -172,7 +206,10 @@ def build_export(run_dir: str | Path) -> dict:
     export = _object(_object(manifest.get("runtime")).get("best_artifact_export"))
     binding = _object(export.get("validator_boundary_binding"))
     winner = binding.get("best_program_id")
-    if export.get("status") != "completed" or not isinstance(winner, str) or not winner:
+    if (export.get("status") != "completed"
+            or binding.get("schema") != EXPORT_VALIDATOR_BOUNDARY_BINDING_SCHEMA
+            or binding.get("validator_boundary_verified") is not True
+            or not isinstance(winner, str) or not winner):
         raise LineageExportError("recorded winner unavailable in completed best-artifact binding")
     indexed = {}
     for row in rows:

@@ -2,6 +2,11 @@ import json
 
 import pytest
 
+from libreevolve.core.export_validator_boundary import EXPORT_VALIDATOR_BOUNDARY_BINDING_SCHEMA
+from libreevolve.core.mutation_operators import CROSSOVER_DECISION_SCHEMA
+from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
+from libreevolve.core.prompt_context_snapshot import PROMPT_CONTEXT_SNAPSHOT_SCHEMA
+from libreevolve.core.proposal_lineage import PROPOSAL_LINEAGE_SCHEMA
 from libreevolve.tools.lineage_diff_export import (
     LineageExportError,
     build_export,
@@ -20,8 +25,10 @@ def row(pid, parent, generation, files, fitness=1.0, metrics=None):
 def saved(tmp_path, rows, winner="win"):
     (tmp_path / "history.jsonl").write_text(
         "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-    manifest = {"runtime": {"best_artifact_export": {"status": "completed",
-                "validator_boundary_binding": {"best_program_id": winner}}}}
+    binding = {"schema": EXPORT_VALIDATOR_BOUNDARY_BINDING_SCHEMA,
+               "validator_boundary_verified": True, "best_program_id": winner}
+    manifest = {"runtime": {"best_artifact_export": {
+        "status": "completed", "validator_boundary_binding": binding}}}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return tmp_path
 
@@ -69,6 +76,88 @@ def test_missing_winner_is_not_guessed(tmp_path):
     (tmp_path / "manifest.json").write_text('{}', encoding="utf-8")
     with pytest.raises(LineageExportError, match="winner"):
         build_export(tmp_path)
+
+
+@pytest.mark.parametrize("key, value", [
+    ("validator_boundary_verified", False),
+    ("validator_boundary_verified", 1),
+    ("validator_boundary_verified", None),
+    ("schema", "unknown"),
+    ("schema", None),
+])
+def test_requires_verified_winner_binding(tmp_path, key, value):
+    run = tmp_path / "run"
+    run.mkdir()
+    saved(run, [row("win", None, 0, {"x": "a"})])
+    path = run / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    binding = manifest["runtime"]["best_artifact_export"]["validator_boundary_binding"]
+    if value is None:
+        del binding[key]
+    else:
+        binding[key] = value
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="winner"):
+        write_export(run, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+@pytest.mark.parametrize("source", ["prompt_context_snapshot", "crossover_context", "crossover_decision"])
+def test_primary_parent_evidence(tmp_path, recorded, source):
+    seed = row("seed", None, 0, {"x": "a"})
+    sibling = row("other", "seed", 1, {"x": "b"})
+    winner = row("win", "seed", 2, {"x": "c"})
+    metadata = winner["metadata"]
+    metadata["parent_selection"] = {"selected_program_id": "seed"}
+    if recorded:
+        metadata["proposal_lineage"] = {
+            "schema": PROPOSAL_LINEAGE_SCHEMA, "program_id": "win",
+            "generation": 2, "parent_id": "seed", "ancestor_ids": ["seed"],
+        }
+    programs = [{"role": "parent", "program_id": "seed"},
+                {"role": "inspiration", "program_id": "other"}]
+    diagnostics = metadata["prompt_diagnostics"] = {
+        "prompt_context_snapshot": {"schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA, "programs": programs},
+        "crossover_context": {"schema": CROSSOVER_PROMPT_CONTEXT_SCHEMA,
+                              "primary_parent_id": "seed", "secondary_parent_id": "other"},
+    }
+    metadata["crossover_decision"] = {"schema": CROSSOVER_DECISION_SCHEMA,
+                                      "primary_parent_id": "seed", "secondary_parent_id": "other"}
+    run = tmp_path / "run"
+    run.mkdir()
+    rows = [seed, sibling, winner]
+    assert build_export(saved(run, rows))["lineage"] == ["seed", "win"]
+    if source == "prompt_context_snapshot":
+        programs.append({"role": "parent", "program_id": "other", "included": False})
+    else:
+        container = metadata if source == "crossover_decision" else diagnostics
+        container[source]["primary_parent_id"] = "other"
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="parent"):
+        write_export(saved(run, rows), out)
+    assert not out.exists()
+
+
+def test_seed_digest_evidence_is_optional_but_must_agree(tmp_path):
+    seed = row("win", None, 0, {"x": "a"})
+    proposal = seed["metadata"]["proposal_lineage"] = {
+        "schema": PROPOSAL_LINEAGE_SCHEMA, "program_id": "win", "generation": 0,
+        "candidate_type": "seed", "root_seed_id": "win", "seed_digest": "a" * 64,
+    }
+    run = tmp_path / "run"
+    run.mkdir()
+    assert build_export(saved(run, [seed]))["lineage"] == ["win"]
+    seed["metadata"]["seed_validation"] = {"pinned_workspace_sha256": proposal.pop("seed_digest")}
+    assert build_export(saved(run, [seed]))["lineage"] == ["win"]
+    proposal["seed_digest"] = "a" * 64
+    assert build_export(saved(run, [seed]))["lineage"] == ["win"]
+    proposal["seed_digest"] = "b" * 64
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="seed_digest"):
+        write_export(saved(run, [seed]), out)
+    assert not out.exists()
 
 
 def test_fences_and_no_trailing_newline(tmp_path):
@@ -181,6 +270,13 @@ def test_destination_creation_race_is_refused(tmp_path, monkeypatch):
     ("stored", "root_seed_id", "other"),
     ("stored", "candidate_type", "seed"),
     ("metadata", "candidate_type", "seed"),
+    ("metadata", "prompt_diagnostics", {"prompt_context_snapshot": {
+        "schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA, "programs": {}}}),
+    ("metadata", "prompt_diagnostics", {"prompt_context_snapshot": {
+        "schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA, "programs": [None]}}),
+    ("metadata", "archive_admission", {"program_id": "other"}),
+    ("metadata", "archive_admission", {"program_id": None}),
+    ("root", "archive_admission", []),
     ("root", "candidate_type", "mutation"),
     ("root_stored", "candidate_type", "mutation"),
     ("root_stored", "parent_id", 42),
@@ -197,7 +293,6 @@ def test_destination_creation_race_is_refused(tmp_path, monkeypatch):
 ])
 def test_checks_each_lineage_copy_against_chain(tmp_path, location, key, value):
     from libreevolve.core.database import DUPLICATE_WORK_LINEAGE_SCHEMA
-    from libreevolve.core.proposal_lineage import PROPOSAL_LINEAGE_SCHEMA
 
     seed = row("seed", None, 0, {"a": "a"})
     middle = row("middle", "seed", 1, {"a": "b"})
@@ -214,7 +309,8 @@ def test_checks_each_lineage_copy_against_chain(tmp_path, location, key, value):
                "lineage": ["seed", "middle"]}
     duplicate = {"schema": DUPLICATE_WORK_LINEAGE_SCHEMA, "attempt": attempt,
                  "original_evaluation": {"parent_id": "other", "lineage": ["seed", "other"]}}
-    winner["metadata"].update(parent_selection={"selected_program_id": "middle"},
+    winner["metadata"].update(archive_admission={"program_id": "win"},
+                              parent_selection={"selected_program_id": "middle"},
                               causal_reward_baseline={"parent_id": "middle"},
                               duplicate_work_lineage=duplicate)
     rows = [seed, middle, winner]

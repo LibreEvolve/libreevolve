@@ -14,6 +14,7 @@ or that a test was run or passed. No filesystem or network access is performed.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -89,7 +90,8 @@ def _https_url(value: object) -> bool:
         return False
     try:
         parsed = urlparse(value)
-        return parsed.scheme == "https" and bool(parsed.netloc)
+        _ = parsed.port  # Accessing this validates its syntax and range.
+        return parsed.scheme == "https" and bool(parsed.hostname)
     except ValueError:
         return False
 
@@ -105,6 +107,12 @@ def validate_graph(graph: Graph) -> Result:
         ("issue", Issue, graph.issues),
         ("test", NamedTest, graph.tests),
     )
+    counts = Counter(
+        record.id for _, cls, entries in inventories for record in entries
+        if isinstance(record, cls) and _text(record.id)
+    )
+    ambiguous = {ident for ident, count in counts.items() if count > 1}
+    errors.extend(f"{ident}: duplicate identifier" for ident in ambiguous)
     for kind, cls, entries in inventories:
         for record in entries:
             if not isinstance(record, cls):
@@ -114,10 +122,8 @@ def validate_graph(graph: Graph) -> Result:
             if not _text(ident):
                 errors.append(f"{kind} inventory: nonempty id required")
                 continue
-            if ident in records:
-                errors.append(f"{ident}: duplicate identifier")
-                continue
-            records[ident] = (kind, record)
+            if ident not in ambiguous:
+                records[ident] = (kind, record)
             if isinstance(record, SourceLocator):
                 if not _https_url(record.url):
                     errors.append(f"{ident}: HTTPS source URL required")
@@ -144,6 +150,9 @@ def validate_graph(graph: Graph) -> Result:
             errors.append(f"{label}: duplicate edge")
             continue
         seen.add(pair)
+        if edge.source in ambiguous or edge.target in ambiguous:
+            errors.append(f"{label}: ambiguous identifier")
+            continue
         if edge.source not in records or edge.target not in records:
             errors.append(f"{label}: identifier missing from inventories")
             continue

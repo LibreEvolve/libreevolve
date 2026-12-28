@@ -122,3 +122,40 @@ def test_test_name_and_promotion_type_required(graph):
 def test_malformed_source_url_is_reported(graph):
     bad = replace(graph, sources=(SourceLocator("s", "https://[invalid", "v1", "section 2"),))
     assert any("HTTPS source URL" in e for e in validate_graph(bad).diagnostics)
+
+
+@pytest.mark.parametrize("url", [
+    "https://:443/paper", "https://example.org:abc/paper",
+    "https://example.org:65536/paper", "https://example.org:-1/paper",
+])
+def test_source_url_requires_hostname_and_valid_port(graph, url):
+    bad = replace(graph, sources=(replace(graph.sources[0], url=url),))
+    result = validate_graph(bad)
+    assert result.paths == ()
+    assert "s: HTTPS source URL required" in result.diagnostics
+
+
+def test_conflicting_duplicate_records_do_not_depend_on_order(graph):
+    findings = graph.findings + (Finding("draft", True), Finding("draft", "yes"))
+    sources = graph.sources + (replace(graph.sources[0], version=""),)
+    bad = replace(graph, findings=findings, sources=sources)
+    result = validate_graph(bad)
+    assert result.paths == ()
+    assert "draft: duplicate identifier" in result.diagnostics
+    assert "s: duplicate identifier" in result.diagnostics
+    assert result == validate_graph(replace(
+        bad, findings=tuple(reversed(findings)), sources=tuple(reversed(sources)),
+    ))
+
+
+def test_duplicate_promotion_does_not_change_traversal_with_order(graph):
+    findings = graph.findings + (Finding("draft", True),)
+    result = validate_graph(replace(graph, findings=findings))
+    assert result.paths == ()
+    assert result == validate_graph(replace(graph, findings=tuple(reversed(findings))))
+    assert "draft: duplicate identifier" in result.diagnostics
+
+
+def test_source_url_accepts_valid_explicit_port(graph):
+    source = replace(graph.sources[0], url="https://example.org:443/paper")
+    assert validate_graph(replace(graph, sources=(source,))).diagnostics == ()

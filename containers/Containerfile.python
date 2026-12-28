@@ -1,0 +1,35 @@
+# Supply BASE_IMAGE as a verified Debian-compatible image reference ending in
+# @sha256:<64 lowercase hex digits>. The base must not set BASE_IMAGE or
+# LIBREEVOLVE_APT_* in ENV because inherited values can override build args.
+# Supply each stage's LIBREEVOLVE_APT_* argument as an exact package version
+# available in the base's apt repositories. These pins do not lock repository
+# state or transitive dependencies.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE} AS python_sci
+ARG BASE_IMAGE
+ARG LIBREEVOLVE_APT_PYTHON3_VERSION
+ARG LIBREEVOLVE_APT_PYTHON3_NUMPY_VERSION
+ARG LIBREEVOLVE_APT_PYTHON3_SCIPY_VERSION
+ARG LIBREEVOLVE_APT_PYTHON3_SKLEARN_VERSION
+RUN : \
+        "${BASE_IMAGE:?}" \
+        "${LIBREEVOLVE_APT_PYTHON3_VERSION:?}" \
+        "${LIBREEVOLVE_APT_PYTHON3_NUMPY_VERSION:?}" \
+        "${LIBREEVOLVE_APT_PYTHON3_SCIPY_VERSION:?}" \
+        "${LIBREEVOLVE_APT_PYTHON3_SKLEARN_VERSION:?}" \
+    && printf '%s\n' "$BASE_IMAGE" | grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$' \
+    && for version in \
+        "$LIBREEVOLVE_APT_PYTHON3_VERSION" \
+        "$LIBREEVOLVE_APT_PYTHON3_NUMPY_VERSION" \
+        "$LIBREEVOLVE_APT_PYTHON3_SCIPY_VERSION" \
+        "$LIBREEVOLVE_APT_PYTHON3_SKLEARN_VERSION"; do \
+        dpkg --validate-version -- "$version" || exit 1; \
+    done \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        "python3=${LIBREEVOLVE_APT_PYTHON3_VERSION}" \
+        "python3-numpy=${LIBREEVOLVE_APT_PYTHON3_NUMPY_VERSION}" \
+        "python3-scipy=${LIBREEVOLVE_APT_PYTHON3_SCIPY_VERSION}" \
+        "python3-sklearn=${LIBREEVOLVE_APT_PYTHON3_SKLEARN_VERSION}" \
+    && rm -rf /var/lib/apt/lists/*
+USER 65534:65534

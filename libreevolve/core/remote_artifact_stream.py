@@ -84,6 +84,8 @@ class WorkspaceBlobManifest:
         normalized = {}
         total = chunks = 0
         for raw_path, content in files.items():
+            if len(normalized) >= max_files:
+                raise ValueError("file count exceeds limit")
             if not isinstance(raw_path, str):
                 raise ValueError("file path must be a string")
             path = normalize_candidate_path(raw_path)
@@ -143,7 +145,14 @@ class WorkspaceBlobManifest:
         entries = []
         actual_bytes = actual_chunks = 0
         previous = None
+        # Files and chunks share one digest namespace. Fixed-size chunking
+        # also makes the ordered references and file digest determine each other.
+        lengths: dict[str, int] = {_EMPTY_DIGEST: 0}
+        chunks_by_file: dict[str, tuple[str, ...]] = {}
+        file_by_chunks: dict[tuple[str, ...], str] = {}
         for item in files:
+            if len(entries) >= max_files:
+                raise ValueError("file count exceeds limit")
             if not isinstance(item, dict) or set(item) != {"path", "size", "sha256", "chunks"}:
                 raise ValueError("invalid file record")
             path = item["path"]
@@ -160,12 +169,25 @@ class WorkspaceBlobManifest:
             actual_chunks += expected
             if actual_bytes > total or actual_chunks > count or not isinstance(refs, list) or len(refs) != expected:
                 raise ValueError("inconsistent file size or chunk count")
-            for ref in refs:
-                if _digest(ref) == _EMPTY_DIGEST:
-                    raise ValueError("empty chunk digest")
-            if ((size == 0) != (sha == _EMPTY_DIGEST)) or (expected == 1 and sha != refs[0]):
+            if lengths.setdefault(sha, size) != size or (size == 0 and sha != _EMPTY_DIGEST):
+                raise ValueError("inconsistent file digest length")
+            checked = []
+            for index, ref in enumerate(refs):
+                if index >= expected:
+                    raise ValueError("inconsistent chunk count")
+                ref = _digest(ref)
+                length = min(chunk_size, size - index * chunk_size)
+                if lengths.setdefault(ref, length) != length:
+                    raise ValueError("inconsistent chunk digest length")
+                checked.append(ref)
+            if len(checked) != expected:
+                raise ValueError("inconsistent chunk count")
+            chunks = tuple(checked)
+            if ((expected == 1 and sha != chunks[0])
+                    or chunks_by_file.setdefault(sha, chunks) != chunks
+                    or file_by_chunks.setdefault(chunks, sha) != sha):
                 raise ValueError("inconsistent file digest")
-            entries.append(_File(path, size, sha, tuple(refs)))
+            entries.append(_File(path, size, sha, chunks))
         if (actual_bytes != total or actual_chunks != count
                 or find_candidate_path_collision([f.path for f in entries]) is not None
                 or tree_sha256_from_digests({f.path: f.sha256 for f in entries}) != tree):

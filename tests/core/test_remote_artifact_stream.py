@@ -113,3 +113,62 @@ def test_reader_rejects_empty_digest_in_multichunk_file():
     record["files"][0]["chunks"][1] = digest(b"")
     with pytest.raises(ValueError):
         WorkspaceBlobManifest.from_dict(record)
+
+
+def test_builder_limits_growing_mapping():
+    class GrowingMapping(dict):
+        def items(self):
+            self["b"] = b""
+            return super().items()
+
+    with pytest.raises(ValueError, match="file count"):
+        WorkspaceBlobManifest.from_files(
+            GrowingMapping(a=b""), max_files=1, max_bytes=0, max_chunks=0
+        )
+
+
+class GrowingList(list):
+    def __iter__(self):
+        self.append(dict(self[-1], path="b") if isinstance(self[-1], dict) else self[-1])
+        return super().__iter__()
+
+
+@pytest.mark.parametrize("field", ["files", "chunks"])
+def test_reader_limits_growing_lists(field):
+    content = b"" if field == "files" else b"a"
+    record = WorkspaceBlobManifest.from_files({"a": content}, chunk_size=1).to_dict()
+    if field == "files":
+        record[field] = GrowingList(record[field])
+    else:
+        record["files"][0][field] = GrowingList([digest(b"a")])
+    with pytest.raises(ValueError, match="file count|chunk count"):
+        WorkspaceBlobManifest.from_dict(record, max_files=1, max_chunks=1)
+
+
+@pytest.mark.parametrize("files, replacement", [
+    ({"a": b"abc"}, b"ab"),
+    ({"a": b"abcd", "b": b"efg"}, b"ab"),
+    ({"a": b"abcd", "b": b"efgh"}, b"abcd"),
+    ({"a": b"abc", "b": b"defg"}, b"c"),
+])
+def test_reader_rejects_conflicting_digest_lengths(files, replacement):
+    record = WorkspaceBlobManifest.from_files(files, chunk_size=2).to_dict()
+    record["files"][-1]["chunks"][-1] = digest(replacement)
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)
+
+
+def test_repeated_file_digest_requires_same_ordered_chunks():
+    manifest = WorkspaceBlobManifest.from_files({"a": b"abcd", "b": b"abcd"}, chunk_size=2)
+    record = manifest.to_dict()
+    assert WorkspaceBlobManifest.from_dict(record) == manifest
+    record["files"][1]["chunks"].reverse()
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)
+
+
+def test_identical_chunks_require_same_file_digest():
+    record = WorkspaceBlobManifest.from_files({"a": b"abcd", "b": b"efgh"}, chunk_size=2).to_dict()
+    record["files"][1]["chunks"] = record["files"][0]["chunks"].copy()
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)

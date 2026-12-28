@@ -448,6 +448,42 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     ).read_text(encoding="utf-8")
 
 
+def test_roadmap_distinguishes_dna_consensus_tools_from_planned_integration():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    entries = [" ".join(item.lower().split()) for item in section.split("\n- ")]
+    assert any(
+        entry.startswith("available today:")
+        and all(term in entry for term in ("standalone", "dna consensus", "scorer", "synthetic", "fixtures"))
+        for entry in entries
+    )
+    assert any(
+        entry.startswith("planned:")
+        and all(term in entry for term in ("dna consensus", "example", "search"))
+        for entry in entries
+    )
+
+
+def test_benchmark_roadmap_retains_dna_knapsack_and_graph_layout_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+    available = section.split("\n- Planned:", 1)[0]
+    entries = [" ".join(item.lower().split()) for item in available.split("\n- ")]
+    assert any(
+        entry.startswith("available today:")
+        and "online knapsack" in entry
+        and "exact offline integer oracle" in entry
+        for entry in entries
+    )
+    assert any("available today:" in entry and "dna consensus" in entry for entry in entries)
+    assert any(
+        entry.startswith("available today:")
+        and all(term in entry for term in ("graph_layout.py", "bandwidth", "profile", "cuthill"))
+        for entry in entries
+    )
+
+
 def test_ensemble_roadmap_distinguishes_routing_replay_and_gemini_limits():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     ensemble = roadmap.split("### 2. LLM Ensemble", 1)[1].split("\n### ", 1)[0]
@@ -487,6 +523,10 @@ def test_merge_keeps_benchmark_manifest_and_roadmap_entries():
     assert "offline FHE NTT scheduling microbenchmark" in available
     assert "online knapsack simulator and exact offline integer oracle" in available
     assert "problems/benchmarks/graph_layout.py" in available
+    assert "standalone DNA consensus scorer" in available
+    assert "standalone Schur partition checker" in available
+    assert "problems/benchmarks/binpacking_distributions.py" in available
+    assert "problems/benchmarks/cvar_portfolio.py" in available
 
 
 def test_math_roadmap_keeps_both_certificate_and_sign_checks():

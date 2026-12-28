@@ -207,6 +207,9 @@ offline tests and the "Available today" lists are updated.
   bounds above that cutoff. It does not provide spectral scoring or a registered
   benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: an internal SQLite scorer compares typed result multisets
+  across three fixtures and measures query execution. Candidate packaging and
+  CLI registration remain planned.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

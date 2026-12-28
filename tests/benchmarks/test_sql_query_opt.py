@@ -86,6 +86,80 @@ def test_invalid_inputs_fail_cleanly():
         sql.score_query(CTE, max_steps=0)
 
 
+def test_unencodable_sql_is_rejected_before_building_fixtures(monkeypatch):
+    def unexpected_fixture(seed):
+        pytest.fail('invalid SQL must not build fixtures')
+
+    monkeypatch.setattr(sql, '_fixture', unexpected_fixture)
+    result = sql.score_query("SELECT '\ud800'")
+    assert not result.valid
+    assert result.fixtures == ()
+    assert 'UTF-8' in result.error
+
+
+class _PreparationCallbacks:
+    """Simulate SQLite builds that invoke progress while preparing SQL."""
+
+    def __init__(self, db, count):
+        self.db = db
+        self.count = count
+        self.progress = None
+
+    def __getattr__(self, name):
+        return getattr(self.db, name)
+
+    def set_progress_handler(self, callback, interval):
+        self.progress = callback
+        self.db.set_progress_handler(callback, interval)
+
+    def execute(self, query):
+        for _ in range(self.count):
+            if self.progress():
+                raise sql.sqlite3.OperationalError('interrupted')
+        return self.db.execute(query)
+
+
+def test_preparation_is_guarded_but_excluded_from_execution_budget(monkeypatch):
+    query = sql.REFERENCE_QUERY + ' UNION ALL SELECT NULL,0,NULL WHERE 0' * 299
+    db = sql._fixture(2)
+    try:
+        baseline = sql._run_query(db, query, 200_000, 1000)
+        proxy = _PreparationCallbacks(db, 6)
+        result = sql._run_query(proxy, query, baseline.steps, 1000)
+        assert result.rows == baseline.rows
+        assert result.steps == baseline.steps
+        with pytest.raises(sql.QueryError, match='step limit'):
+            sql._run_query(proxy, query, baseline.steps - 1, 1000)
+        monkeypatch.setattr(sql, '_MAX_PREPARATION_STEPS', 5)
+        with pytest.raises(sql.QueryError, match='preparation limit'):
+            sql._run_query(proxy, query, 200_000, 1000)
+        assert sql._run_query(db, sql.REFERENCE_QUERY, 200_000, 1000).rows
+    finally:
+        db.close()
+
+
+def test_timer_starts_at_statement_trace(monkeypatch):
+    ticks = []
+
+    def clock():
+        ticks.append(len(ticks))
+        return float(ticks[-1])
+
+    class CheckedPreparation(_PreparationCallbacks):
+        def execute(self, query):
+            assert not ticks
+            return super().execute(query)
+
+    monkeypatch.setattr(sql.time, 'perf_counter', clock)
+    db = sql._fixture(0)
+    try:
+        result = sql._run_query(CheckedPreparation(db, 6), sql.REFERENCE_QUERY, 200_000, 1000)
+        assert ticks == [0, 1]
+        assert result.elapsed_seconds == 1.0
+    finally:
+        db.close()
+
+
 def test_concurrent_scores_are_independent():
     with ThreadPoolExecutor(max_workers=4) as executor:
         reports = list(executor.map(sql.score_query, [CTE, "DELETE FROM orders", CTE, CTE]))

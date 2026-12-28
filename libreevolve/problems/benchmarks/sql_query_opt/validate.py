@@ -71,6 +71,8 @@ _FUNCTIONS = frozenset({'count', 'sum', 'avg', 'min', 'max', 'total', 'coalesce'
                         'upper', 'substr', 'trim', 'ltrim', 'rtrim', 'replace',
                         'typeof', 'hex', 'unicode', 'char', 'concat'})
 _TABLES = frozenset({'customers', 'orders'})
+# Preparation has its own budget and does not consume execution steps.
+_MAX_PREPARATION_STEPS = 200_000
 
 
 def _authorize(action: int, arg1: str | None, arg2: str | None,
@@ -89,19 +91,31 @@ def _authorize(action: int, arg1: str | None, arg2: str | None,
 def _run_query(db: sqlite3.Connection, query: str, max_steps: int,
                max_rows: int) -> _QueryResult:
     steps = 0
-    interrupted = False
+    preparation_steps = 0
+    interrupted = None
+    started = None
+
+    def trace(_statement: str) -> None:
+        nonlocal started
+        started = time.perf_counter()
 
     def progress() -> int:
-        nonlocal steps, interrupted
+        nonlocal steps, preparation_steps, interrupted
+        if started is None:
+            preparation_steps += 1
+            if preparation_steps > _MAX_PREPARATION_STEPS:
+                interrupted = 'preparation limit exceeded'
+                return 1
+            return 0
         steps += 1
         if steps > max_steps:
-            interrupted = True
+            interrupted = 'step limit exceeded'
             return 1
         return 0
 
     db.set_authorizer(_authorize)
     db.set_progress_handler(progress, 1)
-    started = time.perf_counter()
+    db.set_trace_callback(trace)
     try:
         cursor = db.execute(query)
         if cursor.description is None:
@@ -114,10 +128,11 @@ def _run_query(db: sqlite3.Connection, query: str, max_steps: int,
         return _QueryResult(tuple(rows), steps, time.perf_counter() - started)
     except sqlite3.Error as exc:
         if interrupted:
-            raise QueryError('step limit exceeded') from exc
+            raise QueryError(interrupted) from exc
         raise QueryError(f'query refused or invalid: {exc}') from exc
     finally:
         db.set_progress_handler(None, 0)
+        db.set_trace_callback(None)
         db.set_authorizer(None)
 
 
@@ -137,6 +152,10 @@ def score_query(query: str, *, max_steps: int = 200_000,
         raise ValueError('limits must be positive integers')
     if not isinstance(query, str) or not query.strip():
         return QueryScore(False, (), 'query must be a nonempty string')
+    try:
+        query.encode('utf-8')
+    except UnicodeEncodeError:
+        return QueryScore(False, (), 'query must be valid UTF-8')
     scores = []
     for seed in (0, 1, 2):
         db = _fixture(seed)

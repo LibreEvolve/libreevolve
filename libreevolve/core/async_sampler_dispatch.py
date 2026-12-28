@@ -198,6 +198,8 @@ class ControllerSamplerDispatcher:
         Use finite inputs. The ordered result list retains all requests.
         If iteration fails, shutdown cancels queued work and waits for running
         calls. Overlapping batches on this dispatcher are rejected.
+        Concurrent close drains accepted requests. The caller checks for
+        exhaustion and raises RuntimeError if another request was rejected.
         """
         # The controller has one ordered result stream shared by all collectors.
         if not self._batch_lock.acquire(blocking=False):
@@ -222,22 +224,30 @@ class ControllerSamplerDispatcher:
                 self._pending_request = None
 
         iterator = _batch_requests(requests)
-        batch = self._post(lambda: self._controller._sample_all(pull))
+        batch = self._post(lambda: self._controller._sample_all(pull, dispatcher_owned=True))
         batch.add_done_callback(lambda _: demand.put(False))
+        pulled = 0
+        exhausted = False
         try:
             while demand.get():
                 request = next(iterator, None)
+                exhausted = request is None
+                if not exhausted:
+                    pulled += 1
                 with self._state_lock:
                     if self._closed:
-                        if request is not None:
-                            raise RuntimeError("sampler dispatcher is closed")
                         break
                     assert self._loop is not None
                     self._loop.call_soon_threadsafe(self._deliver_request, request)
         except BaseException:
             batch.cancel()
             raise
-        return self._result(batch)
+        outcomes = self._result(batch)
+        # Shutdown can interrupt a pull or a capacity wait. Check for one
+        # rejected item on the caller thread only, after accepted work drains.
+        if pulled > len(outcomes) or (not exhausted and next(iterator, None) is not None):
+            raise RuntimeError("sampler dispatcher is closed")
+        return outcomes
 
     def _deliver_request(self, request: SamplerRequest | None) -> None:
         # Only the private loop touches the pending future.

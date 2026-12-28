@@ -591,3 +591,29 @@ def test_sample_all_surfaces_submission_errors_without_hanging():
             return await controller.collect(wait=True)
 
     assert [outcome.request_id for outcome in asyncio.run(scenario())] == ["req-0"]
+
+
+def test_sample_all_propagates_ready_cancellation_before_budget_error():
+    finished = threading.Event()
+    cancellation = asyncio.CancelledError("backend cancelled")
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            raise cancellation
+
+    def requests():
+        yield _request(0)
+        assert finished.wait(WAIT)
+        yield _request(1)
+
+    async def scenario():
+        async with AsyncLLMSamplerController(
+            [Sampler()], queue_capacity=2, max_calls_by_role={"mutation": 1},
+            execution_record_sink=lambda record: finished.set(),
+        ) as controller:
+            with pytest.raises(asyncio.CancelledError) as caught:
+                await controller.sample_all(requests())
+            assert caught.value is cancellation
+            assert controller.snapshot()["merge_count"] == 1
+
+    asyncio.run(asyncio.wait_for(scenario(), WAIT))

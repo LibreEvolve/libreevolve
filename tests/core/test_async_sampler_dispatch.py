@@ -945,3 +945,116 @@ def test_final_history_cancellation_priority(cancel_first):
     assert caught.value is (first if cancel_first else last)
     assert dispatch._loop.is_closed()
     assert not dispatch._thread.is_alive()
+
+
+def _wait_for_count(dispatch, key, count):
+    async def wait():
+        controller = dispatch._controller
+        async with asyncio.timeout(5), controller._condition:
+            await controller._condition.wait_for(lambda: controller.snapshot()[key] >= count)
+
+    dispatch._call(wait)
+
+
+@pytest.mark.parametrize("accepted", [1, 2], ids=["backlog", "queue"])
+@pytest.mark.parametrize("more", [False, True])
+def test_close_at_capacity_drains_accepted_requests(monkeypatch, accepted, more):
+    started = threading.Event()
+    release = threading.Event()
+    closing = threading.Event()
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            started.set()
+            assert release.wait(timeout=5)
+            return prompt, 0
+
+    dispatch = ControllerSamplerDispatcher(
+        Sampler, worker_count=1, queue_capacity=1, max_backlog=1 if accepted == 1 else 4
+    )
+    original_close = dispatch._controller.aclose
+
+    async def signal_close(**kwargs):
+        closing.set()
+        return await original_close(**kwargs)
+
+    monkeypatch.setattr(dispatch._controller, "aclose", signal_close)
+    requests = [SamplerRequest(str(i), str(i)) for i in range(accepted + more)]
+    batch = _in_thread(lambda: dispatch.sample_all(requests))
+    try:
+        assert started.wait(timeout=5)
+        _wait_for_count(dispatch, "submitted_count", accepted)
+        closed = _in_thread(dispatch.close)
+        assert closing.wait(timeout=5)
+    finally:
+        release.set()
+    report = closed.result(timeout=5)
+    if more:
+        with pytest.raises(RuntimeError, match="sampler dispatcher is closed"):
+            batch.result(timeout=5)
+    else:
+        assert [o.request for o in batch.result(timeout=5)] == requests
+    assert report["submitted_count"] == report["merge_count"] == accepted
+    assert report["validation"]["ok"]
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_ready_cancellation_precedes_next_submission(limit):
+    cancellation = asyncio.CancelledError("backend cancelled")
+    calls = []
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            calls.append(prompt)
+            raise cancellation
+
+    dispatch = ControllerSamplerDispatcher(
+        Sampler, worker_count=1, queue_capacity=2, max_calls_by_role={"mutation": limit}
+    )
+
+    def requests():
+        yield SamplerRequest("a", "one")
+        _wait_for_count(dispatch, "finished_count", 1)
+        yield SamplerRequest("b", "two")
+
+    with pytest.raises(asyncio.CancelledError) as caught:
+        _in_thread(lambda: dispatch.sample_all(requests())).result(timeout=5)
+    assert caught.value is cancellation
+    assert calls == ["one"]
+    report = dispatch.controller_report()
+    assert report["submitted_count"] == report["merge_count"] == 1
+    assert report["validation"]["ok"]
+
+
+def test_ready_cancellation_after_success_stops_next_pull():
+    cancellation = asyncio.CancelledError("second cancelled")
+    release = threading.Event()
+    started = threading.Event()
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            if prompt == "one":
+                started.set()
+                assert release.wait(timeout=5)
+                return prompt, 0
+            raise cancellation
+
+    dispatch = ControllerSamplerDispatcher(
+        Sampler, worker_count=2, queue_capacity=2, max_backlog=2
+    )
+
+    def requests():
+        yield SamplerRequest("a", "one")
+        yield SamplerRequest("b", "two")
+        pytest.fail("pulled past a ready cancellation")
+
+    batch = _in_thread(lambda: dispatch.sample_all(requests()))
+    try:
+        assert started.wait(timeout=5)
+        _wait_for_count(dispatch, "finished_count", 1)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError) as caught:
+        batch.result(timeout=5)
+    assert caught.value is cancellation
+    assert dispatch.controller_report()["merge_count"] == 2

@@ -416,6 +416,7 @@ class AsyncLLMSamplerController:
         self._closed = False
         self._cancel_pending = False
         self._batch_owner: asyncio.Task[Any] | None = None
+        self._batch_collect_ready = False
         self._pending_submissions = 0
 
         self._jobs: dict[int, _Job] = {}
@@ -880,6 +881,8 @@ class AsyncLLMSamplerController:
             execution=execution,
             error=error,
         )
+        if error is not None and _must_propagate(error):
+            self._batch_collect_ready = True
         self._status_counts[status] += 1
         if status == STATUS_SUCCEEDED:
             call_id = mutation_call.get("id") if mutation_call else None
@@ -1043,7 +1046,10 @@ class AsyncLLMSamplerController:
             producer.shutdown(wait=False, cancel_futures=True)
 
     async def _sample_all(
-        self, pull: Callable[[], Awaitable[SamplerRequest | None]]
+        self,
+        pull: Callable[[], Awaitable[SamplerRequest | None]],
+        *,
+        dispatcher_owned: bool = False,
     ) -> list[SamplerOutcome]:
         """Ask for one request per free slot, with None marking exhaustion."""
         await self.start()
@@ -1056,8 +1062,21 @@ class AsyncLLMSamplerController:
             if self._outstanding() or self._pending_submissions:
                 raise RuntimeError("sampler has outstanding work or submissions")
             self._batch_owner = asyncio.current_task()
+            # Standalone callers can recover unmerged results after submission
+            # errors. A dispatcher closes on error, so merge eagerly there.
+            self._batch_collect_ready = dispatcher_owned
 
         outcomes: list[SamplerOutcome] = []
+
+        async def collect_ready() -> None:
+            # collect() returns a successful prefix before raising a subsequent
+            # cancellation. Revisit the head before allowing another submission.
+            while self._batch_collect_ready:
+                head = self._jobs.get(self._next_merge)
+                if head is None or head.outcome is None:
+                    break
+                outcomes.extend(await self.collect())
+
         try:
             while True:
                 # Only this task can submit or collect during the batch. Once
@@ -1066,13 +1085,16 @@ class AsyncLLMSamplerController:
                 if waited:
                     outcomes.extend(await self.collect(wait=True))
                 async with condition:
-                    while self._queued >= self._queue_capacity:
-                        self._check_open()
+                    while self._queued >= self._queue_capacity and not self._closing:
                         waited = True
                         await condition.wait()
+                    if dispatcher_owned and self._closing:
+                        break
                     self._check_open()
+                await collect_ready()
                 request = await pull()
-                if request is None:
+                await collect_ready()
+                if request is None or (dispatcher_owned and self._closing):
                     break
                 await self.submit(request)
                 if waited:

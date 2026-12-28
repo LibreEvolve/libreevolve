@@ -1,0 +1,159 @@
+"""Offline, privacy-preserving projection of saved histories to JSONL.
+
+This is a LibreEvolve-specific format, not an external compatibility claim.
+No filesystem output is created by these functions.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from difflib import SequenceMatcher
+import json
+import math
+from pathlib import Path
+
+from libreevolve.core.proposal_lineage import lineage_from_history_record
+from libreevolve.tools.evotrace import _read_jsonl, _row_island, _row_sources, analyze_history_rows
+
+TRACE_SCHEMA = "libreevolve.trace_projection.v1"
+# Only exact public model names may cross the boundary; arbitrary metadata cannot.
+_PUBLIC_MODELS = frozenset({"gpt-5.6-luna"})
+
+
+class TraceExportError(ValueError):
+    """A history cannot be projected without losing graph integrity."""
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        result = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
+    """Validate the full parent graph, then return a deterministic JSONL string."""
+    by_id: dict[str, Mapping[str, object]] = {}
+    parents: dict[str, str | None] = {}
+    lineages = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise TraceExportError("history row must be an object")
+        pid = row.get("id")
+        if not isinstance(pid, str) or not pid:
+            raise TraceExportError("missing program identity")
+        if pid in by_id:
+            raise TraceExportError("duplicate program identity")
+        parent = row.get("parent_id")
+        if parent is not None and (not isinstance(parent, str) or not parent):
+            raise TraceExportError("invalid parent identity")
+        try:
+            lineage = lineage_from_history_record(row)
+        except (ValueError, TypeError) as exc:
+            raise TraceExportError("invalid proposal lineage") from exc
+        if lineage.parent_id != parent:
+            raise TraceExportError("proposal lineage parent disagrees with history")
+        by_id[pid] = row
+        parents[pid] = parent
+        lineages[pid] = lineage
+    roots: dict[str, str] = {}
+    for pid in sorted(by_id):
+        path: list[str] = []
+        visiting: set[str] = set()
+        cursor = pid
+        while cursor not in roots:
+            if cursor in visiting:
+                raise TraceExportError("parent cycle")
+            if cursor not in by_id:
+                raise TraceExportError("missing parent")
+            visiting.add(cursor)
+            path.append(cursor)
+            parent = parents[cursor]
+            if parent is None:
+                roots[cursor] = cursor
+                break
+            cursor = parent
+        root = roots[cursor]
+        roots.update({node: root for node in path})
+
+    ids = {pid: f"program-{i:06d}" for i, pid in enumerate(sorted(by_id), 1)}
+    sources = {pid: _row_sources(row) for pid, row in by_id.items()}
+    paths = sorted({path for files in sources.values() if files for path in files})
+    file_ids = {path: f"file-{i:06d}" for i, path in enumerate(paths, 1)}
+    metric_names = sorted({name for row in rows for name in _metrics(row)})
+    metric_ids = {name: f"metric-{i:06d}" for i, name in enumerate(metric_names, 1)}
+    ordered = [by_id[pid] for pid in sorted(by_id)]
+    analysis = analyze_history_rows(ordered)
+    if analysis.report["issues"]:
+        raise TraceExportError("history cannot be analyzed")
+    edges = {edge["program_id"]: edge for edge in analysis.edges}
+    records = []
+    for pid in sorted(by_id):
+        row, parent = by_id[pid], parents[pid]
+        edge = edges.get(pid)
+        if parent is not None and edge is None:
+            raise TraceExportError("history edge cannot be analyzed")
+        metadata = row.get("metadata")
+        island = _row_island(metadata if isinstance(metadata, Mapping) else {})
+        models = sorted({m if m in _PUBLIC_MODELS else "unknown"
+                         for m in lineages[pid].models})
+        records.append({
+            "schema": TRACE_SCHEMA,
+            "id": ids[pid], "parent_id": ids[parent] if parent is not None else None,
+            "root_id": ids[roots[pid]],
+            "generation": lineages[pid].generation,
+            "island": int(island) if island != "unassigned" else None,
+            "models": models,
+            "metrics": [{"id": metric_ids[k], "value": v} for k, v in sorted(_metrics(row).items())],
+            "fitness": _number(row.get("fitness")),
+            "edit_class": edge["edit_class"] if edge else None,
+            "unclassifiable_reason": edge["unclassifiable_reason"] if edge else None,
+            "changes": _changes(sources[parent], sources[pid], file_ids) if parent else [],
+        })
+    return "".join(json.dumps(record, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                               separators=(",", ":")) + "\n" for record in records)
+
+
+def _metrics(row: Mapping[str, object]) -> dict[str, float]:
+    metrics = row.get("metrics")
+    if not isinstance(metrics, Mapping):
+        return {}
+    result = {}
+    for name, value in metrics.items():
+        number = _number(value)
+        if isinstance(name, str) and number is not None:
+            result[name] = number
+    return result
+
+
+def _changes(parent: dict[str, str] | None, child: dict[str, str] | None,
+             file_ids: Mapping[str, str]) -> list[dict] | None:
+    if parent is None or child is None:
+        return None
+    changes = []
+    for path in sorted(set(parent) | set(child)):
+        if parent.get(path) == child.get(path):
+            continue
+        old = parent.get(path, "").splitlines()
+        new = child.get(path, "").splitlines()
+        added = deleted = 0
+        for tag, i, j, k, end in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+            if tag != "equal":
+                deleted += j - i
+                added += end - k
+        changes.append({"file_id": file_ids[path], "lines_added": added,
+                        "lines_deleted": deleted,
+                        "kind": "added" if path not in parent else
+                                "deleted" if path not in child else "modified"})
+    return changes
+
+
+def export_run_jsonl(run_dir: str | Path) -> str:
+    """Read history.jsonl from a run and return its projection without writing it."""
+    try:
+        rows = list(_read_jsonl(Path(run_dir) / "history.jsonl"))
+    except (ValueError, OSError) as exc:
+        raise TraceExportError("cannot read history") from exc
+    return export_history_jsonl(rows)

@@ -60,3 +60,31 @@ then deleted again.
   paper's multi-label LLM-judge labels (arXiv:2605.20086), and nothing here
   is comparable with that paper's reported numbers.
 - A `libreevolve show` integration and a CLI subcommand are follow-ups.
+
+## Portable trace projection
+
+`libreevolve.tools.trace_export.export_run_jsonl(run_dir)` returns a JSONL
+string without writing files; `export_history_jsonl(rows)` accepts history rows
+in memory. Each `libreevolve.trace_projection.v1` row represents one program,
+including roots. Program IDs, root IDs, parent IDs, file IDs and metric IDs are
+opaque, deterministic labels local to the complete input. Sorting by original
+identity assigns these labels; adding a program, file or metric can renumber
+them. They are not cross-run identities. The complete graph is checked before
+any string is returned: duplicate identities, invalid or absent parents, cycles,
+and disagreement between stored lineage and history parents are errors.
+
+The projection maps EvoTrace edge `edit_class` and `unclassifiable_reason` to
+child rows, with null on roots. Source workspaces follow EvoTrace's `files` or
+`code` selection. Changed files carry only opaque IDs, added/deleted line counts
+and added/deleted/modified status; missing source yields null changes. Metric
+names become opaque IDs and only finite numeric values are retained; fitness is
+finite or null. Island IDs come from the same admission/metadata precedence as
+EvoTrace. Model attribution comes from recorded or derived proposal lineage:
+only the explicitly recognized public model `gpt-5.6-luna` is named and all
+other model names become `unknown`. No prompts, source, paths or arbitrary
+metadata are emitted. Numeric values and structural counts still reveal
+information about a run, so review a projection before sharing it.
+
+This is a LibreEvolve-specific schema inspired by existing EvoTrace fields; it
+has not been validated against an external schema or dataset. Command
+registration and output path handling remain separate work.

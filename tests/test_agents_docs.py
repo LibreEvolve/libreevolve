@@ -60,6 +60,61 @@ def test_evaluation_roadmap_keeps_workload_wasm_and_validator_limits():
     assert "not a security sandbox" in text
 
 
+def test_roadmap_distinguishes_offline_comparison_from_candidate_verification():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = roadmap.split("Evaluation & Sandboxing\n", 1)[1].split("\n### ", 1)[0]
+    entries = [" ".join(item.split()) for item in available.split("\n- ")]
+    worker = next(item for item in entries if "`alpha_verify_worker.py`" in item)
+    assert "not a security sandbox" in worker
+    assert "host files and the network" in worker
+    diagnostic = next(item for item in entries if "`tools/evaluator_equivalence.py`" in item)
+    assert "offline diagnostic" in diagnostic
+    assert "not independent verification" in diagnostic
+    assert diagnostic != worker
+    launcher = next(item for item in entries if "`core/sandbox_wasm.py`" in item)
+    assert "unregistered Wasmtime" in launcher
+    assert launcher != diagnostic
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", available, re.MULTILINE)
+
+
+def test_roadmap_keeps_lattice_verifier_and_evaluator_in_their_sections():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    evaluation = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]
+    assert "`erdos_szekeres_points`" in available
+    assert "`tools/evaluator_equivalence.py`" in evaluation
+    assert "`erdos_szekeres_points`" not in evaluation
+
+
+def test_evaluation_roadmap_separates_comparison_from_workload_recovery():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]
+    entries = section.split("\n- ")[1:]
+    comparison = [item for item in entries if "`tools/evaluator_equivalence.py`" in item]
+    recovery = [item for item in entries if "`core/workload_runner.py`" in item]
+    assert len(comparison) == len(recovery) == 1
+    assert comparison != recovery
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+
+
+def test_roadmap_keeps_evaluator_diagnostic_and_unit_distance_verifier():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert roadmap.count("`tools/evaluator_equivalence.py`") == 1
+    assert roadmap.count("`unit_distance_graph`") == 1
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", roadmap, re.MULTILINE)
+
+
+def test_roadmap_distinguishes_evaluator_callbacks_from_harness_attribution():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    entries = [" ".join(item.split()) for item in roadmap.split("\n- ")]
+    comparison, = [item for item in entries if "`tools/evaluator_equivalence.py`" in item]
+    attribution, = [item for item in entries if "`tools/harness_attribution.py`" in item]
+    assert comparison != attribution
+    assert "proxy and reference callbacks" in comparison
+    assert "declared in-situ scores" in attribution
+    assert "runs no evaluations" in attribution
+
+
 def _available_today_section(text: str) -> str:
     start = text.index("## Available today")
     end = text.index("\n## ", start + 1)
@@ -363,6 +418,37 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     assert any("online knapsack simulator" in entry and entry != packing for entry in entries)
 
 
+def test_prompt_evolution_roadmap_keeps_standalone_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    assert "<<<<<<<" not in section and ">>>>>>>" not in section
+    available = section.split("- Planned:", 1)[0]
+    assert "`tools/harness_ladder.py`" in available
+    assert "`core/context_pruner.py`" in available
+    assert "`core/exemplar_selector.py`" in available
+
+
+def test_roadmap_keeps_offline_harness_and_standalone_benchmarks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert "(offline fixtures only): `tools/harness_ladder.py`" in prompt.split("- Planned:", 1)[0]
+    available_math = math.split("- Planned:", 1)[0]
+    assert "`problems/benchmarks/marl_coordination.py`" in available_math
+    assert "offline three-tier storage simulator" in available_math
+    assert "radial Fourier verifier" in available_math
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", roadmap, re.MULTILINE)
+
+
+def test_roadmap_keeps_ladder_and_attribution_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", roadmap, re.MULTILINE)
+    overview = _available_today_section(roadmap)
+    prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    assert "`tools/harness_attribution.py`" in overview
+    assert "`tools/harness_ladder.py`" in prompt.split("- Planned:", 1)[0]
+
+
 def test_population_roadmap_lists_standalone_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     assert not re.search(r"^(<<<<<<< |=======$|>>>>>>> )", roadmap, re.MULTILINE)
@@ -409,6 +495,37 @@ def test_charter_docs_cover_every_epic_with_available_and_planned_split():
         section = section[: section.find("\n### ", 1) if "\n### " in section else len(section)]
         assert "Available today:" in section, epic
         assert "Planned:" in section, epic
+
+
+def test_roadmap_lists_standalone_benchmarks_once_each_in_distinct_entries():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+    available = section.split("\n- Planned:", 1)[0]
+    entries = available.split("\n- Available today:")[1:]
+    benchmarks = (
+        "binpacking_distributions.py",
+        "DNA consensus scorer",
+        "graph_layout.py",
+        "online knapsack simulator",
+        "quantum_decoder.py",
+        "Schur partition checker",
+        "offline FHE NTT scheduling microbenchmark",
+    )
+    for benchmark in benchmarks:
+        matches = [entry for entry in entries if benchmark in entry]
+        assert len(matches) == 1, benchmark
+        assert sum(name in matches[0] for name in benchmarks) == 1, benchmark
+
+
+def test_roadmap_describes_quantum_recovery_checker_and_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    text = " ".join(section.lower().split())
+    assert "`quantum_decoder.py`" in text
+    assert "x component of pauli errors" in text
+    assert "repetition and rotated planar surface codes" in text
+    assert "candidate execution, scoring and held-out evaluation remain planned" in text
 
 
 def test_charter_docs_keep_honest_boundaries_and_avoid_win_claims():
@@ -685,6 +802,56 @@ def test_math_roadmap_keeps_both_certificate_and_sign_checks():
     assert "Hoffman certificates" in available
     assert "radial Fourier verifier" in available
     assert "subdivision budget" in available
+
+
+def test_roadmap_lists_each_standalone_tool_once_in_its_epic():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    for heading, tool in (
+        ("5. Population/QD", "population/lexicase.py"),
+        ("5. Population/QD", "population/novelty_archive.py"),
+        ("7. Math & Systems Benchmarks", "cache-policy simulator"),
+        ("7. Math & Systems Benchmarks", "binpacking_distributions.py"),
+        ("9. Optional Plugins/ThetaEvolve", "evox_meta.advise"),
+    ):
+        section = roadmap.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
+        available = section.split("- Planned:", 1)[0]
+        assert available.count(tool) == 1, tool
+
+
+def test_roadmap_lists_offline_advisor_under_available_plugins():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    assert not any(marker in plugins for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+    available = plugins.split("- Planned:", 1)[0]
+    entries = [" ".join(item.split()) for item in available.split("- Available today:")[1:]]
+    advisor, = [item for item in entries if "`libreevolve.plugins.evox_meta.advise`" in item]
+    diagnostics, = [item for item in entries if "`GZeroCoevolutionPlugin`" in item]
+    assert advisor != diagnostics
+    assert "training summaries" in advisor
+    assert "bounded policy proposals" in advisor
+    assert "does not apply or persist" in advisor
+    assert "live models" in advisor
+    assert "leaves evaluator scores unchanged" in diagnostics
+
+
+def test_roadmap_lists_advisor_and_standalone_graph_and_cyclic_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    benchmarks = _available_today_section(roadmap)
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    assert "`erdos_szekeres_points`" in benchmarks
+    assert "`unit_distance_graph`" in benchmarks
+    assert "`cyclic_difference_set`" in benchmarks
+    assert "evox_meta.advise" in plugins.split("- Planned:", 1)[0]
+
+
+def test_roadmap_keeps_advisor_and_ttt_selector_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    available = plugins.split("- Planned:", 1)[0]
+    assert "evox_meta.advise" in available
+    assert "ttt_discover.py" in available
+    assert "entropic reward weighting" in available
+    assert "model-update-contract.md" in available
 
 
 def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():

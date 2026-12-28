@@ -61,6 +61,84 @@ then deleted again.
   is comparable with that paper's reported numbers.
 - A `libreevolve show` integration and a CLI subcommand are follow-ups.
 
+## Private winning-lineage diff exhibit
+
+A separate offline exporter reconstructs the recorded winner's primary-parent
+chain and writes source-bearing JSON and Markdown to a new private directory:
+
+```bash
+python -m libreevolve.tools.lineage_diff_export RUN --out-dir PRIVATE_EXHIBIT
+```
+
+It uses `runtime.best_artifact_export.validator_boundary_binding.best_program_id`
+from a completed best-artifact export. The exporter requires a v1 binding
+with `validator_boundary_verified` set to `true` and recomputes the full
+binding from the saved policy and evaluation evidence. The recorded binding
+must match. It follows history
+`parent_id` links to a generation-zero seed, excluding sibling branches and
+inspiration links. Duplicate IDs, cycles, missing ancestors, inconsistent
+lineage and missing saved source stop the export. Recorded ancestor lists,
+root IDs, seed status, archive admission IDs and primary parents in v1 prompt
+snapshots and crossover records must agree with the reconstructed chain.
+Seed IDs can appear only at the root. Generated IDs require a parent and
+must encode the history generation. Legacy opaque IDs remain supported.
+
+The exporter checks recorded seed digests even without a cache record or
+file inventory. It hashes the saved primary path, text files and static file
+metadata. The observed digest, validation pin, proposal `seed_digest` and
+`seed_sha256` in history and the manifest entry identified by `seed_index`
+must match that hash when supplied. If validation records
+`seed_workspace_mutated`, the original pins must agree with each other and
+differ from the required observed digest. The saved workspace must match
+that observation.
+
+Versioned rows must include a saved file map and identify its primary file.
+When both `code` and a file map are saved, `code` must
+match the primary file (defaulting to `main.py` for unversioned rows without
+a primary). Only unversioned rows can fall back to `code` alone.
+Seed indices in history metadata and `seed_validation` must be nonnegative
+integers and agree when both are present. Either index selects the entry in
+`problem.seed_sources` when the manifest supplies that list. The selected
+entry's index must agree if present. The exporter checks the file list,
+file count and primary file in both history metadata and that entry against
+the saved seed, even without digests. Primary files must agree across records,
+including the legacy default when checking `code`. For legacy file maps
+without `code` or a top-level primary path, digest checks use the primary
+path from the inventories when available.
+
+Each supplied v1 evaluation cache or duplicate-work
+attempt digest must match the current row's primary path, text files and
+static file metadata. A cache hit's `stored_workspace_sha256` describes the
+original evaluation and may differ. The exporter never reads the current
+workspace as a replacement and does not execute candidate code.
+
+Each chronological step contains unified file diffs, the existing rule-based
+edit classification, a fitness delta, and deltas for finite numeric metrics
+present on both sides. Fitness and shared metrics must agree with any
+copies in the saved evaluation. Legacy evaluations may omit these fields,
+and history may include additional derived metrics. Deltas subtract the
+parent value from the child value. When available, the exporter checks
+the parent baseline and numeric parent fitness in v1 prompt snapshots
+against the linked parent. Numeric `backend_reward.raw_improvement` must
+match the loop’s unrounded subtraction. Clipping and penalties affect
+the reward and do not change this comparison.
+Integer pairs retain exact differences. Floating-point differences are rounded
+to nine decimal places. If float subtraction overflows, the exporter computes
+the exact difference and writes it as an integer. For mixed integer and
+floating-point operands, the exporter subtracts exactly before rounding.
+If a rounded fractional delta exceeds floating-point range, the export
+fails before writing either exhibit. Missing or nonnumeric metrics are
+omitted. Matching names alone do not establish matching units, evaluator
+versions, or optimization direction.
+The exhibit is observational and does not independently verify acceptance,
+fitness, or source provenance.
+
+Diffs use LF as the line boundary and preserve other separators as content.
+Markdown code fences keep identifiers, paths, metric names and source literal.
+Both outputs contain candidate source. Keep the destination private and outside
+public share bundles; the exporter does not publish, sanitize, or add content
+to public records. Protect the destination according to local access rules.
+
 ## Portable trace projection
 
 `libreevolve.tools.trace_export.export_run_jsonl(run_dir)` returns a JSONL

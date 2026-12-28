@@ -614,6 +614,7 @@ def test_crossover_primary_parent_must_match_history(recorded, source):
     with pytest.raises(TraceExportError, match="parent"):
         export_history_jsonl(rows)
     del context["primary_parent_id"]
+    context["secondary_parent_id"] = "b"
     assert export_history_jsonl(rows)
     context.update(schema="unknown", primary_parent_id="b")
     assert export_history_jsonl(rows)
@@ -683,3 +684,222 @@ def test_other_rendered_prompt_digests_must_agree(metadata):
     metadata.setdefault("prompt_diagnostics", {})["prompt_sha256"] = "a" * 64
     with pytest.raises(TraceExportError, match="prompt"):
         export_history_jsonl([row("root"), row("child", "root", metadata=metadata)])
+
+
+@pytest.mark.parametrize("child", [
+    '{"id":"child","parent_id":"missing","parent_id":"root"}',
+    '{"id":"child","parent_id":"root","metadata":{"llm_calls":[{"id":"one","id":"two"}]}}',
+])
+def test_duplicate_json_fields_rejected(tmp_path, child):
+    path = tmp_path / "history.jsonl"
+    path.write_text(json.dumps(row("root")) + "\n" + child + "\n", encoding="utf-8")
+    with pytest.raises(TraceExportError, match="cannot read history"):
+        export_run_jsonl(tmp_path)
+
+
+@pytest.mark.parametrize("source", ["metadata", "decision", "partner", "context"])
+def test_crossover_secondary_parent_must_agree(source):
+    from libreevolve.core.mutation_operators import CROSSOVER_DECISION_SCHEMA
+    from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
+
+    decision = {"schema": CROSSOVER_DECISION_SCHEMA, "kind": "crossover",
+                "primary_parent_id": "a", "secondary_parent_id": "b",
+                "partner": {"program_id": "b"}}
+    context = {"schema": CROSSOVER_PROMPT_CONTEXT_SCHEMA, "secondary_parent_id": "b"}
+    metadata = {"secondary_parent_ids": ["b"], "crossover_decision": decision,
+                "prompt_diagnostics": {"crossover_context": context}}
+    rows = [row("child", "a", metadata=metadata), row("a"), row("b"), row("c")]
+    assert export_history_jsonl(rows) == export_history_jsonl(rows[::-1])
+    if source == "metadata":
+        metadata["secondary_parent_ids"] = ["c"]
+    elif source == "partner":
+        decision["partner"]["program_id"] = "c"
+    else:
+        (decision if source == "decision" else context)["secondary_parent_id"] = "c"
+    with pytest.raises(TraceExportError, match="secondary"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("ids", [None, [], "b", ["b", "b"], ["bad id"], ["a"], ["child"],
+                                 ["b", "missing"], ["b", "future"]])
+def test_secondary_parent_list_validation(ids):
+    child = row("child", "a", metadata={"secondary_parent_ids": ["b", "c"]})
+    rows = [child, row("a"), row("b"), row("c"), row("future", generation=1)]
+    assert export_history_jsonl(rows)
+    child["metadata"]["secondary_parent_ids"] = ids
+    with pytest.raises(TraceExportError, match="secondary"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("source", ["decision", "context"])
+@pytest.mark.parametrize("invalid", ["child", "a", "missing", "future", [], None])
+def test_secondary_parent_without_list(source, invalid):
+    from libreevolve.core.mutation_operators import CROSSOVER_DECISION_SCHEMA
+    from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
+
+    if source == "decision":
+        evidence = {"schema": CROSSOVER_DECISION_SCHEMA, "kind": "crossover"}
+        metadata = {"crossover_decision": evidence}
+    else:
+        evidence = {"schema": CROSSOVER_PROMPT_CONTEXT_SCHEMA}
+        metadata = {"prompt_diagnostics": {"crossover_context": evidence}}
+    evidence["secondary_parent_id"] = invalid
+    with pytest.raises(TraceExportError, match="secondary"):
+        export_history_jsonl([row("child", "a", metadata=metadata), row("a"),
+                              row("future", generation=1)])
+
+
+def test_point_mutation_fallback_has_no_secondary_parent():
+    from libreevolve.core.mutation_operators import CROSSOVER_DECISION_SCHEMA
+
+    decision = {"schema": CROSSOVER_DECISION_SCHEMA, "kind": "point_mutation",
+                "primary_parent_id": "a", "secondary_parent_id": None,
+                "partner": None, "fallback_reason": "no_candidate_partners"}
+    child = row("child", "a", metadata={"crossover_decision": decision})
+    rows = [child, row("a"), row("b")]
+    assert export_history_jsonl(rows)
+    child["metadata"]["secondary_parent_ids"] = ["b"]
+    with pytest.raises(TraceExportError, match="secondary"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("source, copy", [
+    ("selection", "nested"), ("selection", "diagnostic"), ("nested", "diagnostic"),
+    ("recorded", "nested"), ("recorded", "diagnostic"),
+])
+def test_full_inspiration_selections_must_agree_in_order(source, copy):
+    def diversity():
+        return {"schema": "libreevolve.metric_diverse_inspiration.v1",
+                "selected_program_ids": ["a", "b"], "visible_program_ids": ["a"]}
+
+    selection = {"selected_program_ids": ["a", "b"]}
+    diagnostics = {}
+    child = row("child", "root", metadata={"inspiration_selection": selection,
+                                           "prompt_diagnostics": diagnostics})
+    if source == "recorded":
+        record_lineage(child)
+    if source == "nested":
+        selection["metric_diversity"] = diversity()
+    if source != "selection":
+        del selection["selected_program_ids"]
+    duplicate = diversity()
+    if copy == "nested":
+        selection["metric_diversity"] = duplicate
+    else:
+        diagnostics["metric_diverse_inspiration"] = duplicate
+    rows = [child, row("root"), row("a"), row("b")]
+    assert export_history_jsonl(rows)
+    duplicate["selected_program_ids"].reverse()
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("included", [[False], [True], [True, False], [False, True]])
+def test_recorded_visibility_matches_snapshot(included):
+    from libreevolve.core.prompt_context_snapshot import PROMPT_CONTEXT_SNAPSHOT_SCHEMA
+
+    programs = [{"role": "inspiration", "program_id": "a", "included": value}
+                for value in included]
+    snapshot = {"schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA, "programs": programs,
+                "programs_truncated": 1}
+    child = row("child", "root", metadata={
+        "inspiration_selection": {"selected_program_ids": ["a", "b"]},
+        "prompt_diagnostics": {"prompt_context_snapshot": snapshot}})
+    first, truncated = record_lineage(child)["inspirations"]
+    truncated["prompt_visible"] = True
+    rows = [child, row("root"), row("a"), row("b")]
+    assert export_history_jsonl(rows)
+    first["prompt_visible"] = None
+    assert export_history_jsonl(rows)
+    first["prompt_visible"] = not any(included)
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("first, second", [
+    ("snapshot", "snapshot"), ("secondary", "secondary"), ("secondary", "snapshot"),
+    ("secondary", "primary"), ("snapshot", "selection"), ("diversity", "roles"),
+])
+def test_cycles_include_all_lineage_references(first, second):
+    from libreevolve.core.prompt_context_snapshot import PROMPT_CONTEXT_SNAPSHOT_SCHEMA
+
+    def sibling(pid, peer, source):
+        if source == "primary":
+            return row(pid, peer)
+        entry = {"program_id": peer, "role": "inspiration", "included": False}
+        metadata = {
+            "snapshot": {"prompt_diagnostics": {"prompt_context_snapshot": {
+                "schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA, "programs": [entry]}}},
+            "secondary": {"secondary_parent_ids": [peer]},
+            "selection": {"inspiration_selection": {"selected_program_ids": [peer]}},
+            "roles": {"inspiration_selection": {"selected_inspiration_roles": [entry]}},
+            "diversity": {"prompt_diagnostics": {"metric_diverse_inspiration": {
+                "schema": "libreevolve.metric_diverse_inspiration.v1",
+                "selected_program_ids": [peer]}}},
+        }[source]
+        return row(pid, "root", metadata=metadata)
+
+    with pytest.raises(TraceExportError, match="cycle"):
+        export_history_jsonl([sibling("a", "b", first), row("root"), sibling("b", "a", second)])
+
+
+def test_seed_digest_must_match_pinned_workspace():
+    validation = {"pinned_workspace_sha256": "a" * 64}
+    seed = row("root", metadata={"seed_validation": validation})
+    expected = export_history_jsonl([seed])
+    stored = record_lineage(seed)
+    assert export_history_jsonl([seed]) == expected
+    del stored["seed_digest"]
+    assert export_history_jsonl([seed]) == expected
+    stored["seed_digest"] = "b" * 64
+    with pytest.raises(TraceExportError, match="seed"):
+        export_history_jsonl([seed])
+    del validation["pinned_workspace_sha256"]
+    assert export_history_jsonl([seed]) == expected
+
+
+@pytest.mark.parametrize("source", ["lineage", "provenance", "selection"])
+def test_secondary_parent_role_agrees_with_crossover(source):
+    selection = {"selected_program_ids": ["b"]}
+    metadata = {"inspiration_selection": selection, "secondary_parent_ids": ["b"]}
+    child = row("child", "a", metadata=metadata)
+    role = {"program_id": "b", "role": "secondary_parent"}
+    if source == "lineage":
+        record_lineage(child)["inspirations"][0].update(role)
+    elif source == "provenance":
+        metadata["prompt_diagnostics"] = {"inspiration_provenance": {
+            "schema": "libreevolve.inspiration_role_provenance.v1",
+            "selected_inspiration_roles": [role]}}
+    else:
+        selection["selected_inspiration_roles"] = [role]
+    rows = [child, row("a"), row("b"), row("c")]
+    assert export_history_jsonl(rows)
+    metadata["secondary_parent_ids"] = ["c"]
+    with pytest.raises(TraceExportError, match="secondary"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("fields", [
+    {"kind": "crossover"},
+    {"kind": "crossover", "partner": "b", "secondary_parent_id": "b"},
+    {"kind": "crossover", "fallback_reason": "no_candidate_partners", "secondary_parent_id": "b"},
+])
+def test_invalid_crossover_partner_evidence(fields):
+    from libreevolve.core.mutation_operators import CROSSOVER_DECISION_SCHEMA
+
+    metadata = {"crossover_decision": {"schema": CROSSOVER_DECISION_SCHEMA, **fields}}
+    with pytest.raises(TraceExportError, match="secondary"):
+        export_history_jsonl([row("child", "a", metadata=metadata), row("a"), row("b")])
+
+
+@pytest.mark.parametrize("source", ["stored", "validation"])
+def test_malformed_seed_digest_is_not_missing(source):
+    validation = {"pinned_workspace_sha256": "a" * 64}
+    seed = row("root", metadata={"seed_validation": validation})
+    stored = record_lineage(seed)
+    if source == "stored":
+        stored["seed_digest"] = []
+    else:
+        validation["pinned_workspace_sha256"] = ""
+    with pytest.raises(TraceExportError, match="seed"):
+        export_history_jsonl([seed])

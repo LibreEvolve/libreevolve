@@ -69,18 +69,29 @@ in memory. Each `libreevolve.trace_projection.v1` row represents one program,
 including roots. Program IDs, root IDs, parent IDs, file IDs and metric IDs are
 opaque, deterministic labels local to the complete input. Sorting by original
 identity assigns these labels; adding a program, file or metric can renumber
-them. They are not cross-run identities. The complete graph is checked before
-any string is returned: duplicate identities, invalid or absent parents, cycles,
-and conflicts in supplied parent, ancestry, root, identity, generation or call
-evidence are errors. Missing legacy ancestry is derived from the parent graph.
+them. They are not cross-run identities.
+
+The file reader rejects repeated JSON field names, including in nested objects.
+Before returning any rows, the exporter checks the complete graph for duplicate
+identities, invalid or absent parents, cycles and conflicting lineage evidence.
+It derives missing legacy ancestry from the primary parent graph. When both
+are present, a seed's recorded `seed_digest` must match
+`metadata.seed_validation.pinned_workspace_sha256`.
+
 Parent IDs supplied in `metadata.parent_selection.selected_program_id` and
 `metadata.causal_reward_baseline.parent_id` must match the history parent.
 This also applies to every parent-role ID in a v1
 `metadata.prompt_diagnostics.prompt_context_snapshot` and to
 `primary_parent_id` in a v1 `metadata.prompt_diagnostics.crossover_context` or
-`metadata.crossover_decision`. A crossover can name a distinct secondary
-parent. If supplied, `metadata.archive_admission.program_id` must match the
-history row ID.
+`metadata.crossover_decision`. If supplied, `metadata.archive_admission.program_id`
+must match the history row ID.
+
+A v1 crossover must identify the same partner across the decision, prompt
+context, `metadata.secondary_parent_ids` and any `secondary_parent` roles
+that name it. Secondary parents must be distinct from the primary parent
+and child and belong to the same or an earlier generation. Point-mutation
+fallbacks have no secondary parent. Only the primary parent determines the
+exported `parent_id` and `root_id`.
 
 For a cache hit, the v1 `metadata.duplicate_work_lineage.attempt` describes
 the current proposal. Its supplied program ID, parent, full ancestor chain
@@ -96,10 +107,16 @@ its backend.
 
 Each inspiration must identify another program from the same or an earlier
 generation, regardless of input row order. Recorded positions must count
-from zero in sequence and match the sampled order when supplied. The exporter
-also checks references in inspiration roles, v1 metric diversity records and
-v1 snapshot entries, including omitted inspirations. A snapshot may be
-truncated or appear without a selection record.
+from zero in sequence. All full `selected_program_ids` lists in the selection
+and both v1 metric diversity records must agree in order with each other and
+with recorded inspirations. A `visible_program_ids` list may be partial.
+
+For each inspiration, a known recorded `prompt_visible` must agree with the
+v1 prompt snapshot. Any `included: true` entry for that inspiration counts
+as visible. A truncated snapshot leaves visibility unknown for missing IDs.
+The cycle check combines primary and secondary parents with all inspiration
+references, including those found only in roles, metric diversity records
+or snapshots, even when omitted from the rendered prompt.
 
 Recorded `prompt_program_id` and `prompt_sha256` must agree with
 `metadata.prompt_program_id` and `metadata.prompt_diagnostics.prompt_sha256`

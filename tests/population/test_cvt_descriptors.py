@@ -453,3 +453,78 @@ def test_evaluator_rejects_invalid_descriptor_space_declaration(make_problem):
     problem = make_problem(_validator("[1.0]"))
     with pytest.raises(ValueError):
         CascadeEvaluator(problem, descriptor_space={"a": [1.0, 0.0]})
+
+
+def _two_cell_archive():
+    archive = CVTArchive({"x": [0, 1]}, 2, seed=0)
+    programs = [_program("left", 0.5, [0.0]), _program("right", 0.6, [1.0])]
+    for program in programs:
+        assert archive.add(program)["admitted"]
+    assert archive.insertion_cell("left") != archive.insertion_cell("right")
+    return archive, {p.id: p for p in programs}
+
+
+def test_restore_rejects_duplicate_identity_atomically():
+    archive, programs = _two_cell_archive()
+    snapshot = archive.state_snapshot()
+    corrupted = dict(snapshot, cells=[dict(row) for row in snapshot["cells"]])
+    corrupted["cells"][1]["program_id"] = corrupted["cells"][0]["program_id"]
+    with pytest.raises(ValueError, match="duplicat"):
+        archive.restore_state_snapshot(corrupted, programs)
+    assert archive.state_snapshot() == snapshot
+    assert archive.coverage() == 1.0
+    for row in snapshot["cells"]:
+        assert archive.insertion_cell(row["program_id"]) == row["cell"]
+        assert archive.insertion_descriptors(row["program_id"]) == row["descriptors"]
+
+
+@pytest.mark.parametrize("bad_id", [None, 7, True, [], {}])
+def test_restore_rejects_invalid_identity_atomically(bad_id):
+    archive, programs = _two_cell_archive()
+    snapshot = archive.state_snapshot()
+    corrupted = dict(snapshot, cells=[dict(row) for row in snapshot["cells"]])
+    corrupted["cells"][1]["program_id"] = bad_id
+    with pytest.raises(ValueError, match="program_id"):
+        archive.restore_state_snapshot(corrupted, programs)
+    assert archive.state_snapshot() == snapshot
+    assert archive.coverage() == 1.0
+    for row in snapshot["cells"]:
+        assert archive.insertion_cell(row["program_id"]) == row["cell"]
+        assert archive.insertion_descriptors(row["program_id"]) == row["descriptors"]
+
+
+def test_restore_rejects_mismatched_program_identity_atomically():
+    archive, programs = _two_cell_archive()
+    snapshot = archive.state_snapshot()
+    programs[snapshot["cells"][1]["program_id"]] = _program("other", 0.9, [1.0])
+    with pytest.raises(ValueError, match="program_id"):
+        archive.restore_state_snapshot(snapshot, programs)
+    assert archive.state_snapshot() == snapshot
+    assert archive.coverage() == 1.0
+    for row in snapshot["cells"]:
+        assert archive.insertion_cell(row["program_id"]) == row["cell"]
+        assert archive.insertion_descriptors(row["program_id"]) == row["descriptors"]
+
+
+def test_duplicate_occupied_id_preserves_coordinates_and_diagnostics():
+    archive = CVTArchive({"x": [0, 1]}, 2, seed=0)
+    original = _program("same", 0.5, [0.0])
+    archive.add(original)
+    snapshot = archive.state_snapshot()
+    original.evaluation["metadata"]["descriptors"] = [1.0]
+    invalid = archive.add(_program("same", 0.9))
+    assert invalid["reason"] == "missing_descriptors"
+    event = archive.add(_program("same", 0.9, [1.0]))
+    assert not event["admitted"]
+    assert event["reason"] == "duplicate_program_id"
+    assert archive.state_snapshot() == snapshot
+    assert archive.insertion_cell("same") == snapshot["cells"][0]["cell"]
+    assert archive.insertion_descriptors("same") == {"x": 0.0}
+    same_cell = archive.add(_program("same", 0.9, [0.1]))
+    assert not same_cell["admitted"]
+    assert archive.state_snapshot() == snapshot
+    replacement = _program("new", 0.9, [0.0])
+    assert archive.add(replacement)["reason"] == "cell_replaced"
+    restored = CVTArchive({"x": [0, 1]}, 2, seed=0)
+    restored.restore_state_snapshot(archive.state_snapshot(), {"new": replacement})
+    assert restored.state_snapshot() == archive.state_snapshot()

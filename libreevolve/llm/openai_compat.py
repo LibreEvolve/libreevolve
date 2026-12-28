@@ -14,11 +14,13 @@ network access and without the optional ``libreevolve[providers]`` extra.
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from libreevolve.llm.client_context import (
     validate_client_context_label,
@@ -38,6 +40,8 @@ PROVIDERS_INSTALL_HINT = "pip install 'libreevolve[providers]'"
 MAX_STOP_SEQUENCES = 4
 _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
 _GPT_5_VERSION_RE = re.compile(r"^gpt-5(?:[.-](\d+))?(?:[-.:/].*)?$")
+OPENAI_COMPAT_FLAVORS = frozenset({"generic", "vllm", "sglang", "llamacpp"})
+_DNS_LABEL_RE = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 
 
 class OpenAIConfigurationError(ValueError):
@@ -269,6 +273,88 @@ def validate_api_key_env_name(value: object) -> str:
     return value
 
 
+def validate_openai_compat_endpoint(base_url: object) -> tuple[str, bool]:
+    """Validate an explicit compatible-server URL and identify literal loopback."""
+    try:
+        url = validate_endpoint_url(base_url, field="base_url")
+        parsed = urlsplit(url)
+        authority = parsed.netloc
+        host = parsed.hostname
+        if not host or "@" in authority or "\\" in authority or "%" in host:
+            raise ValueError
+        if authority.startswith("["):
+            match = re.fullmatch(r"\[([^\]]+)\](?::([0-9]+))?", authority)
+            if match is None:
+                raise ValueError
+            address = ipaddress.IPv6Address(host)
+            loopback = address == ipaddress.IPv6Address("::1")
+        else:
+            match = re.fullmatch(r"([^:]+)(?::([0-9]+))?", authority)
+            if match is None:
+                raise ValueError
+            try:
+                address = ipaddress.IPv4Address(host)
+            except ValueError:
+                labels = host.split(".")
+                if (
+                    len(host) > 253
+                    or any(_DNS_LABEL_RE.fullmatch(label) is None for label in labels)
+                    or all(label.isdigit() or label.lower().startswith("0x") for label in labels)
+                ):
+                    raise ValueError from None
+                loopback = host.lower() == "localhost"
+            else:
+                loopback = address.is_loopback
+        if parsed.scheme == "http" and not loopback:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise OpenAIConfigurationError(
+            "base_url must be a complete, credential-free HTTPS URL or a loopback HTTP URL"
+        ) from None
+    return url, loopback
+
+
+def resolve_openai_compat_client_settings(
+    *,
+    base_url: str,
+    provider_flavor: str = "generic",
+    allow_empty_local_api_key: bool = False,
+    api_key_env: str = DEFAULT_OPENAI_API_KEY_ENV,
+    organization: str | None = None,
+    project: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> OpenAIClientSettings:
+    """Resolve an explicit compatible endpoint without constructing an SDK client.
+
+    Opting in to local no-key mode always supplies a placeholder, and never
+    reads the configured credential from the environment.
+    """
+    if not isinstance(provider_flavor, str) or provider_flavor not in OPENAI_COMPAT_FLAVORS:
+        raise OpenAIConfigurationError("provider_flavor must be generic, vllm, sglang, or llamacpp")
+    if not isinstance(allow_empty_local_api_key, bool):
+        raise OpenAIConfigurationError("allow_empty_local_api_key must be a boolean")
+    url, loopback = validate_openai_compat_endpoint(base_url)
+    if allow_empty_local_api_key and not loopback:
+        raise OpenAIConfigurationError("allow_empty_local_api_key requires a loopback endpoint")
+    api_key_env = validate_api_key_env_name(api_key_env)
+    env = os.environ if environ is None else environ
+    if allow_empty_local_api_key:
+        local_env = {api_key_env: "local-placeholder"}  # pragma: allowlist secret
+        for name in (OPENAI_ORGANIZATION_ENV, OPENAI_PROJECT_ENV):
+            if name != api_key_env:
+                value = env.get(name)
+                if value is not None:
+                    local_env[name] = value
+        env = local_env
+    return resolve_openai_client_settings(
+        api_key_env=api_key_env,
+        base_url=url,
+        organization=organization,
+        project=project,
+        environ=env,
+    )
+
+
 def resolve_openai_client_settings(
     *,
     api_key_env: str = DEFAULT_OPENAI_API_KEY_ENV,
@@ -283,7 +369,9 @@ def resolve_openai_client_settings(
     accepted as an argument. ``base_url`` falls back to ``OPENAI_BASE_URL``
     so OpenAI-compatible servers can be selected without code changes.
     Explicit arguments win over environment values for the endpoint,
-    organization and project.
+    organization and project. A credential variable that shares a public
+    setting name requires an explicit value for that setting, preventing
+    the SDK from reading the credential as a fallback.
     """
     env = os.environ if environ is None else environ
     api_key_env = validate_api_key_env_name(api_key_env)
@@ -300,9 +388,22 @@ def resolve_openai_client_settings(
             f"{api_key_env} contains surrounding whitespace or line breaks"
         )
 
-    resolved_base_url = base_url if base_url is not None else _env_value(env, OPENAI_BASE_URL_ENV)
-    resolved_org = organization if organization is not None else _env_value(env, OPENAI_ORGANIZATION_ENV)
-    resolved_project = project if project is not None else _env_value(env, OPENAI_PROJECT_ENV)
+    def public_setting(explicit: str | None, name: str) -> str | None:
+        if explicit is not None:
+            return explicit
+        if name == api_key_env:
+            raise OpenAIConfigurationError(
+                f"{name} is also the credential variable; set the corresponding "
+                "client setting explicitly or choose a different api_key_env"
+            )
+        value = env.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    resolved_base_url = public_setting(base_url, OPENAI_BASE_URL_ENV)
+    resolved_org = public_setting(organization, OPENAI_ORGANIZATION_ENV)
+    resolved_project = public_setting(project, OPENAI_PROJECT_ENV)
     try:
         if resolved_base_url is not None:
             resolved_base_url = validate_endpoint_url(resolved_base_url, field="base_url")
@@ -319,10 +420,3 @@ def resolve_openai_client_settings(
         organization=resolved_org,
         project=resolved_project,
     )
-
-
-def _env_value(env: Mapping[str, str], name: str) -> str | None:
-    value = env.get(name)
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    return None

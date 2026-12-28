@@ -428,6 +428,37 @@ def _resign(data):
     data["records_sha256"] = ms._sha256(ms._canonical_json(data["records"]))
 
 
+@pytest.mark.parametrize("mode", ["direct", "file"])
+@pytest.mark.parametrize("corruption,code", [("empty", "bad_record"), ("duplicate", "duplicate_record_id")])
+def test_restore_rejects_unrestorable_identities(tmp_path, mode, corruption, code):
+    data = _system_with_memories().to_snapshot()
+    records = data["records"]
+    if corruption == "empty":
+        records[0]["record_id"] = ""
+    else:
+        records.append(dict(records[0]))
+    _resign(data)
+    path = tmp_path / "memory.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(MemoryCorruptRecordError) as caught:
+        if mode == "direct":
+            MemorySystem.from_snapshot(data)
+        else:
+            MemorySystem.load(path)
+    assert caught.value.code == code
+    assert records[0]["text"] not in str(caught.value)
+    assert path.read_bytes() == before
+
+
+def test_repeated_observation_keeps_new_record_id_and_deduplicates():
+    system = MemorySystem()
+    added = system.observe(_success())
+    assert added and all(record.record_id for record in added)
+    assert system.observe(_success()) == ()
+    assert system.store.records() == tuple(sorted(added, key=lambda r: (r.step, r.record_id)))
+
+
 def test_load_rejects_digest_mismatch(tmp_path):
     path = _tamper(tmp_path, lambda d: d["records"][0].__setitem__("text", "edited"))
     with pytest.raises(MemoryCorruptRecordError) as caught:

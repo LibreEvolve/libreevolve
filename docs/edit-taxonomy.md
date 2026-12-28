@@ -86,12 +86,19 @@ its primary file. When both `code` and a file map are saved, `code` must
 match the primary file (defaulting to `main.py` for unversioned rows without
 a primary). Only unversioned rows can fall back to `code` alone.
 The seed's recorded file list, file count and primary file must agree with
-the saved source whenever supplied. The exporter never reads the current
+the saved source whenever supplied, including the legacy primary default
+when checking `code`. Each supplied v1 evaluation cache or duplicate-work
+attempt digest must match the current row's primary path, text files and
+static file metadata. A cache hit's `stored_workspace_sha256` describes the
+original evaluation and may differ. The exporter never reads the current
 workspace as a replacement and does not execute candidate code.
 
 Each chronological step contains unified file diffs, the existing rule-based
 edit classification, a fitness delta, and deltas for finite numeric metrics
-present on both sides. Deltas subtract the parent value from the child value.
+present on both sides. Fitness and shared metrics must agree with any
+copies in the saved evaluation. Legacy evaluations may omit these fields,
+and history may include additional derived metrics. Deltas subtract the
+parent value from the child value.
 Integer pairs retain exact differences. Floating-point differences are rounded
 to nine decimal places. If float subtraction overflows, the exporter computes
 the exact difference and writes it as an integer. Matching names alone do not

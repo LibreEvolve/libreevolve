@@ -540,3 +540,91 @@ def test_legacy_primary_defaults_to_main_when_code_and_files_are_saved(tmp_path)
     item["files"] = {"other.py": "ok"}
     with pytest.raises(LineageExportError, match="source"):
         build_export(saved(tmp_path, [item]))
+
+
+@pytest.mark.parametrize("evidence, index, damage", [
+    ("metadata", 1, "helper"),
+    ("evaluation", 1, "helper"),
+    ("attempt", 1, "helper"),
+    ("metadata", 0, "static"),
+    ("evaluation", 2, "content"),
+    ("metadata", 1, "digest"),
+])
+def test_current_workspace_digest(tmp_path, evidence, index, damage):
+    from libreevolve.core.candidate import CandidateWorkspace
+    from libreevolve.core.database import DUPLICATE_WORK_LINEAGE_SCHEMA
+    from libreevolve.core.loop import _workspace_sha256
+
+    workspace = CandidateWorkspace({"main.py": "import helper", "helper.py": "# café",
+                                    "data.bin": b"\x00\xff"})
+    rows = [row("seed", None, 0, dict(workspace.files)),
+            row("middle", "seed", 1, dict(workspace.files)),
+            row("win", "middle", 2, dict(workspace.files))]
+    item = rows[index]
+    item.update(primary_file="main.py", code="import helper",
+                static_files=list(workspace.static_files))
+    digest = _workspace_sha256(workspace)
+    cache = {"schema": "libreevolve.evaluation_cache_record.v1",
+             "workspace_sha256": digest, "cache_hit": True,
+             "stored_workspace_sha256": "0" * 64}
+    if evidence == "attempt":
+        item["metadata"]["duplicate_work_lineage"] = {
+            "schema": DUPLICATE_WORK_LINEAGE_SCHEMA,
+            "attempt": {"workspace_sha256": digest},
+            "original_evaluation": {"workspace_sha256": "0" * 64},
+        }
+    else:
+        container = item if evidence == "metadata" else item["evaluation"]
+        container["metadata"]["evaluation_cache"] = cache
+    run = tmp_path / "run"
+    run.mkdir()
+    assert all(not step["files"] for step in build_export(saved(run, rows))["steps"])
+    if damage == "helper":
+        del item["files"]["helper.py"]
+    elif damage == "static":
+        del item["static_files"]
+    elif damage == "content":
+        item["files"]["helper.py"] = "changed"
+    else:
+        item["evaluation"]["metadata"]["evaluation_cache"] = dict(cache, workspace_sha256=None)
+    (run / "history.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="workspace"):
+        write_export(run, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("field", ["fitness", "speed", "flag"])
+def test_evaluation_copies_after_binding(tmp_path, index, field):
+    rows = [row("seed", None, 0, {"x": "a"}, 0.5, {"speed": 2, "flag": True}),
+            row("win", "seed", 1, {"x": "b"}, 0.6, {"speed": 3, "flag": True})]
+    for i, item in enumerate(rows):
+        item["evaluation"].update(fitness=item["fitness"], metrics=dict(item["metrics"]))
+        item["metrics"]["derived"] = i
+    run = tmp_path / "run"
+    run.mkdir()
+    step = build_export(saved(run, rows))["steps"][0]
+    assert step["fitness_delta"] == 0.1
+    assert step["metric_deltas"] == {"speed": 1, "derived": 1}
+    if field == "fitness":
+        rows[index]["fitness"] = 0.9
+    else:
+        rows[index]["metrics"][field] = 1
+    (run / "history.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="conflicting"):
+        write_export(run, out)
+    assert not out.exists()
+
+
+def test_legacy_seed_inventory_uses_code_primary(tmp_path):
+    seed = row("win", None, 0, {"main.py": "ok", "helper.py": "other"})
+    seed["code"] = "ok"
+    seed["metadata"]["primary_file"] = "helper.py"
+    run = tmp_path / "run"
+    run.mkdir()
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="primary"):
+        write_export(saved(run, [seed]), out)
+    assert not out.exists()

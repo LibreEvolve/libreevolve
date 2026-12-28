@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import difflib
 from fractions import Fraction
+import hashlib
 from io import StringIO
 import json
 import math
@@ -44,6 +45,13 @@ def _object(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _effective_primary(row: dict) -> str | None:
+    primary = row.get("primary_file")
+    if primary is None and "code" in row:
+        return "main.py"
+    return primary
+
+
 def _sources(row: dict) -> dict[str, str]:
     versioned = "record_schema" in row or "schema_version" in row
     files = row.get("files")
@@ -56,7 +64,7 @@ def _sources(row: dict) -> dict[str, str]:
         if (versioned or primary is not None) and (not isinstance(primary, str) or primary not in files):
             raise LineageExportError(f"unavailable source for {row['id']!r}")
         if "code" in row:
-            code_primary = primary if primary is not None else "main.py"
+            code_primary = _effective_primary(row)
             if code_primary not in files or row["code"] != files[code_primary]:
                 raise LineageExportError(f"conflicting source for {row['id']!r}")
         return dict(files)
@@ -64,8 +72,8 @@ def _sources(row: dict) -> dict[str, str]:
         raise LineageExportError(f"unavailable source for {row['id']!r}")
     code = row.get("code")
     if isinstance(code, str):
-        primary = row.get("primary_file") or "main.py"
-        if isinstance(primary, str):
+        primary = _effective_primary(row)
+        if isinstance(primary, str) and primary:
             return {primary: code}
     raise LineageExportError(f"unavailable source for {row['id']!r}")
 
@@ -83,10 +91,60 @@ def _check_seed_inventory(seed: dict, files: dict[str, str]) -> None:
             raise LineageExportError(f"conflicting source file count for {seed['id']!r}")
     if "primary_file" in metadata:
         primary = metadata["primary_file"]
-        saved_primary = seed.get("primary_file")
+        saved_primary = _effective_primary(seed)
         if (not isinstance(primary, str) or primary not in files
                 or (saved_primary is not None and primary != saved_primary)):
             raise LineageExportError(f"conflicting primary source file for {seed['id']!r}")
+
+
+def _check_workspace(row: dict, files: dict[str, str]) -> None:
+    metadata = _object(row.get("metadata"))
+    evaluation_metadata = _object(_object(row.get("evaluation")).get("metadata"))
+    digests = []
+    for container in (metadata, evaluation_metadata):
+        cache = _object(container.get("evaluation_cache"))
+        if (cache.get("schema") == "libreevolve.evaluation_cache_record.v1"
+                and "workspace_sha256" in cache):
+            digests.append(cache["workspace_sha256"])
+    # A cache hit can reuse a different workspace. Only check the attempt.
+    duplicate = _object(metadata.get(DUPLICATE_WORK_LINEAGE_METADATA_KEY))
+    if duplicate.get("schema") == DUPLICATE_WORK_LINEAGE_SCHEMA:
+        attempt = _object(duplicate.get("attempt"))
+        if "workspace_sha256" in attempt:
+            digests.append(attempt["workspace_sha256"])
+    if not digests:
+        return
+
+    static = row.get("static_files", [])
+    if not isinstance(static, list) or not all(isinstance(item, dict) for item in static):
+        raise LineageExportError(f"invalid static workspace metadata for {row['id']!r}")
+    # Match core.loop._workspace_sha256 without normalizing saved paths or contents.
+    payload = {
+        "primary_file": _effective_primary(row) or "main.py",
+        "files": [[path, files[path]] for path in sorted(files)],
+        "static_files": static,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    actual = hashlib.sha256(encoded).hexdigest()
+    if any(digest != actual for digest in digests):
+        raise LineageExportError(f"conflicting workspace source digest for {row['id']!r}")
+
+
+def _check_scores(row: dict) -> None:
+    evaluation = _object(row.get("evaluation"))
+    if "fitness" in row and "fitness" in evaluation:
+        if not _same_score(row["fitness"], evaluation["fitness"]):
+            raise LineageExportError(f"conflicting fitness for {row['id']!r}")
+    metrics = _object(row.get("metrics"))
+    evaluated = _object(evaluation.get("metrics"))
+    for key in metrics.keys() & evaluated.keys():
+        if not _same_score(metrics[key], evaluated[key]):
+            raise LineageExportError(f"conflicting metric {key!r} for {row['id']!r}")
+
+
+def _same_score(a: object, b: object) -> bool:
+    # JSON booleans compare equal to 0 and 1 in Python but never produce deltas.
+    return isinstance(a, bool) == isinstance(b, bool) and a == b
 
 
 def _delta(a: object, b: object) -> int | float | None:
@@ -270,10 +328,14 @@ def build_export(run_dir: str | Path) -> dict:
     if any(a["generation"] > b["generation"] for a, b in zip(chain, chain[1:])):
         raise LineageExportError("ancestor generation is later than child generation")
     ids = []
+    sources = []
     for row in chain:
         _check_lineage(row, ids)
         ids.append(row["id"])
-    sources = [_sources(row) for row in chain]
+        files = _sources(row)
+        _check_workspace(row, files)
+        _check_scores(row)
+        sources.append(files)
     _check_seed_inventory(chain[0], sources[0])
     try:
         computed = compute_validator_boundary_binding(root, manifest, rows, winner)

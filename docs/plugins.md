@@ -132,6 +132,28 @@ ttt_rl` runs with `opt_in` false and collects nothing. `TTTRLPlugin` is not
 re-exported from `libreevolve.plugins`; import it from
 `libreevolve.plugins.ttt_rl`.
 
+## Internal synthetic diagnostics
+
+`GZeroCoevolutionPlugin` in `libreevolve.plugins.gzero_coevolution` is an
+experimental Python-only hook, not a registry entry. Its caller injects a
+zero-argument proposer returning a list of `{ "case": str, "hint": str }`
+objects and a generator accepting `(case, hint_or_none, probe)`. The generator
+returns a Boolean for `pass`, `fail`, and `case` probes. The first two are
+scripted controls expected to return true and false; each probe is repeated
+under each hint condition. A case is rejected when controls fail, labels are
+invalid, or repeats disagree. Callbacks must use synthetic public material and
+implement the control probes; the plugin does not send candidate or held-out
+material to them. Callbacks are trusted code, not a sandbox.
+
+The hook bounds the number of proposals processed per evaluation and the length
+of each case and hint. Metadata contains only counts, coverage (paired cases
+divided by all proposed cases, including rejected and excess cases), and mean
+paired hinted-minus-unhinted pseudo-label difference. An empty denominator
+produces a null difference and zero coverage. Counts reset at run start.
+Controls detect obvious constant or inconsistent labels but cannot establish
+that pseudo-labels are correct. The plugin returns the evaluator score unchanged,
+retains no raw responses or cases, and performs no model requests or training.
+
 ## Third-party plugins
 
 The `entry_point` kind loads a `PluginBase` subclass that another installed

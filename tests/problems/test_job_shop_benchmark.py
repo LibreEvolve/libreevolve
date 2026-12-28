@@ -2,6 +2,7 @@ from fractions import Fraction
 import math
 import random
 
+import numpy as np
 import pytest
 
 from libreevolve.problems.benchmarks.job_shop import (
@@ -72,6 +73,20 @@ def test_reject_invalid_priorities(bad):
     instance = Instance((((0, 1),),), (1,), 1)
     with pytest.raises(ValueError, match='priority'):
         simulate(instance, lambda *args: bad)
+
+
+@pytest.mark.parametrize("lower,higher", [
+    (np.float64(2**53), 2**53 + 1),
+    (np.float64(2**53), Fraction(2**53 * 3 + 1, 3)),
+    (np.float32(2**24), 2**24 + 1),
+    (np.int64(2**53), 2**53 + 1),
+])
+def test_mixed_priority_types_preserve_exact_order(lower, higher):
+    instance = Instance((((0, 3), (1, 2)), ((0, 1), (1, 4))), (0, 1), 2)
+    result = simulate(instance, lambda duration, remaining, load, index, due: (lower, higher)[due])
+    assert result.schedule[0].job == 1
+    assert result.makespan == 7
+    assert_schedule(instance, result)
 
 
 def test_large_fraction_priorities_preserve_exact_order():

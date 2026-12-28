@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 from numbers import Rational, Real
 import random
@@ -137,7 +138,15 @@ def simulate(instance: Instance, priority: Priority) -> ScheduleResult:
                     valid = False
                 if not valid:
                     raise ValueError("priority must be a finite real number")
-                choices.append((value, -ready[job], -job))
+                if isinstance(value, Rational):
+                    key = Fraction(int(value.numerator), int(value.denominator))
+                else:
+                    # NumPy scalars can compare inaccurately with large integers.
+                    # Use their own ratio to preserve their represented value.
+                    ratio = getattr(value, "as_integer_ratio", None)
+                    numerator, denominator = (ratio() if ratio else float(value).as_integer_ratio())
+                    key = Fraction(int(numerator), int(denominator))
+                choices.append((key, -ready[job], -job))
             if choices:
                 _, _, negative_job = max(choices)
                 job = -negative_job

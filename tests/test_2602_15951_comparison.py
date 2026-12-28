@@ -104,7 +104,7 @@ def test_staging_excludes_directory_symlinks(tmp_path):
 
 
 def validate(record):
-    manifest_hash, manifest_name = (REFERENCE / "SHA256SUMS").read_text().split()
+    manifest_hash, manifest_name = (REFERENCE / "SHA256SUMS").read_text(encoding="utf-8").split()
     assert record["reference"] == {
         "edition": "2506.13131v1",
         "pdf": manifest_name,
@@ -114,8 +114,8 @@ def validate(record):
     }
     assert re.fullmatch(r"[0-9a-f]{64}", manifest_hash)
     assert manifest_name == record["reference"]["edition"] + ".pdf"
-    source = (REFERENCE / "source.md").read_text()
-    methods = (REFERENCE / "methods-results.md").read_text()
+    source = (REFERENCE / "source.md").read_text(encoding="utf-8")
+    methods = (REFERENCE / "methods-results.md").read_text(encoding="utf-8")
     assert record["reference"]["edition"] in source
     assert record["reference"]["edition"] in methods
     for key in ("source", "methods", "manifest"):
@@ -136,9 +136,9 @@ def validate(record):
 
 
 def test_actual_record_and_local_markdown_links():
-    record = json.loads(RECORD.read_text())
+    record = json.loads(RECORD.read_text(encoding="utf-8"))
     validate(record)
-    markdown = MARKDOWN.read_text()
+    markdown = MARKDOWN.read_text(encoding="utf-8")
     for topic in TOPICS:
         assert topic in markdown.lower()
     for target in re.findall(r"\]\(([^)]+)\)", markdown):
@@ -148,7 +148,7 @@ def test_actual_record_and_local_markdown_links():
 
 @pytest.mark.parametrize("mutation", ["missing", "duplicate", "edition", "manifest", "equivalence", "unsupported_claim"])
 def test_rejects_invalid_comparison(mutation):
-    record = copy.deepcopy(json.loads(RECORD.read_text()))
+    record = copy.deepcopy(json.loads(RECORD.read_text(encoding="utf-8")))
     if mutation == "missing":
         record["topics"].pop()
     elif mutation == "duplicate":
@@ -163,3 +163,15 @@ def test_rejects_invalid_comparison(mutation):
         record["topics"][0]["comparison_2602"] = "The systems use the same evaluator."
     with pytest.raises(AssertionError):
         validate(record)
+
+
+def test_comparison_checks_with_cp932_default(monkeypatch):
+    original_read_text = Path.read_text
+
+    def read_text_with_cp932_default(self, encoding=None, errors=None):
+        return original_read_text(self, encoding=encoding or "cp932", errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", read_text_with_cp932_default)
+    test_actual_record_and_local_markdown_links()
+    for mutation in ("missing", "duplicate", "edition", "manifest", "equivalence", "unsupported_claim"):
+        test_rejects_invalid_comparison(mutation)

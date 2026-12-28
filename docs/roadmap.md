@@ -204,8 +204,23 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: a staged local evaluator cascade (`core/evaluator.py`) and
   fresh-subprocess candidate verification on named training and held-out cases
-  (`alpha_verify_worker.py`). Local subprocess execution has host access and is
-  not a security sandbox.
+  (`alpha_verify_worker.py`).
+  Validator allowlists reject the following variables case-insensitively.
+  The environment builder also filters them for direct callers.
+  - Python: `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONBREAKPOINT`,
+    `PYTHONINSPECT`, `PYTHONWARNINGS`, `PYTHON_PRESITE`, `PYTHONPLATLIBDIR`,
+    `PYTHONPYCACHEPREFIX`, `PYTHONEXECUTABLE`, `__PYVENV_LAUNCHER__`.
+  - Linux: `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`.
+  - macOS: `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `DYLD_FRAMEWORK_PATH`,
+    `DYLD_FALLBACK_LIBRARY_PATH`, `DYLD_FALLBACK_FRAMEWORK_PATH`,
+    `DYLD_VERSIONED_LIBRARY_PATH`, `DYLD_VERSIONED_FRAMEWORK_PATH`,
+    `DYLD_IMAGE_SUFFIX`, `DYLD_ROOT_PATH`.
+
+  The builder sets `PYTHONNOUSERSITE=1` and `PYTHONDONTWRITEBYTECODE=1`.
+  The alpha and reference verification workers use `-I -B` to disable the user
+  site and bytecode writes even when Python ignores environment settings.
+  Local subprocess execution is not a security sandbox. Candidates and validators
+  retain access to host files and the network with the user's permissions.
 - Available today: optional `depends_on` stage graphs
   (`core/stage_scheduler.py`). Stages run one at a time in dependency order,
   and a failing stage prunes every stage that has not started yet. See

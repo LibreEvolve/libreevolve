@@ -14,8 +14,9 @@ def fixtures(tmp_path):
         candidate = {"title": f"Imaginary title {n}", "authors": ["A Example", "B Example"], "doi": f"10.1234/example-{n}", "edition": "1"}
         raw = json.dumps({"message": {"title": [candidate["title"]], "author": [{"given": "A", "family": "Example"}, {"given": "B", "family": "Example"}], "DOI": candidate["doi"], "edition-number": "1"}}).encode()
         (tmp_path / ident).write_bytes(raw)
-        expected[ident] = {"doi": f"10.1234/example-{n}", "edition": "1"}
-        records.append({"id": ident, "identity": {"status": "verified", "candidate": candidate, "receipt": {"url": "https://api.crossref.org/works/" + candidate["doi"], "sha256": hashlib.sha256(raw).hexdigest()}, "path": ident}, "license": {"status": "verified", "declared": "fictional license", "evidence": "fictional license"}})
+        expected[ident] = {"doi": f"10.1234/example-{n}", "edition": "1",
+                           "license_evidence": f"fictional license {n}"}
+        records.append({"id": ident, "identity": {"status": "verified", "candidate": candidate, "receipt": {"url": "https://api.crossref.org/works/" + candidate["doi"], "sha256": hashlib.sha256(raw).hexdigest()}, "path": ident}, "license": {"status": "verified", "declared": f"fictional license {n}"}})
     return expected, records
 
 
@@ -24,6 +25,7 @@ def test_matches_and_deterministic_unresolved(tmp_path):
     report = bibliography(expected, records, tmp_path, expected_count=53)
     assert report["ok"] and report["verified_count"] == 53 and not report["unresolved"]
     records[3]["identity"] = {"status": "unresolved", "reason": "No record"}
+    del expected["fictional-02"]["license_evidence"]
     records[2]["license"] = {"status": "unresolved", "reason": "No evidence"}
     report = bibliography(expected, records, tmp_path, 53)
     assert report["ok"] and report["verified_count"] == 51
@@ -42,7 +44,7 @@ def test_contradictions_and_missing_evidence(tmp_path, change):
     if change == "doi": identity["candidate"]["doi"] = "10.1234/other"
     if change == "endpoint": identity["receipt"]["url"] = "https://example.invalid/"
     if change == "digest": identity["receipt"]["sha256"] = "0" * 64
-    if change == "license": row["license"]["evidence"] = "different license"
+    if change == "license": expected[row["id"]]["license_evidence"] = "different license"
     if change == "absent": identity["path"] = "missing"
     if change == "malformed": (tmp_path / row["id"]).write_bytes(b"not json")
     report = bibliography(expected, records, tmp_path, 53)
@@ -81,3 +83,38 @@ def test_complete_citation_substitution_and_expected_edition(tmp_path):
     report = bibliography(expected, records, tmp_path, 53)
     assert not report["ok"] and report["verified_count"] == 52
     assert "fictional-00: identity: expected identity mismatch" in report["errors"]
+
+
+def test_record_cannot_supply_its_own_license_evidence(tmp_path):
+    expected, records = fixtures(tmp_path)
+    records[0]["license"] = {"status": "verified", "declared": "other", "evidence": "other"}
+    report = bibliography(expected, records, tmp_path)
+    assert not report["ok"] and report["verified_count"] == 52
+    assert report["errors"] == ["fictional-00: license: invalid verified license fields"]
+
+
+def test_license_only_swap(tmp_path):
+    expected, records = fixtures(tmp_path)
+    records[0]["license"], records[1]["license"] = records[1]["license"], records[0]["license"]
+    report = bibliography(expected, records[::-1], tmp_path)
+    assert not report["ok"] and report["verified_count"] == 51
+    assert report["errors"] == [
+        "fictional-00: license: license mismatch",
+        "fictional-01: license: license mismatch",
+    ]
+
+
+def test_verified_license_requires_independent_evidence(tmp_path):
+    expected, records = fixtures(tmp_path)
+    del expected["fictional-00"]["license_evidence"]
+    report = bibliography(expected, records, tmp_path)
+    assert not report["ok"] and report["verified_count"] == 52
+    assert report["errors"] == ["fictional-00: license: missing license evidence"]
+
+
+@pytest.mark.parametrize("bad", [None, 1, "", " ", " padded"])
+def test_invalid_license_pin(tmp_path, bad):
+    expected, records = fixtures(tmp_path)
+    expected["fictional-00"]["license_evidence"] = bad
+    with pytest.raises(ValueError, match="license evidence"):
+        bibliography(expected, records, tmp_path)

@@ -1,8 +1,8 @@
 """Offline byte audit and separate bibliography comparison.
 
 ``bibliography(expected, records, base, expected_count=None)`` accepts a
-nonempty mapping of expected IDs to independently prepared DOI and edition
-objects (with exactly ``doi`` and ``edition``), and exactly one record per ID.
+nonempty mapping of expected IDs to pins and exactly one record per ID.
+Each pin contains ``doi``, ``edition`` and, when available, ``license_evidence``.
 DOI and edition must match the verified candidate exactly. The mapping must
 come from the intended bibliography, independently of the records being checked.
 Each record has exactly ``id``, ``identity`` and ``license``. Each of the
@@ -10,8 +10,10 @@ latter is either ``{"status": "unresolved", "reason": nonempty_string}``,
 or a verified assertion. A verified identity has ``status``, ``candidate``,
 ``receipt`` and ``path``: candidate and receipt follow metadata_identity.check;
 path points to the retained raw Crossref response relative to base. A verified
-license has ``status``, ``declared`` and ``evidence``, both nonempty strings;
-they are compared exactly as separately supplied local assertions.
+license contains only ``status`` and ``declared``. The declaration must exactly
+match ``license_evidence`` in the pin for that ID. Both must be nonempty strings
+without surrounding whitespace. If evidence is absent, only an explicitly
+unresolved license is accepted.
 
 The returned report separates errors, unresolved reasons and fully verified
 count. Unresolved assertions are accepted but never counted as verified;
@@ -106,12 +108,13 @@ def bibliography(expected, records, base, expected_count=None):
 
     if (not isinstance(expected, dict) or not expected
             or any(not valid_string(ident) or not isinstance(pin, dict)
-                   or set(pin) != {"doi", "edition"}
+                   or set(pin) not in ({"doi", "edition"}, {"doi", "edition", "license_evidence"})
+                   or ("license_evidence" in pin and not valid_string(pin["license_evidence"]))
                    or not valid_string(pin["doi"])
                    or not re.fullmatch(r"10\.\d{4,9}/\S+", pin["doi"], re.I)
                    or not valid_string(pin["edition"])
                    for ident, pin in expected.items())):
-        raise ValueError("expected identities must map IDs to DOI and edition")
+        raise ValueError("expected pins must map IDs to DOI, edition and optional license evidence")
     if not isinstance(records, list):
         raise ValueError("records must be an array")
     found = {}
@@ -155,10 +158,11 @@ def bibliography(expected, records, base, expected_count=None):
                     if any(part["candidate"][key] != expected[ident][key] for key in ("doi", "edition")):
                         raise ValueError("expected identity mismatch")
                 elif part.get("status") == "verified" and field == "license":
-                    if (set(part) != {"status", "declared", "evidence"}
-                            or not valid_string(part["declared"]) or not valid_string(part["evidence"])):
+                    if set(part) != {"status", "declared"} or not valid_string(part["declared"]):
                         raise ValueError("invalid verified license fields")
-                    if part["declared"] != part["evidence"]:
+                    if "license_evidence" not in expected[ident]:
+                        raise ValueError("missing license evidence")
+                    if part["declared"] != expected[ident]["license_evidence"]:
                         raise ValueError("license mismatch")
                 else:
                     raise ValueError("missing or invalid status")

@@ -1,10 +1,11 @@
 # Per-role LLM routing
 
 `Config.llm_role_routes` (passed to `LLMEnsemble(role_routes=...)` by
-`build_llm`) gives each of the four call roles its own route:
+`build_llm`) gives each of the five call role families its own route:
 
 ```yaml
 llm_role_routes:
+  planner:     {backends: [0]}
   mutation:    {backends: [0, 1]}                      # ensemble bandit over 0 and 1
   critique:    {backends: [2], fallback: false}
   feedback:    {backends: [3, 4], weights: [3, 1]}     # seeded weighted sampling
@@ -20,7 +21,7 @@ llm_role_routes:
 
 - Role labels map to a route by their prefix before `:`, so `feedback:correctness`
   and `feedback:style` share the `feedback` route and its `max_calls`.
-- Only `mutation`, `critique`, `feedback` and `meta_prompt` are routable.
+- Only `mutation`, `critique`, `feedback`, `meta_prompt` and `planner` are routable.
   Unknown roles raise `UnknownLLMRoleError`; bad weights raise
   `InvalidRoleRouteWeightError`; other shape errors raise
   `InvalidRoleRouteError`. `Config` wraps them in `ConfigError` with the typed
@@ -51,6 +52,6 @@ makes no provider calls.
 ## Follow-up
 
 `core/loop.py` already passes `mutation` and `meta_prompt`, and
-`core/feedback.py` passes `feedback:<grader>`. Nothing emits a `critique` call
-yet, and the run manifest's config summary in `core/loop.py` does not list
+`core/feedback.py` passes `feedback:<grader>`. Nothing in the run loop emits a
+`planner` or `critique` call yet, and the run manifest's config summary in `core/loop.py` does not list
 `llm_role_routes`. Both belong to the loop's owner.

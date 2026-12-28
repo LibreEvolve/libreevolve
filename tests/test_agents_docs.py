@@ -91,6 +91,24 @@ def test_roadmap_lists_kuhn_oracle_and_its_limits_in_both_available_sections():
             assert phrase in text, phrase
 
 
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
+
+
+def test_math_roadmap_retains_kuhn_and_graph_layout_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    text = " ".join(epic.lower().split())
+    assert "kuhn poker oracle scores supplied strategies" in text
+    assert "graph_layout.py` scores supplied vertex orderings" in text
+    assert "cuthill–mckee baseline" in text
+    assert "kuhn poker training and task registration" in text
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

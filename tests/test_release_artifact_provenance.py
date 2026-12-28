@@ -193,8 +193,12 @@ class ReproducibilityTests(unittest.TestCase):
 
     def test_cli_comparison_exit_status_and_no_write(self):
         from contextlib import redirect_stdout
+        import json
+        (self.root / 'first/release_artifact_provenance.json').write_text(json.dumps(self.first))
         for data, status in ((b'wheel', 0), (b'changed', 1)):
             (self.root / 'second/fixture.whl').write_bytes(data)
+            record = collect_release_artifact_provenance(self.root, 'second')
+            (self.root / 'second/release_artifact_provenance.json').write_text(json.dumps(record))
             stdout = io.StringIO()
             with redirect_stdout(stdout):
                 result = main(['--root', str(self.root), '--dist', 'first',
@@ -207,6 +211,55 @@ class ReproducibilityTests(unittest.TestCase):
                   '--compare-dist', 'second', '--source-date-epoch', '1700000000'])
         self.assertEqual(error.exception.code, 2)
         self.assertFalse((self.root / 'dist/release_artifact_provenance.json').exists())
+
+    def test_cli_uses_saved_source_and_checks_each_inventory(self):
+        import json
+        from contextlib import redirect_stdout
+        args = ['--root', str(self.root), '--dist', 'first', '--compare-dist', 'second',
+                '--source-date-epoch', '1700000000']
+        for name, record in (('first', self.first), ('second', self.second)):
+            (self.root / name / 'release_artifact_provenance.json').write_text(json.dumps(record))
+        for change in ('commit', 'dirty', 'first tampered', 'second tampered', 'extra', 'invalid json', 'invalid kind'):
+            with self.subTest(change=change):
+                record = self.copy(self.second)
+                target = self.root / 'second/release_artifact_provenance.json'
+                if change == 'commit':
+                    record['source']['git_commit'] = 'b' * 40
+                elif change == 'dirty':
+                    record['source']['tracked_files_dirty'] = True
+                elif change == 'invalid kind':
+                    record['artifacts'][0]['kind'] = []
+                target.write_text('{' if change == 'invalid json' else json.dumps(record))
+                if change.endswith('tampered'):
+                    (self.root / change.split()[0] / 'fixture.whl').write_bytes(b'tampered')
+                if change == 'extra':
+                    (self.root / 'second/extra.whl').write_bytes(b'extra')
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                    main(args)
+                self.assertEqual(error.exception.code, 2)
+                self.assertNotIn(str(self.root), stdout.getvalue() + stderr.getvalue())
+                (self.root / 'first/fixture.whl').write_bytes(b'wheel')
+                (self.root / 'second/fixture.whl').write_bytes(b'wheel')
+                (self.root / 'second/extra.whl').unlink(missing_ok=True)
+
+    def test_cli_io_errors_do_not_expose_paths(self):
+        import json
+        from contextlib import redirect_stdout
+        for name, record in (('first', self.first), ('second', self.second)):
+            (self.root / name / 'release_artifact_provenance.json').write_text(json.dumps(record))
+        for name in ('first', 'second'):
+            with self.subTest(name=name):
+                broken = self.root / name / 'broken.whl'
+                broken.mkdir()
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                    main(['--root', str(self.root), '--dist', 'first', '--compare-dist', 'second',
+                          '--source-date-epoch', '1700000000'])
+                self.assertEqual(error.exception.code, 2)
+                self.assertNotIn(str(self.root), stdout.getvalue() + stderr.getvalue())
+                self.assertIn('Unable to read comparison artifacts or provenance', stderr.getvalue())
+                broken.rmdir()
 
     def test_offline_two_builds_report_actual_bytes(self):
         import hashlib

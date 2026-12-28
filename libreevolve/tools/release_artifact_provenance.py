@@ -81,10 +81,12 @@ def validate_release_artifact_provenance(record: object) -> list[str]:
         if not isinstance(artifact, dict):
             issues.append("artifact entries must be objects")
             continue
-        kinds.add(artifact.get("kind"))
+        kind = artifact.get("kind")
+        if isinstance(kind, str):
+            kinds.add(kind)
         if not isinstance(artifact.get("filename"), str) or not artifact["filename"]:
             issues.append("artifact filename must be a non-empty string")
-        if artifact.get("kind") not in {"wheel", "sdist"}:
+        if not isinstance(kind, str) or kind not in {"wheel", "sdist"}:
             issues.append("artifact kind must be wheel or sdist")
         if not isinstance(artifact.get("size_bytes"), int) or artifact["size_bytes"] <= 0:
             issues.append("artifact size_bytes must be positive")
@@ -190,14 +192,17 @@ def main(argv: list[str] | None = None) -> int:
         default="dist/release_artifact_provenance.json",
         help="Output JSON path.",
     )
-    parser.add_argument("--compare-dist", help="Compare with a second artifact directory.")
+    parser.add_argument("--compare-dist", help="Compare with a second artifact directory using saved records.")
     parser.add_argument("--source-date-epoch", type=int, help="Epoch declared for both builds.")
     args = parser.parse_args(argv)
     if args.compare_dist is not None:
         try:
-            first = collect_release_artifact_provenance(args.root, args.dist)
-            second = collect_release_artifact_provenance(args.root, args.compare_dist)
+            root = Path(args.root)
+            first = _load_and_verify_directory(root, args.dist or "dist", args.source_date_epoch)
+            second = _load_and_verify_directory(root, args.compare_dist, args.source_date_epoch)
             result = compare_release_artifact_provenance(first, second, args.source_date_epoch)
+        except OSError:
+            parser.error("Unable to read comparison artifacts or provenance")
         except ValueError as exc:
             parser.error(str(exc))
         print(json.dumps(result, indent=2, sort_keys=True))
@@ -214,6 +219,26 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(exc))
     print(json.dumps(record, indent=2, sort_keys=True))
     return 0
+
+
+def _load_and_verify_directory(root: Path, dist: str, epoch: int) -> dict[str, Any]:
+    directory = Path(dist)
+    if not directory.is_absolute():
+        directory = root / directory
+    try:
+        record = json.loads((directory / "release_artifact_provenance.json").read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError("Invalid comparison provenance JSON") from None
+    compare_release_artifact_provenance(record, record, epoch)
+    actual = [_artifact_record(path) for path in sorted(
+        [*directory.glob("*.whl"), *directory.glob("*.tar.gz")]
+    )]
+    fields = ("filename", "kind", "size_bytes", "sha256")
+    saved = [tuple(item[field] for field in fields) for item in record["artifacts"]]
+    observed = [tuple(item[field] for field in fields) for item in actual]
+    if sorted(saved) != sorted(observed):
+        raise ValueError("Artifact inventory does not match saved provenance")
+    return record
 
 
 def _artifact_record(path: Path) -> dict[str, Any]:

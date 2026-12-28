@@ -1,0 +1,18 @@
+Implement choose_tiles(m, n, k) for multiplying an m-by-k matrix by a k-by-n
+matrix. Return a tuple or list of three plain Python integers (row, column,
+reduction tile sizes), each between 1 and 64 inclusive. The evaluator chooses
+all tiles before running any products; exceptions and invalid choices fail.
+
+The CPU evaluator uses a deterministic corpus of square, rectangular and
+attention-shaped products, including partial tiles. It multiplies with clipped
+edge tiles and compares every result with an independent matrix product using
+rtol=1e-10 and atol=1e-10, requiring finite outputs and correctness on every
+case. A failure earns zero efficiency.
+
+For each shape let cm=ceil(m/tm), cn=ceil(n/tn), ck=ceil(k/tk). Modeled
+traffic is cn*m*k + cm*k*n + m*n elements, versus ideal traffic m*k+k*n+m*n.
+The arithmetic utilization is m*n*k/(cm*tm*cn*tn*ck*tk). The case score is
+the product of ideal/traffic and arithmetic utilization; efficiency is the
+mean case score, in [0,1]. The model counts input reloads and one output write,
+and assumes full padded tile arithmetic even though computation clips edges.
+It is a toy proxy, not a timing or hardware speedup measurement.

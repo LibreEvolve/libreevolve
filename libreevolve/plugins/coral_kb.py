@@ -74,6 +74,10 @@ def _key(title: str, insight: str) -> tuple[str, str]:
     return title.casefold(), insight.casefold()
 
 
+def _note_text(title: str, insight: str) -> str:
+    return title + " " + insight
+
+
 def _terms(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9_]+", text.casefold()))
 
@@ -92,6 +96,14 @@ class CoralKB:
         self._notes: dict[tuple[str, str], Note] = {}
         self._lock = Lock()
 
+    def _blocked(self, fields: tuple[str, str, str]) -> bool:
+        if count_held_out_labels(fields):
+            return True
+        if self._guard is None:
+            return False
+        _, title, insight = fields
+        return any(self._guard.scan(text) for text in (*fields, _note_text(title, insight)))
+
     def publish(self, draft: NoteDraft) -> bool:
         """Admit one short structured note; refused drafts leave the store unchanged."""
         if not isinstance(draft, NoteDraft) or not isinstance(draft.admission, Mapping):
@@ -108,16 +120,12 @@ class CoralKB:
             return False
         fields = (draft.program_id, draft.title, draft.insight)
         if (sum(len(field) for field in fields[1:]) > self._max_note_chars
-                or count_held_out_labels(fields) or count_held_out_labels(draft.admission)
-                or (self._guard is not None and any(self._guard.scan(field) for field in fields))):
+                or count_held_out_labels(draft.admission) or self._blocked(fields)):
             return False
         program_id, title, insight = (_safe_text(field) for field in fields)
         if program_id != draft.program_id or not title or not insight:
             return False
-        stored_fields = (program_id, title, insight)
-        if (count_held_out_labels(stored_fields)
-                or (self._guard is not None
-                    and any(self._guard.scan(field) for field in stored_fields))):
+        if self._blocked((program_id, title, insight)):
             return False
         if len(title) + len(insight) > self._max_note_chars:
             return False
@@ -157,7 +165,7 @@ class CoralKB:
         for note in self.snapshot():
             if not any(a.island_id != island_id for a in note.attributions):
                 continue
-            score = len(query_terms & _terms(note.title + " " + note.insight))
+            score = len(query_terms & _terms(_note_text(note.title, note.insight)))
             if score:
                 ranked.append((-score, _key(note.title, note.insight), note))
         ranked.sort(key=lambda item: (item[0], item[1]))

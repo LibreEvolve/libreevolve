@@ -86,6 +86,22 @@ def test_guard_checks_normalized_fields(field):
     assert kb.retrieve("private", island_id=2, token_limit=1000) == ()
 
 
+@pytest.mark.parametrize(("label", "title"), [
+    ("private benchmark", "private"),
+    ("private  benchmark", "private "),  # Only matches before normalization.
+    ("private benchmark", "private "),   # Only matches after normalization.
+])
+def test_guard_rejects_label_across_title_and_insight(label, title):
+    guard = HoldoutLeakGuard.from_partition(None, labels=(label,))
+    kb = CoralKB(capacity=1, holdout_guard=guard)
+    assert kb.publish(draft())
+    before = kb.snapshot()
+
+    assert not kb.publish(draft(title=title, insight="benchmark"))
+    assert kb.snapshot() == before
+    assert kb.retrieve(label, island_id=2, token_limit=1000) == ()
+
+
 @pytest.mark.parametrize("field", ["title", "insight"])
 def test_normalization_does_not_create_role_marker(field):
     from dataclasses import replace

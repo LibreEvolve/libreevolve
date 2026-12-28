@@ -286,6 +286,12 @@ class RoleRouter:
         }
 
     def restore(self, raw: object) -> None:
+        draws, selections = self.validate_state(raw)
+        self._draws = draws
+        self._selections = selections
+
+    def validate_state(self, raw: object) -> tuple[dict[str, int], dict[str, list[int]]]:
+        """Validate a snapshot against this router without changing its counters."""
         draws, selections = validate_role_routing_state(
             raw,
             backend_count=self.backend_count,
@@ -305,8 +311,7 @@ class RoleRouter:
                 raise RoleRoutingStateError(
                     f"role_routing_state selections_by_role[{role!r}] includes a backend outside its route"
                 )
-        self._draws = draws
-        self._selections = selections
+        return draws, selections
 
 
 def validate_role_routing_state(

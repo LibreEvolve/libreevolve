@@ -63,6 +63,14 @@ class AlphaEvolveGraphTests(unittest.TestCase):
         next(r for r in graph['records'] if r['kind'] == 'validation')['parent'] = 'missing-work'
         self.assertTrue(any('parent must reference a work' in error for error in validate(graph)))
 
+    def test_edit_boundary_evidence_is_traced(self):
+        references = {p['validation_reference'] for p in paths(self.graph)
+                      if p['work'] == 'work-edits'}
+        self.assertTrue({
+            'tests/core/test_line_ending_invariance.py::test_diff_mutation_round_trip_is_line_ending_invariant',
+            'tests/core/test_evolve_block_skeleton.py::test_diff_spanning_a_block_boundary_fails_with_explicit_violation',
+        } <= references)
+
     def test_broken_test_reference_rejected(self):
         self.assertFalse(reference_exists('tests/core/test_diff.py::test_missing'))
         self.assertFalse(reference_exists('../tests/core/test_diff.py::test_no_blocks'))

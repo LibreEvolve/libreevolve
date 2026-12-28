@@ -120,6 +120,20 @@
       "parent": "work-edits"
     },
     {
+      "id": "validation-edits-3",
+      "kind": "validation",
+      "description": "Checks marked candidate edits succeed across line ending styles.",
+      "reference": "tests/core/test_line_ending_invariance.py::test_diff_mutation_round_trip_is_line_ending_invariant",
+      "parent": "work-edits"
+    },
+    {
+      "id": "validation-edits-4",
+      "kind": "validation",
+      "description": "Checks candidate edits spanning a marker boundary are rejected.",
+      "reference": "tests/core/test_evolve_block_skeleton.py::test_diff_spanning_a_block_boundary_fails_with_explicit_violation",
+      "parent": "work-edits"
+    },
+    {
       "id": "interpretation-stages",
       "kind": "interpretation",
       "description": "The authors describe evaluation that can proceed in stages and can use parallel resources. The local cascade is a serial interpretation of the staged aspect, not proof of the same evaluator.",

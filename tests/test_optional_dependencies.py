@@ -26,6 +26,17 @@ def _project() -> dict:
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
 
 
+def test_dev_extra_includes_backend_for_offline_sdist_build():
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dev = config["project"]["optional-dependencies"]["dev"]
+    assert set(config["build-system"]["requires"]) <= set(dev)
+    for requirements in (config["build-system"]["requires"], dev):
+        setuptools = next(Requirement(r) for r in requirements if Requirement(r).name == "setuptools")
+        assert setuptools.specifier.contains("77.0.3")
+        assert not setuptools.specifier.contains("75.0.0")
+        assert not setuptools.specifier.contains("77.0.2")
+
+
 def test_extras_declare_bounded_provider_requirements():
     extras = _project()["optional-dependencies"]
     for extra, expected in EXPECTED_EXTRAS.items():

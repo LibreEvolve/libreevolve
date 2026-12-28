@@ -337,9 +337,38 @@ def validate_objective_history_summary(
     )
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate object name in objective history summary")
+        result[key] = value
+    return result
+
+
 def _load_history(
     history: object | str | Path,
 ) -> tuple[dict[str, Any] | None, list[ObjectiveHistoryIssue]]:
+    if isinstance(history, (str, Path)):
+        try:
+            history = json.loads(
+                Path(history).read_text(encoding="utf-8"),
+                object_pairs_hook=_unique_object,
+            )
+        except OSError as exc:
+            return None, [
+                ObjectiveHistoryIssue(
+                    "read_error",
+                    f"failed to read objective history summary: {exc}",
+                )
+            ]
+        except (ValueError, UnicodeDecodeError):
+            return None, [
+                ObjectiveHistoryIssue(
+                    "invalid_json",
+                    "invalid objective history summary JSON or UTF-8",
+                )
+            ]
     if isinstance(history, dict):
         if all(
             key in history
@@ -350,33 +379,10 @@ def _load_history(
             )
         ):
             return dict(history), []
-        runtime = history.get("runtime") if isinstance(history.get("runtime"), dict) else None
-        runtime_history = (
-            runtime.get("history")
-            if isinstance(runtime, dict) and isinstance(runtime.get("history"), dict)
-            else None
-        )
-        if runtime_history is not None:
+        runtime = history.get("runtime")
+        runtime_history = runtime.get("history") if isinstance(runtime, dict) else None
+        if isinstance(runtime_history, dict):
             return dict(runtime_history), []
-    if isinstance(history, (str, Path)):
-        path = Path(history)
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except OSError as exc:
-            return None, [
-                ObjectiveHistoryIssue(
-                    "read_error",
-                    f"failed to read objective history summary: {exc}",
-                )
-            ]
-        except json.JSONDecodeError as exc:
-            return None, [
-                ObjectiveHistoryIssue(
-                    "invalid_json",
-                    f"invalid objective history summary JSON: {exc.msg}",
-                )
-            ]
-        return _load_history(loaded)
     return None, [
         ObjectiveHistoryIssue(
             "invalid_shape",
@@ -963,8 +969,8 @@ def _normalized_number(value: object) -> bool:
     return (
         not isinstance(value, bool)
         and isinstance(value, (int, float))
-        and math.isfinite(float(value))
-        and 0.0 <= float(value) <= 1.0
+        and 0 <= value <= 1
+        and math.isfinite(value)
     )
 
 

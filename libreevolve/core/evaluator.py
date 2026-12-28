@@ -63,7 +63,7 @@ from libreevolve.core.compute_budget import (
     EvaluatorResourceUsage,
     posix_rlimit_launch_args,
 )
-from libreevolve.core.config import MAX_EVALUATOR_STDIN_CHARS, _require_bool, _require_int, _require_positive_number, _validate_evaluator_stdin_text, _validate_artifact_glob_list, _validate_eval_stages, _validate_validator_network_policy, canonicalize_env_var_allowlist
+from libreevolve.core.config import VALIDATOR_FORBIDDEN_ENV_NAMES, MAX_EVALUATOR_STDIN_CHARS, _require_bool, _require_int, _require_positive_number, _validate_evaluator_stdin_text, _validate_artifact_glob_list, _validate_eval_stages, _validate_validator_network_policy, canonicalize_env_var_allowlist
 from libreevolve.core.stage_scheduler import StageGraph, StageNode, StageScheduler, StageVerdict
 from libreevolve.core.evidence_partition import (
     HeldOutIsolationError,
@@ -6170,10 +6170,16 @@ def _artifact_glob_match_segments(pattern_parts: list[str], rel_parts: list[str]
 def _validator_env(allowlist: list[str]) -> dict[str, str]:
     env = {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     for name in [*_DEFAULT_VALIDATOR_ENV_NAMES, *allowlist]:
+        if name.upper() in VALIDATOR_FORBIDDEN_ENV_NAMES:
+            continue
         found = _find_env(name)
         if found is not None:
             key, value = found
             env[key] = value
+    # Remove differently cased overrides before setting the canonical names.
+    flags = {"PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE"}
+    env = {key: value for key, value in env.items() if key.upper() not in flags}
+    env.update({name: "1" for name in flags})
     return env
 
 

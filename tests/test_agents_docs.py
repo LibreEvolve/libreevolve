@@ -79,6 +79,28 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
+
+
+def test_math_roadmap_preserves_matrix_game_and_witness_export_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    entries = [" ".join(item.split()) for item in section.split("\n- ")]
+    game = next(item for item in entries if "marl_coordination.py" in item)
+    witness = next(item for item in entries if "tools.witness_export.export_witness" in item)
+    assert "cumulative external regret" in game
+    assert "not registered as a benchmark" in game
+    assert "grid worlds or held-out evaluation" in game
+    assert "standalone exact verifier bundle" in witness
+    assert "Saved-run witness discovery and CLI integration remain planned" in witness
+    assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

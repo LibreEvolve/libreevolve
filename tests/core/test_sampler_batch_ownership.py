@@ -33,6 +33,22 @@ def request(name):
     return SamplerRequest(name, name, role="mutation")
 
 
+@pytest.mark.skipif(not hasattr(asyncio, "eager_task_factory"), reason="requires Python 3.12")
+def test_batch_producer_registers_before_eager_submission():
+    async def run():
+        loop = asyncio.get_running_loop()
+        previous_factory = loop.get_task_factory()
+        async with AsyncLLMSamplerController([Worker()], queue_capacity=1) as sampler:
+            loop.set_task_factory(asyncio.eager_task_factory)
+            try:
+                outcomes = await sampler.sample_all([request("a"), request("b")])
+                assert [outcome.request_id for outcome in outcomes] == ["a", "b"]
+                assert [outcome.request_id for outcome in await sampler.sample_all([request("c")])] == ["c"]
+            finally:
+                loop.set_task_factory(previous_factory)
+    asyncio.run(asyncio.wait_for(run(), WAIT))
+
+
 def test_uncollected_request_and_empty_batch_are_refused_without_side_effects():
     async def run():
         worker = Worker()

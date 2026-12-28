@@ -978,13 +978,13 @@ class AsyncLLMSamplerController:
         outcomes: list[SamplerOutcome] = []
 
         async def produce() -> None:
+            self._batch_producer = asyncio.current_task()
             for request in request_list:
                 await self.submit(request)
 
         producer: asyncio.Task[None] | None = None
         try:
             producer = asyncio.create_task(produce())
-            self._batch_producer = producer
             while len(outcomes) < len(request_list):
                 if producer.done() and producer.exception() is not None:
                     break

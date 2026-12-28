@@ -1,5 +1,6 @@
 import json
 
+import numpy as np
 import pytest
 
 from libreevolve.problems.abstractions import ConstructorRole
@@ -208,3 +209,55 @@ def test_trial_cannot_classify_evaluation_as_outer():
     assert report["status"] == "comparable"
     for arm in report["arms"].values():
         assert arm["consumption"] == {"model_calls": 1, "inner_evaluations": 1, "outer_evaluations": 1}
+
+
+@pytest.mark.parametrize("size", [1, 2])
+@pytest.mark.parametrize("outer", [False, True])
+def test_array_identity_cannot_match_evaluator(size, outer):
+    def verify(witness):
+        result = evaluator(witness)
+        if witness == (1 if outer else 0):
+            result["evaluator"] = np.array(["eval-v1"] * size)
+        return result
+
+    def fallback(mode, seed, access):
+        access.model("proposal")
+        try:
+            access.evaluate(0)
+        except ValueError:
+            pass
+        return {"witness": seed, "model_calls": 1, "evaluations": 1}
+
+    report = run(fallback, verify, (1,))
+    assert report["status"] == "not_comparable"
+    assert report["comparison"] is None
+    for arm in report["arms"].values():
+        record = arm["trials"][0]
+        assert record["reasons"] == ["evaluator_identity_mismatch"]
+        assert record["score"] == (None if outer else 1.0)
+
+
+def test_caught_response_validation_error_survives_successful_verification():
+    class BrokenResponse(dict):
+        def get(self, key, default=None):
+            if key == "score":
+                raise ValueError("unreadable score")
+            return super().get(key, default)
+
+    def fallback(mode, seed, access):
+        access.model("proposal")
+        with pytest.raises(ValueError, match="unreadable score"):
+            access.evaluate(0)
+        return {"witness": seed, "model_calls": 1, "evaluations": 1}
+
+    def verify(witness):
+        return BrokenResponse(evaluator(0)) if witness == 0 else evaluator(witness)
+
+    report = run(fallback, verify, (1,))
+    assert report["status"] == "not_comparable"
+    assert report["comparison"] is None
+    for arm in report["arms"].values():
+        record = arm["trials"][0]
+        assert record["reasons"] == ["malformed_evaluation"]
+        assert record["score"] == 1.0
+        assert record["consumption"] == {"model_calls": 1, "inner_evaluations": 1, "outer_evaluations": 1}

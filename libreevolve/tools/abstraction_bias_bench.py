@@ -22,6 +22,11 @@ MODE_ABSTRACTIONS = {
 MODES = tuple(MODE_ABSTRACTIONS)
 
 
+def _matches_evaluator(result, expected: str) -> bool:
+    identity = result.get("evaluator") if isinstance(result, dict) else None
+    return isinstance(identity, str) and identity == expected
+
+
 def _well_formed_evaluation(result):
     if not isinstance(result, dict) or type(result.get("valid")) is not bool:
         return False
@@ -76,10 +81,14 @@ class TrialAccess:
         except Exception:
             self.reasons.add("trial_failed")
             raise
-        if not isinstance(result, dict) or result.get("evaluator") != self._identity:
-            self.reasons.add("evaluator_identity_mismatch")
-        if not _well_formed_evaluation(result):
+        try:
+            if not _matches_evaluator(result, self._identity):
+                self.reasons.add("evaluator_identity_mismatch")
+            if not _well_formed_evaluation(result):
+                self.reasons.add("malformed_evaluation")
+        except Exception:
             self.reasons.add("malformed_evaluation")
+            raise
         return result
 
 
@@ -90,7 +99,7 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
 
     ``trial(mode, seed, access)`` returns a mapping with ``witness`` and the
     total ``model_calls`` and inner ``evaluations`` it performed. The evaluator
-    returns ``evaluator`` identity, boolean ``valid``, and a finite numeric
+    returns a string ``evaluator`` identity, boolean ``valid``, and a finite numeric
     ``score`` on every call. Malformed responses make the comparison unavailable,
     even if a later witness check succeeds. Trial-facing evaluations count as
     inner work; only the harness counts witness checks as outer work. Missing
@@ -130,7 +139,7 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
                     verification = access._evaluate(result["witness"], outer=True)
                     if not _well_formed_evaluation(verification) or verification["valid"] is not True:
                         local.add("invalid_witness")
-                    elif verification.get("evaluator") == evaluator_identity:
+                    elif _matches_evaluator(verification, evaluator_identity):
                         score = verification["score"]
             except LookupError:
                 local.add("missing_trial")

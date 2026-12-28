@@ -90,3 +90,17 @@ def test_cli_check_and_receipt_only(tmp_path):
     manifest_path.write_bytes(b'{}')
     invalid = subprocess.run(command + ["--manifest", str(manifest_path)], capture_output=True, text=True)
     assert invalid.returncode != 0
+
+
+def test_cli_empty_manifest_is_invalid(tmp_path):
+    row = record()
+    row["rights"]["quote"] = "denied"
+    records_path = tmp_path / "records.json"
+    records_path.write_bytes(encoded([row]))
+    result = subprocess.run(
+        [sys.executable, "-m", "libreevolve.source_rights", str(records_path), "--manifest", ""],
+        capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "invalid rights records" in result.stderr

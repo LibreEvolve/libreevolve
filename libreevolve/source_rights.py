@@ -87,12 +87,12 @@ def main(argv=None):
     try:
         raw = Path(args.records).read_bytes()
         result = (check_manifest(raw, Path(args.manifest).read_bytes())
-                  if args.manifest else receipt(raw))
+                  if args.manifest is not None else receipt(raw))
     except (OSError, ValueError, UnicodeError, TypeError) as exc:
         print(f"invalid rights records: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True, indent=2))
-    return 1 if args.manifest and result["findings"] else 0
+    return 1 if args.manifest is not None and result["findings"] else 0
 
 
 if __name__ == "__main__":

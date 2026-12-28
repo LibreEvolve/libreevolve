@@ -46,6 +46,43 @@ EPICS = (
 PROVIDER_SDKS = ("anthropic", "openai", "google-genai", "ollama", "pypdf", "dotenv")
 
 
+def test_roadmap_distinguishes_local_scheduler_from_distributed_workers():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
+    available, planned = core.split("- Planned:", 1)
+    assert "`FairScheduler`" in available
+    assert "distributed evaluation workers" in " ".join(planned.split())
+
+
+def test_roadmap_keeps_scheduler_throughput_and_evaluation_patience_available():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
+    available = core.split("- Planned:", 1)[0]
+    assert "`FairScheduler`" in available
+    assert "`distributed/throughput_benchmark.py`" in available
+    assert "do not measure real machine throughput" in " ".join(available.split())
+    assert "`core/evaluation_patience.py`" in available
+    assert "not wired into the loop" in available
+
+
+def test_roadmap_states_scheduler_capacity_and_wait_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    (entry,) = (item for item in roadmap.split("\n- ") if "`FairScheduler`" in item)
+    entry = " ".join(entry.split())
+    assert "limits pending and active jobs separately" in entry
+    assert "service times are bounded" in entry
+    assert "at least one worker keeps polling promptly" in entry
+
+
+def test_roadmap_distinguishes_local_dispatch_from_offline_attribution():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    entries = [" ".join(item.split()) for item in roadmap.split("\n- ")]
+    scheduler, = (item for item in entries if "`FairScheduler`" in item)
+    attribution, = (item for item in entries if "`tools/harness_attribution.py`" in item)
+    assert "standalone local queue" in scheduler
+    assert "runs no evaluations" in attribution
+
+
 def test_evaluation_roadmap_keeps_workload_wasm_and_validator_limits():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]
@@ -93,41 +130,16 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
-def test_roadmap_distinguishes_local_scheduler_from_distributed_workers():
+def test_roadmap_lists_kuhn_oracle_and_its_limits_in_both_available_sections():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
-    core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
-    available, planned = core.split("- Planned:", 1)
-    assert "`FairScheduler`" in available
-    assert "distributed evaluation workers" in " ".join(planned.split())
-
-
-def test_roadmap_keeps_scheduler_throughput_and_evaluation_patience_available():
-    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
-    core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
-    available = core.split("- Planned:", 1)[0]
-    assert "`FairScheduler`" in available
-    assert "`distributed/throughput_benchmark.py`" in available
-    assert "do not measure real machine throughput" in " ".join(available.split())
-    assert "`core/evaluation_patience.py`" in available
-    assert "not wired into the loop" in available
-
-
-def test_roadmap_states_scheduler_capacity_and_wait_limits():
-    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
-    (entry,) = (item for item in roadmap.split("\n- ") if "`FairScheduler`" in item)
-    entry = " ".join(entry.split())
-    assert "limits pending and active jobs separately" in entry
-    assert "service times are bounded" in entry
-    assert "at least one worker keeps polling promptly" in entry
-
-
-def test_roadmap_distinguishes_local_dispatch_from_offline_attribution():
-    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
-    entries = [" ".join(item.split()) for item in roadmap.split("\n- ")]
-    scheduler, = (item for item in entries if "`FairScheduler`" in item)
-    attribution, = (item for item in entries if "`tools/harness_attribution.py`" in item)
-    assert "standalone local queue" in scheduler
-    assert "runs no evaluations" in attribution
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    for section in (_available_today_section(roadmap), epic):
+        text = " ".join(section.lower().split())
+        for phrase in (
+            "kuhn", "supplied strategies", "best-response values", "nashconv",
+            "exploitability", "training", "task registration", "planned",
+        ):
+            assert phrase in text, phrase
 
 
 def test_roadmap_lists_both_offline_comparison_tools():
@@ -281,6 +293,20 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
+def test_math_roadmap_lists_available_benchmarks_before_planned_work():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available, planned = epic.split("- Planned:", 1)
+    text = " ".join(available.lower().split())
+    assert "online knapsack simulator and exact offline integer oracle" in text
+    assert "kuhn poker oracle scores supplied strategies" in text
+    assert "graph_layout.py` scores supplied vertex orderings" in text
+    assert "cuthill–mckee baseline" in text
+    assert "offline fhe ntt scheduling microbenchmark" in text
+    assert "cvar_portfolio.py" in text
+    assert "kuhn poker training and task registration" in planned.lower()
+
+
 def test_benchmark_roadmap_keeps_occupancy_matrix_and_witness_capabilities():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -313,10 +339,18 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
     assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", benchmarks, re.MULTILINE)
-    entries = benchmarks.split("\n- Available today:")[1:]
+    available, *planned = benchmarks.split("\n- Planned:")
+    entries = available.split("\n- Available today:")[1:]
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
     assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
+    kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
+    schur = next(entry for entry in entries if "Schur partition checker" in entry)
+    consensus = next(entry for entry in entries if "DNA consensus scorer" in entry)
+    assert len({kuhn, consensus, schur, packing}) == 4
+    training = next(entry for entry in planned if "Kuhn poker training" in entry)
+    registration = next(entry for entry in planned if "DNA consensus example" in entry)
+    assert training != registration
     assert any("FHE NTT scheduling microbenchmark" in entry and entry != packing for entry in entries)
     assert any("graph_layout.py" in entry and entry != packing for entry in entries)
     assert any("online knapsack simulator" in entry and entry != packing for entry in entries)

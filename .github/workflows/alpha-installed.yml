@@ -8,12 +8,16 @@ on:
       - "pyproject.toml"
       - "MANIFEST.in"
       - ".github/workflows/alpha-installed.yml"
+      # Cover new paths as well as the explicit trigger contract.
+      - "**"
   pull_request:
     paths:
       - "libreevolve/**"
       - "pyproject.toml"
       - "MANIFEST.in"
       - ".github/workflows/alpha-installed.yml"
+      # Cover new paths as well as the explicit trigger contract.
+      - "**"
 
 permissions:
   contents: read

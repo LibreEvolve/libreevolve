@@ -21,7 +21,10 @@ include libreevolve/problems/benchmarks/alphaevolve_ablations.json
 include libreevolve/problems/benchmarks/alphaevolve_appendix_b.json
 recursive-include libreevolve/problems/benchmarks/appendix_a *.md *.json
 recursive-include docs *.md
+include docs/research/2602.15951/comparison.json
+include docs/research/2506.13131/SHA256SUMS
 recursive-include brand *.md *.json *.py
+recursive-include containers Containerfile.*
 recursive-include tests *.py
 include tools/ci_matrix.py
 recursive-include .github/ISSUE_TEMPLATE *.yml
@@ -34,4 +37,5 @@ include docs/research/2506.13131/edit-budget/fictional.json
 include docs/research/2506.13131/budget-comparability/fictional.json
 include docs/research/2511.02864/findings.json
 recursive-include libreevolve/problems/benchmarks/followon_67 *.md *.json
+recursive-include libreevolve/problems/examples/kernel_tiling *.txt *.yaml *.py
 recursive-include libreevolve/problems/benchmarks/sums_differences *.md *.txt *.yaml *.py

@@ -38,7 +38,10 @@ compares the result with `runtime.history.archive_state`. It also checks
 `runtime.history.archive_admission_stream_commitment`: the count, the first and
 last `admission_sequence` and a SHA-256 over the admission rows, which
 `ProgramDatabase` records as it writes them. The status is `verified` only when
-both match. Descriptor drift, a changed outcome, a missing migration round or a
+both match. Missing manifest files or absent optional evidence yield a diagnostic
+result. Duplicate JSON object names and non-object manifest, runtime or history
+containers raise `ArchiveEventReplayError` with code `manifest_unreadable`.
+Descriptor drift, a changed outcome, a missing migration round or a
 truncated or edited admission stream raises `ArchiveEventReplayMismatchError`.
 
 Migration rounds follow `config.migration_topology`: `ring` (the default,
@@ -382,7 +385,10 @@ Runs saved with random UUID4 hex ids still load. The audit classifies those ids
 as `legacy_uuid4_hex`.
 
 `libreevolve.core.replay_audit.audit_replay_pair(LEFT, RIGHT)` compares two
-saved runs offline and read-only. It removes the declared volatile fields
+saved runs offline and read-only. JSON artifacts with duplicate object names
+or non-finite numbers (including overflowing exponents) are reported as
+unreadable before any fields are removed. The same rule applies to the
+identifier audit's input streams. The pair audit removes the declared volatile fields
 before it compares anything: wall-clock timestamps, measured durations,
 `run_id` and the manifest's per-artifact `bytes`/`sha256`. Limits such as
 `max_runtime_seconds` are still compared. Every other difference becomes a typed

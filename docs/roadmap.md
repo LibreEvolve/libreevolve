@@ -105,6 +105,12 @@ offline tests and the "Available today" lists are updated.
 
 ### 2. LLM Ensemble
 
+- Available today: direct Anthropic backend callers can opt into ephemeral
+  caching for an exact supplied prompt prefix. This is tested with a fake SDK;
+  prompt boundary discovery and configuration integration remain planned.
+- Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
+  in `llm/bandit_policies.py` are tested offline; ensemble integration and
+  role-specific exploration settings remain planned.
 - Available today: `llm/ensemble.py` schedules calls across configured backends
   (UCB1 or throughput/depth strategies) with per-role limits and an
   `llm_calls.jsonl` ledger. `llm/backend_registry.py` builds Codex OAuth
@@ -133,6 +139,9 @@ offline tests and the "Available today" lists are updated.
   `crossover_probability`, default 0.0) that picks a seeded, distant second
   parent from another MAP-Elites cell or island and falls back to point
   mutation with a typed reason.
+- Available today (standalone, not wired into the loop): `core/strategic_planner.py`
+  builds guarded planner requests and checks, bounds and hashes advisory guidance.
+  Model role routing, budget accounting and persistence remain planned.
 - Planned: further edit strategies and policies for choosing between them.
 
 ### 4. Prompt Evolution
@@ -196,7 +205,14 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
-  Research dossiers under [docs](README.md#research) are documentation only.
+  A standalone integer van der Waerden coloring verifier checks supplied
+  two-color length-four and length-five and three-color length-three instances;
+  it does not provide a registered benchmark or search. A standalone regular
+  graph verifier checks simple 3- and 4-regular graphs of up to 64 vertices,
+  girth, exact independence fractions up to 24 vertices and witness lower
+  bounds above that cutoff. It does not provide spectral scoring or a registered
+  benchmark. Research dossiers under
+  [docs](README.md#research) are documentation only.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 
@@ -211,7 +227,10 @@ offline tests and the "Available today" lists are updated.
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
   inputs, identities, resource bounds, failure handling and review records; it
-  authorizes and performs no training or live evaluation.
+  authorizes and performs no training or live evaluation. A standalone
+  [fictional duplicate-admission replay](research/thetaevolve/README.md#mock-duplicate-admission-replay)
+  validates and replays pre-scored batch slots; it is not a plugin adapter or
+  evidence of ThetaEvolve parity.
 - Planned: an optional, separately installed plugin interface, including
   ThetaEvolve-style extensions. Plugins will not be part of the default install
   or the offline CI lane.

@@ -38,5 +38,6 @@ include docs/research/2511.02864/findings.json
 recursive-include libreevolve/problems/benchmarks/followon_67 *.md *.json
 include libreevolve/problems/benchmarks/erdos_overlap/metrics.yaml
 include libreevolve/problems/benchmarks/erdos_overlap/task_description.txt
+recursive-include libreevolve/problems/benchmarks/fhe_ntt_scheduling *.md *.txt *.yaml *.py
 recursive-include libreevolve/problems/examples/kernel_tiling *.txt *.yaml *.py
 recursive-include libreevolve/problems/benchmarks/sums_differences *.md *.txt *.yaml *.py

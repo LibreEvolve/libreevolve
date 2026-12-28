@@ -79,6 +79,7 @@ def test_roadmap_lists_available_math_verifiers():
     available = section.split("Available today", 1)[1].split("- Planned:", 1)[0]
     assert "libreevolve/problems/benchmarks/erdos_overlap" in available
     assert "exact verifier" in available
+    assert "exact rational 2D star-discrepancy utility" in available
     assert "cache-policy simulator" in available
     assert "binary codebook verifier" in available
     assert "van der Waerden coloring verifier" in available
@@ -220,7 +221,8 @@ def test_installed_distribution_loads_benchmark(tmp_path):
         wheel_names = set(archive.namelist())
     for names in (sdist_names, wheel_names):
         assert not local_files.intersection(names)
-        for task in ("erdos_overlap", "sums_differences"):
+        assert "libreevolve/problems/benchmarks/fhe_ntt_scheduling/README.md" in names
+        for task in ("erdos_overlap", "fhe_ntt_scheduling", "sums_differences"):
             for filename in ("task_description.txt", "metrics.yaml", "validate.py", "initial_programs/seed.py"):
                 assert f"libreevolve/problems/benchmarks/{task}/{filename}" in names
 
@@ -235,10 +237,15 @@ sys.path.insert(0, sys.argv[1])
 import libreevolve
 from libreevolve.problems.loader import load_problem
 from libreevolve.problems.benchmarks.erdos_overlap.validate import evaluate as overlap
+from libreevolve.problems.benchmarks.fhe_ntt_scheduling.validate import evaluate as scheduling
 from libreevolve.problems.benchmarks.sums_differences.validate import evaluate as sums
 benchmarks = pathlib.Path(libreevolve.__file__).parent / "problems/benchmarks"
 assert benchmarks.is_relative_to(pathlib.Path(sys.argv[1]))
-for task, evaluate in (("erdos_overlap", overlap), ("sums_differences", sums)):
+for task, evaluate in (
+    ("erdos_overlap", overlap),
+    ("fhe_ntt_scheduling", scheduling),
+    ("sums_differences", sums),
+):
     problem = load_problem(benchmarks / task)
     assert problem.task_description and problem.initial_workspaces
     assert evaluate(problem.initial_workspaces[0].code)["is_valid"]

@@ -278,6 +278,13 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: `population/illumination.py` reads three-axis MAP-Elites
+  snapshots to produce coverage, normalized QD-score, maximum selection score,
+  score-weighted entropy and deterministic JSON or a labelled SVG slice. This
+  standalone API does not change the archive and is not wired into CLI or HTML.
+  Reports accept up to 213 decimal digits in `bins` so that `total_cells` fits
+  Python's strictest JSON integer conversion limit. SVG slices allow up to
+  10,000 rectangles.
 - Available today: a standalone snapshot diversity monitor reports cell occupancy
   entropy, token diversity and cell churn, with a finite collapse rescue signal
   (`population/diversity_monitor.py`). Island sampling and persistent events

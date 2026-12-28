@@ -445,6 +445,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: the standalone DNA consensus scorer reports exact edit
   distance, bounded accuracy and a capped Phred-like score. Separate synthetic
   training and held-out fixtures provide aligned reads and quality scores.
+- Available today: the standalone `quantum_decoder.py` recovery checker checks
+  the X component of Pauli errors for repetition and rotated planar surface codes.
+  Candidate execution, scoring and held-out evaluation remain planned.
 - Available today: the standalone Schur partition checker verifies exact
   coverage and sum-free classes for three, four or five classes; seed
   generation and bundled CLI integration remain planned.

@@ -157,6 +157,10 @@ offline tests and the "Available today" lists are updated.
   `distributed/throughput_benchmark.py` compares serial, local async and
   leased worker schedules using a deterministic offline simulation with matched
   work allowances; its results do not measure real machine throughput.
+- Available today: [`FairScheduler`](../libreevolve/distributed/fair_scheduler.py)
+  is a standalone local queue that limits pending and active jobs separately.
+  Priority aging bounds how long accepted jobs wait for dispatch when service
+  times are bounded and at least one worker keeps polling promptly.
 - Available today (standalone, not wired into the loop): `core/evaluation_patience.py`
   tracks strict training-score improvements across completed evaluations, with
   validated state for resume and a signal for the external stopping reason.

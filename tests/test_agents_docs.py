@@ -46,6 +46,43 @@ EPICS = (
 PROVIDER_SDKS = ("anthropic", "openai", "google-genai", "ollama", "pypdf", "dotenv")
 
 
+def test_roadmap_distinguishes_local_scheduler_from_distributed_workers():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
+    available, planned = core.split("- Planned:", 1)
+    assert "`FairScheduler`" in available
+    assert "distributed evaluation workers" in " ".join(planned.split())
+
+
+def test_roadmap_keeps_scheduler_throughput_and_evaluation_patience_available():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
+    available = core.split("- Planned:", 1)[0]
+    assert "`FairScheduler`" in available
+    assert "`distributed/throughput_benchmark.py`" in available
+    assert "do not measure real machine throughput" in " ".join(available.split())
+    assert "`core/evaluation_patience.py`" in available
+    assert "not wired into the loop" in available
+
+
+def test_roadmap_states_scheduler_capacity_and_wait_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    (entry,) = (item for item in roadmap.split("\n- ") if "`FairScheduler`" in item)
+    entry = " ".join(entry.split())
+    assert "limits pending and active jobs separately" in entry
+    assert "service times are bounded" in entry
+    assert "at least one worker keeps polling promptly" in entry
+
+
+def test_roadmap_distinguishes_local_dispatch_from_offline_attribution():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    entries = [" ".join(item.split()) for item in roadmap.split("\n- ")]
+    scheduler, = (item for item in entries if "`FairScheduler`" in item)
+    attribution, = (item for item in entries if "`tools/harness_attribution.py`" in item)
+    assert "standalone local queue" in scheduler
+    assert "runs no evaluations" in attribution
+
+
 def test_evaluation_roadmap_keeps_workload_wasm_and_validator_limits():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]

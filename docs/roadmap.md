@@ -187,6 +187,8 @@ offline tests and the "Available today" lists are updated.
   `core/memory_system.py` is a standalone MemEvolve-style encode/store/retrieve/manage
   memory pipeline (rule-based encoding, TF-IDF/keyword/recency retrieval, versioned
   snapshots); it is not yet wired into the prompt or loop (#366).
+  `core/context_pruner.py` provides standalone optional-context selection with
+  redundancy and stale-detail checks; it is not wired into prompt rendering.
 - Available today (prompt only, not yet wired into the loop): context-policy
   `mutation_instruction_variant` values `exploratory` (breadth) and
   `depth_refinement` (depth on near-optimal elites), plus a `crossover` variant

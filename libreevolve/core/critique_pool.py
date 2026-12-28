@@ -19,7 +19,8 @@ import re
 import time
 from typing import Literal
 
-from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.core.redaction import contains_provider_credential, redact_sensitive_text
+from libreevolve.llm.adapter_contract import ProviderAdapterError, ProviderErrorKind
 from libreevolve.llm.anthropic import AnthropicCancelledError
 from libreevolve.llm.codex_cli import CodexCallCancelledError
 from libreevolve.llm.live_cancellation import ProviderCallCancelled
@@ -27,12 +28,17 @@ from libreevolve.llm.ollama import OllamaCallCancelledError
 
 
 MAX_REVIEWERS = 32
-_GOOGLE_API_KEY = re.compile(r"AIza[A-Za-z0-9_-]{35}")
 logger = logging.getLogger(__name__)
 Policy = Literal["first_valid", "consensus", "best_ranked"]
 _PROVIDER_CANCELLATIONS = (
     ProviderCallCancelled, AnthropicCancelledError, CodexCallCancelledError, OllamaCallCancelledError,
 )
+
+
+def _is_provider_cancellation(exc: BaseException) -> bool:
+    return isinstance(exc, _PROVIDER_CANCELLATIONS) or (
+        isinstance(exc, ProviderAdapterError) and exc.kind is ProviderErrorKind.CANCELLED
+    )
 
 
 @dataclass(frozen=True)
@@ -81,7 +87,7 @@ async def review_proposal(
     for reviewer in reviewers:
         if (not isinstance(reviewer, Reviewer) or not isinstance(reviewer.identity, str)
                 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", reviewer.identity)
-                or _GOOGLE_API_KEY.search(reviewer.identity)
+                or contains_provider_credential(reviewer.identity)
                 or redact_sensitive_text(reviewer.identity) != reviewer.identity
                 or not callable(reviewer.callback) or reviewer.identity in identities):
             raise ValueError("invalid or duplicate reviewer")
@@ -110,15 +116,14 @@ async def review_proposal(
             if isinstance(response, str) and validate(response) is True:
                 revision = response
                 status = "accepted"
-        except _PROVIDER_CANCELLATIONS:
-            raise
         except ExceptionGroup as group:
             # Preserve the entire group, including failures alongside cancellation.
-            if group.subgroup(_PROVIDER_CANCELLATIONS) is not None:
+            if group.subgroup(_is_provider_cancellation) is not None:
                 raise
-        except Exception:
+        except Exception as exc:
+            if _is_provider_cancellation(exc):
+                raise
             # Keep "error" for callback failures and "rejected" for validation.
-            pass
         latency = time.monotonic() - started
         order = completion_order
         completion_order += 1

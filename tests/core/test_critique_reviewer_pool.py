@@ -6,6 +6,9 @@ import pytest
 
 from libreevolve.core.critique_pool import Reviewer, review_proposal
 from libreevolve.core.diff import validate_diff_payload_shape
+from libreevolve.llm.adapter_contract import (
+    GenerationRequest, ProviderAdapterError, ProviderErrorKind, TextBackendAdapter, run_generation,
+)
 from libreevolve.llm.anthropic import AnthropicCancelledError
 from libreevolve.llm.codex_cli import CodexCLIBackend, CodexCallCancelledError
 from libreevolve.llm.live_cancellation import ProviderCallCancelled, ProviderCancelToken
@@ -71,8 +74,12 @@ def test_best_ranked_tie_and_invalid_revision():
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-def test_failures_and_total_rejection_do_not_leak_details(grouped):
+@pytest.mark.parametrize("adapter", [False, True])
+def test_failures_and_total_rejection_do_not_leak_details(grouped, adapter, caplog):
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
     def failure(exc):
+        if adapter:
+            exc = ProviderAdapterError(ProviderErrorKind.TIMEOUT, str(exc))
         return ExceptionGroup("sensitive group", [exc]) if grouped else exc
 
 
@@ -86,6 +93,7 @@ def test_failures_and_total_rejection_do_not_leak_details(grouped):
     assert result.proposal == "original"
     assert result.selected_reviewers == ()
     assert [o.status for o in result.outcomes] == ["error", "rejected"]
+    assert "sensitive" not in caplog.text and "private revision" not in caplog.text
     assert "sensitive" not in repr(result) and "private revision" not in repr(result)
 
 
@@ -129,6 +137,9 @@ def test_configuration_rejected_before_callbacks():
 
 @pytest.mark.parametrize("token", [
     pytest.param("ghp_" + "A" * 36, id="github"),
+    pytest.param("reviewerghp_" + "A" * 36, id="embedded-github"),
+    pytest.param("2sk-proj-" + "B" * 24 + ".one", id="embedded-openai"),
+    pytest.param("modelAKIA" + "C" * 16 + "extra", id="embedded-aws"),
     pytest.param("AIza" + "A" * 33 + "_-", id="gemini"),
     pytest.param("model-AIza" + "B" * 35 + ".one", id="embedded-google-key"),
 ])
@@ -238,7 +249,8 @@ def test_provider_cancellation_propagates_and_stops_sibling(kind, origin):
 
 
 @pytest.mark.parametrize("origin", ["reviewer", "validator"])
-def test_codex_cancellation_stops_waiting_sibling(origin, tmp_path):
+@pytest.mark.parametrize("mode", ["codex", "adapter", "nested"])
+def test_generation_cancellation_stops_waiting_sibling(origin, mode, tmp_path):
     backend = CodexCLIBackend(cwd=str(tmp_path), codex_home=str(tmp_path / "auth"))
     event = threading.Event()
     event.set()
@@ -254,21 +266,41 @@ def test_codex_cancellation_stops_waiting_sibling(origin, tmp_path):
             finally:
                 stopped.set()
 
+        def generate(prompt):
+            if mode == "codex":
+                return backend.generate_cancellable(prompt, cancel_event=event)
+            try:
+                return run_generation(
+                    TextBackendAdapter(backend), GenerationRequest(prompt=prompt), cancel_event=event,
+                ).text
+            except ProviderAdapterError as exc:
+                if mode == "nested":
+                    raise ExceptionGroup("outer", [
+                        ValueError("other failure"), ExceptionGroup("inner", [exc]),
+                    ])
+                raise
+
         async def reviewer(original):
             await started.wait()
             if origin == "reviewer":
-                return await asyncio.to_thread(
-                    backend.generate_cancellable, original, cancel_event=event,
-                )
+                return generate(original)
             return "revision"
 
         def validate(revision):
-            backend.generate_cancellable(revision, cancel_event=event)
+            generate(revision)
             return True
 
-        with pytest.raises(CodexCallCancelledError, match="before process launch"):
+        expected = {"codex": CodexCallCancelledError, "adapter": ProviderAdapterError,
+                    "nested": ExceptionGroup}
+        with pytest.raises(expected[mode]) as error:
             await asyncio.wait_for(review_proposal(
-                "original", [Reviewer("a", reviewer), Reviewer("b", waiting)], validate), 2)
+                "original", [Reviewer("a", reviewer), Reviewer("b", waiting)], validate), 1)
+        if mode == "codex":
+            assert "before process launch" in str(error.value)
+        else:
+            exc = error.value if mode == "adapter" else error.value.exceptions[1].exceptions[0]
+            assert exc.kind is ProviderErrorKind.CANCELLED
+            assert exc.error_type == "CancelledBeforeSend"
         assert stopped.is_set()
 
     run(scenario())

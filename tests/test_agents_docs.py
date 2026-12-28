@@ -148,6 +148,49 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_ramsey_verifier_is_listed_in_math_benchmarks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available = section.split("- Planned:", 1)[0].lower()
+    assert "available today:" in available
+    for marker in ("<<<<<<<", "=======", ">>>>>>>"):
+        assert marker not in section
+    assert "van der waerden" in available
+    assert "graph_layout.py" in available
+    assert "cuthill–mckee" in available
+    entries = [" ".join(item.split()) for item in available.split("- available today:")[1:]]
+    ramsey = next((item for item in entries if "ramsey" in item), "")
+    assert "standalone offline ramsey verifier" in ramsey
+    assert "editable five-cycle seed" in ramsey
+    assert "not integrated" in ramsey
+    assert "standalone dna consensus scorer" in available
+    fhe = next((item for item in entries if "fhe ntt scheduling" in item), "")
+    assert "offline" in fhe and "simulated cycle" in fhe
+    assert "not a measurement of tpu performance" in fhe and "security assurance" in fhe
+    knapsack = next((item for item in entries if "online knapsack" in item), "")
+    assert "exact offline integer oracle" in knapsack
+    assert "held-out evaluator" in knapsack and "planned" in knapsack
+
+
+def test_ramsey_dossier_documents_standalone_verifier_and_limits():
+    from libreevolve.problems.benchmarks.ramsey_numbers.validate import MAX_VERTICES
+
+    dossier = Path("docs/research/2603.09172/README.md")
+    section = _markdown_section(
+        dossier.read_text(encoding="utf-8"), "Relationship to AlphaEvolve and this repository"
+    )
+    guide = Path("libreevolve/problems/benchmarks/ramsey_numbers/README.md")
+    links = re.findall(r"\[([^]]+)\]\(([^)]+)\)", section)
+    assert any(
+        "verifier" in label.lower() and (dossier.parent / target).resolve() == guide.resolve()
+        for label, target in links
+    )
+    text = " ".join(section.lower().split())
+    assert f"up to {MAX_VERTICES} vertices" in text
+    for term in ("standalone", "offline", "integrated search", "reproduction"):
+        assert term in text
+
+
 def test_roadmap_lists_kuhn_oracle_and_its_limits_in_both_available_sections():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -362,10 +405,11 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
     assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
+    ramsey = next(entry for entry in entries if "standalone offline Ramsey verifier" in entry)
     kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
     schur = next(entry for entry in entries if "Schur partition checker" in entry)
     consensus = next(entry for entry in entries if "DNA consensus scorer" in entry)
-    assert len({kuhn, consensus, schur, packing}) == 4
+    assert len({ramsey, kuhn, consensus, schur, packing}) == 5
     training = next(entry for entry in planned if "Kuhn poker training" in entry)
     registration = next(entry for entry in planned if "DNA consensus example" in entry)
     assert training != registration

@@ -457,6 +457,9 @@ offline tests and the "Available today" lists are updated.
   is exhausted. The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: a standalone offline Ramsey verifier checks two-color
+  constructions for forbidden cliques and includes an editable five-cycle seed.
+  It is not integrated into the optimization workflow or a held-out evaluator.
 - Available today: the offline Kuhn poker oracle scores supplied strategies and
   reports payoffs, best-response values, NashConv and exploitability.
 - Available today: the standalone DNA consensus scorer reports exact edit

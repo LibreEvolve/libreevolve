@@ -32,7 +32,6 @@ import json
 from pathlib import Path
 
 from libreevolve.core.jsonl import (
-    DuplicateJsonObjectNameError,
     reject_duplicate_json_object_names,
 )
 from libreevolve.core.prompt_context_snapshot import (
@@ -664,7 +663,7 @@ def _read_jsonl(path: Path) -> Iterator[dict]:
                         line.decode("utf-8"),
                         object_pairs_hook=reject_duplicate_json_object_names,
                     )
-                except (UnicodeDecodeError, json.JSONDecodeError, DuplicateJsonObjectNameError):
+                except (ValueError, RecursionError):
                     raise LineageReadError(
                         f"cannot decode {path.name}:{line_number}"
                     ) from None

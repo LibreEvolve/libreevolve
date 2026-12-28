@@ -44,6 +44,20 @@ def test_decode_errors_report_physical_line_without_content(tmp_path, bad):
     assert "private-value" not in str(error.value)
 
 
+@pytest.mark.parametrize("stream", ["history.jsonl", "llm_calls.jsonl"])
+@pytest.mark.parametrize(
+    "bad_row",
+    ['{"secret":' + '9' * 5000 + '}', '{"secret":' + '[' * 10000],
+    ids=["oversized-integer", "excessive-nesting"],
+)
+def test_parser_limits_report_location_without_content(tmp_path, stream, bad_row):
+    write_stream(tmp_path / "history.jsonl", ['{"id":"seed"}'])
+    write_stream(tmp_path / stream, ["", "  ", bad_row])
+    with pytest.raises(LineageReadError) as error:
+        read_run_lineage(tmp_path)
+    assert str(error.value) == f"cannot decode {stream}:3"
+
+
 def test_repeated_call_ids_rejected_and_rewards_ignored(tmp_path):
     write_stream(tmp_path / "history.jsonl", ['{"id":"seed"}'])
     rows = ['{"id":"call","record_type":"call"}', '{"id":"call","record_type":"reward"}']

@@ -45,6 +45,29 @@ def test_freeze_snapshot_redacts_references_and_keeps_pins(monkeypatch):
     assert_private(first)
 
 
+@pytest.mark.parametrize("pin", [
+    "tiktoken==0.7.0",
+    "my-secret===1.0+local",
+    "some_password==2.0",
+    "example-api-key==3.1",
+])
+def test_freeze_keeps_pins_with_assignment_like_names(pin):
+    record = provenance._pip_freeze_line_record(pin)
+    assert record == {"line": pin, "line_hash": digest(pin), "line_redacted": False}
+
+
+@pytest.mark.parametrize("line", [
+    "token=s3cr3t",  # pragma: allowlist secret
+    "ghp_" + "a" * 20 + "==1.0",
+    "tiktoken==1.0+ghp_" + "b" * 20,
+])
+def test_freeze_masks_assignments_and_secrets_in_pin_fields(line):
+    record = provenance._pip_freeze_line_record(line)
+    assert record["line"] == "[REDACTED]"
+    assert record["line_secret_redacted"] and record["line_redacted"]
+    assert record["line_hash"] == digest(line)
+
+
 def test_freeze_snapshot_masks_version_exceeding_integer_limit(monkeypatch):
     pin = "large==" + "1" * 5000
     raw = f"{pin}\nnormal==1.2.3\n"

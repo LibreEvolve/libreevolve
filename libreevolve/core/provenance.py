@@ -1225,7 +1225,7 @@ def _pip_diagnostic() -> dict:
     return {"error": "[REDACTED]", "error_redacted": True}
 
 
-def _safe_pip_freeze_line(line: str) -> str:
+def _pip_freeze_pin_fields(line: str) -> tuple[str, str] | None:
     # Freeze's ordinary pins contain no locations. Everything else is opaque:
     # URLs, editable sources, comments and malformed lines may contain paths.
     match = re.fullmatch(
@@ -1239,8 +1239,8 @@ def _safe_pip_freeze_line(line: str) -> str:
             # Includes InvalidVersion and Python's integer conversion limit.
             pass
         else:
-            return line
-    return "[REDACTED]" if line else ""
+            return match.group(1), match.group(3)
+    return None
 
 
 def _pip_freeze_snapshot() -> dict:
@@ -1304,8 +1304,11 @@ def _pip_freeze_snapshot() -> dict:
 def _pip_freeze_line_record(raw_line: str) -> dict:
     normalized = unicodedata.normalize("NFC", raw_line)
     escaped = "".join(_safe_identity_char(char) for char in normalized)
-    secret_redacted = redact_sensitive_text(escaped)
-    redacted = _safe_pip_freeze_line(secret_redacted)
+    # A pin separator after a name like tiktoken looks like a secret assignment.
+    pin = _pip_freeze_pin_fields(escaped)
+    fields = pin if pin else (escaped,)
+    has_secret = any(redact_sensitive_text(field) != field for field in fields)
+    redacted = escaped if not escaped or (pin and not has_secret) else "[REDACTED]"
     line = _truncate_pip_freeze_line(redacted)
     record = {
         "line": line,
@@ -1316,9 +1319,9 @@ def _pip_freeze_line_record(raw_line: str) -> dict:
         record["line_normalization"] = "NFC"
     if escaped != normalized:
         record["line_unsafe_chars_redacted"] = True
-    if secret_redacted != escaped:
+    if has_secret:
         record["line_secret_redacted"] = True
-    if redacted != secret_redacted:
+    if redacted != escaped:
         record["line_private_redacted"] = True
     if line != redacted:
         record["line_truncated"] = True

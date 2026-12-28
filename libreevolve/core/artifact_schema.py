@@ -429,7 +429,7 @@ def validate_run_artifact_bundle_report(report: object) -> dict:
                     }
                 )
             status = promotion_gate.get("status")
-            if status not in {"passed", "failed"}:
+            if not isinstance(status, str) or status not in {"passed", "failed"}:
                 issues.append(
                     {
                         "code": "invalid_promotion_gate_status",
@@ -593,7 +593,8 @@ def _runtime_restore_certification_issues(certification: object) -> list[dict[st
             }
         )
     else:
-        if report.get("status") not in {"validated", "absent"}:
+        status = report.get("status")
+        if not isinstance(status, str) or status not in {"validated", "absent"}:
             issues.append(
                 {
                     "code": "invalid_restore_certification_bundle_report_status",
@@ -715,7 +716,10 @@ def _validate_non_jsonl_pointer_policy(
                     "message": f"runtime pointer for {name} must include file sha256",
                 }
             )
-        if pointer.get("hash_scope") not in {None, "file_bytes"}:
+        hash_scope = pointer.get("hash_scope")
+        if hash_scope is not None and (
+            not isinstance(hash_scope, str) or hash_scope not in {"file_bytes"}
+        ):
             issues.append(
                 {
                     "code": "invalid_non_jsonl_file_hash_scope",
@@ -745,7 +749,8 @@ def _validate_non_jsonl_pointer_policy(
                     "message": f"runtime pointer for {name} must include tree hash",
                 }
             )
-        if pointer.get("tree_hash_scope") not in {
+        tree_hash_scope = pointer.get("tree_hash_scope")
+        if not isinstance(tree_hash_scope, str) or tree_hash_scope not in {
             "relative_file_paths_and_sha256",
             "best_workspace_file_paths_and_sha256",
         }:

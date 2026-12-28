@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 import hashlib
@@ -83,20 +83,12 @@ _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 def _python_regions(
     text: str, lines: list[str],
-) -> tuple[list[tuple[ast.stmt, int, int]], set[ast.stmt]]:
-    """Locate top-level statements, nested definitions and same-line statements."""
+) -> list[tuple[ast.stmt, int, int]]:
+    """Locate every statement, including nested statements and decorators."""
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return [], set()
-    selected = set(tree.body)
-    for parent in ast.walk(tree):
-        for _, body in ast.iter_fields(parent):
-            if not isinstance(body, list) or not body or not isinstance(body[0], ast.stmt):
-                continue
-            for left, right in zip(body, body[1:]):
-                if left.end_lineno == right.lineno:
-                    selected.update((left, right))
+        return []
     regions = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.stmt):
@@ -104,28 +96,27 @@ def _python_regions(
         if node.end_lineno is None or node.end_col_offset is None:
             continue
         start = node.lineno - 1
-        if isinstance(node, _DEFINITIONS):
-            selected.add(node)
-            if node.decorator_list:
-                # A parenthesized decorator expression can start below its @.
-                start = node.decorator_list[0].lineno - 1
-                while start and not lines[start].lstrip().startswith('@'):
-                    start -= 1
+        if isinstance(node, _DEFINITIONS) and node.decorator_list:
+            # A parenthesized decorator expression can start below its @.
+            start = node.decorator_list[0].lineno - 1
+            while start and not lines[start].lstrip().startswith('@'):
+                start -= 1
         regions.append((node, start, node.end_lineno))
-    return regions, selected
+    return regions
 
 
 def _statement_text(lines: list[str], node: ast.stmt, start: int, end: int) -> str:
-    # AST columns count UTF-8 bytes. Keep definition indentation until dedent
-    # so its decorators and body retain their relative indentation.
+    # AST columns count UTF-8 bytes. Keep multiline string contents intact.
     rows = lines[start:end]
     rows[-1] = rows[-1].encode('utf-8')[:node.end_col_offset].decode('utf-8')
     if not isinstance(node, _DEFINITIONS):
         rows[0] = rows[0].encode('utf-8')[node.col_offset:].decode('utf-8')
-    return dedent(''.join(rows))
+    return ''.join(rows)
 
 
-def _changed_regions(path: str, before: str | None, after: str | None):
+def _changed_regions(
+    path: str, before: str | None, after: str | None,
+) -> Iterator[tuple[str, ast.stmt | None]]:
     """Yield changed statements for Python and changed line runs otherwise."""
     sides = (before or '', after or '')
     is_python = path.lower().endswith('.py')
@@ -140,8 +131,7 @@ def _changed_regions(path: str, before: str | None, after: str | None):
     if is_python:
         # Align unchanged starts by row and byte column. Within a replaced
         # run align by individual statement text, since an earlier sibling
-        # can change width or disappear. Include lone nested statements in
-        # the comparison even if only their former siblings are guarded.
+        # can change width or disappear.
         anchors = [{}, {}]
         for i, (tag, a, b, c, d) in enumerate(opcodes):
             for side, rows in enumerate((range(a, b), range(c, d))):
@@ -150,14 +140,14 @@ def _changed_regions(path: str, before: str | None, after: str | None):
 
         regions = [_python_regions(text, lines[i]) for i, text in enumerate(sides)]
         statements = [{}, {}]
-        for side, (nodes, _) in enumerate(regions):
+        for side, nodes in enumerate(regions):
             for node, start, end in nodes:
                 run, offset = anchors[side][node.lineno - 1]
                 column = node.col_offset if offset is not None else None
                 source = _statement_text(lines[side], node, start, end)
                 statements[side][node] = (run, offset, column, source)
 
-        for side, (nodes, selected) in enumerate(regions):
+        for side, nodes in enumerate(regions):
             other = Counter(statements[1 - side].values())
             covered = set()
             for node, start, end in nodes:
@@ -165,8 +155,6 @@ def _changed_regions(path: str, before: str | None, after: str | None):
                 unchanged = other[key] > 0
                 if unchanged:
                     other[key] -= 1
-                if node not in selected:
-                    continue
                 overlaps = {i for i, (a, b) in enumerate(spans[side]) if start < b and a < end}
                 covered.update(overlaps)
                 # A deletion can leave no changed rows on the shorter side,
@@ -174,11 +162,11 @@ def _changed_regions(path: str, before: str | None, after: str | None):
                 # statements when both files parsed, falling back to line
                 # overlap when the opposite file has no usable statements.
                 if not unchanged and (overlaps or statements[1 - side]):
-                    yield key[-1]
+                    yield key[-1], node
             spans[side] = [span for i, span in enumerate(spans[side]) if i not in covered]
     for side, runs in enumerate(spans):
         for start, end in runs:
-            yield dedent(''.join(lines[side][start:end]))
+            yield dedent(''.join(lines[side][start:end])), None
 
 
 def select_exemplars(
@@ -237,11 +225,14 @@ def select_exemplars(
             examples_list = []
             fingerprints = set()
             for i, (path, before_text, after_text) in enumerate(changes):
-                regions = (before_text, after_text, *_changed_regions(path, before_text, after_text))
-                for j, content in enumerate(regions):
+                regions = ((before_text, None), (after_text, None),
+                           *_changed_regions(path, before_text, after_text))
+                for j, (content, node) in enumerate(regions):
                     if content is None or not content.strip():
                         continue
-                    example = PromptExample.from_text(f'exemplar_{digest}_{i}_{j}', content)
+                    example = PromptExample.from_text(
+                        f'exemplar_{digest}_{i}_{j}', content, parsed_statement=node,
+                    )
                     fingerprint = (example.tokens, example.statements)
                     if fingerprint not in fingerprints:
                         fingerprints.add(fingerprint)

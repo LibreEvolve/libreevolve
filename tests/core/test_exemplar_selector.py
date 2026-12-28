@@ -186,15 +186,16 @@ def test_signature_change_after_comment_keeps_python_rows(newline, separator):
     assert guard.check({}, {'other.py': renamed})['action'] == 'rejected'
 
 
+# Keep the removed call distinct from process(x) under identifier renaming.
 @pytest.mark.parametrize('body', [
-    '    log(x)\n    process(x)\n',
-    '    process(x)\n    log(x)\n',
+    '    log(x, 1)\n    process(x)\n',
+    '    process(x)\n    log(x, 1)\n',
 ])
 @pytest.mark.parametrize('reverse', [False, True])
 def test_shorter_definition_guarded_on_either_side_of_edit(body, reverse):
     longer = 'import math\nclass Engine:\n    @staticmethod\n    async def run(x):\n' + (
         ''.join('    ' + line for line in body.splitlines(keepends=True)))
-    shorter = longer.replace('        log(x)\n', '')
+    shorter = longer.replace('        log(x, 1)\n', '')
     before, after = (shorter, longer) if reverse else (longer, shorter)
     example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
     guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
@@ -250,3 +251,29 @@ def test_guard_ignores_unchanged_sibling(prefix, before, after):
     guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
     assert guard.check({}, {'other.py': 'x = 1'}) is None
     assert guard.check({}, {'other.py': 'y = 2'})['action'] == 'rejected'
+
+
+@pytest.mark.parametrize('assignment', ['result = x * 7', 'answer = y * 7'])
+def test_guard_detects_changed_nested_assignment(assignment):
+    before = 'def calc(x):\n    result = x + 1\n    return result\n'
+    after = before.replace('x + 1', 'x * 7')
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    candidate = f'def other(x, y):\n    {assignment}\n    return 0\n'
+    assert guard.check({}, {'other.py': candidate})['action'] == 'rejected'
+    assert guard.check({}, {'other.py': 'def other(result):\n    return result\n'}) is None
+
+
+@pytest.mark.parametrize('literal', ['"""first\nsecond"""', '"""first\n    second"""'])
+def test_guard_keeps_method_with_multiline_string(literal):
+    before = (f'class Engine:\n    def run(self, x=1):\n        {literal}\n'
+              f'        label = {literal}\n        return x + 1\n')
+    # Only the signature changes, so no body fingerprint can mask a missed method.
+    after = before.replace('x=1', 'x=2')
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    candidate = (f'class Other:\n    def renamed(self, y=2):\n        {literal}\n'
+                 f'        name = {literal}\n        return y + 1\n'
+                 '    def extra(self):\n        pass\n')
+    assert guard.check({}, {'other.py': candidate})['action'] == 'rejected'
+    assert guard.check({}, {'other.py': candidate.replace(literal, '"different"')}) is None

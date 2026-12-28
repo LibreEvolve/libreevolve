@@ -308,7 +308,10 @@ class PromptExample:
     statements: tuple[str, ...] | None
 
     @classmethod
-    def from_text(cls, example_id: str, text: str) -> "PromptExample":
+    def from_text(
+        cls, example_id: str, text: str, *, parsed_statement: ast.stmt | None = None,
+    ) -> "PromptExample":
+        """Use the original node for nested source that cannot safely be dedented."""
         if not isinstance(example_id, str) or not example_id:
             raise ValueError("example_id must be a non-empty string")
         if not isinstance(text, str) or len(text) > MAX_EXAMPLE_CHARS:
@@ -316,7 +319,12 @@ class PromptExample:
         tokens = _tokens(text)
         if not tokens:
             raise ValueError("example text has no code tokens")
-        return cls(example_id, tokens, _canonical_statements_of_source(text))
+        if parsed_statement is None:
+            statements = _canonical_statements_of_source(text)
+        else:
+            body = _strip_docstring([parsed_statement])
+            statements = _canonical_dump(body) if body else None
+        return cls(example_id, tokens, statements)
 
 
 def default_prompt_examples() -> tuple[PromptExample, ...]:

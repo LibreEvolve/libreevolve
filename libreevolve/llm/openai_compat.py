@@ -369,8 +369,9 @@ def resolve_openai_client_settings(
     accepted as an argument. ``base_url`` falls back to ``OPENAI_BASE_URL``
     so OpenAI-compatible servers can be selected without code changes.
     Explicit arguments win over environment values for the endpoint,
-    organization and project. The credential variable is never used as a
-    fallback for these public settings.
+    organization and project. A credential variable that shares a public
+    setting name requires an explicit value for that setting, preventing
+    the SDK from reading the credential as a fallback.
     """
     env = os.environ if environ is None else environ
     api_key_env = validate_api_key_env_name(api_key_env)
@@ -388,8 +389,13 @@ def resolve_openai_client_settings(
         )
 
     def public_setting(explicit: str | None, name: str) -> str | None:
-        if explicit is not None or name == api_key_env:
+        if explicit is not None:
             return explicit
+        if name == api_key_env:
+            raise OpenAIConfigurationError(
+                f"{name} is also the credential variable; set the corresponding "
+                "client setting explicitly or choose a different api_key_env"
+            )
         value = env.get(name)
         if isinstance(value, str) and value.strip():
             return value.strip()

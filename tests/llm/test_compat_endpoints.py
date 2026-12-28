@@ -88,38 +88,24 @@ def test_openai_defaults_remain_unchanged():
     assert settings.api_key == "test-key"  # pragma: allowlist secret
 
 
-@pytest.mark.parametrize(
-    "key_name, other_name, other_field",
-    [
-        ("OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "project"),
-        ("OPENAI_PROJECT_ID", "OPENAI_ORG_ID", "organization"),
-    ],
-)
+@pytest.mark.parametrize("key_name", ["OPENAI_ORG_ID", "OPENAI_PROJECT_ID"])
 @pytest.mark.parametrize("local", [False, True])
-def test_credential_variable_is_excluded_from_metadata(key_name, other_name, other_field, local):
-    url = "http://localhost/v1" if local else "https://example.com/v1"
-    credential = "fixture123"  # pragma: allowlist secret
-    settings = resolve_openai_compat_client_settings(
-        base_url=url,
-        api_key_env=key_name,
-        allow_empty_local_api_key=local,
-        environ={key_name: credential, other_name: "public"},
-    )
-    if local:
-        assert settings.api_key != credential
-    else:
-        assert settings.api_key == credential
-    assert settings.api_key not in repr(settings)
-    assert settings.client_context() == {"base_url": url, other_field: "public"}
+def test_credential_variable_collision_is_rejected(key_name, local):
+    with pytest.raises(OpenAIConfigurationError, match=key_name):
+        resolve_openai_compat_client_settings(
+            base_url="http://localhost/v1" if local else "https://example.com/v1",
+            api_key_env=key_name,
+            allow_empty_local_api_key=local,
+            environ={key_name: "fixture123"},
+        )
 
 
 def test_credential_variable_cannot_supply_base_url_fallback():
-    settings = resolve_openai_client_settings(
-        api_key_env="OPENAI_BASE_URL",  # pragma: allowlist secret
-        environ={"OPENAI_BASE_URL": "https://example.com/v1"},
-    )
-    assert settings.api_key not in repr(settings)
-    assert settings.client_context() == {}
+    with pytest.raises(OpenAIConfigurationError, match="OPENAI_BASE_URL"):
+        resolve_openai_client_settings(
+            api_key_env="OPENAI_BASE_URL",  # pragma: allowlist secret
+            environ={"OPENAI_BASE_URL": "https://example.com/v1"},
+        )
 
 
 def test_explicit_metadata_still_wins_when_key_name_collides():

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 # setuptools.backends.legacy:build unavailable in this env; .build_meta is the identical canonical alias
 build-backend = "setuptools.build_meta"
 
@@ -47,7 +47,7 @@ all = [
 ]
 dev = [
     "build>=1.2",
-    "setuptools>=68",
+    "setuptools>=77.0.3",
     "wheel",
     "pre-commit>=4.5",
     "detect-secrets>=1.5",

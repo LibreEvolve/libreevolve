@@ -108,12 +108,28 @@ def reference_cases(root: str) -> list[Graph]:
     return training_cases()
 
 
+def _matches_json_structure(value: object, expected: object) -> bool:
+    """Compare canonical JSON values without Python's cross-type equality."""
+    if type(value) is not type(expected):
+        return False
+    if type(expected) is dict:
+        return all(type(key) is str for key in value) and value.keys() == expected.keys() and all(
+            _matches_json_structure(value[key], item) for key, item in expected.items()
+        )
+    if type(expected) is list:
+        return len(value) == len(expected) and all(
+            _matches_json_structure(actual, canonical)
+            for actual, canonical in zip(value, expected, strict=True)
+        )
+    return value == expected
+
+
 def reference_score(root: str, cases: list[Graph], outputs: list[object]) -> dict:
     """Reference CLI acceptance requires exact graceful labeling on every case."""
     del root
     verdict = (
         score_labelings(cases, outputs)
-        if cases == training_cases() and type(outputs) is list
+        if _matches_json_structure(cases, training_cases()) and type(outputs) is list
         else _invalid("unexpected_reference_cases_or_outputs")
     )
     return {

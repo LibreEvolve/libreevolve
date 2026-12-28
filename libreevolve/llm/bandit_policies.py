@@ -706,6 +706,7 @@ def _validate_owner_state(owner: object, raw: object, backend_count: int) -> dic
     if not isinstance(pending_raw, dict) or len(pending_raw) > MAX_PENDING_DISCOUNTED_REWARDS:
         raise ValueError("scheduler bandit_policy_state pending is invalid")
     pending = {}
+    pending_pull_indices = set()
     for call_id, item in pending_raw.items():
         if (
             not isinstance(item, list)
@@ -718,7 +719,12 @@ def _validate_owner_state(owner: object, raw: object, backend_count: int) -> dic
             raise ValueError("scheduler bandit_policy_state pending entry is invalid")
         if not isinstance(call_id, str) or not call_id:
             raise ValueError("scheduler bandit_policy_state pending call id is invalid")
+        if item[1] in pending_pull_indices:
+            raise ValueError("scheduler bandit_policy_state pending pull index is duplicated")
+        pending_pull_indices.add(item[1])
         pending[call_id] = [item[0], item[1]]
+    # JSON object key ordering is not the order in which pulls were recorded.
+    pending = dict(sorted(pending.items(), key=lambda entry: entry[1][1]))
     lanes_raw = raw["lane_selections"]
     if not isinstance(lanes_raw, dict) or set(lanes_raw) - set(LANES):
         raise ValueError("scheduler bandit_policy_state lane_selections is invalid")

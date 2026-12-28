@@ -55,41 +55,49 @@ def verify_mols(squares: Any, order: int) -> MOLSVerification:
     if _is_unordered(squares):
         return reject("squares must be an ordered collection of square arrays")
     try:
-        matrices = list(squares)
+        matrices = iter(squares)
     except TypeError:
         return reject("squares must be a collection of square arrays")
-    if not matrices:
-        return reject("at least one square is required")
 
     normalized: list[list[list[int]]] = []
     for index, square in enumerate(matrices):
         if _is_unordered(square):
             return reject(f"square {index} must be an ordered collection of rows")
         try:
-            square = list(square)
+            square = iter(square)
         except TypeError:
             return reject(f"square {index} must be a collection of rows")
-        if len(square) != order:
-            return reject(f"square {index} has the wrong number of rows")
         rows: list[list[int]] = []
-        for row in square:
+        for row_index, row in enumerate(square):
+            if row_index >= order:
+                return reject(f"square {index} has the wrong number of rows")
             if _is_unordered(row):
                 return reject(f"square {index} has an unordered row")
             try:
-                values = list(row)
+                row = iter(row)
             except TypeError:
                 return reject(f"square {index} has a non-row value")
+            values = []
+            for value in row:
+                if len(values) >= order:
+                    return reject(f"square {index} has the wrong number of columns")
+                values.append(value)
             if len(values) != order:
-                return reject(f"square {index} must have {order} columns")
+                return reject(f"square {index} has the wrong number of columns")
             if any(not _is_integer(x) for x in values):
                 return reject(f"square {index} has a non-integer symbol")
             rows.append([int(x) for x in values])
+        if len(rows) != order:
+            return reject(f"square {index} has the wrong number of rows")
         alphabet = set(rows[0])
         if len(alphabet) != order or any(set(row) != alphabet for row in rows):
             return reject(f"square {index} has a non-permutation row")
         if any({rows[i][j] for i in range(order)} != alphabet for j in range(order)):
             return reject(f"square {index} has a non-permutation column")
         normalized.append(rows)
+
+    if not normalized:
+        return reject("at least one square is required")
 
     counts = tuple(
         (a, b, len({(normalized[a][i][j], normalized[b][i][j])

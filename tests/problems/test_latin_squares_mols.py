@@ -100,6 +100,35 @@ def test_numpy_integer_arrays_are_supported():
     assert verify_mols(np.array([[[0]]], dtype=np.uint64), np.uint64(1)).valid
 
 
+@pytest.mark.parametrize('squares', [range(10**30), [range(10**30)], [[range(10**30)]]])
+def test_oversized_inputs_are_rejected_without_materializing(squares):
+    result = verify_mols(squares, 1)
+    assert not result.valid
+    assert result.issues
+    assert result.pair_counts == ()
+    assert result.pair_coverage is None
+
+
+def test_extra_rows_and_symbols_are_not_consumed_beyond_the_first_extra():
+    def bounded(items):
+        yield from items
+        raise AssertionError('consumed beyond the first extra item')
+
+    for squares in ([bounded([[0], [0]])], [[bounded([0, 1])]]):
+        result = verify_mols(squares, 1)
+        assert not result.valid
+        assert result.issues
+        assert result.pair_counts == ()
+        assert result.pair_coverage is None
+
+
+def test_valid_single_pass_iterators():
+    squares = (iter(map(iter, square)) for square in order_four())
+    result = verify_mols(squares, 4)
+    assert result.valid
+    assert result.pair_coverage == 1
+
+
 @pytest.mark.parametrize('squares, order', [
     ({((0, 1), (1, 0)): 'ignored'}, 2),
     ({((0, 1), (1, 0))}, 2),

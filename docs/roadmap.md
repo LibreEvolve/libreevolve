@@ -376,6 +376,9 @@ offline tests and the "Available today" lists are updated.
   is exhausted. The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: the standalone Schur partition checker verifies exact
+  coverage and sum-free classes for three, four or five classes; seed
+  generation and bundled CLI integration remain planned.
 - Available today: opt-in offline bin-packing distribution comparisons in
   `problems/benchmarks/binpacking_distributions.py` generate separate seeded
   training and reporting cases and compare verified packings to L1/L2 bounds.

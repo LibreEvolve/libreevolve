@@ -91,7 +91,7 @@ def test_multifile_edits_are_complete_and_guarded():
                 files={'main.py': code('target', 1), 'added.py': 'new = 1\n'})
     selected = choose([p, c])[0]
     assert 'removed.py' in selected.text and 'added.py' in selected.text
-    assert len(selected.copy_examples) == 4
+    assert len(selected.copy_examples) == 6
     guard = HoldoutLeakGuard.from_partition(None, ['old = 1'])
     assert choose([p, c], guard=guard) == ()
 
@@ -122,3 +122,38 @@ def test_deeply_nested_example_is_skipped_without_losing_other_edits():
     deep = record('deep', 2, code('target', ' + '.join(['1'] * 500)), 'p')
     good = record('good', 1, code('target', 1), 'p')
     assert [example.child_id for example in choose([p, deep, good])] == ['good']
+
+
+def test_guard_detects_changed_function_in_different_surroundings():
+    before = 'import math\n# EVOLVE-BLOCK-START target\ndef calc(x):\n    return x + 1\n# EVOLVE-BLOCK-END\n'
+    after = before.replace('x + 1', 'x * 7')
+    selected = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=selected.copy_examples)
+    candidate = 'import random\n\ndef calc(x):\n    return x * 7\n\ny = 42\n'
+    assert guard.check({}, {'other.py': candidate})['action'] == 'rejected'
+    renamed = 'import random\n\ndef other(y):\n    return y * 7\n\ny = 42\n'
+    assert guard.check({}, {'other.py': renamed})['action'] == 'rejected'
+    assert guard.check({'other.py': candidate}, {'other.py': candidate}) is None
+
+
+def test_guard_detects_changed_non_python_region_and_respects_capacity():
+    p = replace(record('p', 0, ''), files={'a.txt': 'header\nold unique text\nfooter\n'})
+    c = replace(record('c', 1, '', 'p'), files={'a.txt': 'header\nnew unique text\nfooter\n'})
+    example = choose([p, c])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    assert guard.check({}, {'other.txt': 'different\nnew unique text\nend\n'})['action'] == 'rejected'
+    # Every required fingerprint must fit: do not select a partially guarded edit.
+    many_before = {f'{i}.txt': f'header\nold unique {i}\nfooter\n' for i in range(17)}
+    many_after = {f'{i}.txt': f'header\nnew unique {i}\nfooter\n' for i in range(17)}
+    assert choose([replace(p, files=many_before), replace(c, files=many_after)]) == ()
+
+
+def test_guard_detects_changed_method_without_its_class():
+    before = 'class Engine:\n    def run(self, x):\n        return x + 1\n'
+    after = before.replace('x + 1', 'x * 7')
+    selected = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=selected.copy_examples)
+    candidate = 'class Other:\n    def run(self, x):\n        return x * 7\n    def extra(self):\n        pass\n'
+    assert guard.check({}, {'other.py': candidate})['action'] == 'rejected'
+    renamed = 'class Other:\n    def renamed(self, y):\n        return y * 7\n    def extra(self):\n        pass\n'
+    assert guard.check({}, {'other.py': renamed})['action'] == 'rejected'

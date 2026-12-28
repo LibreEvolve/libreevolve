@@ -5,18 +5,24 @@ caller supplies that provenance and a token counter for the exact concatenation
 of example texts (joined with a newline). Rendering must budget its own wrapper,
 register the returned copy examples, and run the leak guard on the final prompt.
 The caller must reserve guard capacity for any other configured examples.
+Changed Python statements (including nested definitions) and changed text runs
+are also fingerprinted; edits exceeding the guard limits are skipped. These
+fingerprints detect whole regions, not arbitrary fragments of a region.
 """
 
 from __future__ import annotations
 
+import ast
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 import hashlib
 import json
 import math
 import re
 from numbers import Real
+from textwrap import dedent
 
 from libreevolve.core.candidate import extract_evolve_blocks, validate_evolve_blocks
 from libreevolve.core.prompt_guards import MAX_EXAMPLES, HoldoutLeakGuard, PromptExample
@@ -69,6 +75,44 @@ def _valid(record: HistoricalRecord) -> bool:
                     for k, v in record.files.items()))
 
 
+def _changed_regions(path: str, before: str | None, after: str | None):
+    """Yield changed statements for Python and changed line runs otherwise."""
+    sides = (before or '', after or '')
+    lines = [side.splitlines(keepends=True) for side in sides]
+    opcodes = SequenceMatcher(None, *lines, autojunk=False).get_opcodes()
+    for side, text in enumerate(sides):
+        spans = [(op[1 + side * 2], op[2 + side * 2]) for op in opcodes
+                 if op[0] != 'equal' and op[1 + side * 2] < op[2 + side * 2]]
+        if not spans:
+            continue
+        if path.lower().endswith('.py'):
+            try:
+                tree = ast.parse(text)
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                tree = None
+            if tree is not None:
+                nodes = list(tree.body)
+                nodes.extend(node for node in ast.walk(tree)
+                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                             and node not in tree.body)
+                covered = set()
+                for node in nodes:
+                    start = min([node.lineno, *(d.lineno for d in getattr(node, 'decorator_list', []))]) - 1
+                    end = node.end_lineno
+                    if end is not None:
+                        overlaps = {index for index, (a, b) in enumerate(spans)
+                                    if start < b and a < end}
+                        if overlaps:
+                            covered.update(overlaps)
+                            yield dedent(''.join(lines[side][start:end]))
+                for index, (start, end) in enumerate(spans):
+                    if index not in covered:
+                        yield dedent(''.join(lines[side][start:end]))
+                continue
+        for start, end in spans:
+            yield dedent(''.join(lines[side][start:end]))
+
+
 def select_exemplars(
     current_parent: Mapping[str, str],
     records: Sequence[HistoricalRecord],
@@ -117,14 +161,21 @@ def select_exemplars(
             continue
         digest = hashlib.sha256(edit.encode('utf-8')).hexdigest()
         try:
-            examples = tuple(
-                PromptExample.from_text(f'exemplar_{digest}_{i}_{side}', content)
-                for i, (_, before_text, after_text) in enumerate(changes)
-                for side, content in (('before', before_text), ('after', after_text))
-                if content is not None and content.strip()
-            )
-            if len(examples) > MAX_EXAMPLES:
-                continue
+            examples_list = []
+            fingerprints = set()
+            for i, (path, before_text, after_text) in enumerate(changes):
+                regions = (before_text, after_text, *_changed_regions(path, before_text, after_text))
+                for j, content in enumerate(regions):
+                    if content is None or not content.strip():
+                        continue
+                    example = PromptExample.from_text(f'exemplar_{digest}_{i}_{j}', content)
+                    fingerprint = (example.tokens, example.statements)
+                    if fingerprint not in fingerprints:
+                        fingerprints.add(fingerprint)
+                        examples_list.append(example)
+                    if len(examples_list) > MAX_EXAMPLES:
+                        raise ValueError('edit exceeds copy guard capacity')
+            examples = tuple(examples_list)
         except (ValueError, RecursionError):
             continue
         ranked.append((-overlap, -gain, parent.id, child.id, edit,

@@ -132,8 +132,16 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
             try:
                 response = trial(mode, seed, access)
                 keys = ("witness", "model_calls", "evaluations")
-                present = set(response) if isinstance(response, Mapping) else set()
-                result = {"witness": response["witness"]} if "witness" in present else {}
+                try:
+                    present = set(response) if isinstance(response, Mapping) else set()
+                    read_witness = "witness" in present
+                except Exception:
+                    # A lazy mapping may still support direct witness lookup.
+                    local.add("accounting_mismatch")
+                    present = set()
+                    read_witness = True
+                if read_witness:
+                    witness = response["witness"]
                 try:
                     counts = {key: response[key] for key in keys[1:] if key in present}
                     accounting_ok = (present == set(keys)
@@ -145,8 +153,8 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
                     accounting_ok = False
                 if not accounting_ok:
                     local.add("accounting_mismatch")
-                if "witness" in result:
-                    verification = access._evaluate(result["witness"], outer=True)
+                if read_witness:
+                    verification = access._evaluate(witness, outer=True)
                     if not _well_formed_evaluation(verification) or verification["valid"] is not True:
                         local.add("invalid_witness")
                     elif _matches_evaluator(verification, evaluator_identity):

@@ -1,4 +1,5 @@
 import json
+from collections import ChainMap
 from types import MappingProxyType
 
 import numpy as np
@@ -132,6 +133,41 @@ def test_unreadable_count_does_not_discard_witness(field, error, witness):
         assert ("invalid_witness" in record["reasons"]) == (witness < 0)
         assert record["consumption"]["outer_evaluations"] == 1
         assert record["score"] == (float(witness) if witness >= 0 else None)
+
+
+@pytest.mark.parametrize("witness, inner, score, reasons", [
+    (7, 1, 7.0, ["accounting_mismatch"]),
+    (-1, 1, None, ["accounting_mismatch", "invalid_witness"]),
+    (7, 2, None, ["accounting_mismatch", "budget_exceeded", "trial_failed"]),
+])
+def test_unreadable_keys_do_not_discard_witness(witness, inner, score, reasons):
+    reads = []
+
+    class Witness(dict):
+        def __getitem__(self, key):
+            if key == "witness":
+                reads.append(key)
+            return super().__getitem__(key)
+
+    class LazyCounts(dict):
+        def __iter__(self):
+            raise ValueError("cannot enumerate counts")
+
+    def callback(mode, seed, access):
+        access.model("proposal")
+        for _ in range(inner):
+            access.evaluate(seed)
+        return ChainMap(Witness(witness=witness), LazyCounts(model_calls=1, evaluations=inner))
+
+    report = run(callback, seeds=(1,))
+    assert report["status"] == "not_comparable"
+    assert report["comparison"] is None
+    assert reads == ["witness"] * len(MODES)
+    for arm in report["arms"].values():
+        record = arm["trials"][0]
+        assert record["reasons"] == reasons
+        assert record["consumption"]["outer_evaluations"] == 2 - inner
+        assert record["score"] == score
 
 
 def test_changed_evaluator_identity_and_invalid_witness():

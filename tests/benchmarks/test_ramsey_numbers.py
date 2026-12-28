@@ -46,7 +46,11 @@ def test_malformed_matrix_rejected(matrix):
 @pytest.mark.parametrize("container", [list, tuple])
 @pytest.mark.parametrize("outer", [True, False])
 def test_container_subclasses_cannot_hide_invalid_cells(container, outer):
-    class HiddenItems(container):
+    class MisleadingType(type):
+        def __eq__(cls, other):
+            return other is container
+
+    class HiddenItems(container, metaclass=MisleadingType):
         def __iter__(self):
             return iter(())
 

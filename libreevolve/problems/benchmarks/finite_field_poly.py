@@ -231,15 +231,18 @@ def verify_polynomial(
         return invalid("degree must be between 1 and 31")
     if not 2 <= length <= 32:
         return invalid("degree must be between 1 and 31")
-    if isinstance(coefficients, memoryview):
-        try:
-            modulus = coefficients.tolist()
-        except NotImplementedError:
-            return invalid("unsupported coefficient format")
-    else:
-        modulus = list(islice(coefficients, length + 1))
-        if len(modulus) != length:
-            return invalid("coefficient count differs from sequence length")
+    try:
+        if isinstance(coefficients, memoryview):
+            try:
+                modulus = coefficients.tolist()
+            except NotImplementedError:
+                return invalid("unsupported coefficient format")
+        else:
+            modulus = list(islice(coefficients, length + 1))
+    except ValueError:
+        return invalid("coefficients must be readable")
+    if not isinstance(coefficients, memoryview) and len(modulus) != length:
+        return invalid("coefficient count differs from sequence length")
     if any(type(c) is not int or not 0 <= c < p for c in modulus):
         return invalid("coefficients must be canonical integers in the field")
     if modulus[-1] != 1:

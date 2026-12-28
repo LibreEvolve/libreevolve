@@ -61,6 +61,22 @@ def test_forward_only_sequence():
     assert verify_polynomial(ForwardOnly(), 2) == verify_polynomial([1, 1], 2)
 
 
+def test_coefficient_read_value_error():
+    class Unreadable(Sequence):
+        def __len__(self):
+            return 2
+
+        def __getitem__(self, index):
+            if index == 0:
+                return 1
+            raise ValueError("unreadable coefficient")
+
+    result = verify_polynomial(Unreadable(), 2)
+    assert result.status == "invalid_input"
+    assert result.weight is None and not result.eligible
+    assert result.diagnostic == "coefficients must be readable"
+
+
 @pytest.mark.parametrize("items", [[], [1], [1, 1, 1]])
 def test_inconsistent_coefficient_count(items):
     class Miscounted(list):

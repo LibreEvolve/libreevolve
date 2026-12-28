@@ -68,7 +68,11 @@ def test_fifo_ties_use_ready_time_then_job_order():
     assert_schedule(instance, result)
 
 
-@pytest.mark.parametrize('bad', [float('nan'), float('inf'), -float('inf'), 'x', None, True])
+@pytest.mark.parametrize('bad', [
+    float('nan'), float('inf'), -float('inf'), 'x', None, True,
+    np.timedelta64(1000, 'ps'), np.timedelta64(2, 'ns'),
+    np.timedelta64(1, 's'), np.timedelta64('NaT', 'ns'),
+])
 def test_reject_invalid_priorities(bad):
     instance = Instance((((0, 1),),), (1,), 1)
     with pytest.raises(ValueError, match='priority'):

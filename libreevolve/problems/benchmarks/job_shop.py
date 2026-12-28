@@ -20,6 +20,8 @@ from fractions import Fraction
 from numbers import Rational, Real
 import random
 
+import numpy as np
+
 Priority = Callable[[int, int, int, int, int], float | Rational]
 
 
@@ -94,7 +96,8 @@ def most_work_remaining(duration: int, remaining: int, load: int, index: int, du
 
 
 def _priority_key(value: Real) -> Fraction:
-    if isinstance(value, bool) or not isinstance(value, Real):
+    # NumPy durations also satisfy Rational, but integer conversion loses their units.
+    if isinstance(value, (bool, np.timedelta64)) or not isinstance(value, Real):
         raise ValueError("priority must be a finite real number")
     if isinstance(value, Rational):
         return Fraction(int(value.numerator), int(value.denominator))

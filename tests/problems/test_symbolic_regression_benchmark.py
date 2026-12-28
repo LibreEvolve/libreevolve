@@ -91,3 +91,39 @@ def test_mapping_and_sample_shape_validation():
     for samples in (None, [({},)], [({}, 1, 2)], [1]):
         with pytest.raises(ValueError):
             score_expression("1", samples)
+
+
+def test_sample_names_follow_python_identifier_normalization():
+    assert evaluate_expression("K", {"K": 2}) == 2
+    assert score_expression("K", [({"K": 2}, 2)]).neg_rmse == 0
+
+
+@pytest.mark.parametrize("variables", [{"K": 2, "K": 7}, {"K": 7, "K": 2}])
+def test_ambiguous_sample_names_are_rejected(variables):
+    with pytest.raises(ValueError, match="duplicate variable name"):
+        score_expression("K", [(variables, 7)])
+
+
+def test_normalized_private_name_is_rejected():
+    with pytest.raises(ValueError, match="invalid variable name"):
+        evaluate_expression("1", {"_＿hidden": 2})
+
+
+def test_sample_length_overflow_is_a_validation_error():
+    with pytest.raises(ValueError, match="expected a nonempty bounded sample sequence"):
+        score_expression("1", range(10**30))
+
+
+def test_expression_and_pair_length_overflow_are_validation_errors():
+    class LongExpression(str):
+        def __len__(self):
+            return sys.maxsize + 1
+
+    class LongPair(tuple):
+        def __len__(self):
+            return sys.maxsize + 1
+
+    with pytest.raises(ValueError, match="invalid expression length"):
+        evaluate_expression(LongExpression("1"), {})
+    with pytest.raises(ValueError, match="sample pairs"):
+        score_expression("1", [LongPair(({}, 1))])

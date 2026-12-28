@@ -2,9 +2,11 @@
 
 Expressions support finite numeric literals and variables; unary +/-, binary
 +/-/*// and **; and one-argument sin, cos, tan, exp, log, sqrt and abs.
-Exponent magnitude is limited to 100. No attributes, indexing, keywords or
-other Python syntax are accepted. Invalid expressions, samples, arithmetic,
-non-finite intermediate results and domain errors raise ValueError.
+Variable names use Python's NFKC normalization and must be unique within
+each sample after normalization. Exponent magnitude is limited to 100.
+No attributes, indexing, keywords or other Python syntax are accepted.
+Invalid expressions, samples, arithmetic, non-finite intermediate results
+and domain errors raise ValueError.
 
 Simplicity is the inverse count of expression nodes: each literal, variable,
 unary operation, binary operation and function call counts once. The outer
@@ -18,7 +20,8 @@ import ast
 from dataclasses import dataclass
 import math
 import operator
-from typing import Mapping, Sequence
+from typing import Mapping, Sequence, Sized
+import unicodedata
 
 MAX_EXPRESSION_LENGTH = 4096
 MAX_NODES = 256
@@ -51,8 +54,17 @@ def _number(value: object) -> float:
     return result
 
 
+def _length_in_range(value: Sized, minimum: int, maximum: int) -> bool:
+    try:
+        return minimum <= len(value) <= maximum
+    except OverflowError:
+        return False
+
+
 def _parse(expression: str) -> tuple[ast.expr, int]:
-    if not isinstance(expression, str) or len(expression) > MAX_EXPRESSION_LENGTH:
+    if not isinstance(expression, str) or not _length_in_range(
+        expression, 0, MAX_EXPRESSION_LENGTH
+    ):
         raise ValueError("invalid expression length")
     try:
         root = ast.parse(expression, mode="eval").body
@@ -91,7 +103,12 @@ def _evaluate(root: ast.expr, variables: Mapping[str, float]) -> float:
         raise ValueError("expected a variable mapping")
     values = {}
     for name, value in variables.items():
-        if not isinstance(name, str) or not name.isidentifier() or name.startswith("__"):
+        if not isinstance(name, str):
+            raise ValueError("invalid variable name")
+        name = unicodedata.normalize("NFKC", name)
+        if name in values:
+            raise ValueError("duplicate variable name")
+        if not name.isidentifier() or name.startswith("__"):
             raise ValueError("invalid variable name")
         values[name] = _number(value)
 
@@ -132,11 +149,11 @@ def score_expression(
 ) -> ExpressionScore:
     """Return maximized negative RMSE and inverse expression-node count."""
     root, count = _parse(expression)
-    if not isinstance(samples, Sequence) or not 0 < len(samples) <= MAX_SAMPLES:
+    if not isinstance(samples, Sequence) or not _length_in_range(samples, 1, MAX_SAMPLES):
         raise ValueError("expected a nonempty bounded sample sequence")
     errors = []
     for sample in samples:
-        if not isinstance(sample, (tuple, list)) or len(sample) != 2:
+        if not isinstance(sample, (tuple, list)) or not _length_in_range(sample, 2, 2):
             raise ValueError("expected (variables, target) sample pairs")
         variables, target = sample
         errors.append(_number(_evaluate(root, variables) - _number(target)))

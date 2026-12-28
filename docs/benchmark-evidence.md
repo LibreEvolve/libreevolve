@@ -8,6 +8,7 @@ command for them yet. They make no model or network request.
 | `benchmark_run_contract` | `libreevolve.benchmark_run_contract.v1`, `libreevolve.benchmark_run_record.v1` | A run declares its bundled benchmark, evidence tier, pinned seeds (with a minimum count), score precision, verifier-bundle digest, input pins, held-out fingerprints and expected artifacts. The run record must cover every pinned seed exactly once. Its artifacts are re-hashed from disk. |
 | `benchmark_hardening` | `libreevolve.benchmark_hardening_report.v1` | Re-pins the reference verifier and the inputs. Checks the run against its contract. Scans every artifact for held-out case fingerprints. Requires an independent replay to reproduce each seed's candidate digest, receipt digest and quantized score. A check that did not run is reported as `not_run`, never as `passed`. |
 | `result_certification` | `libreevolve.result_claim.v1` → `libreevolve.result_certification.v1` | Re-checks a claim from its hashed artifacts. A matrix decomposition is re-certified exactly with `matrix_certification`. A benchmark candidate is re-scored by a freshly pinned reference verifier, through `cli_benchmarks.verify_benchmark`. A tensor-rank witness is re-checked with `tensor_rank_witness`, and a Heilbronn, spherical-code or polygon construction with `combinatorial_geometry`; geometry values are exact rationals, quantized for the claim. The stored certificate is never trusted. Every refusal has a typed reason. |
+| `claim_matrix` | `libreevolve.claim_matrix.row.v1` | Compares a cited source with a freshly certified local matrix-rank result and paired, same-budget run records. Refuses unsupported tasks, mismatched identities, metrics, budgets and scores. |
 | `math_outcomes` | `libreevolve.math_outcome.v1`, `libreevolve.math_outcome_summary.v1` | Records one instance's quantized value, its direction and its prior best. The comparison is recomputed with decimals. Summaries are kept per evidence tier. |
 | `systems_results` | `libreevolve.systems_result.v1` | Holds the domain gates (`optimization`, `heldout`, `reference_correctness`) and the per-domain readiness rules. A passed gate must cite an artifact, and readiness re-hashes it. |
 | `benchmark_goal_prompt` | `libreevolve.benchmark_goal_prompt.v1` | Pins the task text a run gives the model: its SHA-256, character count and limit, the target lane, a `no_secrets` redaction policy and a "not evidence" boundary. Refuses secret-like text, using main's credential scanner and redaction rules, and refuses held-out cases found in the prompt. |
@@ -53,3 +54,21 @@ byte-identical JSON.
 
 The tests use fictional "live" files only to exercise these checks. They are
 not live evidence.
+
+## Source versus local rows
+
+`build_claim_row` accepts a source mapping with `version`, `locator`, `task`,
+`objective`, `direction`, decimal-string `value` and `comparison`. It currently
+supports `exact` comparisons of matrix multiplication `rank` (minimize), with
+task identifiers such as `matrix:2x2x2`. The claim must include
+`local_run_digest`, the canonical record digest of the local treatment run.
+That run's score and evaluator task must agree with the freshly certified
+claim; both arms must pass the fairness audit. Sorted refusal codes explain
+blocked rows. Source details and local observations remain separate.
+
+A reproduced row describes agreement among the supplied records and the
+fresh local witness check. The caller supplies the citation, run records and
+the claim's link to the run; the reducer cannot establish their provenance or
+prove that the run produced the witness. Other task kinds and comparison rules
+remain unsupported. This reducer neither executes benchmarks nor approves a
+release.

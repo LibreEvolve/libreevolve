@@ -79,6 +79,15 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_roadmap_lists_gym_and_steering_as_separate_available_helpers():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entries = available.split("\n- ")
+    gym = [entry for entry in entries if "`ttt/gym_contract.py`" in entry]
+    steering = [entry for entry in entries if "`core/human_steering.py`" in entry]
+    assert len(gym) == len(steering) == 1
+    assert gym != steering
+
+
 def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")

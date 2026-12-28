@@ -293,6 +293,18 @@ class RoleRouter:
             expected_seed=self.seed,
             roles=tuple(self.routes),
         )
+        for role, route in self.routes.items():
+            if route.weights is None and draws[role]:
+                raise RoleRoutingStateError(
+                    f"role_routing_state draws_by_role[{role!r}] must be zero for an unweighted route"
+                )
+            if any(
+                count and index not in route.backend_indices
+                for index, count in enumerate(selections[role])
+            ):
+                raise RoleRoutingStateError(
+                    f"role_routing_state selections_by_role[{role!r}] includes a backend outside its route"
+                )
         self._draws = draws
         self._selections = selections
 
@@ -324,7 +336,11 @@ def validate_role_routing_state(
     if expected_seed is not None and seed != expected_seed:
         raise RoleRoutingStateError("role_routing_state seed does not match this ensemble")
     digest = raw["routes_sha256"]
-    if not isinstance(digest, str) or len(digest) != 64:
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or any(char not in "0123456789abcdef" for char in digest)
+    ):
         raise RoleRoutingStateError("role_routing_state routes_sha256 must be a sha256 hex digest")
     if expected_routes_sha256 is not None and digest != expected_routes_sha256:
         raise RoleRoutingStateError(

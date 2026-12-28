@@ -1,0 +1,129 @@
+"""Offline matched-budget abstraction comparison using trusted injected callbacks.
+
+Trials must route every model call and every inner evaluation through the access
+object and declare their actual counts. This is an accounting protocol for
+cooperative offline fixtures, not isolation or proof against dishonest code.
+The harness independently evaluates every returned witness. Allowances apply
+per arm and seed; outer verification uses the same evaluation allowance.
+"""
+from __future__ import annotations
+
+import math
+from typing import Callable
+
+from libreevolve.problems.abstractions import CandidateAbstraction
+
+MODE_ABSTRACTIONS = {
+    "direct_solution": CandidateAbstraction.DIRECT_SOLUTION,
+    "constructor_function": CandidateAbstraction.CONSTRUCTOR_FUNCTION,
+    "bespoke_search_algorithm": CandidateAbstraction.SEARCH_ALGORITHM,
+    "coevolved_solution_and_search": CandidateAbstraction.COEVOLUTION,
+}
+MODES = tuple(MODE_ABSTRACTIONS)
+
+
+class TrialAccess:
+    """Meter calls before invoking the supplied offline fixtures."""
+
+    def __init__(self, model, evaluator, model_allowance, evaluator_allowance, identity):
+        self._model = model
+        self._evaluator = evaluator
+        self._model_allowance = model_allowance
+        self._evaluator_allowance = evaluator_allowance
+        self._identity = identity
+        self.model_calls = 0
+        self.inner_evaluations = 0
+        self.outer_evaluations = 0
+        self.reasons = set()
+
+    def model(self, prompt):
+        if self.model_calls >= self._model_allowance:
+            self.reasons.add("budget_exceeded")
+            raise RuntimeError("model allowance exhausted")
+        self.model_calls += 1
+        return self._model(prompt)
+
+    def evaluate(self, witness, *, inner=True):
+        if self.inner_evaluations + self.outer_evaluations >= self._evaluator_allowance:
+            self.reasons.add("budget_exceeded")
+            raise RuntimeError("evaluator allowance exhausted")
+        if inner:
+            self.inner_evaluations += 1
+        else:
+            self.outer_evaluations += 1
+        result = self._evaluator(witness)
+        if not isinstance(result, dict) or result.get("evaluator") != self._identity:
+            self.reasons.add("evaluator_identity_mismatch")
+        return result
+
+
+def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str,
+                                    model_allowance: int, evaluator_allowance: int,
+                                    trial: Callable, model: Callable, evaluator: Callable):
+    """Run each mode and seed with shared identities and per-trial allowances.
+
+    ``trial(mode, seed, access)`` returns a mapping with ``witness`` and the
+    total ``model_calls`` and inner ``evaluations`` it performed. The evaluator
+    returns ``evaluator`` identity, boolean ``valid``, and a finite numeric
+    ``score``. Missing fixtures raise LookupError. Failed or incomplete trials,
+    invalid witnesses and unmatched consumption make the comparison unavailable.
+    Only trusted callbacks can guarantee no unreported out-of-band work.
+    """
+    if (not isinstance(seeds, (tuple, list)) or not seeds
+            or any(type(seed) is not int for seed in seeds) or len(set(seeds)) != len(seeds)):
+        raise ValueError("seeds must be a nonempty set of distinct integers")
+    if any(not isinstance(s, str) or not s.strip() for s in (task, evaluator_identity)):
+        raise ValueError("task and evaluator identity are required")
+    if any(type(n) is not int or n <= 0 for n in (model_allowance, evaluator_allowance)):
+        raise ValueError("allowances must be positive integers")
+    if not all(callable(fn) for fn in (trial, model, evaluator)):
+        raise ValueError("callbacks must be callable")
+
+    arms = {}
+    reasons = set()
+    for mode, abstraction in MODE_ABSTRACTIONS.items():
+        records = []
+        totals = {"model_calls": 0, "inner_evaluations": 0, "outer_evaluations": 0}
+        for seed in sorted(seeds):
+            access = TrialAccess(model, evaluator, model_allowance, evaluator_allowance, evaluator_identity)
+            local = access.reasons
+            score = None
+            try:
+                result = trial(mode, seed, access)
+                if (not isinstance(result, dict) or set(result) != {"witness", "model_calls", "evaluations"}
+                        or type(result.get("model_calls")) is not int
+                        or type(result.get("evaluations")) is not int
+                        or result["model_calls"] != access.model_calls
+                        or result["evaluations"] != access.inner_evaluations + access.outer_evaluations):
+                    local.add("accounting_mismatch")
+                else:
+                    verification = access.evaluate(result["witness"], inner=False)
+                    if (not isinstance(verification, dict) or verification.get("valid") is not True
+                            or type(verification.get("score")) not in (int, float)
+                            or not math.isfinite(verification["score"])):
+                        local.add("invalid_witness")
+                    elif verification.get("evaluator") == evaluator_identity:
+                        score = verification["score"]
+            except LookupError:
+                local.add("missing_trial")
+            except Exception:
+                local.add("trial_failed")
+            counts = {key: getattr(access, key) for key in totals}
+            for key, value in counts.items():
+                totals[key] += value
+            if (access.model_calls != model_allowance
+                    or access.inner_evaluations + access.outer_evaluations != evaluator_allowance):
+                local.add("budget_not_matched")
+            reasons.update(local)
+            records.append({"seed": seed, "score": score, "consumption": counts, "reasons": sorted(local)})
+        arms[mode] = {"abstraction": abstraction.value, "role": abstraction.role.value,
+                      "consumption": totals, "trials": records}
+    return {
+        "schema": "libreevolve.abstraction_bias_report.v1",
+        "task": task, "evaluator": evaluator_identity, "seeds": sorted(seeds),
+        "allowances": {"model_calls": model_allowance, "evaluations": evaluator_allowance},
+        "arms": arms, "status": "not_comparable" if reasons else "comparable",
+        "reasons": sorted(reasons),
+        "comparison": None if reasons else {mode: [r["score"] for r in arm["trials"]]
+                                             for mode, arm in arms.items()},
+    }

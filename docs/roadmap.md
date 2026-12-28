@@ -207,6 +207,12 @@ offline tests and the "Available today" lists are updated.
   bounds above that cutoff. It does not provide spectral scoring or a registered
   benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: `tools/abstraction_bias_bench.py` compares four candidate
+  abstraction labels using trusted offline trial, model and evaluator callbacks,
+  matched per-seed allowances and independently checked witnesses. Inner and
+  outer evaluations share an allowance. Accounting depends on callbacks routing
+  all work through the supplied meter; this is not a live benchmark or a
+  co-evolution runtime.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

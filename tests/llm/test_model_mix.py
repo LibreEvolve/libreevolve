@@ -15,6 +15,18 @@ def test_allocation_is_exact_and_ties_are_deterministic():
         allocate_calls(2, {FAST_LANE: 0.2, STRONG_LANE: 0.2})
 
 
+@pytest.mark.parametrize("allowance,shares,expected", [
+    (50, (0.29, 0.71), (15, 35)),
+    (50, (0.71, 0.29), (36, 14)),
+    (50, (0.290000000029, 0.710000000071), (15, 35)),
+    (10**20 + 1, (0.5, 0.5), (50000000000000000001, 50000000000000000000)),
+])
+def test_allocation_uses_exact_normalized_decimal_remainders(allowance, shares, expected):
+    assert allocate_calls(allowance, dict(zip((FAST_LANE, STRONG_LANE), shares))) == dict(
+        zip((FAST_LANE, STRONG_LANE), expected)
+    )
+
+
 def test_comparison_tracks_failures_quality_and_partial_coverage():
     budget = Budget(seeds=(1, 2, 3, 4, 5), compute_limits={"steps": 10})
     fixtures = {

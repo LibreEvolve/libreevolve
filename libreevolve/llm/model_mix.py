@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 
 from libreevolve.llm.bandit_policies import FAST_LANE, STRONG_LANE, LaneTelemetry
@@ -55,9 +56,10 @@ def allocate_calls(allowance: int, shares: Mapping[str, float]) -> dict[str, int
         raise ValueError("shares must be finite numbers between zero and one")
     if not math.isclose(sum(shares.values()), 1.0, rel_tol=0, abs_tol=1e-9):
         raise ValueError("shares must sum to one")
-    # Normalize the accepted small floating point error before rounding.
-    total = sum(shares.values())
-    exact = {lane: allowance * shares[lane] / total for lane in _LANES}
+    # Normalize decimal representations exactly, so equal remainders stay tied.
+    weights = {lane: Fraction(str(shares[lane])) for lane in _LANES}
+    total = sum(weights.values())
+    exact = {lane: allowance * weights[lane] / total for lane in _LANES}
     result = {lane: math.floor(exact[lane]) for lane in _LANES}
     order = sorted(_LANES, key=lambda lane: -(exact[lane] - result[lane]))
     for lane in order[:allowance - sum(result.values())]:

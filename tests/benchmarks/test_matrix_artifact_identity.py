@@ -210,3 +210,39 @@ def test_inventory_refuses_parent_swap_during_read(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "read", replace_parent)
     with pytest.raises(InventoryError):
         inventory_artifacts(tmp_path, ["nested/a.json"])
+
+
+@needs_safe_open
+@pytest.mark.parametrize("suffix", ["", "/", "/.", "//./", "/nested", "/nested/.."])
+@pytest.mark.parametrize("recheck", [False, True])
+def test_root_links_refused(tmp_path, suffix, recheck):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "nested").mkdir()
+    (real / "data").write_bytes(b"same")
+    (real / "nested" / "data").write_bytes(b"same")
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(real, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+
+    root = str(alias) + suffix
+    if recheck:
+        record = inventory_artifacts(real, ["data"])
+        assert not recheck_inventory(root, record)
+    else:
+        with pytest.raises(InventoryError):
+            inventory_artifacts(root, ["data"])
+
+
+@needs_safe_open
+def test_root_spellings(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    populate(tmp_path)
+    record = inventory_artifacts(tmp_path, ["b.txt"])
+    for root in (".", "./", "nested/..", f"{tmp_path}//./"):
+        assert recheck_inventory(root, record)
+    assert recheck_inventory("nested/.", inventory_artifacts(tmp_path / "nested", ["a.json"]))
+    assert recheck_inventory("/", inventory_artifacts("/", []))
+    assert not recheck_inventory("", record)

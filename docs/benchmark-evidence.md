@@ -17,6 +17,10 @@ command for them yet. They make no model or network request.
 
 ## Matrix artifact inventory under concurrent changes
 
+Inventory creation and rechecking open each component of the root directory
+path without following symbolic links. A trailing slash or `/.` leaves this
+check in effect.
+
 After hashing all selected files, inventory creation and rechecking walk each
 path again from the same open root without following links. Each directory and
 file must still match the original open descriptor. File size, modification

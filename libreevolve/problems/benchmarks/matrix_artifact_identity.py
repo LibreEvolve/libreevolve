@@ -69,6 +69,24 @@ def _names(names: Iterable[str], max_files: int) -> list[str]:
     return sorted(result)
 
 
+def _open_root(root: str | Path, stack: ExitStack) -> int:
+    """Open one component at a time so no link becomes an unchecked ancestor."""
+    if root == "":
+        raise InventoryError("empty root")
+    # Path drops redundant dots and separators but preserves anchors and '..'.
+    parts = Path(root).parts or (".",)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(parts[0], flags)
+    for part in parts[1:]:
+        parent = fd
+        try:
+            fd = os.open(part, flags, dir_fd=parent)
+        finally:
+            os.close(parent)
+    stack.callback(os.close, fd)
+    return fd
+
+
 def _open_member(root_fd: int, name: str, stack: ExitStack) -> list[int]:
     descriptors = []
     directory = root_fd
@@ -112,8 +130,7 @@ def inventory_artifacts(
         raise InventoryError("safe file access unavailable")
     try:
         with ExitStack() as stack:
-            root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            stack.callback(os.close, root_fd)
+            root_fd = _open_root(root, stack)
             members = []
             total = 0
             for name in selected:

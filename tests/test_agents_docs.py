@@ -81,9 +81,20 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
 
 def test_unit_distance_graph_roadmap_describes_standalone_scope():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
-    entry = next(line for line in available.splitlines() if "`unit_distance_graph`" in line)
+    entries = [item for item in available.split("\n- ") if "`unit_distance_graph`" in item]
+    assert len(entries) == 1
+    entry = " ".join(entries[0].split())
+    assert "`cyclic_difference_set`" not in entry
     assert "standalone verifier" in entry
     assert "benchmark registration remains planned" in entry
+
+
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():

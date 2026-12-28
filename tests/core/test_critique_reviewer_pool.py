@@ -70,13 +70,18 @@ def test_best_ranked_tie_and_invalid_revision():
     assert [o.status for o in result.outcomes] == ["rejected", "accepted", "accepted"]
 
 
-def test_failures_and_total_rejection_do_not_leak_details():
+@pytest.mark.parametrize("grouped", [False, True])
+def test_failures_and_total_rejection_do_not_leak_details(grouped):
+    def failure(exc):
+        return ExceptionGroup("sensitive group", [exc]) if grouped else exc
+
+
     async def broken(_):
-        raise RuntimeError("sensitive failure")
+        raise failure(RuntimeError("sensitive failure"))
     async def invalid(_):
         return "private revision"
     def validate(_):
-        raise ValueError("sensitive validation")
+        raise failure(ValueError("sensitive validation"))
     result = run(review_proposal("original", [Reviewer("a", broken), Reviewer("b", invalid)], validate))
     assert result.proposal == "original"
     assert result.selected_reviewers == ()
@@ -122,8 +127,12 @@ def test_configuration_rejected_before_callbacks():
     run(scenario())
 
 
-def test_sensitive_identity_rejected_without_running_or_logging(caplog):
-    token = "ghp_" + "A" * 36
+@pytest.mark.parametrize("token", [
+    pytest.param("ghp_" + "A" * 36, id="github"),
+    pytest.param("AIza" + "A" * 33 + "_-", id="gemini"),
+    pytest.param("model-AIza" + "B" * 35 + ".one", id="embedded-google-key"),
+])
+def test_sensitive_identity_rejected_without_running_or_logging(caplog, token):
     calls = []
 
     async def reviewer(_):
@@ -136,7 +145,7 @@ def test_sensitive_identity_rejected_without_running_or_logging(caplog):
                             lambda _: True))
     assert not calls
     assert token not in str(error.value)
-    assert token not in caplog.text
+    assert not caplog.records
 
 
 def test_rankings_override_input_order_and_empty_pool_falls_back():
@@ -171,7 +180,7 @@ def test_reviewer_cancellation_propagates():
     run(scenario())
 
 
-@pytest.mark.parametrize("kind", ["provider", "anthropic", "ollama"])
+@pytest.mark.parametrize("kind", ["provider", "anthropic", "ollama", "grouped"])
 @pytest.mark.parametrize("origin", ["reviewer", "validator"])
 def test_provider_cancellation_propagates_and_stops_sibling(kind, origin):
     async def scenario():
@@ -179,7 +188,12 @@ def test_provider_cancellation_propagates_and_stops_sibling(kind, origin):
         stopped = asyncio.Event()
         token = ProviderCancelToken()
         token.cancel()
-        if kind == "provider":
+        if kind == "grouped":
+            cancellation = ExceptionGroup("review", [
+                ValueError("other failure"),
+                ExceptionGroup("nested", [CodexCallCancelledError("cancelled")]),
+            ])
+        elif kind == "provider":
             try:
                 token.raise_if_cancelled()
             except ProviderCallCancelled as exc:
@@ -196,8 +210,15 @@ def test_provider_cancellation_propagates_and_stops_sibling(kind, origin):
             finally:
                 stopped.set()
 
+        async def child():
+            raise cancellation
+
         async def reviewer(_):
             await started.wait()
+            if origin == "reviewer" and kind == "grouped":
+                async with asyncio.TaskGroup() as group:
+                    group.create_task(child())
+                return "unexpected"
             if origin == "reviewer":
                 raise cancellation
             return "revision"
@@ -208,7 +229,10 @@ def test_provider_cancellation_propagates_and_stops_sibling(kind, origin):
         with pytest.raises(type(cancellation)) as error:
             await asyncio.wait_for(review_proposal(
                 "original", [Reviewer("a", reviewer), Reviewer("b", waiting)], validate), 1)
-        assert error.value is cancellation
+        if origin == "reviewer" and kind == "grouped":
+            assert error.value.exceptions == (cancellation,)
+        else:
+            assert error.value is cancellation
         assert stopped.is_set()
     run(scenario())
 

@@ -27,6 +27,7 @@ from libreevolve.llm.ollama import OllamaCallCancelledError
 
 
 MAX_REVIEWERS = 32
+_GOOGLE_API_KEY = re.compile(r"AIza[A-Za-z0-9_-]{35}")
 logger = logging.getLogger(__name__)
 Policy = Literal["first_valid", "consensus", "best_ranked"]
 _PROVIDER_CANCELLATIONS = (
@@ -80,6 +81,7 @@ async def review_proposal(
     for reviewer in reviewers:
         if (not isinstance(reviewer, Reviewer) or not isinstance(reviewer.identity, str)
                 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", reviewer.identity)
+                or _GOOGLE_API_KEY.search(reviewer.identity)
                 or redact_sensitive_text(reviewer.identity) != reviewer.identity
                 or not callable(reviewer.callback) or reviewer.identity in identities):
             raise ValueError("invalid or duplicate reviewer")
@@ -104,22 +106,19 @@ async def review_proposal(
         status: Literal["accepted", "rejected", "error"] = "error"
         try:
             response = await reviewer.callback(original)
+            status = "rejected"
+            if isinstance(response, str) and validate(response) is True:
+                revision = response
+                status = "accepted"
         except _PROVIDER_CANCELLATIONS:
             raise
+        except ExceptionGroup as group:
+            # Preserve the entire group, including failures alongside cancellation.
+            if group.subgroup(_PROVIDER_CANCELLATIONS) is not None:
+                raise
         except Exception:
+            # Keep "error" for callback failures and "rejected" for validation.
             pass
-        else:
-            status = "rejected"
-            if isinstance(response, str):
-                try:
-                    valid = validate(response) is True
-                except _PROVIDER_CANCELLATIONS:
-                    raise
-                except Exception:
-                    valid = False
-                if valid:
-                    revision = response
-                    status = "accepted"
         latency = time.monotonic() - started
         order = completion_order
         completion_order += 1

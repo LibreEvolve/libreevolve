@@ -94,3 +94,22 @@ def test_pareto_comparison_deterministic_and_unknown():
 def test_invalid_configurations(configs):
     with pytest.raises(ValueError):
         compare_configurations(configs)
+
+
+@pytest.mark.parametrize("low", [2**53, 10**400], ids=["float-rounding", "float-overflow"])
+def test_adjacent_large_scores_preserve_order(low):
+    result = evaluate_proxy(scores([low, low + 1]), scores([1, 2]), k=1, threshold=1)
+    assert result.top_k_recall == 1
+    assert result.spearman == 1
+    assert result.status == "meets_threshold"
+
+
+def test_adjacent_large_costs_and_qualities_preserve_dominance():
+    low = 2**53
+    result = compare_configurations([
+        ModelConfiguration("best", low, low),
+        ModelConfiguration("pricier", low + 1, low),
+        ModelConfiguration("worse", low, low + 1),
+    ], quality_direction="minimize")
+    assert result.nondominated == ("best",)
+    assert result.dominated == ("pricier", "worse")

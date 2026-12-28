@@ -15,7 +15,7 @@ These descriptive calculations make no model calls or routing decisions.
 
 from dataclasses import dataclass
 import math
-from numbers import Real
+from numbers import Integral, Real
 from typing import Iterable, Literal
 
 Direction = Literal["maximize", "minimize"]
@@ -49,9 +49,12 @@ class ConfigurationComparison:
     unranked: tuple[str, ...]
 
 
-def _number(value: object, name: str) -> float:
+def _number(value: object, name: str) -> int | float:
     if isinstance(value, bool) or not isinstance(value, Real):
         raise ValueError(f"{name} must be a finite number")
+    # Converting adjacent large integers to float can create false ties.
+    if isinstance(value, Integral):
+        return int(value)
     try:
         result = float(value)
     except (OverflowError, ValueError):

@@ -22,8 +22,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 from pathlib import Path
 
+from libreevolve.core.jsonl import reject_duplicate_json_object_names
 from libreevolve.core.meta_prompt import (
     PROMPT_ID_SCHEME_LEGACY_UUID4,
     PROMPT_ID_SCHEME_OPAQUE,
@@ -297,8 +299,20 @@ def _reject_constant(value: str) -> object:
     raise ValueError(f"non-finite JSON number {value}")
 
 
+def _finite_float(value: str) -> float:
+    decoded = float(value)
+    if not math.isfinite(decoded):
+        raise ValueError("non-finite JSON number")
+    return decoded
+
+
 def _loads(text: str) -> object:
-    return json.loads(text, parse_constant=_reject_constant)
+    return json.loads(
+        text,
+        object_pairs_hook=reject_duplicate_json_object_names,
+        parse_constant=_reject_constant,
+        parse_float=_finite_float,
+    )
 
 
 def _read_records(path: Path, artifact: str, max_bytes: int) -> list[object]:

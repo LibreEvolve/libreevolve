@@ -1,0 +1,76 @@
+{
+  "reference": {
+    "edition": "2506.13131v1",
+    "pdf": "2506.13131v1.pdf",
+    "source": "../2506.13131/source.md",
+    "methods": "../2506.13131/methods-results.md",
+    "manifest": "../2506.13131/SHA256SUMS"
+  },
+  "topics": [
+    {
+      "topic": "evaluator assumptions",
+      "finding": "The user supplies a machine-gradeable evaluator returning scalar metrics and an initial program with editable regions; evaluator validity is a premise of search.",
+      "locator": "§2.1",
+      "question": "Does 2602.15951 rely on the same kind of automated evaluation and validity assumptions?",
+      "evidence": "A versioned 2602.15951 source with evaluator inputs, scoring, validity checks and task definitions, alongside the corresponding AlphaEvolve task evaluator.",
+      "status": "unresolved",
+      "comparison_2602": "Unknown: no local source evidence.",
+      "equivalence": "unproven"
+    },
+    {
+      "topic": "prompt construction",
+      "finding": "Prompts can include previously scored programs and task context; a separate process can optionally evolve prompt instructions.",
+      "locator": "§§2.2–2.3",
+      "question": "How are prior candidates and task context selected and placed into prompts in each system?",
+      "evidence": "Versioned prompt templates, context selection rules and examples for both systems, including whether and how instructions evolve.",
+      "status": "unresolved",
+      "comparison_2602": "Unknown: no local source evidence.",
+      "equivalence": "unproven"
+    },
+    {
+      "topic": "edit representation",
+      "finding": "Generation uses structured edit blocks or full-block output, with the initial program marking editable regions.",
+      "locator": "§§2.2–2.3",
+      "question": "What edits can each system represent and how are they applied to the parent?",
+      "evidence": "Versioned generation format, editable boundaries, edit application and failure rules for both systems.",
+      "status": "unresolved",
+      "comparison_2602": "Unknown: no local source evidence.",
+      "equivalence": "unproven"
+    },
+    {
+      "topic": "population updates",
+      "finding": "Evaluated candidates and results are stored in a database whose design draws on MAP-Elites and island populations.",
+      "locator": "§§2.4–2.6",
+      "question": "How do admission, selection and diversity maintenance compare?",
+      "evidence": "Versioned population update, parent selection, archive and migration rules, including evaluation-failure handling, for both systems.",
+      "status": "unresolved",
+      "comparison_2602": "Unknown: no local source evidence.",
+      "equivalence": "unproven"
+    },
+    {
+      "topic": "parallel evaluation",
+      "finding": "Evaluation can be staged or parallel; an asynchronous controller coordinates model sampling and evaluation nodes.",
+      "locator": "§§2.4–2.6",
+      "question": "Does 2602.15951 evaluate asynchronously, and how do scheduling and result arrival affect updates?",
+      "evidence": "Versioned descriptions of scheduling, concurrency, result ordering, resource limits and population updates in both systems.",
+      "status": "unresolved",
+      "comparison_2602": "Unknown: no local source evidence.",
+      "equivalence": "unproven"
+    },
+    {
+      "topic": "ablation evidence",
+      "finding": "Section 4 and Figure 8 compare variants removing evolution, explicit context, meta-prompt evolution, full-file evolution or the larger model; averages cover selected targets and three independent seeds.",
+      "locator": "§4 and Figure 8",
+      "question": "Do the papers isolate comparable components under matched conditions, and what effects do they report?",
+      "evidence": "Versioned ablation definitions, target-level results, run seeds, uncertainty and matched budget and metric protocols for both papers.",
+      "status": "unresolved",
+      "comparison_2602": "Unknown: no local source evidence.",
+      "equivalence": "unproven"
+    }
+  ],
+  "fair_comparison": {
+    "budgets": "Different model calls, tokens, evaluation costs, wall time, hardware or parallelism change search opportunity; record and align these budgets, including failed evaluations.",
+    "metrics": "Different tasks, evaluator validity, score direction, aggregation or held-out data make reported scores incomparable; match definitions and evaluation protocols.",
+    "seeds": "Different seeds, number of independent runs or unreported variability prevent a reliable paired comparison; report seeds, pairing and dispersion."
+  }
+}

@@ -17,6 +17,7 @@ def bundle_report():
         "accepted_stream_count": 0,
         "accepted_streams": [],
         "quarantine_stream_count": 0,
+        "quarantine_streams": [],
         "quarantine_record_count": 0,
         "non_jsonl_checked_artifact_count": 4,
         "quarantine_validation_ok": True,
@@ -89,6 +90,13 @@ def manifest():
 def codes(result):
     assert result["ok"] is False
     return {issue["code"] for issue in result["issues"]}
+
+
+def test_bundle_report_fixture_requires_quarantine_inventory():
+    report = bundle_report()
+    assert validate_run_artifact_bundle_report(report)["ok"] is True
+    del report["quarantine_streams"]
+    assert "invalid_quarantine_streams" in codes(validate_run_artifact_bundle_report(report))
 
 
 @pytest.mark.parametrize("value", [[], {}])

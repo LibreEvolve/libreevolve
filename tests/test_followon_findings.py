@@ -73,11 +73,29 @@ def validate(data, catalog):
 
 @pytest.fixture
 def records():
-    return json.loads(FINDINGS.read_text()), json.loads(CATALOG.read_text())
+    return json.loads(FINDINGS.read_text(encoding="utf-8")), json.loads(CATALOG.read_text(encoding="utf-8"))
 
 
 def test_findings_and_catalog_are_consistent(records):
     validate(*records)
+
+
+def test_records_are_read_as_utf8_under_cp1252_default(monkeypatch, request):
+    original = Path.read_text
+    encodings = {}
+
+    def read_text_with_cp1252_default(path, encoding=None, errors=None):
+        encodings[path] = encoding
+        return original(path, encoding=encoding or "cp1252", errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", read_text_with_cp1252_default)
+    validate(*request.getfixturevalue("records"))
+    assert encodings[FINDINGS] == encodings[CATALOG] == "utf-8"
+
+
+def test_sdist_manifest_includes_findings():
+    manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
+    assert f"include {FINDINGS.relative_to(ROOT).as_posix()}" in manifest
 
 
 @pytest.mark.parametrize("mutation", ["id", "field", "version", "locator", "anchor", "catalog_problem", "catalog_id", "reproduction", "claim_reproduction"])

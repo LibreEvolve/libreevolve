@@ -546,6 +546,8 @@ def _plan(
                 if is_path_link(live) or (live.exists() and not live.is_dir()):
                     raise WorkspaceRetentionError("cannot restore retained workspace")
                 if not live.exists():
+                    if is_path_link(trash) or not trash.is_dir():
+                        raise WorkspaceRetentionError("cannot restore retained workspace")
                     continue  # Restore the sole copy instead of deleting trash.
             _require_removable_trash(trash)
     victims: list[str] = []
@@ -826,7 +828,11 @@ def _read_journal(
         if not child.name.startswith(_TRASH_PREFIX):
             continue
         gc_id, separator, victim = child.name.removeprefix(_TRASH_PREFIX).partition("-")
-        if not separator or gc_id not in marks:
+        if not separator:
+            continue
+        if gc_id not in marks:
+            if victim in pending_ids:
+                raise WorkspaceRetentionError("unmatched trash for pending victim")
             continue
         if victim not in marks[gc_id]:
             raise WorkspaceRetentionError("transaction trash missing from GC mark")

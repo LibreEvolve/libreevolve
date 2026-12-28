@@ -335,3 +335,43 @@ def test_pending_trash_checked_before_recovering_any_victim(tmp_path, dry_run):
             tmp_path, policy="elites_only", roots=wr.RetentionRoots(), dry_run=dry_run
         )
     assert snapshot(store) == before
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_changed_mark_id_preserves_pinned_trash(tmp_path, dry_run):
+    store = setup_store(tmp_path)
+    shutil.rmtree(store / "one")
+    changed_id = GC_ID[:-1] + "b"
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(mark(changed_id)))
+    roots = wr.RetentionRoots(pinned_ids=frozenset({"one"}))
+    before = snapshot(store)
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=roots, dry_run=dry_run
+        )
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.read_workspace_gc_journal(tmp_path)
+    assert snapshot(store) == before
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("kind", ["file", "dangling_link", "directory_link"])
+def test_pinned_restore_requires_real_trash_directory(tmp_path, dry_run, kind):
+    store = setup_store(tmp_path)
+    shutil.rmtree(store / "one")
+    trash = store / f".trash-{GC_ID}-one"
+    shutil.rmtree(trash)
+    if kind == "file":
+        trash.write_bytes(b"pinned")
+    else:
+        target = "missing" if kind == "dangling_link" else "two"
+        trash.symlink_to(target, target_is_directory=True)
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(mark()))
+    roots = wr.RetentionRoots(pinned_ids=frozenset({"one"}))
+    before = snapshot(store)
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=roots, dry_run=dry_run
+        )
+    assert snapshot(store) == before
+    assert trash.is_symlink() == (kind != "file")

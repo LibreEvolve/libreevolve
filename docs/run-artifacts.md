@@ -57,7 +57,10 @@ compares the result with `runtime.history.archive_state`. It also checks
 `runtime.history.archive_admission_stream_commitment`: the count, the first and
 last `admission_sequence` and a SHA-256 over the admission rows, which
 `ProgramDatabase` records as it writes them. The status is `verified` only when
-both match. Descriptor drift, a changed outcome, a missing migration round or a
+both match. Missing manifest files or absent optional evidence yield a diagnostic
+result. Duplicate JSON object names and non-object manifest, runtime or history
+containers raise `ArchiveEventReplayError` with code `manifest_unreadable`.
+Descriptor drift, a changed outcome, a missing migration round or a
 truncated or edited admission stream raises `ArchiveEventReplayMismatchError`.
 
 Migration rounds follow `config.migration_topology`: `ring` (the default,
@@ -103,7 +106,9 @@ with interval-overlap telemetry and its validation result) and an exactly-once
 dispatch ledger (`libreevolve.async_evaluation_dispatch_ledger.v1`). The ledger
 puts every dispatched candidate in one disposition. Evaluated, failed and
 timed-out attempts are charged. Work cancelled after it started is charged as
-uncertain, and work that never started is not charged. The ledger is a record:
+uncertain, and cancelled or unresolved work that never started is not charged.
+Restore checks the displayed totals, segment counts and accounting combinations
+against the dispositions. The ledger is a record:
 `RunBudget` still charges only released evaluations. LLM calls stay serial, and `async_llm_sampling` is not used by the loop yet. The workers
 are local threads, not a sandbox.
 
@@ -304,8 +309,11 @@ field set does not change. Runs saved without it still load:
 record from the underlying metadata and marks it `source = "derived"`. Its
 `RunLineage` answers `get`, `ancestry`, `children`, `inspired` and
 `chain_record` queries, and `check()` reports programs whose lineage is
-incomplete or disagrees with `history.jsonl` or `llm_calls.jsonl`. `show`
-adds inspirations, models, lanes, prompt program and call ids to its
+incomplete or disagrees with `history.jsonl` or `llm_calls.jsonl`.
+The reader rejects duplicate JSON object names in either stream and repeated
+call IDs among call rows; reward rows do not enter the call lookup. Malformed
+JSON and invalid UTF-8 report the stream name and physical line number.
+`show` adds inspirations, models, lanes, prompt program and call ids to its
 `Lineage:` line. These checks compare saved records with each other. They do
 not show that a remote call happened as logged. LLM failures and prompt-leak
 rejections write no program, so they have no lineage record.
@@ -401,7 +409,10 @@ Runs saved with random UUID4 hex ids still load. The audit classifies those ids
 as `legacy_uuid4_hex`.
 
 `libreevolve.core.replay_audit.audit_replay_pair(LEFT, RIGHT)` compares two
-saved runs offline and read-only. It removes the declared volatile fields
+saved runs offline and read-only. JSON artifacts with duplicate object names
+or non-finite numbers (including overflowing exponents) are reported as
+unreadable before any fields are removed. The same rule applies to the
+identifier audit's input streams. The pair audit removes the declared volatile fields
 before it compares anything: wall-clock timestamps, measured durations,
 `run_id` and the manifest's per-artifact `bytes`/`sha256`. Limits such as
 `max_runtime_seconds` are still compared. Every other difference becomes a typed

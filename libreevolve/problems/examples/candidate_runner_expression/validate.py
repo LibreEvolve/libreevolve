@@ -1,6 +1,7 @@
 """Score the expression-DSL example from its candidate_runner execution record."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import decimal
 import re
 
@@ -16,27 +17,50 @@ def _score(raw: str) -> float | None:
     text = raw.strip()
     if _NUMBER.fullmatch(text) is None:
         return None
-    value = _CONTEXT.create_decimal(text)
-    distance = _CONTEXT.add(_CONTEXT.abs(_CONTEXT.subtract(value, decimal.Decimal(42))), 1)
-    return float(_CONTEXT.divide(1, distance))
+    try:
+        with decimal.localcontext(_CONTEXT) as context:
+            context.traps[decimal.Underflow] = True
+            value = context.create_decimal(text)
+            if not value.is_finite():
+                return None
+            # Tiny finite scores may round to zero without invalidating the value.
+            context.traps[decimal.Underflow] = False
+            difference = context.subtract(value, decimal.Decimal(42))
+            if not difference.is_finite():
+                return None
+            distance = context.add(context.abs(difference), 1)
+            if not distance.is_finite():
+                return None
+            result = context.divide(1, distance)
+            if not result.is_finite():
+                return None
+            return float(result)
+    except decimal.DecimalException:
+        return None
 
 
 def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
     del code, workspace
-    execution = stage.get("candidate_runner") or {}
-    runner = execution.get("runner") or {}
-    environment = execution.get("execution_environment") or {}
+    execution = stage.get("candidate_runner")
+    if not isinstance(execution, Mapping):
+        return {"score": 0.0, "is_valid": False}
+    runner = execution.get("runner")
+    environment = execution.get("execution_environment")
     if (
-        execution.get("status") != "completed"
+        not isinstance(runner, Mapping)
+        or not isinstance(environment, Mapping)
+        or execution.get("status") != "completed"
         or execution.get("language_runner") != "expression"
         or execution.get("build_system") != "expression_copy"
         or environment.get("type") != "host_subprocess_v1"
+        or type(runner.get("returncode")) is not int
         or runner.get("returncode") != 0
         or runner.get("timed_out") is not False
         or runner.get("stdout_truncated") is not False
+        or not isinstance(runner.get("stdout"), str)
     ):
         return {"score": 0.0, "is_valid": False}
-    score = _score(str(runner.get("stdout", "")))
+    score = _score(runner["stdout"])
     if score is None:
         return {"score": 0.0, "is_valid": False}
     return {"score": score, "is_valid": True}

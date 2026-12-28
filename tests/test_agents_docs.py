@@ -60,6 +60,61 @@ def test_evaluation_roadmap_keeps_workload_wasm_and_validator_limits():
     assert "not a security sandbox" in text
 
 
+def test_roadmap_distinguishes_offline_comparison_from_candidate_verification():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = roadmap.split("Evaluation & Sandboxing\n", 1)[1].split("\n### ", 1)[0]
+    entries = [" ".join(item.split()) for item in available.split("\n- ")]
+    worker = next(item for item in entries if "`alpha_verify_worker.py`" in item)
+    assert "not a security sandbox" in worker
+    assert "host files and the network" in worker
+    diagnostic = next(item for item in entries if "`tools/evaluator_equivalence.py`" in item)
+    assert "offline diagnostic" in diagnostic
+    assert "not independent verification" in diagnostic
+    assert diagnostic != worker
+    launcher = next(item for item in entries if "`core/sandbox_wasm.py`" in item)
+    assert "unregistered Wasmtime" in launcher
+    assert launcher != diagnostic
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", available, re.MULTILINE)
+
+
+def test_roadmap_keeps_lattice_verifier_and_evaluator_in_their_sections():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    evaluation = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]
+    assert "`erdos_szekeres_points`" in available
+    assert "`tools/evaluator_equivalence.py`" in evaluation
+    assert "`erdos_szekeres_points`" not in evaluation
+
+
+def test_evaluation_roadmap_separates_comparison_from_workload_recovery():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]
+    entries = section.split("\n- ")[1:]
+    comparison = [item for item in entries if "`tools/evaluator_equivalence.py`" in item]
+    recovery = [item for item in entries if "`core/workload_runner.py`" in item]
+    assert len(comparison) == len(recovery) == 1
+    assert comparison != recovery
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+
+
+def test_roadmap_keeps_evaluator_diagnostic_and_unit_distance_verifier():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert roadmap.count("`tools/evaluator_equivalence.py`") == 1
+    assert roadmap.count("`unit_distance_graph`") == 1
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", roadmap, re.MULTILINE)
+
+
+def test_roadmap_distinguishes_evaluator_callbacks_from_harness_attribution():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    entries = [" ".join(item.split()) for item in roadmap.split("\n- ")]
+    comparison, = [item for item in entries if "`tools/evaluator_equivalence.py`" in item]
+    attribution, = [item for item in entries if "`tools/harness_attribution.py`" in item]
+    assert comparison != attribution
+    assert "proxy and reference callbacks" in comparison
+    assert "declared in-situ scores" in attribution
+    assert "runs no evaluations" in attribution
+
+
 def _available_today_section(text: str) -> str:
     start = text.index("## Available today")
     end = text.index("\n## ", start + 1)
@@ -106,6 +161,49 @@ def test_benchmark_roadmap_keeps_both_standalone_tools_and_limits():
     assert "distinguishing conservative spectral bounds from exact eigenvalues" in section
     assert "This is not a registered benchmark" in section
     assert "does not provide spectral scoring" not in section
+
+
+def test_ramsey_verifier_is_listed_in_math_benchmarks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available = section.split("- Planned:", 1)[0].lower()
+    assert "available today:" in available
+    for marker in ("<<<<<<<", "=======", ">>>>>>>"):
+        assert marker not in section
+    assert "van der waerden" in available
+    assert "graph_layout.py" in available
+    assert "cuthill–mckee" in available
+    entries = [" ".join(item.split()) for item in available.split("- available today:")[1:]]
+    ramsey = next((item for item in entries if "ramsey" in item), "")
+    assert "standalone offline ramsey verifier" in ramsey
+    assert "editable five-cycle seed" in ramsey
+    assert "not integrated" in ramsey
+    assert "standalone dna consensus scorer" in available
+    fhe = next((item for item in entries if "fhe ntt scheduling" in item), "")
+    assert "offline" in fhe and "simulated cycle" in fhe
+    assert "not a measurement of tpu performance" in fhe and "security assurance" in fhe
+    knapsack = next((item for item in entries if "online knapsack" in item), "")
+    assert "exact offline integer oracle" in knapsack
+    assert "held-out evaluator" in knapsack and "planned" in knapsack
+
+
+def test_ramsey_dossier_documents_standalone_verifier_and_limits():
+    from libreevolve.problems.benchmarks.ramsey_numbers.validate import MAX_VERTICES
+
+    dossier = Path("docs/research/2603.09172/README.md")
+    section = _markdown_section(
+        dossier.read_text(encoding="utf-8"), "Relationship to AlphaEvolve and this repository"
+    )
+    guide = Path("libreevolve/problems/benchmarks/ramsey_numbers/README.md")
+    links = re.findall(r"\[([^]]+)\]\(([^)]+)\)", section)
+    assert any(
+        "verifier" in label.lower() and (dossier.parent / target).resolve() == guide.resolve()
+        for label, target in links
+    )
+    text = " ".join(section.lower().split())
+    assert f"up to {MAX_VERTICES} vertices" in text
+    for term in ("standalone", "offline", "integrated search", "reproduction"):
+        assert term in text
 
 
 def test_roadmap_lists_kuhn_oracle_and_its_limits_in_both_available_sections():
@@ -354,10 +452,11 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     hexagons = next(entry for entry in entries if "verify_hexagon_packing" in entry)
     assert "negative RMSE and inverse node count" in " ".join(scorer.split())
     assert "does not search for packings or prove optimality" in " ".join(hexagons.split())
+    ramsey = next(entry for entry in entries if "standalone offline Ramsey verifier" in entry)
     kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
     schur = next(entry for entry in entries if "Schur partition checker" in entry)
     consensus = next(entry for entry in entries if "DNA consensus scorer" in entry)
-    assert len({kuhn, consensus, schur, packing, scorer, hexagons}) == 6
+    assert len({ramsey, kuhn, consensus, schur, packing, scorer, hexagons}) == 7
     training = next(entry for entry in planned if "Kuhn poker training" in entry)
     registration = next(entry for entry in planned if "DNA consensus example" in entry)
     assert training != registration

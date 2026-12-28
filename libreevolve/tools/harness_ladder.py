@@ -47,8 +47,11 @@ def _validate_object_keys(data: Any) -> None:
                 continue
             seen.add(id(value))
             if isinstance(value, dict):
-                if any(not isinstance(key, str) for key in value):
-                    raise ValueError('object keys must be strings')
+                for key in value:
+                    if not isinstance(key, str):
+                        raise ValueError('object keys must be strings')
+                    # JSON decodes surrogate pairs and their scalar as the same key.
+                    str.encode(key, 'utf-8')
                 pending.extend(value.values())
             else:
                 pending.extend(value)
@@ -110,8 +113,9 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
     Intervention rate counts interventions per attempted episode, including
     invalid episodes; if a count is unavailable the rate is unknown.
     Task and repository are decoded from a matched JSON baseline for each arm.
-    Task, repository and assessment object keys must be strings. Invalid
-    assessments fail only for that level. Malformed episodes are not assessed.
+    Task, repository and assessment keys must be strings without surrogate
+    code points. Invalid assessments fail only for that level. Malformed
+    episodes are not assessed.
     """
     by_level, baseline = _validate_arms(arms)
     contexts = {}

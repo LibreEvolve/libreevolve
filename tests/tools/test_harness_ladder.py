@@ -186,3 +186,29 @@ def test_invalid_assessment_keys_only_fail_the_affected_level(invalid):
     assert report['episodes']['H0']['outcome'] == 'unverified_success'
     assert report['post_run_assessment']['H0'] == {'error': 'assessment failed'}
     assert report['post_run_assessment']['H1'] == {'checks': [{'1': False}]}
+
+
+@pytest.mark.parametrize('field', ['task', 'repository'])
+@pytest.mark.parametrize('key', ['\ud83d\ude00', '\ud83d', '\ude00'])
+def test_surrogate_keys_rejected_before_callbacks(field, key):
+    nested = {'files': [{'\U0001f600': False, key: True}]}
+    configs = [replace(a, **{field: nested}) for a in arms()]
+    called = []
+    with pytest.raises(ValueError, match='JSON data'):
+        run_ladder(configs, lambda context: called.append(context))
+    assert not called
+
+
+def test_surrogate_collision_only_fails_affected_assessment():
+    def assess(level, episode):
+        checks = {'\U0001f600': False}
+        if level == 'H1':
+            checks['\ud83d\ude00'] = True
+        return {'checks': [checks]}
+
+    report = run_ladder(arms(), lambda _: Episode(True, 1), assess=assess)
+    for level in LEVELS:
+        expected = ({'error': 'assessment failed'} if level == 'H1'
+                    else {'checks': [{'\U0001f600': False}]})
+        assert report['post_run_assessment'][level] == expected
+        assert report['episodes'][level]['outcome'] == 'unverified_success'

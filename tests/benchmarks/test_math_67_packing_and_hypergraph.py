@@ -99,3 +99,6 @@ def test_roadmap_lists_standalone_verifiers():
     assert "standalone" in available
     assert "regular\n  graph verifier" in available
     assert "independence fractions" in available
+    assert "Hoffman certificates" in available
+    assert "verify_hexagon_packing" in available
+    assert "radial Fourier verifier" in available

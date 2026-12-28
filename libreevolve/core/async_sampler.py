@@ -211,24 +211,26 @@ def _request_telemetry(request: SamplerRequest) -> dict[str, Any]:
 
 def _batch_requests(
     requests: Iterable[SamplerRequest],
-) -> Generator[SamplerRequest | Exception, None, None]:
+) -> Generator[SamplerRequest | BaseException, None, None]:
     # Defer even iter(requests) to the producer. Only exhaustion may signal EOF.
     source = iter(requests)
+    end = object()
     exhausted = False
     try:
         while True:
             try:
-                request = next(source)
-            except StopIteration:
-                exhausted = True
-                break
-            if not isinstance(request, SamplerRequest):
-                raise ValueError("request must be a SamplerRequest")
+                request = next(source, end)
+                if request is end:
+                    exhausted = True
+                    break
+                if not isinstance(request, SamplerRequest):
+                    raise ValueError("request must be a SamplerRequest")
+            except BaseException as exc:
+                # Let the loop cancel queued calls before close() can unblock a worker.
+                yield exc
+                return
+            # GeneratorExit from iterator.close() must bypass the pull handler.
             yield request
-    except Exception as exc:
-        # Keep the source suspended until the loop has handled the failure.
-        # Its close() may unblock a worker with more requests queued.
-        yield exc
     finally:
         # Close even caller-retained iterators, preserving any earlier error.
         try:
@@ -240,15 +242,15 @@ def _batch_requests(
                 raise
 
 
-_PullResult = SamplerRequest | Exception | None
+_PullResult = SamplerRequest | BaseException | None
 
 
-def _next_request(iterator: Iterator[SamplerRequest | Exception]) -> _PullResult:
-    # Carry ordinary producer errors back to the loop so it can check for
-    # ordered backend cancellations before propagating the error.
+def _next_request(iterator: Iterator[SamplerRequest | BaseException]) -> _PullResult:
+    # Initialization and exhaustion can also fail. Carry those failures to
+    # the loop for the same ordered cancellation check as a failed pull.
     try:
         return next(iterator, None)
-    except Exception as exc:
+    except BaseException as exc:
         return exc
 
 
@@ -1108,6 +1110,10 @@ class AsyncLLMSamplerController:
                     if not pending.cancelled():
                         await asyncio.shield(asyncio.wrap_future(cleanup))
             finally:
+                # A failed batch's unmerged outcomes belong to its caller
+                # until cleanup finishes. Rejected batches never owned them.
+                if self._batch_owner is asyncio.current_task():
+                    self._batch_owner = None
                 producer.shutdown(wait=False)
 
     async def _sample_all(
@@ -1160,7 +1166,7 @@ class AsyncLLMSamplerController:
                 await collect_ready()
                 request = await pull()
                 await collect_ready()
-                if isinstance(request, Exception):
+                if isinstance(request, BaseException):
                     raise request
                 if request is None or (dispatcher_owned and self._closing):
                     break
@@ -1181,8 +1187,9 @@ class AsyncLLMSamplerController:
                     condition.notify_all()
             raise
         finally:
-            self._batch_owner = None
-            self._dispatcher_head = None
+            if dispatcher_owned:
+                self._batch_owner = None
+                self._dispatcher_head = None
 
     # ------------------------------------------------------------------ rewards
 

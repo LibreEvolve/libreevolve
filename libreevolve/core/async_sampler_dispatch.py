@@ -212,7 +212,7 @@ class ControllerSamplerDispatcher:
         finally:
             self._batch_lock.release()
 
-    def _run_batch(self, iterator: Iterator[SamplerRequest | Exception]) -> list[SamplerOutcome]:
+    def _run_batch(self, iterator: Iterator[SamplerRequest | BaseException]) -> list[SamplerOutcome]:
         # A single outstanding demand lets the caller run arbitrary
         # iterator code without blocking the loop or its shutdown.
         demand: SimpleQueue[bool] = SimpleQueue()
@@ -245,9 +245,9 @@ class ControllerSamplerDispatcher:
         outcomes = self._result(batch)
         # Shutdown can interrupt a pull or a capacity wait. Check for one
         # rejected item on the caller thread only, after accepted work drains.
-        if pulled == len(outcomes) and not isinstance(request, Exception):
+        if pulled == len(outcomes) and not isinstance(request, BaseException):
             request = next(iterator, None)
-        if isinstance(request, Exception):
+        if isinstance(request, BaseException):
             raise request
         if request is not None:
             raise RuntimeError("sampler dispatcher is closed")

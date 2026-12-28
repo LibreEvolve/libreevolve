@@ -640,7 +640,10 @@ def test_sample_all_surfaces_submission_errors_without_hanging(accepted):
     asyncio.run(asyncio.wait_for(scenario(), WAIT))
 
 
-@pytest.mark.parametrize("iteration_error", [False, True], ids=["budget", "iteration"])
+@pytest.mark.parametrize(
+    "iteration_error", [None, ValueError, asyncio.CancelledError],
+    ids=["budget", "iteration", "cancelled pull"],
+)
 def test_sample_all_propagates_ready_cancellation_before_error(iteration_error):
     pulling = threading.Event()
     finished = threading.Event()
@@ -656,7 +659,7 @@ def test_sample_all_propagates_ready_cancellation_before_error(iteration_error):
         pulling.set()
         assert finished.wait(WAIT)
         if iteration_error:
-            raise ValueError("iteration failed")
+            raise iteration_error("iteration failed")
         yield _request(1)
 
     async def scenario():
@@ -706,6 +709,10 @@ def test_batch_closes_iterator_on_producer(cancel_pull):
                     batch.cancel()
                     with pytest.raises(asyncio.CancelledError):
                         await batch
+                    # Detached cleanup must not keep the batch guard.
+                    assert not closed.is_set()
+                    remaining = await controller.collect(wait=True)
+                    assert [outcome.sequence for outcome in remaining] == [0]
                 finally:
                     resume.set()
                 assert await asyncio.to_thread(closed.wait, WAIT)

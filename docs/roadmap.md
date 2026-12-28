@@ -157,6 +157,10 @@ offline tests and the "Available today" lists are updated.
   `distributed/throughput_benchmark.py` compares serial, local async and
   leased worker schedules using a deterministic offline simulation with matched
   work allowances; its results do not measure real machine throughput.
+- Available today: [`FairScheduler`](../libreevolve/distributed/fair_scheduler.py)
+  is a standalone local queue that limits pending and active jobs separately.
+  Priority aging bounds how long accepted jobs wait for dispatch when service
+  times are bounded and at least one worker keeps polling promptly.
 - Available today (standalone, not wired into the loop): `core/evaluation_patience.py`
   tracks strict training-score improvements across completed evaluations, with
   validated state for resume and a signal for the external stopping reason.
@@ -344,6 +348,14 @@ offline tests and the "Available today" lists are updated.
   site and bytecode writes even when Python ignores environment settings.
   Local subprocess execution is not a security sandbox. Candidates and validators
   retain access to host files and the network with the user's permissions.
+- Available today: `tools/evaluator_equivalence.py` compares trusted synthetic
+  probe scores from explicit proxy and reference callbacks, including repeat,
+  source representation and case-order checks and tie-aware rank inversions.
+  It is an offline diagnostic, not independent verification or a sandbox;
+  callers must establish that case order is semantically irrelevant. Integer
+  scores and seeds are limited to 640 decimal digits for JSON serialization;
+  larger scores fail evaluation and larger seeds are rejected. Comment variants
+  preserve all line endings and are skipped if the syntax tree changes.
 - Available today (offline utility, not wired into the evaluator):
   `core/workload_runner.py` prepares a stage-bounded inner workload allowance
   and a fresh run-local incumbent path. Before expiry, callers can capture a
@@ -449,14 +461,23 @@ offline tests and the "Available today" lists are updated.
   is exhausted. The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: a standalone offline Ramsey verifier checks two-color
+  constructions for forbidden cliques and includes an editable five-cycle seed.
+  It is not integrated into the optimization workflow or a held-out evaluator.
 - Available today: the offline Kuhn poker oracle scores supplied strategies and
   reports payoffs, best-response values, NashConv and exploitability.
+- Available today: `problems/benchmarks/vehicle_routing.py` checks supplied
+  multi-depot tours for capacity, time windows and one visit per customer.
+  Search, scoring and holdout maps remain planned.
 - Available today: the standalone DNA consensus scorer reports exact edit
   distance, bounded accuracy and a capped Phred-like score. Separate synthetic
   training and held-out fixtures provide aligned reads and quality scores.
 - Available today: the standalone `quantum_decoder.py` recovery checker checks
   the X component of Pauli errors for repetition and rotated planar surface codes.
   Candidate execution, scoring and held-out evaluation remain planned.
+- Available today: offline unsigned multiply and multiply-accumulate vector
+  generation and result comparison (`libreevolve/problems/benchmarks/verilog_rtl_harness.py`),
+  with exhaustive or sampled coverage and explicit output truncation.
 - Available today: the standalone Schur partition checker verifies exact
   coverage and sum-free classes for three, four or five classes; seed
   generation and bundled CLI integration remain planned.
@@ -484,6 +505,7 @@ offline tests and the "Available today" lists are updated.
 - Planned: register the DNA consensus example and integrate it with search.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
+  RTL simulator execution and synthesis remain future work.
 
 ### 8. Multi-Language Runners
 
@@ -498,6 +520,12 @@ offline tests and the "Available today" lists are updated.
   labels with and without hints. It reports coverage and rejection counts
   and leaves evaluator scores unchanged. The hook has no registry activation
   and performs no live generation or training.
+- Available today: the standalone offline advisor
+  `libreevolve.plugins.evox_meta.advise` reads saved training summaries and
+  current settings. It uses rolling best-fitness gains and archive occupancy
+  entropy to return bounded policy proposals with reasons and supporting
+  evidence. It does not apply or persist changes or validate them against
+  live models.
 - Available today: an explicit, standalone TTT-Discover-inspired state selector
   and entropic reward weighting helper (`libreevolve/plugins/ttt_discover.py`).
   These helpers do not register a plugin, alter default sampling, train a model,

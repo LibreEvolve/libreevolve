@@ -48,6 +48,20 @@ def test_sparse_grid_preserves_subnormal_coverage_percent():
     assert json.loads(report_json(state))["coverage_percent"] == 1e-322
 
 
+def test_report_grid_limit():
+    bins = 10**213 - 1
+    state = MAPElites(bins=bins).state_snapshot()
+    report = illumination_report(state)
+    assert report["total_cells"] == bins**3
+    assert json.loads(report_json(state)) == report
+
+    for oversized in (bins + 1, 10**1500):
+        state = MAPElites(bins=oversized).state_snapshot()
+        for generate in (illumination_report, report_json):
+            with pytest.raises(ValueError, match="213 decimal digits"):
+                generate(state)
+
+
 def test_real_archive_improvements_and_replacement():
     archive = MAPElites(bins=1, perf_bounds=(0, 10))
     def add(score):
@@ -130,6 +144,14 @@ def test_entropy_accumulates_terms_below_float_range():
     state["perf_bounds"] = [0, 1e308]
     # Each small term is about 1.5e-324, together they round up.
     assert illumination_report(state)["entropy"] == math.ulp(0.0)
+
+
+def test_dominant_entropy_term_tips_sum_above_half_ulp():
+    state = snapshot([((0, 0, 0), 3.285e-19), ((0, 1, 0), 1e308)])
+    state["perf_bounds"] = [0, 1e308]
+    # The smaller weight contributes 0.499836 ulp of zero, both give 0.500501.
+    assert illumination_report(state)["entropy"] == math.ulp(0.0)
+    assert json.loads(report_json(state))["entropy"] == math.ulp(0.0)
 
 
 def test_entropy_preserves_dominant_weight_contribution():

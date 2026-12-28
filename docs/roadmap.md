@@ -177,6 +177,9 @@ offline tests and the "Available today" lists are updated.
   snapshots to produce coverage, normalized QD-score, maximum selection score,
   score-weighted entropy and deterministic JSON or a labelled SVG slice. This
   standalone API does not change the archive and is not wired into CLI or HTML.
+  Reports accept up to 213 decimal digits in `bins` so that `total_cells` fits
+  Python's strictest JSON integer conversion limit. SVG slices allow up to
+  10,000 rectangles.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing

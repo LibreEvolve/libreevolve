@@ -95,15 +95,22 @@ def _entropy_term(probability: Fraction) -> Fraction:
         log_inverse = math.log(probability.denominator) - math.log(probability.numerator)
     elif p > 0.5:
         # Compute the difference before rounding a dominant weight to one.
-        log_inverse = -math.log1p(float(probability - 1))
+        d = 1 - probability
+        if d < sys.float_info.min:
+            # Higher powers of d in -log(1-d) are below float range.
+            return probability * d
+        log_inverse = -math.log1p(-float(d))
     else:
         log_inverse = -math.log(p)
     return probability * Fraction(log_inverse)
 
 
 def illumination_report(snapshot: object) -> dict[str, Any]:
-    """Return a deterministic JSON-compatible report for the full 3D grid."""
+    """Return a JSON-compatible report for bins of at most 213 decimal digits."""
     bins, axes, cells = _read(snapshot)
+    # Keep the cube within 639 digits even at Python's minimum limit of 640.
+    if bins >= 10**213:
+        raise ValueError("bins must have at most 213 decimal digits for JSON reports")
     total = bins ** 3
     weights = [cell["normalized_score"] for cell in cells if cell["normalized_score"]]
     qd_score = sum(weights, Fraction())

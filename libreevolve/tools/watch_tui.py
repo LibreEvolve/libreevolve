@@ -145,9 +145,8 @@ class WatchReader:
                     self._accumulate(name, state, record)
                     state.lines += 1
                     state.offset = stream.tell()
+                    state.anchor = (state.anchor + line)[-4096:]
                 state.observed_size = stat.st_size
-                stream.seek(max(0, state.offset - 4096))
-                state.anchor = stream.read(min(4096, state.offset))
                 return state, "available"
         except FileNotFoundError:
             return _Stream(), "missing"
@@ -207,7 +206,8 @@ def render_snapshot(snapshot: WatchSnapshot) -> str:
     if not snapshot.consumed:
         lines.append("  unknown")
     for key, value in sorted(snapshot.consumed.items())[:20]:
-        maximum = snapshot.limits.get("max_" + key)
+        limit_key = "max_generations" if key == "generations_completed" else "max_" + key
+        maximum = snapshot.limits.get(limit_key)
         lines.append(f"  {_safe(key)}: {_safe(value)} / {_safe(maximum) if maximum is not None else 'unknown'}")
     lines.append("Streams: " + ", ".join(f"{_safe(k)}={_safe(v)}" for k, v in snapshot.stream_status.items()))
     return "\n".join(lines)

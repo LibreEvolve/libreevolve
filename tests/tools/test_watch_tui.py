@@ -141,3 +141,33 @@ def test_strict_manifest_rejects_nonfinite_and_nonobject(tmp_path):
         path.write_text(raw)
         with pytest.raises(SnapshotError, match="manifest.json"):
             WatchReader(tmp_path).snapshot()
+
+
+def test_completed_generations_uses_recorded_limit(tmp_path):
+    (tmp_path / "manifest.json").write_text(json.dumps({"runtime": {
+        "consumed": {"generations_started": 4, "generations_completed": 3},
+        "limits": {"max_generations": 10}}}))
+    output = render_snapshot(WatchReader(tmp_path).snapshot())
+    assert "generations_completed: 3 / 10" in output
+    assert "generations_started: 4 / unknown" in output
+
+
+def test_rewrite_during_accumulation_is_detected_on_next_refresh(tmp_path, monkeypatch):
+    path = tmp_path / "llm_calls.jsonl"
+    old = b'{"backend_name":"old"}\n'
+    new = b'{"backend_name":"new"}\n'
+    path.write_bytes(old)
+    reader = WatchReader(tmp_path)
+    accumulate = reader._accumulate
+    rewritten = False
+
+    def rewrite_after_accumulate(name, state, row):
+        nonlocal rewritten
+        accumulate(name, state, row)
+        if name == "llm_calls.jsonl" and not rewritten:
+            path.write_bytes(new)
+            rewritten = True
+
+    monkeypatch.setattr(reader, "_accumulate", rewrite_after_accumulate)
+    assert reader.snapshot().backends == {"old": 1}
+    assert reader.snapshot().backends == {"new": 1}

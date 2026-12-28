@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import decimal
 import re
+import unicodedata
 
 _LOCK = "toolchain.lock"
 
@@ -38,6 +39,7 @@ def _locks_match(execution: dict) -> bool:
         if (
             not isinstance(path, str)
             or not path
+            or path != unicodedata.normalize("NFC", path.replace("\\", "/"))
             or path in paths
             or entry.get("status") != "match"
             or not isinstance(expected, str)

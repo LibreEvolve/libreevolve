@@ -77,8 +77,10 @@ class StateStats:
         # Preserve the exact sum across updates; round only the exposed mean.
         total = self._reward_sum + Fraction(reward)
         maximum = max(self.max_reward, reward)
-        # Rounding upward can put a float above an exact integer maximum.
-        mean = min(maximum, float(total / count))
+        # Repeated integers can round down as floats. Keep the exact maximum
+        # for equal rewards and cap upward rounding for mixed rewards.
+        exact_mean = total / count
+        mean = maximum if exact_mean == maximum else min(maximum, float(exact_mean))
         updated = StateStats(self.prior, count, maximum, mean)
         object.__setattr__(updated, "_reward_sum", total)
         return updated

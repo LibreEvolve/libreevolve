@@ -212,3 +212,11 @@ def test_rounded_mean_cannot_exceed_integer_maximum():
     assert state.mean_reward == state.max_reward == reward
     with pytest.raises(ValueError):
         StateStats(1, 1, reward, reward + 1)
+
+
+@pytest.mark.parametrize("reward", [2**64 + 1024, -(2**64 + 3072)])
+def test_repeated_integer_preserves_mean_and_uniform_weights(reward):
+    first = StateStats(1).record(reward)
+    second = first.record(reward)
+    assert second.mean_reward == reward
+    assert entropic_weights([first.mean_reward, second.mean_reward]) == [0.5, 0.5]

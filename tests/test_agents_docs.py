@@ -91,6 +91,22 @@ def test_roadmap_lists_offline_advisor_under_available_plugins():
     assert "live models" in available
 
 
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
+
+
+def test_roadmap_keeps_advisor_and_cyclic_scorer_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    benchmarks = _available_today_section(roadmap)
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    assert "`cyclic_difference_set`" in benchmarks
+    assert "evox_meta.advise" in plugins.split("- Planned:", 1)[0]
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

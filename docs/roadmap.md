@@ -261,6 +261,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `tools.witness_export.export_witness` rechecks supplied
+  tensor witness records and claims and exports a standalone exact verifier
+  bundle. Saved-run witness discovery and CLI integration remain planned.
+
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   The standalone binary codebook verifier checks exact Hamming distances and

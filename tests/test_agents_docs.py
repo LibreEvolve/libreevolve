@@ -348,6 +348,40 @@ def test_unit_distance_graph_roadmap_describes_standalone_scope():
     assert "benchmark registration remains planned" in entry
 
 
+def test_roadmap_keeps_standalone_benchmarks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+    available = section.split("- Planned:", 1)[0]
+    entries = [" ".join(item.split()) for item in available.split("\n- Available today:")[1:]]
+    job_shop = next(item for item in entries if "job-shop simulator" in item)
+    ntt = next(item for item in entries if "FHE NTT scheduling microbenchmark" in item)
+    assert job_shop != ntt
+    assert "FIFO/SPT" in job_shop
+    assert "bundled job-shop task and held-out evaluation remain planned" in job_shop
+    dna = next(item for item in entries if "standalone DNA consensus scorer" in item)
+    assert dna != job_shop
+    assert "exact edit distance" in dna
+    assert "training and held-out fixtures" in dna
+    assert "not a measurement of TPU performance or a security assurance" in ntt
+
+    schur = next(item for item in entries if "Schur partition checker" in item)
+    assert schur != job_shop
+    assert "exact coverage and sum-free classes" in schur
+    assert "seed generation and bundled CLI integration remain planned" in schur
+
+    text = " ".join(available.split())
+    assert "cache-policy simulator" in text and "LRU" in text
+    assert "runnable cache benchmark is still planned" in text
+    assert "van der Waerden coloring verifier" in text
+    assert "binary codebook verifier" in text
+
+    distribution = next(item for item in entries if "bin-packing distribution comparisons" in item)
+    assert distribution != job_shop
+    assert "training and reporting cases" in distribution
+    assert "do not change onboarding scores or supply search feedback" in distribution
+
+
 def test_shard_and_unit_distance_entries_survive_merge():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entries = available.split("\n- ")
@@ -363,7 +397,7 @@ def test_shard_and_unit_distance_entries_survive_merge():
 
 def test_roadmap_lists_standalone_benchmark_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
-    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
     assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
     assert "cache-policy simulator" in section and "LRU" in section
     assert "van der Waerden coloring verifier" in section
@@ -373,6 +407,27 @@ def test_roadmap_lists_standalone_benchmark_tools():
         "standalone MOLS verifier checks Latin squares and pairwise orthogonality "
         "exactly and reports pair coverage. A bundled MOLS task is still planned."
     ) in " ".join(section.split())
+
+    entries = [" ".join(item.split()) for item in section.split("\n- Available today: ")[1:]]
+
+    def entry_for(name):
+        matches = [item for item in entries if name in item]
+        assert len(matches) == 1, name
+        return matches[0]
+
+    circle = entry_for("libreevolve.tools.nlp_baseline.run_circle_packing")
+    consensus = entry_for("standalone DNA consensus scorer")
+    assert circle != consensus
+    assert "cooperative elapsed-time budget" in circle
+    assert "only detects SCIP availability" in circle
+    assert "runs separately from the ablation runner" in circle
+    scheduling = entry_for("offline FHE NTT scheduling microbenchmark")
+    assert "simulated cycle and spill model" in scheduling
+    assert "not a measurement of TPU performance or a security assurance" in scheduling
+    knapsack = entry_for("online knapsack simulator and exact offline integer oracle")
+    assert "example task and held-out evaluator are still planned" in knapsack
+    packing = entry_for("binpacking_distributions.py")
+    assert len({circle, packing, scheduling, knapsack}) == 4
 
 
 def test_lattice_verifier_coexists_with_main_benchmark_tools():
@@ -409,6 +464,20 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     text = " ".join(entry.lower().split())
     assert "standalone scorer" in text
     assert "runnable benchmark is pending" in text
+
+
+def test_math_roadmap_preserves_circle_packing_and_kuhn_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available = epic.split("- Planned:", 1)[0]
+    entries = available.split("\n- Available today:")
+    circle = next(entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry)
+    kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
+    assert circle != kuhn
+    assert "cooperative elapsed-time budget" in circle
+    assert "detects SCIP availability" in circle
+    assert "best-response values" in kuhn
+    assert "exploitability" in kuhn
 
 
 def test_math_roadmap_lists_available_benchmarks_before_planned_work():
@@ -466,7 +535,8 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
     schur = next(entry for entry in entries if "Schur partition checker" in entry)
     consensus = next(entry for entry in entries if "DNA consensus scorer" in entry)
-    assert len({ramsey, kuhn, consensus, schur, packing}) == 5
+    job_shop = next(entry for entry in entries if "job-shop simulator" in entry)
+    assert len({ramsey, kuhn, consensus, schur, packing, job_shop}) == 6
     training = next(entry for entry in planned if "Kuhn poker training" in entry)
     registration = next(entry for entry in planned if "DNA consensus example" in entry)
     assert training != registration

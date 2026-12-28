@@ -466,6 +466,9 @@ offline tests and the "Available today" lists are updated.
   is exhausted. The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: `libreevolve.tools.nlp_baseline.run_circle_packing` runs
+  offline SciPy SLSQP starts under a cooperative elapsed-time budget. It only
+  detects SCIP availability and runs separately from the ablation runner.
 - Available today: a standalone offline Ramsey verifier checks two-color
   constructions for forbidden cliques and includes an editable five-cycle seed.
   It is not integrated into the optimization workflow or a held-out evaluator.
@@ -491,6 +494,9 @@ offline tests and the "Available today" lists are updated.
   training and reporting cases and compare verified packings to L1/L2 bounds.
   They do not change onboarding scores or supply search feedback; see the
   [distribution comparison notes](binpacking-distributions.md).
+- Available today: the standalone job-shop simulator provides deterministic
+  integer-tick dispatch and FIFO/SPT comparisons on locally generated instances.
+  A bundled job-shop task and held-out evaluation remain planned.
 - Available today: the offline FHE NTT scheduling microbenchmark checks small
   cyclic and negacyclic modular transforms and products against independent
   references and scores a documented simulated cycle and spill model. It is not

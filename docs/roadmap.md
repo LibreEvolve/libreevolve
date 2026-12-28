@@ -253,8 +253,10 @@ offline tests and the "Available today" lists are updated.
   it does not provide a registered benchmark or search. A standalone regular
   graph verifier checks simple 3- and 4-regular graphs of up to 64 vertices,
   girth, exact independence fractions up to 24 vertices and witness lower
-  bounds above that cutoff. It does not provide spectral scoring or a registered
-  benchmark. Research dossiers under
+  bounds above that cutoff. Exact rational Hoffman certificates validate a
+  proposed least-eigenvalue lower bound and report its margin over the verified
+  fraction, distinguishing conservative spectral bounds from exact eigenvalues.
+  This is not a registered benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
 - Available today: `problems/benchmarks/graph_layout.py` scores supplied
   vertex orderings exactly for bandwidth and profile and provides a

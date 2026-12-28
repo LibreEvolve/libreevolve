@@ -18,6 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 import hashlib
+from io import StringIO
 import json
 import math
 import re
@@ -25,7 +26,9 @@ from numbers import Real
 from textwrap import dedent
 
 from libreevolve.core.candidate import extract_evolve_blocks, validate_evolve_blocks
-from libreevolve.core.prompt_guards import MAX_EXAMPLES, HoldoutLeakGuard, PromptExample
+from libreevolve.core.prompt_guards import (
+    MAX_EXAMPLE_CHARS, MAX_EXAMPLES, HoldoutLeakGuard, PromptExample,
+)
 
 
 @dataclass(frozen=True)
@@ -78,14 +81,19 @@ def _valid(record: HistoricalRecord) -> bool:
 def _changed_regions(path: str, before: str | None, after: str | None):
     """Yield changed statements for Python and changed line runs otherwise."""
     sides = (before or '', after or '')
-    lines = [side.splitlines(keepends=True) for side in sides]
+    is_python = path.lower().endswith('.py')
+    # Python AST rows count only universal newlines, even inside comments.
+    if is_python:
+        lines = [StringIO(side, newline=None).readlines() for side in sides]
+    else:
+        lines = [side.splitlines(keepends=True) for side in sides]
     opcodes = SequenceMatcher(None, *lines, autojunk=False).get_opcodes()
     for side, text in enumerate(sides):
         spans = [(op[1 + side * 2], op[2 + side * 2]) for op in opcodes
                  if op[0] != 'equal' and op[1 + side * 2] < op[2 + side * 2]]
         if not spans:
             continue
-        if path.lower().endswith('.py'):
+        if is_python:
             try:
                 tree = ast.parse(text)
             except (SyntaxError, ValueError, RecursionError, MemoryError):
@@ -145,7 +153,12 @@ def select_exemplars(
         changes = [(path, parent.files.get(path), child.files.get(path))
                    for path in sorted(parent.files.keys() | child.files.keys())
                    if parent.files.get(path) != child.files.get(path)]
-        if not changes:
+        # Reject the entire edit before diffing even its first file.
+        if not changes or any(
+            len(content) > MAX_EXAMPLE_CHARS
+            for _, old, new in changes
+            for content in (old, new) if content is not None
+        ):
             continue
         before, after = _named_blocks(parent.files), _named_blocks(child.files)
         touched = {name for path, name in before.keys() | after.keys()

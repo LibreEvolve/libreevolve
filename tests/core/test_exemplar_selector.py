@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from libreevolve.core.exemplar_selector import HistoricalRecord, select_exemplars
-from libreevolve.core.prompt_guards import ExampleCopyGuard, HoldoutLeakGuard
+from libreevolve.core.prompt_guards import MAX_EXAMPLE_CHARS, ExampleCopyGuard, HoldoutLeakGuard
 
 
 def code(name, value):
@@ -156,4 +156,31 @@ def test_guard_detects_changed_method_without_its_class():
     candidate = 'class Other:\n    def run(self, x):\n        return x * 7\n    def extra(self):\n        pass\n'
     assert guard.check({}, {'other.py': candidate})['action'] == 'rejected'
     renamed = 'class Other:\n    def renamed(self, y):\n        return y * 7\n    def extra(self):\n        pass\n'
+    assert guard.check({}, {'other.py': renamed})['action'] == 'rejected'
+
+
+@pytest.mark.parametrize('oversized_side', ['parent', 'child'])
+def test_oversized_edit_skips_diff_for_all_files(monkeypatch, oversized_side):
+    def unexpected_diff(*args):
+        pytest.fail('oversized edit reached the differ')
+
+    monkeypatch.setattr('libreevolve.core.exemplar_selector._changed_regions', unexpected_diff)
+    before = {'a.py': 'x = 1'}
+    after = {'a.py': 'x = 2'}
+    files = before if oversized_side == 'parent' else after
+    files['z.txt'] = 'x\n' * (MAX_EXAMPLE_CHARS // 2) + 'x'
+    p = replace(record('p', 0, ''), files=before)
+    c = replace(record('c', 1, '', 'p'), files=after)
+    assert choose([p, c], budget=100_000) == ()
+
+
+@pytest.mark.parametrize('newline', ['\n', '\r\n', '\r'])
+@pytest.mark.parametrize('separator', ['\u2028', '\f'])
+def test_signature_change_after_comment_keeps_python_rows(newline, separator):
+    before = newline.join([f'# first{separator}second', 'import math',
+                           'def calc(x=1):', '    return x * 7', ''])
+    after = before.replace('x=1', 'x=2')
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    renamed = 'import random\ndef other(y=2):\n    return y * 7\n'
     assert guard.check({}, {'other.py': renamed})['action'] == 'rejected'

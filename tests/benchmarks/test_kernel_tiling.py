@@ -1,0 +1,64 @@
+"""Offline correctness and cost checks for the tiling example."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from libreevolve.problems.examples.kernel_tiling import validate
+from libreevolve.problems.loader import load_problem
+
+
+def test_seed_loads_and_scores_repeatably():
+    seed = Path(validate.__file__).parent / "initial_programs" / "seed.py"
+    problem = load_problem(seed.parent.parent)
+    assert problem.initial_programs == [seed.read_text(encoding="utf-8")]
+    first = validate.evaluate(problem.initial_programs[0])
+    assert first == validate.evaluate(seed.read_text(encoding="utf-8"))
+    assert first["is_valid"]
+    assert 0 < first["efficiency"] <= 1
+
+
+def test_tile_costs_contrast():
+    small = validate.evaluate("def choose_tiles(m, n, k): return (1, 1, 1)")
+    larger = validate.evaluate("def choose_tiles(m, n, k): return (8, 8, 8)")
+    assert small["is_valid"] and larger["is_valid"]
+    assert larger["efficiency"] > small["efficiency"]
+    assert validate.tile_efficiency(8, 8, 8, (8, 8, 8)) == 1.0
+    assert validate.tile_efficiency(9, 9, 9, (8, 8, 8)) < validate.tile_efficiency(8, 8, 8, (8, 8, 8))
+
+
+def test_partial_tiles_match_reference():
+    a = np.arange(35, dtype=float).reshape(5, 7) / 7
+    b = np.arange(63, dtype=float).reshape(7, 9) / 9
+    assert np.allclose(validate.blocked_product(a, b, (3, 4, 2)), a @ b, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize("result", ["None", "(1, 2)", "[1, 2, 3, 4]", "(True, 2, 3)", "(1.0, 2, 3)", "(0, 2, 3)", "(65, 2, 3)", "'123'"])
+def test_invalid_choices_are_rejected_before_multiplication(result, monkeypatch):
+    def forbidden(*args):
+        pytest.fail("invalid choice reached multiplication")
+    monkeypatch.setattr(validate, "blocked_product", forbidden)
+    verdict = validate.evaluate(f"def choose_tiles(m, n, k): return {result}")
+    assert not verdict["is_valid"] and verdict["efficiency"] == 0
+
+
+def test_later_invalid_choice_is_rejected_before_any_multiplication(monkeypatch):
+    def forbidden(*args):
+        pytest.fail("invalid choice reached multiplication")
+    monkeypatch.setattr(validate, "blocked_product", forbidden)
+    code = "calls = 0\ndef choose_tiles(m, n, k):\n global calls\n calls += 1\n return (1, 1, 1) if calls == 1 else None"
+    assert not validate.evaluate(code)["is_valid"]
+
+
+@pytest.mark.parametrize("code", ["invalid python !", "x = 1", "raise RuntimeError()", "def choose_tiles(m, n, k): raise ValueError()"])
+def test_candidate_errors_are_rejected(code):
+    verdict = validate.evaluate(code)
+    assert not verdict["is_valid"] and verdict["efficiency"] == 0
+
+
+@pytest.mark.parametrize("value", [0.0, float('nan'), float('inf')])
+def test_bad_products_never_earn_efficiency(value, monkeypatch):
+    monkeypatch.setattr(validate, "blocked_product", lambda a, b, tiles: np.full((a.shape[0], b.shape[1]), value))
+    verdict = validate.evaluate("def choose_tiles(m, n, k): return (4, 4, 4)")
+    assert not verdict["is_valid"] and verdict["efficiency"] == 0

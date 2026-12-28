@@ -17,12 +17,13 @@ def test_roadmap_describes_standalone_benchmarks() -> None:
     assert "example task and held-out evaluator are still planned" in roadmap
 
 
-def test_schur_and_ntt_have_separate_roadmap_entries() -> None:
+def test_standalone_tools_have_separate_roadmap_entries() -> None:
     path = Path(__file__).resolve().parents[2] / "docs" / "roadmap.md"
     lines = path.read_text(encoding="utf-8").splitlines()
     assert not any(line.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for line in lines)
     for name in (
         "the standalone Schur partition checker",
+        "opt-in offline bin-packing distribution comparisons",
         "the offline FHE NTT scheduling microbenchmark",
     ):
         assert any(line.startswith(f"- Available today: {name}") for line in lines)

@@ -1,6 +1,7 @@
 """Offline contracts for bounded symbolic expression scoring."""
 import math
 import sys
+from collections.abc import Sequence
 
 import pytest
 
@@ -127,3 +128,52 @@ def test_expression_and_pair_length_overflow_are_validation_errors():
         evaluate_expression(LongExpression("1"), {})
     with pytest.raises(ValueError, match="sample pairs"):
         score_expression("1", [LongPair(({}, 1))])
+
+
+def test_underreported_expression_length_is_rejected():
+    class ShortExpression(str):
+        def __len__(self):
+            return 1
+
+    with pytest.raises(ValueError, match="invalid expression length"):
+        evaluate_expression(ShortExpression(" " * 1000000 + "1"), {})
+
+
+def test_sample_iteration_is_bounded_and_must_not_be_empty():
+    class MisreportedSamples(list):
+        def __len__(self):
+            return 1
+
+    with pytest.raises(ValueError, match="nonempty bounded sample sequence"):
+        score_expression("1", MisreportedSamples([({}, 1)] * 10001))
+    with pytest.raises(ValueError, match="nonempty bounded sample sequence"):
+        score_expression("1", MisreportedSamples())
+
+
+def test_custom_sample_iteration_stops_at_the_limit():
+    class EndlessSamples(Sequence):
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, index):
+            return ({}, 1)
+
+    assert score_expression("1", [({}, 1)] * 10000).neg_rmse == 0
+    with pytest.raises(ValueError, match="nonempty bounded sample sequence"):
+        score_expression("1", EndlessSamples())
+
+
+def test_sample_pair_subclasses_cannot_misreport_shape():
+    class MisreportedPair(tuple):
+        def __len__(self):
+            return 2
+
+    with pytest.raises(ValueError, match="sample pairs"):
+        score_expression("1", [MisreportedPair(({}, 1, 2))])
+
+    class MisleadingIterator(list):
+        def __iter__(self):
+            return iter([{}, 1, 2])
+
+    with pytest.raises(ValueError, match="sample pairs"):
+        score_expression("1", [MisleadingIterator([{}, 1])])

@@ -7,6 +7,8 @@ each sample after normalization. Exponent magnitude is limited to 100.
 No attributes, indexing, keywords or other Python syntax are accepted.
 Invalid expressions, samples, arithmetic, non-finite intermediate results
 and domain errors raise ValueError.
+Expressions must be plain strings and sample pairs plain tuples or lists.
+Sample sequences must report a valid length and yield 1 to 10,000 pairs.
 
 Simplicity is the inverse count of expression nodes: each literal, variable,
 unary operation, binary operation and function call counts once. The outer
@@ -62,7 +64,7 @@ def _length_in_range(value: Sized, minimum: int, maximum: int) -> bool:
 
 
 def _parse(expression: str) -> tuple[ast.expr, int]:
-    if not isinstance(expression, str) or not _length_in_range(
+    if type(expression) is not str or not _length_in_range(
         expression, 0, MAX_EXPRESSION_LENGTH
     ):
         raise ValueError("invalid expression length")
@@ -153,10 +155,14 @@ def score_expression(
         raise ValueError("expected a nonempty bounded sample sequence")
     errors = []
     for sample in samples:
-        if not isinstance(sample, (tuple, list)) or not _length_in_range(sample, 2, 2):
+        if len(errors) >= MAX_SAMPLES:
+            raise ValueError("expected a nonempty bounded sample sequence")
+        if type(sample) not in (tuple, list) or len(sample) != 2:
             raise ValueError("expected (variables, target) sample pairs")
         variables, target = sample
         errors.append(_number(_evaluate(root, variables) - _number(target)))
+    if not errors:
+        raise ValueError("expected a nonempty bounded sample sequence")
     # Normalize before squaring so even subnormal errors can contribute.
     scale = max(map(abs, errors))
     rmse = 0.0

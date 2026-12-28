@@ -4,7 +4,11 @@ from __future__ import annotations
 import decimal
 import re
 
-from libreevolve.core.candidate import normalize_candidate_path
+# The scorer supplies a loader that excludes the candidate workspace.
+if loader := globals().get("_load_candidate_path_normalizer"):
+    normalize_candidate_path = loader()
+else:
+    from libreevolve.core.candidate import normalize_candidate_path
 
 _LOCK = "toolchain.lock"
 

@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -50,9 +51,14 @@ def test_completed_record_passes(example):
     }
 
 
-def test_scorer_ignores_workspace_libreevolve_module(example, tmp_path):
+@pytest.mark.parametrize("copied", [False, True], ids=["checkout", "copy"])
+def test_scorer_ignores_workspace_libreevolve_module(example, tmp_path, copied):
     validator, record = example
     entrypoint = Path(validator.__file__)
+    if copied:
+        problem = tmp_path / "renamed_problem"
+        problem.mkdir()
+        entrypoint = shutil.copyfile(entrypoint, problem / "validate.py")
     workspace = tmp_path / "candidate"
     workspace.mkdir()
     primary = workspace / ("solution.c" if record["language_runner"] == "c" else "solution.py")

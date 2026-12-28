@@ -4,6 +4,7 @@ import hashlib
 import json
 import threading
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -12,7 +13,8 @@ from libreevolve.core.async_coordinator import (
     workspace_digest,
 )
 from libreevolve.core.candidate import CandidateWorkspace
-from libreevolve.core.evaluator import EvaluationResult, EvaluationStageResult
+from libreevolve.core.evaluator import CascadeEvaluator, EvaluationResult, EvaluationStageResult
+from libreevolve.problems.loader import load_problem
 from libreevolve.core.remote_worker import (
     MAX_MESSAGE_BYTES, decode_request, decode_result, encode_request, encode_result,
 )
@@ -26,6 +28,11 @@ def fixture():
     receipt = EvaluationReceipt(0, ticket.candidate_id, ticket.workspace_sha256,
                                 ticket.attempt_token, 'evaluated', 'worker-1', result)
     return ws, ticket, receipt
+
+
+def wire_ticket_record(ticket):
+    return dict(sequence=ticket.sequence, candidate_id=ticket.candidate_id,
+                workspace_sha256=ticket.workspace_sha256, attempt_token=ticket.attempt_token)
 
 
 def pack(obj):
@@ -59,6 +66,44 @@ def test_round_trip_and_coordinator_owns_duplicates():
     assert coord.collect()[0].result.fitness == 0.7
 
 
+@pytest.mark.parametrize('diff_error', ['SEARCH block did not match', False])
+def test_failed_mutation_stays_local(diff_error):
+    ws, _, receipt = fixture()
+    examples = Path(__file__).resolve().parents[2] / 'libreevolve/problems/examples'
+    cascade = CascadeEvaluator(load_problem(examples / 'hello_world'))
+    expected = cascade.evaluate(ws, diff_error)
+    started, release = threading.Event(), threading.Event()
+
+    def evaluate(workspace, error):
+        started.set()
+        assert release.wait(5)
+        return cascade.evaluate(workspace, error)
+
+    coord = BoundedEvaluationCoordinator(evaluate, worker_count=1, queue_capacity=1)
+    try:
+        ticket = coord.submit(EvaluationJob(receipt.candidate_id, ws, diff_error))
+        assert started.wait(5)
+        with pytest.raises(ValueError, match='^invalid request$'):
+            encode_request(ticket, ws)
+
+        # Even a peer that reconstructs the four wire fields cannot win the race.
+        wire_ticket = EvaluationTicket(**wire_ticket_record(ticket))
+        wire = encode_result(replace(receipt, attempt_token=ticket.attempt_token))
+        with pytest.raises(ValueError, match='^invalid result message$'):
+            decode_result(wire, ticket)
+        decoded = decode_result(wire, wire_ticket)
+        assert coord.deliver(decoded).reason == 'local_only'
+    finally:
+        release.set()
+        coord.close()
+    completed, = coord.collect()
+    assert completed.status == 'evaluated'
+    assert not completed.result.is_valid
+    assert completed.result.error == expected.error
+    assert completed.result.fitness == expected.fitness
+    assert completed.result.stages[0].name == 'diff'
+
+
 def test_failed_round_trip():
     _, ticket, receipt = fixture()
     receipt = replace(receipt, status='failed', result=None, error_type='ValueError')
@@ -68,6 +113,7 @@ def test_failed_round_trip():
 def test_request_rejects_corruption_and_duplicates():
     ws, ticket, _ = fixture()
     data = json.loads(encode_request(ticket, ws))
+    assert data['ticket'] == wire_ticket_record(ticket)
     data['workspace']['files']['main.py'] = 'altered'
     with pytest.raises(ValueError): decode_request(pack(data))
     with pytest.raises(ValueError): encode_request(ticket, CandidateWorkspace.from_code('different'))
@@ -92,7 +138,7 @@ def test_request_rejects_source_copy_without_leaking_path(tmp_path, embedded, op
     assert (tmp_path / 'local/fixtures/input.bin').read_bytes() == payload
     ticket = EvaluationTicket(0, 'fictional-1', workspace_digest(ws), 'a' * 32)
     wire = pack({'schema': 'libreevolve.remote_evaluation_request.v1',
-                 'ticket': vars(ticket), 'workspace': ws.to_dict()})
+                 'ticket': wire_ticket_record(ticket), 'workspace': ws.to_dict()})
     source.unlink()
     with pytest.raises(ValueError, match='^invalid request$') as exc:
         if operation == 'encode':
@@ -123,7 +169,7 @@ def static_workspace(source_path, embedded):
 def test_request_rejects_local_source_path(source_path, embedded, operation):
     ws, ticket = static_workspace(source_path, embedded)
     wire = pack({'schema': 'libreevolve.remote_evaluation_request.v1',
-                 'ticket': vars(ticket), 'workspace': ws.to_dict()})
+                 'ticket': wire_ticket_record(ticket), 'workspace': ws.to_dict()})
     with pytest.raises(ValueError, match='^invalid request$'):
         if operation == 'encode':
             encode_request(ticket, ws)

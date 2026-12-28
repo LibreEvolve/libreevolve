@@ -93,7 +93,10 @@ offline tests and the "Available today" lists are updated.
   `core/remote_worker.py` provides offline bounded, versioned request and result
   validation using coordinator tickets and workspace and result digests. These
   digests do not authenticate senders; the module provides no transport,
-  remote execution or lease recovery. Requests reject `source_copy_path` and
+  remote execution or lease recovery. Jobs with a non-null `diff_error` stay
+  local because the request carries only the workspace and ticket. The codec
+  rejects those tickets and the coordinator rejects external receipts for them.
+  Requests reject `source_copy_path` and
   require any static file `source_path` to be a canonical relative candidate
   path with forward slashes and no leading tilde. This applies to embedded
   and metadata-only files. Remove local labels and embed any required bytes

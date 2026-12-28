@@ -6,7 +6,6 @@ also avoid placing secrets in candidate files or evaluator output.
 """
 from __future__ import annotations
 
-from dataclasses import asdict
 import hashlib
 import json
 import re
@@ -80,6 +79,16 @@ def _ticket(value: object) -> EvaluationTicket:
     return EvaluationTicket(**value)
 
 
+def _remote_ticket_record(ticket: EvaluationTicket) -> dict:
+    # The v1 wire format has no mutation error input. Only the coordinator's
+    # own worker has the original error needed to evaluate a local-only job.
+    if not isinstance(ticket, EvaluationTicket) or ticket.local_only is not False:
+        raise ValueError("invalid ticket")
+    record = {key: getattr(ticket, key) for key in _TICKET_FIELDS}
+    _ticket(record)
+    return record
+
+
 def _result_record(result: EvaluationResult) -> dict:
     if not isinstance(result, EvaluationResult):
         raise ValueError("invalid result")
@@ -121,11 +130,11 @@ def _request_workspace_record(workspace: CandidateWorkspace) -> dict:
 
 def encode_request(ticket: EvaluationTicket, workspace: CandidateWorkspace) -> bytes:
     try:
-        identity = _ticket(asdict(ticket))
+        identity = _remote_ticket_record(ticket)
         record = _request_workspace_record(workspace)
-        if workspace_digest(workspace) != identity.workspace_sha256:
+        if workspace_digest(workspace) != ticket.workspace_sha256:
             raise ValueError()
-        return _dump({"schema": REQUEST_SCHEMA, "ticket": asdict(identity),
+        return _dump({"schema": REQUEST_SCHEMA, "ticket": identity,
                       "workspace": record})
     except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
         raise ValueError("invalid request") from None
@@ -149,7 +158,8 @@ def encode_result(receipt: EvaluationReceipt) -> bytes:
     try:
         if not isinstance(receipt, EvaluationReceipt):
             raise ValueError()
-        ticket = _ticket({key: getattr(receipt, key) for key in _TICKET_FIELDS})
+        ticket = {key: getattr(receipt, key) for key in _TICKET_FIELDS}
+        _ticket(ticket)
         if (not isinstance(receipt.worker_id, str) or
                 not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}", receipt.worker_id) or
                 redact_sensitive_text(receipt.worker_id) != receipt.worker_id):
@@ -164,7 +174,7 @@ def encode_result(receipt: EvaluationReceipt) -> bytes:
             result = None
         else:
             raise ValueError()
-        return _dump({"schema": RESULT_SCHEMA, "ticket": asdict(ticket),
+        return _dump({"schema": RESULT_SCHEMA, "ticket": ticket,
                       "status": receipt.status, "worker_id": receipt.worker_id,
                       "error_type": receipt.error_type, "result": result,
                       "result_sha256": hashlib.sha256(_canonical(result)).hexdigest()})
@@ -174,14 +184,14 @@ def encode_result(receipt: EvaluationReceipt) -> bytes:
 
 def decode_result(data: bytes, expected_ticket: EvaluationTicket) -> EvaluationReceipt:
     try:
-        expected = _ticket(asdict(expected_ticket))
+        expected = _remote_ticket_record(expected_ticket)
         obj = _load(data)
         if (set(obj) != {"schema", "ticket", "status", "worker_id", "error_type", "result", "result_sha256"}
-                or obj["schema"] != RESULT_SCHEMA or _ticket(obj["ticket"]) != expected
+                or obj["schema"] != RESULT_SCHEMA or _ticket(obj["ticket"]) != expected_ticket
                 or obj["result_sha256"] != hashlib.sha256(_canonical(obj["result"])).hexdigest()):
             raise ValueError()
         result = _parse_result(obj["result"]) if obj["result"] is not None else None
-        receipt = EvaluationReceipt(**asdict(expected), status=obj["status"],
+        receipt = EvaluationReceipt(**expected, status=obj["status"],
                                     worker_id=obj["worker_id"], result=result,
                                     error_type=obj["error_type"])
         # Validate all status/field combinations with the same encoder contract.

@@ -168,6 +168,20 @@ def test_comment_variant_preserves_final_newline(source):
     assert all(c['status'] == 'pass' for c in comments)
 
 
+@pytest.mark.parametrize('source', ['x=1\ny=2\r\n', 'x=1\r\ny=2\n', 'x=1\ny=2\r'])
+def test_comment_preserves_mixed_line_endings(source):
+    def final_crlf(text, cases, seed):
+        return int(text.endswith('\r\n'))
+
+    def newline_sequence(text, cases, seed):
+        return int([c for c in text if c in '\r\n'] == [c for c in source if c in '\r\n'])
+
+    report = compare_evaluators(final_crlf, newline_sequence,
+                                [Probe('mixed', source, (1, 2))], seed=1)
+    comments = [c['status'] for c in report['checks'] if c['transformation'] == 'comment']
+    assert comments == ['pass', 'pass']
+
+
 def test_oversized_integers_are_rejected_or_reported_before_json_serialization():
     huge = 10 ** 5000
     items = [Probe('one', 'x=1', (1, 2))]

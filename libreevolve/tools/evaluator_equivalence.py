@@ -102,11 +102,9 @@ def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[
     for probe in probes:
         normalized = probe.source.replace('\r\n', '\n').replace('\r', '\n')
         line_endings = normalized if '\r' in probe.source else normalized.replace('\n', '\r\n')
-        newline_match = re.search(r'\r\n|\r|\n', probe.source)
-        newline = newline_match.group() if newline_match else '\n'
-        comment = (probe.source + '# harmless' + newline
-                   if probe.source.endswith(('\r', '\n'))
-                   else probe.source + '  # harmless')
+        final_newline = re.search(r'(?:\r\n|\r|\n)\Z', probe.source)
+        end = final_newline.start() if final_newline else len(probe.source)
+        comment = probe.source[:end] + '  # harmless' + probe.source[end:]
         original_tree = _tree(probe.source)
         variants = [('repeat', probe.source, probe.cases, True),
                     ('line_endings', line_endings, probe.cases,

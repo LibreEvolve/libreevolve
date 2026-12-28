@@ -188,7 +188,7 @@ offline tests and the "Available today" lists are updated.
   callers must establish that case order is semantically irrelevant. Integer
   scores and seeds are limited to 640 decimal digits for JSON serialization;
   larger scores fail evaluation and larger seeds are rejected. Comment variants
-  preserve final newline presence and are skipped if the syntax tree changes.
+  preserve all line endings and are skipped if the syntax tree changes.
 - Available today: optional `depends_on` stage graphs
   (`core/stage_scheduler.py`). Stages run one at a time in dependency order,
   and a failing stage prunes every stage that has not started yet. See

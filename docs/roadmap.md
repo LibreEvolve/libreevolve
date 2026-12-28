@@ -470,6 +470,10 @@ offline tests and the "Available today" lists are updated.
   scores bounded arithmetic expressions by negative RMSE and inverse node count.
   Callers supply samples, choose training and holdout splits, and handle archive
   integration.
+- Available today: the offline register-allocation scoring kernel validates explicit
+  synthetic interference graphs and allocations, and reports weighted spill costs
+  and move savings with a deterministic greedy baseline. CFG extraction, packaged
+  tasks, and held-out generation are still planned.
 - Available today: `libreevolve.tools.nlp_baseline.run_circle_packing` runs
   offline SciPy SLSQP starts under a cooperative elapsed-time budget. It only
   detects SCIP availability and runs separately from the ablation runner.

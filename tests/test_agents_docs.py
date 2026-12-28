@@ -591,12 +591,15 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     hexagons = next(entry for entry in entries if "verify_hexagon_packing" in entry)
     assert "negative RMSE and inverse node count" in " ".join(scorer.split())
     assert "does not search for packings or prove optimality" in " ".join(hexagons.split())
+    allocation = next(entry for entry in entries if "offline register-allocation scoring kernel" in entry)
+    assert "weighted spill costs" in allocation
+    assert "archive integration" in " ".join(scorer.split())
     ramsey = next(entry for entry in entries if "standalone offline Ramsey verifier" in entry)
     kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
     schur = next(entry for entry in entries if "Schur partition checker" in entry)
     consensus = next(entry for entry in entries if "DNA consensus scorer" in entry)
     job_shop = next(entry for entry in entries if "job-shop simulator" in entry)
-    assert len({ramsey, kuhn, consensus, schur, packing, scorer, hexagons, job_shop}) == 8
+    assert len({allocation, ramsey, kuhn, consensus, schur, packing, scorer, hexagons, job_shop}) == 9
     assert "training and holdout splits" in " ".join(scorer.split())
     assert "A bundled job-shop task and held-out evaluation remain planned" in " ".join(job_shop.split())
     training = next(entry for entry in planned if "Kuhn poker training" in entry)

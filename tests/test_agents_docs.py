@@ -311,6 +311,23 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     ).read_text(encoding="utf-8")
 
 
+def test_merge_keeps_benchmark_manifest_and_roadmap_entries():
+    manifest = Path("MANIFEST.in").read_text(encoding="utf-8").splitlines()
+    for benchmark in ("fhe_ntt_scheduling", "sums_differences"):
+        assert (
+            f"recursive-include libreevolve/problems/benchmarks/{benchmark} "
+            "*.md *.txt *.yaml *.py"
+        ) in manifest
+    assert "recursive-include libreevolve/problems/examples/kernel_tiling *.txt *.yaml *.py" in manifest
+
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    available = " ".join(math.split("- Planned:", 1)[0].split())
+    assert "offline FHE NTT scheduling microbenchmark" in available
+    assert "online knapsack simulator and exact offline integer oracle" in available
+    assert "problems/benchmarks/graph_layout.py" in available
+
+
 def test_math_roadmap_keeps_both_certificate_and_sign_checks():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]

@@ -5,6 +5,10 @@ import time
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from libreevolve.core.evaluator_allowance import EvaluatorAllowance
 
 from libreevolve.core.budget_contract import (
     CONTROLLER_BUDGET_EVENT_KINDS as _CONTRACT_CONTROLLER_BUDGET_EVENT_KINDS,
@@ -211,6 +215,25 @@ class RunBudget:
         budget.stop_reason = None
         _validate_budget_state(budget)
         return budget
+
+    def evaluator_allowance(self) -> "EvaluatorAllowance":
+        """Create a shared ledger from current limits and consumed counters.
+
+        Call at a quiescent boundary and share the resulting ledger across all
+        workers. It owns subsequent reservations independently of accounting.
+        """
+        from libreevolve.core.evaluator_allowance import EvaluatorAllowance
+
+        return EvaluatorAllowance(
+            max_attempts=self.max_evaluator_subprocess_attempts,
+            max_samples=self.max_evaluator_stage_samples,
+            max_retries=self.max_evaluator_retry_attempts,
+            max_seconds=self.max_evaluator_seconds,
+            attempts=self.evaluator_subprocess_attempts,
+            samples=self.evaluator_stage_samples,
+            retries=self.evaluator_retry_attempts,
+            seconds=self.evaluator_seconds,
+        )
 
     def consumed_counters(self) -> dict:
         """Return the deterministic consumption counters, without runtime.

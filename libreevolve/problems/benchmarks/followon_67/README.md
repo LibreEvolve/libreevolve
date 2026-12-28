@@ -25,14 +25,16 @@ Each entry records:
 | Status | Meaning | Count |
 |---|---|---|
 | `bundled_verified` | A bundled problem registered as a `libreevolve benchmark`, with named tests | 1 |
-| `verifier_only` | An offline verifier for an instance of the problem, with named tests | 6 |
-| `contract_only` | Contract recorded from the source; no LibreEvolve verifier | 54 |
+| `verifier_only` | An offline verifier for an instance of the problem, with named tests | 7 |
+| `contract_only` | Contract recorded from the source; no LibreEvolve verifier | 53 |
 | `not_attempted` | No verifier, and the source declares no scoring rule to implement | 6 |
 
 - `bundled_verified`: circle packing in the unit square, n = 26 (`circle_packing`).
 - `verifier_only`: kissing number in dimension 11, the Tammes problem (spherical
-  codes), shape packing, Heilbronn in a fixed box and in a convex region,
-  and finite sum-difference sets of 2 to 512 elements.
+  codes), shape packing, Heilbronn in a fixed box and in a convex region, finite
+  sum-difference sets of 2 to 512 elements, and bounded rational radial
+  Fourier sign checks in dimensions 4, 8 and 24. The Fourier checks can
+  be inconclusive and do not score density bounds.
   For shape packing (`ae-math-35`), the [verifier](../hexagon_packing.py)
   checks only exact packings of 11 or 12 unit regular hexagons inside a
   regular hexagon of the claimed side length.

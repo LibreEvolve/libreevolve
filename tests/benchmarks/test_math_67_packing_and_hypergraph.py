@@ -101,3 +101,4 @@ def test_roadmap_lists_standalone_verifiers():
     assert "independence fractions" in available
     assert "Hoffman certificates" in available
     assert "verify_hexagon_packing" in available
+    assert "radial Fourier verifier" in available

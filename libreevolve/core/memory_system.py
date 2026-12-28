@@ -79,6 +79,7 @@ MAX_KEYWORDS_PER_RECORD = 24
 MAX_PARAMETERS_PER_RECORD = 16
 MAX_QUERY_CHARS = 200_000
 MAX_LOAD_RECORDS = 100_000
+MAX_SNAPSHOT_INTEGER_DIGITS = 4_300  # Match the default Python limit even when it is disabled.
 MAX_TOP_K = 64
 
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
@@ -215,6 +216,13 @@ def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
             raise ValueError("duplicate object name")
         result[key] = value
     return result
+
+
+def _bounded_json_int(value: str) -> int:
+    digits = len(value) - (1 if value.startswith("-") else 0)
+    if digits > MAX_SNAPSHOT_INTEGER_DIGITS:
+        raise ValueError("oversized integer")
+    return int(value)
 
 
 def _finite_json_float(value: str) -> float:
@@ -1132,6 +1140,7 @@ class MemorySystem:
             snapshot = json.loads(
                 text,
                 object_pairs_hook=_unique_json_object,
+                parse_int=_bounded_json_int,
                 parse_float=_finite_json_float,
                 parse_constant=_reject_json_constant,
             )

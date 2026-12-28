@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -130,3 +132,39 @@ def test_oversized_integer_is_typed(saved):
     with pytest.raises(MemoryCorruptRecordError) as caught:
         MemorySystem.load(path)
     assert caught.value.code == "invalid_json"
+
+
+def test_snapshot_integer_limit_with_python_limit_disabled(saved, tmp_path):
+    _, path = saved
+    text = path.read_text(encoding="utf-8")
+    snapshots = {}
+    expected = []
+    for sign in ("", "-"):
+        for digits in (4300, 4301, 5000):
+            number = sign + "9" * digits
+            forged = text.replace('"schema":', f'"extra": [{number}], "schema":', 1)
+            case = tmp_path / f"case{sign}{digits}.json"
+            snapshots[case] = forged.encode("utf-8")
+            case.write_bytes(snapshots[case])
+            expected.append("loaded" if digits == 4300 else "invalid_json")
+
+    script = """
+import sys
+from libreevolve.core.memory_system import MemoryCorruptRecordError, MemorySystem
+
+assert sys.get_int_max_str_digits() == 0
+for path in sys.argv[1:]:
+    try:
+        MemorySystem.load(path)
+    except MemoryCorruptRecordError as exc:
+        print(exc.code)
+    else:
+        print("loaded")
+"""
+    result = subprocess.run(
+        [sys.executable, "-X", "int_max_str_digits=0", "-c", script, *snapshots],
+        check=True, capture_output=True, text=True,
+    )
+    assert result.stdout.splitlines() == expected
+    for case, before in snapshots.items():
+        assert case.read_bytes() == before

@@ -1195,26 +1195,68 @@ def validate_async_sampler_report(report: object) -> dict[str, Any]:
     elif workers and (_count(overlap.get("max_concurrency")) or 0) > workers:
         issue("worker_bound_exceeded", "intervals overlap beyond the worker count")
 
+    merge_count = _count(report.get("merge_count"))
+    uncollected = _count(report.get("uncollected_count"))
+    limit = _count(report.get("task_record_limit"))
+    truncated = report.get("merge_records_truncated")
+    if merge_count is None or uncollected is None:
+        issue(
+            "invalid_merge_counts", "merge and uncollected counts must be nonnegative integers"
+        )
+    elif submitted is not None and merge_count + uncollected != submitted:
+        issue(
+            "merge_count_mismatch",
+            "merged and uncollected counts must reconcile with submissions",
+        )
+    if not limit or limit > MAX_TELEMETRY_RECORDS:
+        issue("invalid_record_limit", "task record limit must be a positive bounded integer")
+    if not isinstance(truncated, bool):
+        issue("invalid_merge_truncation", "merge truncation flag must be boolean")
+
     merges = report.get("merge_records")
     if not isinstance(merges, list):
         issue("invalid_merges", "merge records are invalid")
     else:
-        pairs = [
-            (row.get("merge_order"), row.get("submission_order"))
-            for row in merges
-            if isinstance(row, Mapping)
-        ]
-        if len(pairs) != len(merges) or any(
-            not isinstance(order, int) or order != submission for order, submission in pairs
+        if merge_count is not None and limit:
+            retained = min(merge_count, limit)
+            if len(merges) != retained or truncated is not (merge_count > retained):
+                issue(
+                    "merge_records_mismatch",
+                    "retained merges and truncation must match the count and limit",
+                )
+        start = merge_count - len(merges) if merge_count is not None else 0
+        if any(
+            not isinstance(row, Mapping)
+            or _count(row.get("merge_order")) != start + index
+            or _count(row.get("submission_order")) != start + index
+            for index, row in enumerate(merges)
         ):
             issue(
                 "nondeterministic_merge_order",
                 "merges must follow increasing, gap-free submission order",
             )
+
+    def identity(record: Mapping, label: str) -> tuple[int, str, str] | None:
+        sequence = _count(record.get("submission_order"))
+        request_id = record.get("request_id")
+        task_id = record.get("task_id")
+        if (
+            sequence is None
+            or not isinstance(request_id, str)
+            or not request_id
+            or not isinstance(task_id, str)
+            or not task_id
+        ):
+            issue("invalid_record_identity", f"{label} has invalid identifiers")
+            return None
+        return sequence, request_id, task_id
+
     records = report.get("task_records")
+    by_sequence: dict[int, tuple[str, str]] = {}
     if not isinstance(records, list):
         issue("invalid_task_records", "task records are invalid")
     else:
+        request_ids: set[str] = set()
         for index, record in enumerate(records):
             if not isinstance(record, Mapping):
                 issue("invalid_task_record", f"task record {index} is invalid")
@@ -1233,29 +1275,25 @@ def validate_async_sampler_report(report: object) -> dict[str, Any]:
                     "attempt_budget_exceeded",
                     f"task record {index} made more attempts than its budget",
                 )
-        request_ids = [
-            record.get("request_id") for record in records if isinstance(record, Mapping)
-        ]
-        if len(set(request_ids)) != len(request_ids):
-            issue("request_identity_drift", "a request_id appears in more than one record")
-        if isinstance(merges, list):
-            by_sequence = {
-                record.get("submission_order"): record.get("request_id")
-                for record in records
-                if isinstance(record, Mapping)
-            }
-            for row in merges:
-                if (
-                    isinstance(row, Mapping)
-                    and "request_id" in row
-                    and row.get("submission_order") in by_sequence
-                    and by_sequence[row.get("submission_order")] != row["request_id"]
-                ):
+            item = identity(record, f"task record {index}")
+            if item is not None:
+                sequence, request_id, task_id = item
+                if request_id in request_ids or sequence in by_sequence:
+                    issue("request_identity_drift", "task records contain duplicate identities")
+                request_ids.add(request_id)
+                by_sequence[sequence] = (request_id, task_id)
+    if isinstance(merges, list):
+        for index, row in enumerate(merges):
+            if not isinstance(row, Mapping):
+                continue
+            item = identity(row, f"merge record {index}")
+            if item is not None:
+                sequence, request_id, task_id = item
+                if sequence in by_sequence and by_sequence[sequence] != (request_id, task_id):
                     issue(
                         "request_identity_drift",
-                        "a merge record names a different request than its task record",
+                        "a merge record names a different request or task than its task record",
                     )
-                    break
 
     verification = report.get("overlap_verification")
     if verification is not None:

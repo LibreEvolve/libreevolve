@@ -73,6 +73,19 @@ def test_reject_invalid_priorities(bad):
         simulate(instance, lambda *args: bad)
 
 
+def test_large_integer_priorities_and_evaluation():
+    duration = 10**400
+    instance = Instance((((0, duration),),), (0,), 1)
+    for rule in (shortest_processing_time, most_work_remaining):
+        result = simulate(instance, rule)
+        assert result.makespan == duration
+        assert_schedule(instance, result)
+    evaluation = evaluate([instance], fifo)
+    assert evaluation.makespans == (duration,)
+    assert evaluation.fifo_ratios == (1.0,)
+    assert evaluation.spt_ratios == (1.0,)
+
+
 @pytest.mark.parametrize('routes,due,machines', [
     ((), (), 1), ((((0, 1),),), (), 1), (((),), (1,), 1),
     ((((0, 0),),), (1,), 1), ((((0, 1.5),),), (1,), 1),

@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import math
-from numbers import Real
+from numbers import Integral, Real
 import random
 
 Priority = Callable[[int, int, int, int, int], float]
@@ -130,7 +130,9 @@ def simulate(instance: Instance, priority: Priority) -> ScheduleResult:
                 remaining = sum(item[1] for item in route[index:])
                 value = priority(duration, remaining, loads[machine], index, instance.due_times[job])
                 try:
-                    valid = isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+                    valid = (not isinstance(value, bool) and
+                             (isinstance(value, Integral) or
+                              (isinstance(value, Real) and math.isfinite(value))))
                 except (TypeError, OverflowError):
                     valid = False
                 if not valid:

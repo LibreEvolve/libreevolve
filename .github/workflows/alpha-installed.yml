@@ -8,12 +8,16 @@ on:
       - "pyproject.toml"
       - "MANIFEST.in"
       - ".github/workflows/alpha-installed.yml"
+      # Cover new paths as well as the explicit trigger contract.
+      - "**"
   pull_request:
     paths:
       - "libreevolve/**"
       - "pyproject.toml"
       - "MANIFEST.in"
       - ".github/workflows/alpha-installed.yml"
+      # Cover new paths as well as the explicit trigger contract.
+      - "**"
 
 permissions:
   contents: read
@@ -68,6 +72,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "CLI help failed" }
           & $alphaPython -m libreevolve --help
           if ($LASTEXITCODE -ne 0) { throw "module help failed" }
+          & $alphaCli init --problem circle_packing registered-task
+          if ($LASTEXITCODE -ne 0) { throw "registered task template failed" }
+          & $alphaCli doctor registered-task --offline
+          if ($LASTEXITCODE -ne 0) { throw "registered task offline preflight failed" }
           & $alphaCli alpha init packing
           if ($LASTEXITCODE -ne 0) { throw "template failed" }
           & $alphaCli alpha doctor packing --offline

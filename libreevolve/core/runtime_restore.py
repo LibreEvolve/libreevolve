@@ -71,6 +71,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 from pathlib import Path
 import random
 from typing import Any
@@ -235,6 +236,13 @@ def _reject_json_constant(name: str) -> object:
     raise ValueError(f"non-finite JSON constant {name}")
 
 
+def _finite_json_float(value: str) -> float:
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError("non-finite JSON number")
+    return result
+
+
 # ------------------------------------------------------------------- identity
 
 
@@ -364,9 +372,10 @@ def read_run_manifest(run_dir: str | Path) -> dict:
             text,
             object_pairs_hook=reject_duplicate_json_object_names,
             parse_constant=_reject_json_constant,
+            parse_float=_finite_json_float,
         )
-    except ValueError as exc:
-        raise _tampered("manifest_malformed", "manifest.json is not strict JSON") from exc
+    except (ValueError, OverflowError, RecursionError):
+        raise _tampered("manifest_malformed", "manifest.json is not strict JSON") from None
     if not isinstance(manifest, dict):
         raise _tampered("manifest_malformed", "manifest.json is not a JSON object")
     for section in ("config", "problem"):

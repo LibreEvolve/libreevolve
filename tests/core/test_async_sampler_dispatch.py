@@ -588,3 +588,148 @@ def test_close_between_start_and_submission(monkeypatch, reward):
         caller.result(timeout=5)
     assert report["submitted_count"] == int(reward)
     assert report["reward_count"] == 0
+
+
+@pytest.mark.parametrize("lookup", [True, False])
+def test_generate_lookup_or_result_cancellation_closes_loop(lookup):
+    cancellation = asyncio.CancelledError("generation")
+
+    class Result(tuple):
+        def __len__(self):
+            raise cancellation
+
+    class Sampler:
+        validated = False
+
+        @property
+        def generate(self):
+            if lookup and self.validated:
+                raise cancellation
+            self.validated = True
+            return lambda prompt, *, role: Result((prompt, 0))
+
+    dispatch = ControllerSamplerDispatcher(Sampler, worker_count=1, queue_capacity=1)
+    with pytest.raises(asyncio.CancelledError) as caught:
+        _in_thread(lambda: dispatch.sample_all([SamplerRequest("a", "prompt")])).result(timeout=5)
+    assert caught.value is cancellation
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+@pytest.mark.parametrize("lookup", [True, False])
+def test_reward_iterator_exhaustion_closes_loop(lookup):
+    from collections.abc import Mapping
+
+    failure = StopIteration("empty")
+
+    class Event(Mapping):
+        def __iter__(self):
+            return iter(["reward"])
+
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, key):
+            raise failure
+
+    class Sampler(FakeSampler):
+        @property
+        def record_reward(self):
+            if lookup:
+                raise failure
+            return lambda *args: Event()
+
+    dispatch = ControllerSamplerDispatcher(
+        lambda: Sampler(0, None, None), worker_count=1, queue_capacity=1
+    )
+    outcome, = dispatch.sample_all([SamplerRequest("a", "prompt")])
+    with pytest.raises(RuntimeError) as caught:
+        _in_thread(lambda: dispatch.record_reward(outcome.task_id, 1)).result(timeout=5)
+    assert caught.value.__cause__ is failure
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+def test_history_property_can_read_report_and_reject_blocking_calls():
+    reports = []
+
+    class Sampler:
+        @property
+        def call_history(self):
+            reports.append(dispatch.controller_report())
+            with pytest.raises(RuntimeError):
+                dispatch.record_reward("a", 1)
+            with pytest.raises(RuntimeError):
+                dispatch.close()
+            return []
+
+        def generate(self, prompt, *, role):
+            return prompt, 0
+
+    dispatch = ControllerSamplerDispatcher(Sampler, worker_count=1, queue_capacity=1)
+    outcome, = _in_thread(lambda: dispatch.sample_all([SamplerRequest("a", "one")])).result(timeout=5)
+    assert outcome.error is None
+    assert reports[0]["submitted_count"] == 1
+    assert _in_thread(dispatch.close).result(timeout=5)["validation"]["ok"]
+
+
+@pytest.mark.parametrize("nested_reward", [True, False])
+def test_backend_rejects_nested_submission(nested_reward):
+    rejected = []
+
+    def submit():
+        try:
+            if nested_reward:
+                dispatch.record_reward(first.task_id, 1)
+            else:
+                dispatch.sample_all([SamplerRequest("nested", "nested")])
+        except RuntimeError as exc:
+            rejected.append(exc)
+
+    class Sampler(FakeSampler):
+        def generate(self, prompt, *, role):
+            if prompt == "two":
+                submit()
+            return super().generate(prompt, role=role)
+
+        def record_reward(self, *args):
+            if not nested_reward:
+                submit()
+            return super().record_reward(*args)
+
+    dispatch = ControllerSamplerDispatcher(
+        lambda: Sampler(0, None, None), worker_count=1, queue_capacity=1
+    )
+    first, = dispatch.sample_all([SamplerRequest("a", "one")])
+    if nested_reward:
+        second, = _in_thread(lambda: dispatch.sample_all([SamplerRequest("b", "two")])).result(timeout=5)
+        assert second.error is None
+    _in_thread(lambda: dispatch.record_reward(first.task_id, 1)).result(timeout=5)
+    assert len(rejected) == 1
+    assert _in_thread(dispatch.close).result(timeout=5)["validation"]["ok"]
+
+
+@pytest.mark.parametrize("cancel_first", [False, True])
+def test_final_history_cancellation_priority(cancel_first):
+    first = (asyncio.CancelledError if cancel_first else OSError)("generation")
+    last = asyncio.CancelledError("history")
+
+    class Sampler:
+        attempted = False
+
+        @property
+        def call_history(self):
+            if self.attempted:
+                raise last
+            return []
+
+        def generate(self, prompt, *, role):
+            self.attempted = True
+            raise first
+
+    dispatch = ControllerSamplerDispatcher(Sampler, worker_count=1, queue_capacity=1)
+    with pytest.raises(asyncio.CancelledError) as caught:
+        _in_thread(lambda: dispatch.sample_all([SamplerRequest("a", "prompt")])).result(timeout=5)
+    assert caught.value is (first if cancel_first else last)
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()

@@ -5,7 +5,9 @@ controller's producer/collector backpressure and release outcomes in order.
 The owner must close the dispatcher (or use it as a context manager). Running
 backend calls cannot be interrupted; cancellation waits for them to return.
 Backend report reads fail during shutdown; other readers wait for the final
-report. History metadata errors produce failed outcomes.
+report. Loop callbacks read telemetry directly. Neither loop callbacks nor
+backends may synchronously submit work to or close their own dispatcher.
+Ordinary history metadata errors produce failed outcomes.
 """
 
 from __future__ import annotations
@@ -156,8 +158,13 @@ class ControllerSamplerDispatcher:
                 thread.join()
             raise
 
+    def _check_blocking_call(self) -> None:
+        if threading.current_thread() is self._thread or _in_sampler_backend.get() is self._controller:
+            raise RuntimeError("a sampler cannot block on its own dispatcher")
+
     @contextmanager
     def _operation(self) -> Iterator[None]:
+        self._check_blocking_call()
         self.start()
         try:
             yield
@@ -187,8 +194,7 @@ class ControllerSamplerDispatcher:
 
     def close(self, *, cancel_pending: bool = False) -> dict[str, Any]:
         """Drain or cancel queued work, then stop and join the private loop."""
-        if _in_sampler_backend.get() is self._controller:
-            raise RuntimeError("a sampler backend cannot close a dispatcher")
+        self._check_blocking_call()
         with self._close_lock:
             return self._close(cancel_pending=cancel_pending)
 
@@ -239,6 +245,8 @@ class ControllerSamplerDispatcher:
 
     def controller_report(self) -> dict[str, Any]:
         """Return controller telemetry, including terminal validation after close."""
+        if threading.current_thread() is self._thread:
+            return self._controller.snapshot()
         if _in_sampler_backend.get() is self._controller:
             # Never wait for shutdown from a backend that shutdown must join.
             # _call checks closure and posts the snapshot under the state lock.

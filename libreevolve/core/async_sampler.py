@@ -95,12 +95,12 @@ def _must_propagate(error: BaseException) -> bool:
     return not isinstance(error, Exception) or isinstance(error, FutureCancelledError)
 
 
-def _call_backend(owner: object, fn: Callable, *args: Any, **kwargs: Any) -> Any:
+def _call_backend(owner: object, fn: Callable[[], Any]) -> Any:
     # A cancellation raised in the backend thread is data; cancellation of the
     # asyncio worker itself must still interrupt the await normally.
     token = _in_sampler_backend.set(owner)
     try:
-        return fn(*args, **kwargs)
+        return fn()
     except (asyncio.CancelledError, FutureCancelledError) as exc:
         return _BackendCancellation(exc)
     except StopIteration as exc:
@@ -665,7 +665,7 @@ class AsyncLLMSamplerController:
                 try:
                     call_records = _llm_call_span(llm, call_start)
                 except BaseException as exc:  # metadata errors must finish the job too
-                    if error is None:
+                    if error is None or (_must_propagate(exc) and not _must_propagate(error)):
                         error = exc
                         termination = TERMINATION_NON_RETRYABLE
                     response = backend_idx = None
@@ -702,6 +702,17 @@ class AsyncLLMSamplerController:
         """
 
         request = job.request
+
+        def generate() -> tuple[str, int]:
+            value = llm.generate(request.prompt, role=request.role)
+            invalid = "LLM generate must return (text, backend_index)"
+            if not isinstance(value, tuple) or len(value) != 2:
+                raise TypeError(invalid)
+            text, index = value
+            if not isinstance(text, str) or isinstance(index, bool) or not isinstance(index, int):
+                raise TypeError(invalid)
+            return text, index
+
         condition = self._condition
         assert condition is not None
         attempts: list[dict[str, Any]] = []
@@ -742,19 +753,9 @@ class AsyncLLMSamplerController:
             response: str | None = None
             backend_idx: int | None = None
             try:
-                value = await asyncio.to_thread(
-                    _call_backend, self, llm.generate, request.prompt, role=request.role
-                )
+                value = await asyncio.to_thread(_call_backend, self, generate)
                 if isinstance(value, _BackendCancellation):
                     attempt_error = value.error
-                elif (
-                    not isinstance(value, tuple)
-                    or len(value) != 2
-                    or not isinstance(value[0], str)
-                    or isinstance(value[1], bool)
-                    or not isinstance(value[1], int)
-                ):
-                    raise TypeError("LLM generate must return (text, backend_index)")
                 else:
                     response, backend_idx = value
             except asyncio.CancelledError:
@@ -1086,25 +1087,19 @@ class AsyncLLMSamplerController:
             raise
 
     async def _run_reward(self, llm: object, item: _Reward, record: dict[str, Any]) -> None:
-        try:
+        def reward() -> dict | None:
             recorder = getattr(llm, "record_reward", None)
-        except BaseException as exc:
-            if not item.future.done():
-                item.future.set_exception(exc)
-            return
+            if not callable(recorder):
+                return None
+            event = recorder(item.task["backend_idx"], item.reward, item.task["call_id"])
+            return dict(event) if isinstance(event, Mapping) else None
+
         try:
-            if callable(recorder):
-                event = await asyncio.to_thread(
-                    _call_backend, self, recorder, item.task["backend_idx"], item.reward,
-                    item.task["call_id"],
-                )
-                if isinstance(event, _BackendCancellation):
-                    if not item.future.done():
-                        item.future.set_exception(event.error)
-                    return
-                event = dict(event) if isinstance(event, Mapping) else None
-            else:
-                event = None
+            event = await asyncio.to_thread(_call_backend, self, reward)
+            if isinstance(event, _BackendCancellation):
+                if not item.future.done():
+                    item.future.set_exception(event.error)
+                return
         except asyncio.CancelledError:
             if not item.future.done():
                 item.future.cancel()

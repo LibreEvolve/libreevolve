@@ -205,3 +205,50 @@ def test_documented_invocation_and_roadmap():
     math_section = roadmap.split('### 7. Math & Systems Benchmarks')[1].split('### 8.')[0]
     assert 'tools.witness_export.export_witness' in math_section
     assert 'Saved-run witness discovery and CLI integration remain planned' in math_section
+
+
+@pytest.mark.parametrize('field', ['Q', 'R', 'C'])
+def test_large_fraction_round_trip(tmp_path, field):
+    w, c = witness(), claim()
+    w['field'] = c['field'] = field
+    scale = 10 ** 64
+    if field == 'Q':
+        w['u'], w['v'] = [[Fraction(1, scale)]], [[scale]]
+    elif field == 'R':
+        w['u'], w['v'] = [[Fraction(-scale, 3)]], [[Fraction(-3, scale)]]
+    else:
+        w['u'], w['v'] = [[[0, Fraction(-1, scale)]]], [[[0, scale]]]
+    out = export_witness(w, c, tmp_path / 'bundle')
+    result = run_bundle(out, tmp_path)
+    assert result.returncode == 0, result.stderr
+    if field == 'Q':
+        path = out / 'witness.json'
+        data = json.loads(path.read_bytes())
+        assert data['witness']['u'] == [[{'$fraction': [1, scale]}]]
+        for parts in ([2, scale], [True, scale], [1, 0], [1, scale, 1]):
+            data['witness']['u'][0][0]['$fraction'] = parts
+            path.write_text(json.dumps(data))
+            result = run_bundle(out, tmp_path)
+            assert result.returncode == 1
+            assert 'Verification failed' in result.stderr
+
+
+@pytest.mark.parametrize('extra', [0, 1])
+def test_fraction_digit_limit(tmp_path, extra):
+    scale = 10 ** (sys.int_info.default_max_str_digits - 1 + extra)
+    w = witness()
+    w['u'], w['v'] = [[Fraction(3, scale)]], [[Fraction(scale, 3)]]
+    out = tmp_path / 'bundle'
+    old_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(0)
+        if extra:
+            with pytest.raises(ValueError, match='digit limit'):
+                export_witness(w, claim(), out)
+            assert not out.exists()
+        else:
+            export_witness(w, claim(), out)
+            result = run_bundle(out, tmp_path)
+            assert result.returncode == 0, result.stderr
+    finally:
+        sys.set_int_max_str_digits(old_limit)

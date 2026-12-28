@@ -67,3 +67,10 @@ from any directory to recheck the bundle. The result is a rank upper bound,
 not a proof of optimality. Hashes help detect changes when compared with a
 trusted copy; they do not establish authorship. No executable candidate is
 interpreted as a witness. Saved-run discovery and a CLI are not yet available.
+
+For nonintegral Python `Fraction` coefficients, the bundle uses a rational
+string when both parts fit in 64 decimal digits. Larger fractions use
+`{"$fraction":[numerator,denominator]}` with two integers and a positive
+denominator, including inside complex pairs. Each JSON integer must fit
+the isolated Python 3.12 limit of 4,300 decimal digits and any stricter
+limit set in the exporting process.

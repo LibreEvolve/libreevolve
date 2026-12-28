@@ -222,3 +222,21 @@ def test_repeated_integer_preserves_mean_and_uniform_weights(reward):
     second = first.record(reward)
     assert second.mean_reward == reward
     assert entropic_weights([first.mean_reward, second.mean_reward]) == [0.5, 0.5]
+
+
+@pytest.mark.parametrize("first, second", [(1, 2), (2, 1)])
+def test_mixed_integer_mean_and_weights_stay_between_observations(first, second):
+    base = 2**54
+    state = StateStats(1).record(base + first).record(base + second)
+    assert base + 1 <= state.mean_reward <= base + 2
+    low, mixed, high = entropic_weights([base + 1, state.mean_reward, base + 2])
+    assert low <= mixed <= high
+    assert state.record(-2 * base).mean_reward == 1
+
+
+@pytest.mark.parametrize("previous, reward", [(2, 3), (3, 2)])
+def test_rounded_mean_is_bounded_even_with_a_larger_past_maximum(previous, reward):
+    base = 2**54
+    state = StateStats(1, 2, base + 8, base + previous).record(base + reward)
+    assert base + 2 <= state.mean_reward <= base + 3
+    assert state.max_reward == base + 8

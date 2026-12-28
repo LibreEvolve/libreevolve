@@ -219,6 +219,8 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  The standalone binary codebook verifier checks exact Hamming distances and
+  optional constant weight; it is not a runnable benchmark example.
   A standalone integer van der Waerden coloring verifier checks supplied
   two-color length-four and length-five and three-color length-three instances;
   it does not provide a registered benchmark or search. A standalone regular

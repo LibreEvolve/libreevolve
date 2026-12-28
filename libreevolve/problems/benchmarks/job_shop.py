@@ -17,7 +17,6 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
-import math
 from numbers import Rational, Real
 import random
 
@@ -94,6 +93,21 @@ def most_work_remaining(duration: int, remaining: int, load: int, index: int, du
     return remaining
 
 
+def _priority_key(value: Real) -> Fraction:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ValueError("priority must be a finite real number")
+    if isinstance(value, Rational):
+        return Fraction(int(value.numerator), int(value.denominator))
+
+    # Converting to float first can overflow a finite extended-precision scalar.
+    ratio = getattr(value, "as_integer_ratio", None)
+    try:
+        numerator, denominator = ratio() if ratio is not None else float(value).as_integer_ratio()
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("priority must be a finite real number") from exc
+    return Fraction(int(numerator), int(denominator))
+
+
 def simulate(instance: Instance, priority: Priority) -> ScheduleResult:
     """Return every operation and its integer start/end ticks, or reject a bad priority."""
     if not isinstance(instance, Instance) or not callable(priority):
@@ -130,22 +144,7 @@ def simulate(instance: Instance, priority: Priority) -> ScheduleResult:
                 duration = route[index][1]
                 remaining = sum(item[1] for item in route[index:])
                 value = priority(duration, remaining, loads[machine], index, instance.due_times[job])
-                try:
-                    valid = (not isinstance(value, bool) and
-                             (isinstance(value, Rational) or
-                              (isinstance(value, Real) and math.isfinite(value))))
-                except (TypeError, OverflowError):
-                    valid = False
-                if not valid:
-                    raise ValueError("priority must be a finite real number")
-                if isinstance(value, Rational):
-                    key = Fraction(int(value.numerator), int(value.denominator))
-                else:
-                    # NumPy scalars can compare inaccurately with large integers.
-                    # Use their own ratio to preserve their represented value.
-                    ratio = getattr(value, "as_integer_ratio", None)
-                    numerator, denominator = (ratio() if ratio else float(value).as_integer_ratio())
-                    key = Fraction(int(numerator), int(denominator))
+                key = _priority_key(value)
                 choices.append((key, -ready[job], -job))
             if choices:
                 _, _, negative_job = max(choices)

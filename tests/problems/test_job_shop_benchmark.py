@@ -89,6 +89,19 @@ def test_mixed_priority_types_preserve_exact_order(lower, higher):
     assert_schedule(instance, result)
 
 
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).maxexp <= np.finfo(np.float64).maxexp,
+    reason="longdouble needs a wider exponent range than float64",
+)
+def test_longdouble_priority_beyond_float_range():
+    instance = Instance((((0, 1),), ((0, 2),)), (0, 1), 1)
+    large = np.longdouble("1e400")
+    priorities = (int(large) - 1, large)
+    result = simulate(instance, lambda *args: priorities[args[-1]])
+    assert [op.job for op in result.schedule] == [1, 0]
+    assert_schedule(instance, result)
+
+
 def test_large_fraction_priorities_preserve_exact_order():
     instance = Instance((((0, 1),), ((0, 2),)), (0, 1), 1)
     result = simulate(

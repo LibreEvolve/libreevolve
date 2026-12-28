@@ -46,6 +46,9 @@ on `main`.
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
+- `consistent_hashing_lb` is a standalone synthetic simulator for weighted shard
+  routing. It measures p99 load imbalance and key remapping as nodes join or
+  leave. CLI registration and held-out evaluation remain planned.
 - `erdos_szekeres_points`: standalone bounded exact lattice polygon verifier, not a registered benchmark or search task.
 - The `unit_distance_graph` standalone verifier checks approximate finite
   unit-distance graphs with bounded coloring search. Its benchmark registration remains planned.
@@ -53,11 +56,17 @@ on `main`.
   parameter sets. It reports exact matches and the negative L1 deviation of
   ordered difference counts. The runnable benchmark is pending.
 - `libreevolve/runners/rust.py`: offline Rust candidate runner (`rustc`, or `cargo test`/`cargo bench` with `--offline`, an isolated per-run `CARGO_TARGET_DIR`/`CARGO_HOME` and a minimal environment), redacted JSON compiler/Clippy diagnostic feedback, integer-nanosecond timing scores and a typed skip when the toolchain is absent; a local subprocess, not a sandbox, and not yet wired into `Config`.
+- Offline Kuhn poker oracle (`libreevolve.problems.benchmarks.imperfect_info_games.kuhn_poker.score`): scores supplied strategies and reports payoffs, best-response values, NashConv and exploitability. Training and task registration are planned.
 - Example scope tiers (#828): `problems/benchmarks/example_scope.py` classifies every bundled `problems/examples/*` task as `smoke`, `toy` or `benchmark` in `example_benchmark_scope.v1` records, all `alphaevolve_comparable=False`, and fails closed on unclassified directories or comparable `smoke`/`toy` claims.
 - Load-time problem preflight: `load_problem` rejects links in `initial_programs/`, `context/` and `held_out/`, held-out or credential leaks in task/context text, and non-canonical seed paths with a typed `ProblemLoadError`.
 - Matrix artifact inventory: explicitly selected local regular files can be hashed and rechecked with bounded reads and portable relative names on systems with descriptor-relative no-follow access.
 - Host-independent benchmark artifact path policy (#827): `safe_relative_path` rejects POSIX/Windows absolute, UNC, drive, traversal and NUL paths plus Windows device names, NTFS streams, trailing dots/spaces, control characters and lone surrogates, and `certify_result` shape-checks every declared artifact before any filesystem access.
 - Line-ending invariant EVOLVE-BLOCK parsing and mutation for LF, CRLF (`autocrlf`) and CR files.
+- Offline harness attribution: `tools/harness_attribution.py` validates a
+  complete matrix of declared in-situ scores and matched baseline identities,
+  then reports updating means, benefit maxima, independent loading and
+  adherence rates, and possible ceiling compression. It runs no evaluations
+  and does not establish held-out performance or validate provenance.
 - Offline target-attainment comparison: `tools/sample_efficiency_compare.py` audits paired run metadata, then summarizes fully accounted logical LLM calls against explicit targets. Misses are censored at the shared budget; unsupported median ratios are undefined. This describes supplied records, not verified live evidence.
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
   Opt-in `alpha export --reference-verify --reference-bundle PATH
@@ -239,6 +248,15 @@ offline tests and the "Available today" lists are updated.
   snapshots); it is not yet wired into the prompt or loop (#366).
   `core/context_pruner.py` provides standalone optional-context selection with
   redundancy and stale-detail checks; it is not wired into prompt rendering.
+- Available today (offline fixtures only): `tools/harness_ladder.py` compares
+  H0–H3 scripted callbacks with matched task, repository, seed and call
+  budget, isolated progressive context, five outcomes and intervention
+  counts. Each arm gets fresh copies of the JSON data visible at its level.
+  Guidance starts at H1, memory at H2 and verification at H3. The harness
+  rejects non-serializable inputs such as bound methods before callbacks run.
+  Post-run assessment is separate from agent-visible context.
+  Fixture-reported checks and usage are not independent verification or
+  evidence about live models.
 - Available today (prompt only, not yet wired into the loop): context-policy
   `mutation_instruction_variant` values `exploratory` (breadth) and
   `depth_refinement` (depth on near-optimal elites), plus a `crossover` variant
@@ -270,6 +288,13 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: `population/illumination.py` reads three-axis MAP-Elites
+  snapshots to produce coverage, normalized QD-score, maximum selection score,
+  score-weighted entropy and deterministic JSON or a labelled SVG slice. This
+  standalone API does not change the archive and is not wired into CLI or HTML.
+  Reports accept up to 213 decimal digits in `bins` so that `total_cells` fits
+  Python's strictest JSON integer conversion limit. SVG slices allow up to
+  10,000 rectangles.
 - Available today: a standalone snapshot diversity monitor reports cell occupancy
   entropy, token diversity and cell churn, with a finite collapse rescue signal
   (`population/diversity_monitor.py`). Island sampling and persistent events
@@ -367,6 +392,13 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `problems/benchmarks/cuda_ptx_occupancy.py` simulates launch
+  resource limits, warp occupancy, lane-address bank conflicts and global
+  segments, and checks claimed tile index coverage against a CPU reference.
+  It checks per-axis block dimensions and per-block shared memory limits.
+  Partial warps reserve full warp resources. Address counts average across
+  warps using only active lanes. The score is a simulation heuristic.
+
 - Available today: `problems/benchmarks/marl_coordination.py` simulates
   two-player repeated matrix games with local seeded randomness and reports
   mean team reward and cumulative external regret. It is not registered as a
@@ -417,6 +449,14 @@ offline tests and the "Available today" lists are updated.
   is exhausted. The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: the offline Kuhn poker oracle scores supplied strategies and
+  reports payoffs, best-response values, NashConv and exploitability.
+- Available today: the standalone DNA consensus scorer reports exact edit
+  distance, bounded accuracy and a capped Phred-like score. Separate synthetic
+  training and held-out fixtures provide aligned reads and quality scores.
+- Available today: the standalone `quantum_decoder.py` recovery checker checks
+  the X component of Pauli errors for repetition and rotated planar surface codes.
+  Candidate execution, scoring and held-out evaluation remain planned.
 - Available today: the standalone Schur partition checker verifies exact
   coverage and sum-free classes for three, four or five classes; seed
   generation and bundled CLI integration remain planned.
@@ -440,6 +480,8 @@ offline tests and the "Available today" lists are updated.
   correlated training and stress returns using distinct seeds, allocation
   validation and empirical CVaR scoring offline. The executable problem
   and candidate seed are still planned.
+- Planned: Kuhn poker training and task registration.
+- Planned: register the DNA consensus example and integrate it with search.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 
@@ -477,6 +519,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: the standalone [CoralKB repository](../libreevolve/plugins/coral_kb.py)
   lets islands share caller-distilled training notes in bounded, process-local
   memory. Persistence and plugin integration remain outside its scope.
+- Available today: the offline reward shaping gate
+  (`libreevolve/plugins/adaptive_reward_shaping.py`) checks supplied paired
+  observations before promoting a rule. It rolls back on a later loss of
+  validity or strict primary ordering. It does not execute rules, train
+  models or change archive fitness.
 - Planned: separately installed ThetaEvolve-style extensions.
 
 ### 10. Observability & Provenance

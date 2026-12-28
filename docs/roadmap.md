@@ -15,6 +15,7 @@ matches its results or has run its experiments.
 Every item in this section is implemented and covered by the offline test suite
 on `main`.
 
+- CPU-only tiled matmul shape harness: `problems/benchmarks/kernel_shape_matrix.py` checks all output-axis divisibility quadrants and independent contraction tails against an untiled oracle, with poisoned padding and negative controls. It does not validate accelerator execution or performance.
 - Source installation from the public checkout.
 - Bounded Python bin-packing initialization and local offline preflight.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
@@ -33,11 +34,15 @@ on `main`.
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
+- The `cyclic_difference_set` standalone scorer checks candidate lists for five
+  parameter sets. It reports exact matches and the negative L1 deviation of
+  ordered difference counts. The runnable benchmark is pending.
 - `libreevolve/runners/rust.py`: offline Rust candidate runner (`rustc`, or `cargo test`/`cargo bench` with `--offline`, an isolated per-run `CARGO_TARGET_DIR`/`CARGO_HOME` and a minimal environment), redacted JSON compiler/Clippy diagnostic feedback, integer-nanosecond timing scores and a typed skip when the toolchain is absent; a local subprocess, not a sandbox, and not yet wired into `Config`.
 - Example scope tiers (#828): `problems/benchmarks/example_scope.py` classifies every bundled `problems/examples/*` task as `smoke`, `toy` or `benchmark` in `example_benchmark_scope.v1` records, all `alphaevolve_comparable=False`, and fails closed on unclassified directories or comparable `smoke`/`toy` claims.
 - Load-time problem preflight: `load_problem` rejects links in `initial_programs/`, `context/` and `held_out/`, held-out or credential leaks in task/context text, and non-canonical seed paths with a typed `ProblemLoadError`.
 - Host-independent benchmark artifact path policy (#827): `safe_relative_path` rejects POSIX/Windows absolute, UNC, drive, traversal and NUL paths plus Windows device names, NTFS streams, trailing dots/spaces, control characters and lone surrogates, and `certify_result` shape-checks every declared artifact before any filesystem access.
 - Line-ending invariant EVOLVE-BLOCK parsing and mutation for LF, CRLF (`autocrlf`) and CR files.
+- Offline target-attainment comparison: `tools/sample_efficiency_compare.py` audits paired run metadata, then summarizes fully accounted logical LLM calls against explicit targets. Misses are censored at the shared budget; unsupported median ratios are undefined. This describes supplied records, not verified live evidence.
 - Saved-run inspection, local HTML reporting and fresh candidate export checks.
   Opt-in `alpha export --reference-verify --reference-bundle PATH
   --reference-entrypoint NAME [--expected-reference-sha256 HEX]` also writes
@@ -64,6 +69,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 1. Core Loop & Async Distributed
 
+- Available today: `core/exploration_schedule.py` provides standalone,
+  deterministic constant, linear decay, cosine annealing and plateau boost
+  exploration policies with offline tests. The loop and run artifacts do not
+  yet use this policy.
 - Available today: `core/loop.py` runs a serial, bounded loop that samples a
   parent, builds a prompt, requests one proposal, evaluates it and offers it to
   the program database. Local call, evaluation and runtime limits, cancellation
@@ -99,6 +108,9 @@ offline tests and the "Available today" lists are updated.
   and continue a run from one in a new run directory, restoring the archive,
   evaluation cache, RNG, budget and LLM scheduler. Prompt-bandit, plugin and
   reward state start fresh, and lookahead and meta-prompt runs are refused.
+- Available today (standalone, not wired into the loop): `core/evaluation_patience.py`
+  tracks strict training-score improvements across completed evaluations, with
+  validated state for resume and a signal for the external stopping reason.
 - Planned: an asynchronous pipeline in which proposal and evaluation overlap,
   and a controller with distributed evaluation workers, with archive and
   accounting mutations kept ordered.
@@ -124,7 +136,10 @@ offline tests and the "Available today" lists are updated.
   claimed. `Config.backends` accepts one or more entries of any registered
   type; Codex entries keep the `gpt-5.6-luna`/high lane, Ollama entries need
   an explicit loopback `host`, and `custom` entries still need the caller's
-  allowlist, which config cannot supply.
+  allowlist, which config cannot supply. The shorthand parser accepts
+  `gemini:gemini-2.5-flash` with an optional `api_key_env` variable name,
+  but Config currently rejects that field for Gemini, so the optional CLI
+  `--api-key-env` cannot yet be used with it. Literal credentials are rejected.
 - Planned: a config-level custom-backend opt-in, and fast/strong model mixes
   in the spirit of the paper. Provider SDKs stay out of
   the core dependencies.
@@ -167,6 +182,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 5. Population/QD
 
+- Available today (standalone, not wired into prompt selection): offline failed
+  proposal retrieval using bounded Python AST bigrams and normalized exception
+  signatures, with held-out filtering (`population/semantic_failure_retrieval.py`).
+  Source must be supplied by the caller.
 - Available today: `ProgramDatabase` combines an island model with migration
   and MAP-Elites cell retention (`population/islands.py`,
   `population/map_elites.py`). Admission and sampling eligibility are distinct.
@@ -176,6 +195,9 @@ offline tests and the "Available today" lists are updated.
   digests therefore stay the same despite last-bit BLAS differences between
   x86_64 and arm64. Offline tests simulate that drift; no hardware
   cross-check is claimed beyond CI.
+- Available today: standalone `population/mcgs.py` provides a code-state DAG,
+  reference provenance and budget-scheduled UCB selection with path updates.
+  It is not connected to mutation execution, plugins or archive sampling.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing
@@ -193,6 +215,10 @@ offline tests and the "Available today" lists are updated.
   Linux, CPU-limited evaluator runners also clear the dumpable flag. So a
   `SIGXCPU` kill or a crash does not write a core file or start a core-dump
   helper. This does nothing on Windows, which has no core files.
+- Available today: `OciSandboxConfig` requests equal soft and hard core dump
+  limits (zero by default) and an optional positive open file limit. Launch
+  policy checks the exact requested options before invoking the runtime; actual
+  enforcement remains the container runtime and kernel's responsibility.
 - Limit: the run-wide `max_evaluator_*` work limits are soft. They stop new
   evaluations, but they do not reserve work before each subprocess.
 - Planned: a hard per-subprocess reservation for those limits, which needs
@@ -205,6 +231,8 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  The standalone binary codebook verifier checks exact Hamming distances and
+  optional constant weight; it is not a runnable benchmark example.
   A standalone integer van der Waerden coloring verifier checks supplied
   two-color length-four and length-five and three-color length-three instances;
   it does not provide a registered benchmark or search. A standalone regular
@@ -213,6 +241,10 @@ offline tests and the "Available today" lists are updated.
   bounds above that cutoff. It does not provide spectral scoring or a registered
   benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: `problems/benchmarks/graph_layout.py` scores supplied
+  vertex orderings exactly for bandwidth and profile and provides a
+  deterministic Cuthill–McKee baseline. Graph generation, held-out
+  evaluation and runnable graph benchmark packaging remain planned.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

@@ -1,0 +1,1 @@
+"""Offline Ramsey witness verification."""

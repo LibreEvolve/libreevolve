@@ -85,6 +85,15 @@ def test_roadmap_lists_both_standalone_benchmark_tools():
     assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
     assert "cache-policy simulator" in section and "LRU" in section
     assert "van der Waerden coloring verifier" in section
+    assert "binary codebook verifier" in section
+
+
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():

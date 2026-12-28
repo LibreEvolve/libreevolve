@@ -1,4 +1,4 @@
-"""Independent per-role LLM routing for mutation, critique, feedback and meta-prompt.
+"""Independent per-role LLM routing for planner, mutation, critique, feedback and meta-prompt.
 
 Each routable role family can own a route: the backend indices it may reach,
 optional seeded sampling weights, its own fallback switch and its own logical
@@ -29,7 +29,7 @@ import hashlib
 import json
 import math
 
-ROUTABLE_ROLES: tuple[str, ...] = ("critique", "feedback", "meta_prompt", "mutation")
+ROUTABLE_ROLES: tuple[str, ...] = ("critique", "feedback", "meta_prompt", "mutation", "planner")
 ROLE_ROUTE_RECORD_SCHEMA = "libreevolve.llm_role_route.v1"
 ROLE_ROUTING_STATE_SCHEMA = "libreevolve.llm_role_routing_state.v1"
 ROLE_ROUTING_DRAW_POLICY = "sha256_role_counter_weighted_draw_v1"

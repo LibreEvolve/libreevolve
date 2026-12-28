@@ -24,6 +24,7 @@ from libreevolve.core.candidate import (
 
 _KEY = re.compile(r"[0-9a-f]{64}\Z")
 _SCHEMA = "libreevolve.cas_workspace.v1"
+_MAX_INDEX_BYTES = 2 * 1024 * 1024
 
 
 def _digest(data: bytes) -> str:
@@ -37,16 +38,17 @@ def _key(value: object) -> str:
 
 
 class CASWorkspaceStore:
-    """Store workspace snapshots under a caller-supplied run directory."""
+    """Store workspace snapshots with UTF-8 JSON indexes of at most 2 MiB."""
 
     def __init__(self, run_dir: str | Path):
         self.run_dir = Path(run_dir)
 
     def _read(self, directory: str, key: object, size: int | None = None) -> bytes:
         digest = _key(key)
+        limit = _MAX_INDEX_BYTES if size is None else size
         with (self.run_dir / directory / digest).open("rb") as stream:
-            data = stream.read() if size is None else stream.read(size + 1)
-        if _digest(data) != digest or (size is not None and len(data) != size):
+            data = stream.read(limit + 1)
+        if len(data) > limit or (size is not None and len(data) != size) or _digest(data) != digest:
             raise ValueError(f"Corrupt {directory} entry: {digest}")
         return data
 
@@ -101,6 +103,8 @@ class CASWorkspaceStore:
             "static_files": static_index,
         }
         encoded = json.dumps(index, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > _MAX_INDEX_BYTES:
+            raise ValueError(f"CAS workspace index exceeds {_MAX_INDEX_BYTES} bytes")
         for data in blobs.values():
             self._put("objects", data)
         return self._put("indexes", encoded)

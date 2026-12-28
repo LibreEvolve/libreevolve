@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from libreevolve.core import cas_store
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.cas_store import CASWorkspaceStore
 
@@ -173,11 +174,36 @@ def test_text_limits_checked_while_loading(tmp_path, monkeypatch):
     assert len(reads) == 2
 
 
-def test_object_reads_are_bounded_by_declared_size(tmp_path, monkeypatch):
+def test_index_limit_counts_encoded_bytes_before_writes(tmp_path, monkeypatch):
+    workspace = CandidateWorkspace({"雪.py": "hello"}, primary_file="雪.py")
+    store = CASWorkspaceStore(tmp_path / "run")
+    key = store.save(workspace)
+    size = (store.run_dir / "indexes" / key).stat().st_size
+    monkeypatch.setattr(cas_store, "_MAX_INDEX_BYTES", size)
+    assert store.save(workspace) == key
+    assert store.load(key).to_dict() == workspace.to_dict()
+
+    monkeypatch.setattr(cas_store, "_MAX_INDEX_BYTES", size - 1)
+    with pytest.raises(ValueError, match="Corrupt"):
+        store.load(key)
+    other = CASWorkspaceStore(tmp_path / "other")
+    with pytest.raises(ValueError, match="index exceeds"):
+        other.save(workspace)
+    assert not other.run_dir.exists()
+
+
+@pytest.mark.parametrize("directory", ["objects", "indexes"])
+def test_corrupt_entry_reads_are_bounded(tmp_path, monkeypatch, directory):
     store = CASWorkspaceStore(tmp_path)
     key = store.save(CandidateWorkspace.from_code("hello"))
-    obj = tmp_path / "objects" / hashlib.sha256(b"hello").hexdigest()
-    obj.write_bytes(b"x" * 10000)
+    if directory == "indexes":
+        target = tmp_path / directory / key
+        limit = cas_store._MAX_INDEX_BYTES
+    else:
+        target = tmp_path / directory / hashlib.sha256(b"hello").hexdigest()
+        limit = len(b"hello")
+    with target.open("r+b") as stream:
+        stream.truncate(limit * 2)
     from pathlib import Path
     original_open = Path.open
     read_sizes = []
@@ -196,12 +222,12 @@ def test_object_reads_are_bounded_by_declared_size(tmp_path, monkeypatch):
 
     def tracked_open(path, *args, **kwargs):
         stream = original_open(path, *args, **kwargs)
-        return TrackedFile(stream) if path == obj else stream
+        return TrackedFile(stream) if path == target else stream
 
     monkeypatch.setattr(Path, "open", tracked_open)
     with pytest.raises(ValueError, match="Corrupt"):
         store.load(key)
-    assert read_sizes == [6]
+    assert read_sizes == [limit + 1]
 
 
 def test_text_file_byte_ceiling_before_object_read(tmp_path, monkeypatch):

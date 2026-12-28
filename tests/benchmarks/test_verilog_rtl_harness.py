@@ -1,5 +1,7 @@
 """Offline arithmetic reference and indexed observation checks."""
 
+from dataclasses import replace
+
 import pytest
 
 from libreevolve.problems.benchmarks.verilog_rtl_harness import (
@@ -84,10 +86,9 @@ def test_invalid_generation_options(kwargs):
 
 
 def test_empty_vector_set_cannot_pass_and_indices_are_strict():
-    from dataclasses import replace
-
     vectors = generate_vectors(ArithmeticSpec("multiply", 1, 2))
-    assert not compare_observations(replace(vectors, cases=()), []).passed
+    with pytest.raises(ValueError):
+        compare_observations(replace(vectors, cases=()), [])
     result = compare_observations(vectors, observations(vectors) + [(True, 0), (None, 0)])
     assert not result.passed and result.unexpected == 2
 
@@ -98,3 +99,35 @@ def test_exact_sampling_boundary_and_output_extension():
     assert compare_observations(vectors, [(v.index, f"{v.expected:08b}") for v in vectors.cases]).passed
     result = compare_observations(vectors, [(v.index, f"{v.expected:04b}") for v in vectors.cases])
     assert not result.passed and result.invalid == 16
+
+
+@pytest.mark.parametrize("operation", ["multiply", "multiply_accumulate"])
+def test_malformed_exhaustive_references_are_rejected(operation):
+    vectors = generate_vectors(ArithmeticSpec(operation, 1, 2))
+    cases = vectors.cases
+    malformed = [
+        replace(vectors, cases=cases[:-1]),
+        replace(vectors, cases=cases[:-1] + (cases[0],)),
+        replace(vectors, cases=cases[:-1] + (replace(cases[-1], inputs=cases[0].inputs),)),
+        replace(vectors, cases=cases[:-1] + (replace(cases[-1], inputs=(2,) * len(cases[-1].inputs)),)),
+        replace(vectors, domain_size=vectors.domain_size - 1),
+        replace(vectors, cases=cases[:-1] + (replace(cases[-1], expected=99),)),
+        replace(vectors, coverage="unknown"),
+    ]
+    for bad in malformed:
+        with pytest.raises(ValueError):
+            compare_observations(bad, observations(bad))
+
+
+def test_sampled_reference_indices_and_operands_are_unique_and_valid():
+    vectors = generate_vectors(ArithmeticSpec("multiply", 3, 4), max_vectors=4)
+    cases = vectors.cases
+    for replacement in (
+        replace(cases[-1], index=cases[0].index),
+        replace(cases[-1], index=True),
+        replace(cases[-1], inputs=cases[0].inputs),
+        replace(cases[-1], inputs=(0, True)),
+    ):
+        bad = replace(vectors, cases=cases[:-1] + (replacement,))
+        with pytest.raises(ValueError):
+            compare_observations(bad, observations(bad))

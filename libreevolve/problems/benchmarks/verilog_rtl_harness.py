@@ -102,6 +102,40 @@ class Comparison:
     examples: tuple[MismatchExample, ...]
 
 
+def _validate_vectors(vectors: VectorSet) -> None:
+    """Reject inconsistent references before using their coverage claims."""
+    if not isinstance(vectors, VectorSet) or not isinstance(vectors.spec, ArithmeticSpec):
+        raise ValueError("invalid vector set or spec")
+    spec = vectors.spec
+    arity = 2 if spec.operation == "multiply" else 3
+    domain_size = 1 << (spec.input_width * arity)
+    if (type(vectors.domain_size) is not int or vectors.domain_size != domain_size
+            or vectors.coverage not in ("exhaustive", "sampled")
+            or not vectors.cases):
+        raise ValueError("invalid reference coverage")
+    if (vectors.coverage == "exhaustive" and len(vectors.cases) != domain_size
+            or vectors.coverage == "sampled" and len(vectors.cases) >= domain_size):
+        raise ValueError("reference case count does not match coverage")
+
+    indices: set[int] = set()
+    inputs: set[tuple[int, ...]] = set()
+    for case in vectors.cases:
+        if (not isinstance(case, Vector) or type(case.index) is not int or case.index < 0
+                or case.index in indices or not isinstance(case.inputs, tuple)
+                or len(case.inputs) != arity
+                or any(type(value) is not int or not 0 <= value < (1 << spec.input_width)
+                       for value in case.inputs)
+                or case.inputs in inputs):
+            raise ValueError("invalid or duplicate reference case")
+        result = case.inputs[0] * case.inputs[1]
+        if arity == 3:
+            result += case.inputs[2]
+        if type(case.expected) is not int or case.expected != result & ((1 << spec.output_width) - 1):
+            raise ValueError("invalid reference result")
+        indices.add(case.index)
+        inputs.add(case.inputs)
+
+
 def compare_observations(
     vectors: VectorSet, observations: Iterable[tuple[int, object]], *, max_examples: int = 5
 ) -> Comparison:
@@ -110,9 +144,11 @@ def compare_observations(
     Counts of duplicate/unexpected/invalid rows are occurrence counts; missing
     counts vector indices never observed. Checked counts unique, valid values
     compared. A duplicate fails even if its first occurrence matched.
+    Invalid or inconsistent reference sets raise ValueError.
     """
     if type(max_examples) is not int or not 0 <= max_examples <= _MAX_VECTORS:
         raise ValueError("invalid max_examples")
+    _validate_vectors(vectors)
     expected = {case.index: case.expected for case in vectors.cases}
     seen: set[int] = set()
     examples: list[MismatchExample] = []

@@ -9,12 +9,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import html
+import hashlib
 import json
 import math
 import re
 from typing import Any, Mapping, Sequence
 
 from libreevolve.core.config import Config
+
+# Only explicitly selected numeric budget settings are safe to publish.
+_PUBLIC_CONFIG_KEYS = frozenset({
+    'max_generations', 'max_evaluations', 'max_runtime_seconds',
+    'max_evaluator_seconds', 'proposals_per_generation',
+})
 
 
 @dataclass(frozen=True)
@@ -102,7 +109,12 @@ def _verification(value: Verification, *, training: bool) -> dict[str, Any]:
 
 
 def build_scoreboard(spec: PortfolioSpec, records: Sequence[TrialRecord]) -> dict[str, Any]:
-    """Build a deterministic JSON-compatible report without executing code."""
+    """Build a deterministic report with only allowlisted config settings.
+
+    The SHA-256 digest covers the full canonical JSON overrides and can reveal
+    low-entropy values through guessing; it is not a confidentiality mechanism.
+    Problem identities and trial results are also caller-supplied report content.
+    """
     _validate_spec(spec)
     expected_config = _config_json(spec.config_overrides)
     rows: dict[tuple[str, int], dict[str, Any]] = {}
@@ -155,7 +167,9 @@ def build_scoreboard(spec: PortfolioSpec, records: Sequence[TrialRecord]) -> dic
             'total_tokens': None if unknown or missing_count else known,
         })
     return {'schema': 'libreevolve.portfolio_scoreboard.v1',
-            'config_overrides': json.loads(expected_config),
+            'config_overrides': {k: v for k, v in json.loads(expected_config).items()
+                                 if k in _PUBLIC_CONFIG_KEYS},
+            'config_overrides_sha256': hashlib.sha256(expected_config.encode('utf-8')).hexdigest(),
             'problems': problems, 'trials': [rows[k] for k in sorted(rows)],
             'missing_trials': missing}
 

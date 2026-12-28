@@ -1,5 +1,6 @@
 import json
 import math
+import hashlib
 from dataclasses import replace
 
 import pytest
@@ -112,3 +113,33 @@ def test_complete_usage_and_markdown_escaping():
     other = PortfolioSpec([name], [0], {}, {name: 1})
     text = scoreboard_markdown(build_scoreboard(other, []))
     assert r'\*name\* \[link\]\(url\)&#10;next\|line' in text
+
+
+def test_scoreboard_excludes_private_overrides_but_compares_them():
+    overrides = {
+        'max_generations': 2,
+        'evaluator_stdin_text': 'private-top-fixture',
+        'eval_stages': [{'name': 'first', 'stdin_text': 'private-stage-fixture'}],
+        'prompt_variants': ['private-prompt {task} {parent_code} {mutation_instructions}'],
+        'prompt_variant_semantic_policy': 'compatibility',
+        'prompt_guard_examples': ['private-example'],
+        'prompt_holdout_labels': ['private-holdout-label'],
+    }
+    portfolio = PortfolioSpec(['p'], [1], overrides, {'p': 1})
+    report = build_scoreboard(portfolio, [])
+    rendered = scoreboard_json(report)
+    for marker in ('private-top-fixture', 'private-stage-fixture', 'private-prompt',
+                   'private-example', 'private-holdout-label'):
+        assert marker not in rendered
+    canonical = json.dumps(overrides, sort_keys=True, allow_nan=False, separators=(',', ':'))
+    assert report['config_overrides_sha256'] == hashlib.sha256(canonical.encode()).hexdigest()
+    assert report['config_overrides'] == {'max_generations': 2}
+    reordered = dict(reversed(list(overrides.items())))
+    assert build_scoreboard(replace(portfolio, config_overrides=reordered), []) == report
+    record = TrialRecord('p', 1, reordered, Verification('passed', 1),
+                         Verification('unavailable'), 1, 0)
+    assert 'private-' not in scoreboard_json(build_scoreboard(portfolio, [record]))
+    changed = dict(overrides, evaluator_stdin_text='different-private-fixture')
+    with pytest.raises(ValueError, match='overrides differ'):
+        build_scoreboard(portfolio, [replace(record, config_overrides=changed)])
+    assert build_scoreboard(replace(portfolio, config_overrides=changed), [])['config_overrides_sha256'] != report['config_overrides_sha256']

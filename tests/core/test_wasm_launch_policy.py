@@ -2,6 +2,8 @@
 
 import hashlib
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -28,6 +30,8 @@ class FakeProcess:
         self.result = result or subprocess.CompletedProcess([], 0, "ok", "")
 
     def __call__(self, argv, **kwargs):
+        stdin = kwargs["stdin"]
+        self.stdin_bytes = stdin.read() if hasattr(stdin, "read") else None
         self.calls.append((argv, kwargs, Path(argv[-1]).read_bytes()))
         if isinstance(self.result, BaseException):
             raise self.result
@@ -51,7 +55,9 @@ def test_exact_launch_and_snapshot(executable):
                     "-S", "inherit-network=n,tcp=n,udp=n,inherit-env=n", "--", argv[-1]]
     assert not Path(argv[-1]).exists()
     assert data == MODULE
-    assert kwargs == {"input": "hello", "stdin": None, "stdout": subprocess.PIPE,
+    assert process.stdin_bytes == b"hello"
+    assert kwargs["stdin"].closed
+    assert {k: v for k, v in kwargs.items() if k != "stdin"} == {"stdout": subprocess.PIPE,
                       "stderr": subprocess.PIPE, "text": True, "encoding": "utf-8",
                       "errors": "replace", "timeout": 3.0, "env": {}}
     assert result.stdout == "ok" and result.failure_reason is None
@@ -138,3 +144,29 @@ def test_relative_runtime_is_rejected():
         WasmCandidateRunner(config(), which=lambda _: "wasmtime", run_process=process).run(
             MODULE, timeout_sec=1)
     assert process.calls == []
+
+
+def test_large_stdin_does_not_block_timeout():
+    # Use the Python interpreter as an offline stand-in that never reads stdin.
+    def run_child(argv, **kwargs):
+        return subprocess.run([sys.executable, "-c", "import time; time.sleep(8)"], **kwargs)
+
+    runner = WasmCandidateRunner(config(allow_wasi_stdio=True),
+                                 which=lambda _: sys.executable, run_process=run_child)
+    started = time.monotonic()
+    result = runner.run(MODULE, timeout_sec=0.2, stdin_text="x" * (4 * 1024 * 1024))
+    assert result.failure_reason == "wasm_timeout"
+    assert time.monotonic() - started < 5
+
+
+def test_stdin_utf8_round_trip():
+    def run_child(argv, **kwargs):
+        return subprocess.run([sys.executable, "-c",
+                               "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+                              **kwargs)
+
+    runner = WasmCandidateRunner(config(allow_wasi_stdio=True),
+                                 which=lambda _: sys.executable, run_process=run_child)
+    result = runner.run(MODULE, timeout_sec=5, stdin_text="héllo\n")
+    assert result.failure_reason is None
+    assert result.stdout == "héllo\n"

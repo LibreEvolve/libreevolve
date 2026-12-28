@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -106,11 +107,18 @@ class WasmCandidateRunner:
                     "-S", "inherit-network=n,tcp=n,udp=n,inherit-env=n", "--", str(module_path)]
             stream = subprocess.PIPE if config.allow_wasi_stdio else subprocess.DEVNULL
             try:
-                completed = self._run_process(
-                    argv, input=stdin_text, stdin=None if stdin_text is not None else subprocess.DEVNULL,
-                    stdout=stream, stderr=stream, text=True, encoding="utf-8", errors="replace",
-                    timeout=float(timeout_sec), env={},
-                )
+                # A pipe can block while Windows writes input before starting its
+                # timed wait. A seekable file lets the timeout supervise the child.
+                with (tempfile.TemporaryFile() if stdin_text is not None
+                      else nullcontext(subprocess.DEVNULL)) as stdin:
+                    if stdin_text is not None:
+                        stdin.write(stdin_text.encode("utf-8", errors="replace"))
+                        stdin.seek(0)
+                    completed = self._run_process(
+                        argv, stdin=stdin, stdout=stream, stderr=stream,
+                        text=True, encoding="utf-8", errors="replace",
+                        timeout=float(timeout_sec), env={},
+                    )
             except subprocess.TimeoutExpired as exc:
                 return WasmRunResult(None, _bounded(exc.stdout), _bounded(exc.stderr), "wasm_timeout")
             except (OSError, subprocess.SubprocessError):

@@ -16,6 +16,12 @@ Every item in this section is implemented and covered by the offline test suite
 on `main`.
 
 - Source installation from the public checkout.
+- `core/human_steering.py` reads a bounded JSON snapshot as a standalone
+  generation-boundary decision. It validates hints with a caller-provided
+  held-out prompt guard and checks known, disjoint lineage IDs; rejected or
+  absent snapshots preserve the previous decision. It returns a content digest
+  and caller timestamp, and distinguishes repeats from new decisions. The
+  loop does not yet poll or apply these decisions or record them in artifacts.
 - Bounded Python bin-packing initialization and local offline preflight.
 - The documented Codex OAuth `gpt-5.6-luna`/high lane, subject to account
   access and explicit subscription authorization. Built-in backends: `codex`

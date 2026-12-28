@@ -1,0 +1,131 @@
+"""Offline contract for generation-boundary steering snapshots."""
+
+import hashlib
+import json
+
+import pytest
+
+from libreevolve.core.human_steering import (
+    MAX_HINT_CHARS,
+    MAX_STEERING_BYTES,
+    SteeringStatus,
+    read_steering,
+)
+from libreevolve.core.prompt_guards import HoldoutLeakGuard
+
+
+GUARD = HoldoutLeakGuard.from_partition(None, ["secret-case-label"])
+
+
+def read(path, previous=None, *, generation=4, known=("a", "b"), guard=GUARD):
+    return read_steering(path, generation=generation, known_lineages=known,
+                         timestamp="2026-01-01T00:00:00Z", guard=guard,
+                         previous=previous)
+
+
+def write(path, value):
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+def test_absent_and_partial_file_preserve_previous(tmp_path):
+    path = tmp_path / "steering.json"
+    assert read(path).status is SteeringStatus.ABSENT
+    write(path, {"hint": "try a smaller search", "pin": ["a"]})
+    accepted = read(path).decision
+    path.write_text('{"hint": "partial', encoding="utf-8")
+    result = read(path, accepted)
+    assert result.status is SteeringStatus.REJECTED
+    assert result.decision is accepted
+    path.unlink()
+    assert read(path, accepted).decision is accepted
+
+
+def test_replacement_repeat_and_provenance(tmp_path):
+    path = tmp_path / "steering.json"
+    write(path, {"hint": "try a smaller search", "pin": ["a"]})
+    first = read(path)
+    assert first.status is SteeringStatus.ACCEPTED
+    assert first.decision.digest == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert first.decision.timestamp == "2026-01-01T00:00:00Z"
+    assert first.decision.generation == 4
+    repeated = read(path, first.decision, generation=5)
+    assert repeated.status is SteeringStatus.UNCHANGED
+    assert repeated.decision is first.decision
+    write(path, {"hint": "explore alternatives", "ban": ["b"]})
+    second = read(path, first.decision, generation=6)
+    assert second.status is SteeringStatus.ACCEPTED
+    assert second.decision.hint == "explore alternatives"
+    assert second.decision.pin == () and second.decision.ban == ("b",)
+    assert second.decision.generation == 6
+    assert second.decision.digest != first.decision.digest
+
+
+@pytest.mark.parametrize("raw", [
+    '{"hint":"safe", "hint":"other"}',
+    '{"hint":"safe", "unknown":true}',
+    '{"hint":"safe", "pin":["a"], "ban":["a"]}',
+    '{"pin":["missing"]}',
+    '{"ban":["a", "a"]}',
+    '{"pin":"a"}',
+    '{"hint":42}',
+    '{"hint":""}',
+    '{"hint":"secret-case-label"}',
+    '{"hint":"held_out_score"}',
+    '{"hint":"' + 'x' * (MAX_HINT_CHARS + 1) + '"}',
+    '[]',
+    '{"hint": NaN}',
+    '{"hint": "\\ud800"}',
+])
+def test_invalid_documents_are_atomic_and_diagnostics_are_redacted(tmp_path, raw):
+    path = tmp_path / "steering.json"
+    write(path, {"hint": "prior hint", "pin": ["a"]})
+    previous = read(path).decision
+    path.write_text(raw, encoding="utf-8")
+    result = read(path, previous)
+    assert result.status is SteeringStatus.REJECTED
+    assert result.decision is previous
+    assert raw not in repr(result)
+    assert "secret-case-label" not in repr(result)
+    assert "prior hint" not in repr(result)
+
+
+def test_size_io_errors_and_context_revalidation(tmp_path):
+    path = tmp_path / "steering.json"
+    write(path, {"pin": ["a"]})
+    previous = read(path).decision
+    assert read(path, previous, known=("b",)).status is SteeringStatus.REJECTED
+    path.write_bytes(b"x" * (MAX_STEERING_BYTES + 1))
+    assert read(path, previous).decision is previous
+    path.unlink()
+    path.mkdir()
+    assert read(path, previous).status is SteeringStatus.REJECTED
+    assert read(path, previous).decision is previous
+
+
+def test_prompt_guard_is_rechecked_for_unchanged_bytes(tmp_path):
+    path = tmp_path / "steering.json"
+    write(path, {"hint": "secret-case-label"})
+    accepted = read(path, guard=HoldoutLeakGuard()).decision
+    assert read(path, accepted).status is SteeringStatus.REJECTED
+
+
+def test_atomic_replacement_during_read_keeps_one_snapshot(tmp_path, monkeypatch):
+    import builtins
+
+    path = tmp_path / "steering.json"
+    replacement = tmp_path / "replacement.json"
+    write(path, {"hint": "first", "pin": ["a"]})
+    write(replacement, {"hint": "second", "ban": ["b"]})
+    real_open = builtins.open
+
+    def replace_after_open(name, *args, **kwargs):
+        stream = real_open(name, *args, **kwargs)
+        replacement.replace(path)
+        return stream
+
+    monkeypatch.setattr(builtins, "open", replace_after_open)
+    result = read(path)
+    assert result.status is SteeringStatus.ACCEPTED
+    assert result.decision.hint == "first"
+    assert result.decision.pin == ("a",)
+    assert result.decision.ban == ()

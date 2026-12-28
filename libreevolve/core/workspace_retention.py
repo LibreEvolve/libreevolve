@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -51,7 +52,11 @@ from libreevolve.core.candidate import (
     tree_sha256_from_digests,
     workspace_file_digests,
 )
-from libreevolve.core.jsonl import StrictJsonlError, iter_strict_jsonl_objects
+from libreevolve.core.jsonl import (
+    StrictJsonlError,
+    iter_strict_jsonl_objects,
+    reject_duplicate_json_object_names,
+)
 from libreevolve.core.path_utils import is_path_link
 from libreevolve.population.program import Program, validate_program_identity
 
@@ -481,6 +486,15 @@ class _GcPlan:
     reclaimable: int
 
 
+def _require_removable_trash(trash: Path) -> None:
+    if (
+        is_path_link(trash)
+        or not trash.is_dir()
+        or _tree_size_refusing_links(trash) is None
+    ):
+        raise WorkspaceRetentionError("cannot safely remove transaction trash")
+
+
 def _plan(
     store: Path,
     policy: str,
@@ -520,6 +534,22 @@ def _plan(
     retained = compute_retained_ids(
         policy, roots, lineage_index, set(indexed) | pending_victims
     ) | frozenset(pid for pid in pending_victims if pid not in lineage_index)
+    # A file or link blocking restoration cannot stand in for a kept
+    # workspace. Refuse before recovery writes a conflicting commit.
+    for tx in pending:
+        for victim in tx["victims"]:
+            trash = store / _trash_name(tx["gc_id"], victim)
+            if not (is_path_link(trash) or trash.exists()):
+                continue
+            if victim in retained:
+                live = store / victim
+                if is_path_link(live) or (live.exists() and not live.is_dir()):
+                    raise WorkspaceRetentionError("cannot restore retained workspace")
+                if not live.exists():
+                    if is_path_link(trash) or not trash.is_dir():
+                        raise WorkspaceRetentionError("cannot restore retained workspace")
+                    continue  # Restore the sole copy instead of deleting trash.
+            _require_removable_trash(trash)
     victims: list[str] = []
     reclaimable = 0
     for program_id in indexed:
@@ -686,46 +716,150 @@ def _repair_torn_journal_tail(journal: Path) -> None:
         os.fsync(handle.fileno())
 
 
-def _read_journal(journal: Path) -> list[dict[str, Any]]:
+def _journal_ids(value: object) -> bool:
+    return (
+        isinstance(value, list)
+        and all(isinstance(item, str) and _is_program_id(item) for item in value)
+        and len(value) == len(set(value))
+    )
+
+
+def _read_journal(
+    journal: Path, *, for_collection: bool = False
+) -> list[dict[str, Any]]:
     if is_path_link(journal):
         raise WorkspaceRetentionError("workspace GC journal is a link")
     if not journal.exists():
         return []
     data = journal.read_bytes()
-    complete = data[: data.rfind(b"\n") + 1] if not data.endswith(b"\n") else data
-    records = []
-    for number, raw in enumerate(complete.decode("utf-8").splitlines(), start=1):
+    # Only LF terminates a record, as in _repair_torn_journal_tail.
+    complete, terminator, _ = data.rpartition(b"\n")
+    if not terminator:
+        return []
+    records: list[dict[str, Any]] = []
+    marks: dict[str, set[str]] = {}
+    active: dict[str, set[str]] = {}
+
+    def reject_constant(value: str) -> None:
+        raise ValueError(f"invalid JSON constant: {value}")
+
+    for number, raw in enumerate(complete.split(b"\n"), start=1):
         try:
-            record = json.loads(raw)
-        except ValueError as exc:
+            record = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=reject_duplicate_json_object_names,
+                parse_constant=reject_constant,
+            )
+            if (
+                not isinstance(record, dict)
+                or record.get("schema") != WORKSPACE_GC_JOURNAL_SCHEMA
+            ):
+                raise ValueError("invalid schema")
+            gc_id = record.get("gc_id")
+            if not isinstance(gc_id, str) or re.fullmatch(r"[0-9a-f]{32}", gc_id) is None:
+                raise ValueError("invalid transaction id")
+            op = record.get("op")
+            if op == "mark":
+                victims = record.get("victims")
+                policy = record.get("policy")
+                digest = record.get("roots_sha256")
+                if (
+                    not victims
+                    or not _journal_ids(victims)
+                    or not isinstance(policy, str)
+                    or policy == "all"
+                    or policy not in WORKSPACE_RETENTION_POLICIES
+                    or not isinstance(digest, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                    or gc_id in marks
+                ):
+                    raise ValueError("invalid mark")
+                victim_set = set(victims)
+                if any(victim_set & pending for pending in active.values()):
+                    raise ValueError("overlapping pending marks")
+                marks[gc_id] = victim_set
+                active[gc_id] = victim_set
+            elif op == "commit":
+                deleted = record.get("deleted")
+                restored = record.get("restored")
+                if (
+                    gc_id not in active
+                    or not _journal_ids(deleted)
+                    or not _journal_ids(restored)
+                    or not isinstance(record.get("recovered"), bool)
+                ):
+                    raise ValueError("invalid commit")
+                deleted_set, restored_set = set(deleted), set(restored)
+                accounted = deleted_set | restored_set
+                marked = active[gc_id]
+                # Recovery may find victims already deleted before a crash.
+                # Older recovery could list a victim in both outcomes after
+                # removing its trash and keeping a linked live tree.
+                overlap = deleted_set & restored_set
+                if (
+                    (overlap and not record["recovered"])
+                    or not accounted <= marked
+                    or (not record["recovered"] and accounted != marked)
+                ):
+                    raise ValueError("commit does not match mark")
+                for victim in marked:
+                    trash = journal.parent / _trash_name(gc_id, victim)
+                    if not (is_path_link(trash) or trash.exists()):
+                        continue
+                    if victim in overlap:
+                        raise ValueError("legacy commit conflicts with transaction trash")
+                    # Recovery records a retained live copy as restored before
+                    # the next plan removes its redundant trash.
+                    live = journal.parent / victim
+                    if not (
+                        record["recovered"]
+                        and victim in restored_set
+                        and not is_path_link(live)
+                        and live.is_dir()
+                    ):
+                        raise ValueError("commit conflicts with transaction trash")
+                del active[gc_id]
+            else:
+                raise ValueError("invalid operation")
+        except (ValueError, TypeError, RecursionError) as exc:
             raise WorkspaceRetentionError(
                 f"workspace GC journal line {number} is malformed"
             ) from exc
-        if (
-            not isinstance(record, dict)
-            or record.get("schema") != WORKSPACE_GC_JOURNAL_SCHEMA
-            or record.get("op") not in {"mark", "commit"}
-            or not isinstance(record.get("gc_id"), str)
-        ):
-            raise WorkspaceRetentionError(
-                f"workspace GC journal line {number} is malformed"
-            )
         records.append(record)
+    # Check the reverse direction too. A damaged mark can omit the only
+    # copy of a workspace, which would otherwise look like orphan trash.
+    pending_ids = set().union(*active.values())
+    for child in journal.parent.iterdir():
+        if not child.name.startswith(_TRASH_PREFIX):
+            continue
+        gc_id, separator, victim = child.name.removeprefix(_TRASH_PREFIX).partition("-")
+        if not separator:
+            continue
+        if gc_id not in marks:
+            if victim in pending_ids:
+                raise WorkspaceRetentionError("unmatched trash for pending victim")
+            continue
+        if victim not in marks[gc_id]:
+            raise WorkspaceRetentionError("transaction trash missing from GC mark")
+        if for_collection and gc_id not in active:
+            # A recovered commit depends on its live copy until cleanup.
+            # Pending recovery runs before cleanup and could remove it early.
+            if victim in pending_ids:
+                raise WorkspaceRetentionError("pending mark conflicts with recovered trash")
+            _require_removable_trash(child)
     return records
 
 
 def _pending_transactions(journal: Path) -> list[dict[str, Any]]:
     marks: dict[str, dict[str, Any]] = {}
-    committed: set[str] = set()
-    for record in _read_journal(journal):
+    for record in _read_journal(journal, for_collection=True):
         if record["op"] == "mark":
-            victims = record.get("victims")
-            if not isinstance(victims, list) or not all(_is_program_id(v) for v in victims):
-                raise WorkspaceRetentionError("workspace GC journal mark is malformed")
-            marks[record["gc_id"]] = {"gc_id": record["gc_id"], "victims": list(victims)}
+            marks[record["gc_id"]] = {
+                "gc_id": record["gc_id"], "victims": list(record["victims"])
+            }
         else:
-            committed.add(record["gc_id"])
-    return [tx for gc_id, tx in marks.items() if gc_id not in committed]
+            del marks[record["gc_id"]]
+    return list(marks.values())
 
 
 def _pending_victims(pending: list[dict[str, Any]]) -> set[str]:
@@ -751,14 +885,17 @@ def _recover_transaction(
             continue
         if trash_exists:
             remove_tree_refusing_links(trash, missing_ok=False)
-            deleted.append(program_id)
+        if is_path_link(live):
+            kept.append(program_id)
+            continue
         if live.exists() and not is_path_link(live):
             if _tree_size_refusing_links(live) is None:
                 kept.append(program_id)
                 continue
             remove_tree_refusing_links(live, missing_ok=False)
-            if program_id not in deleted:
-                deleted.append(program_id)
+            deleted.append(program_id)
+        elif trash_exists:
+            deleted.append(program_id)
     _fsync_directory(store)
     _append_journal(
         journal,

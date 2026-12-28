@@ -99,6 +99,9 @@ offline tests and the "Available today" lists are updated.
   and continue a run from one in a new run directory, restoring the archive,
   evaluation cache, RNG, budget and LLM scheduler. Prompt-bandit, plugin and
   reward state start fresh, and lookahead and meta-prompt runs are refused.
+- Available today (standalone, not wired into the loop): `core/evaluation_patience.py`
+  tracks strict training-score improvements across completed evaluations, with
+  validated state for resume and a signal for the external stopping reason.
 - Planned: an asynchronous pipeline in which proposal and evaluation overlap,
   and a controller with distributed evaluation workers, with archive and
   accounting mutations kept ordered.

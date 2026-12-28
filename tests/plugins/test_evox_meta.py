@@ -24,6 +24,25 @@ def test_improving_archive_and_rolling_window():
     assert result["changes"] == []
 
 
+@pytest.mark.parametrize("baseline", [2**53, float(2**53)])
+def test_large_integer_fitness_gain_is_not_lost(baseline):
+    result = advise(observations((baseline, 2**53 + 1), (1, 1)), settings())
+    evidence = result["evidence"]
+    assert evidence["baseline_fitness"] == baseline
+    assert evidence["window_best_fitness"] == 2**53 + 1
+    assert evidence["velocity"] == 1
+    assert not evidence["stalled"]
+    assert result["changes"] == []
+
+
+def test_positive_gain_with_underflowing_velocity_is_not_stalled():
+    data = observations((0, 1), (1, 1))
+    data[1]["generation"] = 10**400
+    result = advise(data, settings())
+    assert not result["evidence"]["stalled"]
+    assert result["changes"] == []
+
+
 def test_stalled_archive_proposes_and_records_changes_without_mutation():
     data, config = observations(), settings()
     before = copy.deepcopy((data, config))

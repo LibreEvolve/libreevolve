@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from fractions import Fraction
 
 from libreevolve.core.config import Config
 from libreevolve.llm.role_routing import parse_role_routes
@@ -38,8 +39,9 @@ def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 
     """Return JSON-compatible evidence and proposed changes; never mutate inputs.
 
     The last ``window`` summaries determine velocity; latest occupancy determines
-    entropy. A velocity <= 0 is stalled, and entropy below 0.5 is collapsed,
+    entropy. No gain in fitness is stalled, and entropy below 0.5 is collapsed,
     except within an absolute tolerance of 1e-12 for floating-point rounding.
+    Velocity is a float and can round to zero even when the gain is positive.
     Exploration rises by 0.1 (to 1); inspirations by one (up to 10);
     enabled migration becomes one generation more frequent (minimum 1); and
     the strong-model share rises by 0.1 (up to 0.95). Existing settings above
@@ -79,7 +81,8 @@ def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 
         if (isinstance(generation, bool) or not isinstance(generation, int)
                 or generation < 0 or (records and generation <= records[-1][0])):
             raise ValueError("generations must be increasing non-negative integers")
-        fitness = _number(record["best_fitness"], "best_fitness")
+        fitness = record["best_fitness"]
+        _number(fitness, "best_fitness")
         occupancy = record["occupancy"]
         if not isinstance(occupancy, (list, tuple)):
             raise ValueError("occupancy must be a list of non-negative counts")
@@ -92,11 +95,13 @@ def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 
 
     recent = records[-window:]
     velocity = None
+    stalled = False
     if len(recent) >= 2:
+        best = max(row[1] for row in recent)
+        gain = Fraction(best) - Fraction(recent[0][1])
+        stalled = gain <= 0
         try:
-            velocity = (max(row[1] for row in recent) - recent[0][1]) / (
-                recent[-1][0] - recent[0][0]
-            )
+            velocity = float(gain / (recent[-1][0] - recent[0][0]))
         except OverflowError as exc:
             raise ValueError("fitness velocity must be finite") from exc
         if not math.isfinite(velocity):
@@ -110,7 +115,6 @@ def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 
         entropy = (0.0 if len(counts) == 1 else
                    -sum((n / total) * math.log(n / total) for n in scaled if n > 0)
                    / math.log(len(counts)))
-    stalled = velocity is not None and velocity <= 0
     collapsed = (entropy is not None and entropy < 0.5
                  and not math.isclose(entropy, 0.5, rel_tol=0.0, abs_tol=1e-12))
     evidence = {"window": window, "observations": len(recent),

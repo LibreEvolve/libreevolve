@@ -163,6 +163,21 @@ def test_cli_inventory_and_verification(run, tmp_path, capsys):
     assert 'changed' not in captured.out + captured.err
 
 
+@pytest.mark.parametrize('action', ['run-inventory', 'run-verify'])
+@pytest.mark.parametrize('arguments', [
+    ['split', 'directory', '/private/receipt.json'],
+    ['--private-path=/private/receipt.json'],
+    ['/private/run'],
+])
+def test_cli_parse_errors_do_not_expose_arguments(action, arguments, capsys):
+    with pytest.raises(SystemExit) as error:
+        provenance.main([action, *arguments])
+    assert error.value.code != 0
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert captured.err == 'Invalid run command arguments\n'
+
+
 def test_hard_link_and_failed_write(run, tmp_path):
     os.link(run / 'best.py', run / 'hardlink')
     receipt = tmp_path / 'receipt.json'

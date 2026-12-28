@@ -263,8 +263,14 @@ def verify_run_output_attestation(root: str | Path, receipt: str | Path) -> list
         return ["Unable to verify run receipt"]
 
 
+class _RunArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # argparse's message may contain arbitrary arguments, including paths.
+        self.exit(2, "Invalid run command arguments\n")
+
+
 def _run_attestation_main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Inventory or verify a completed run offline.")
+    parser = _RunArgumentParser(description="Inventory or verify a completed run offline.")
     parser.add_argument("action", choices=("run-inventory", "run-verify"))
     parser.add_argument("root", help="Completed run directory")
     parser.add_argument("receipt", help="Receipt path outside the run directory")
@@ -273,7 +279,7 @@ def _run_attestation_main(argv: list[str]) -> int:
         try:
             write_run_output_attestation(args.root, args.receipt)
         except ValueError as exc:
-            parser.error(str(exc))
+            parser.exit(2, f"{exc}\n")
         print("Run receipt written")
         return 0
     issues = verify_run_output_attestation(args.root, args.receipt)

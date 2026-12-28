@@ -8,6 +8,7 @@ This module does not run processes, charge budgets, or admit archive entries.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 import math
 import os
@@ -80,6 +81,13 @@ def _directory_key(path: Path) -> tuple[int, int] | None:
     return _identity_key(identity)
 
 
+def _close_directory(handle: object) -> None:
+    if os.name == 'nt':
+        _windows_close_handle(handle)
+    else:
+        os.close(handle)
+
+
 @dataclass
 class WorkloadBudget:
     inner_time_budget_sec: float
@@ -98,10 +106,7 @@ class WorkloadBudget:
         """Release the pinned directory handle; further capture is unavailable."""
         handle, self._directory_handle = self._directory_handle, None
         if handle is not None:
-            if os.name == 'nt':
-                _windows_close_handle(handle)
-            else:
-                os.close(handle)
+            _close_directory(handle)
 
     def __enter__(self) -> WorkloadBudget:
         return self
@@ -246,6 +251,7 @@ def prepare_workload(
         raise ValueError('stage has no remaining time')
     directory = Path(tempfile.mkdtemp(prefix='workload-', dir=run_root))
     handle = None
+    budget = None
     try:
         if os.name == 'nt':
             handle = _windows_open_path(directory, directory=True)
@@ -264,12 +270,13 @@ def prepare_workload(
         allowance = min(allowance, deadline - now)
         if not _finite_number(allowance) or allowance <= 0:
             raise ValueError('stage has no remaining time')
-        return WorkloadBudget(float(allowance), directory / 'incumbent', deadline, max_bytes, clock, identity, handle)
-    except Exception:
-        if handle is not None:
-            if os.name == 'nt':
-                _windows_close_handle(handle)
-            else:
-                os.close(handle)
-        directory.rmdir()
-        raise
+        budget = WorkloadBudget(float(allowance), directory / 'incumbent', deadline, max_bytes, clock, identity, handle)
+        return budget
+    finally:
+        if budget is None:
+            # Attempt both releases without replacing the allocation error or cancellation.
+            if handle is not None:
+                with suppress(BaseException):
+                    _close_directory(handle)
+            with suppress(BaseException):
+                directory.rmdir()

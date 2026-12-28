@@ -1,3 +1,4 @@
+import asyncio
 from concurrent.futures import CancelledError, Future
 from hashlib import sha256
 import math
@@ -506,3 +507,45 @@ def test_unreadable_capture_has_no_digest_to_reuse(tmp_path):
         assert run.capture(witness(b'1', 1), verify).status == 'partial'
         clock.now = run.deadline
         assert run.recover().status == 'stale'
+
+
+@pytest.mark.parametrize('interruption', [asyncio.CancelledError, KeyboardInterrupt])
+@pytest.mark.parametrize('cleanup_error', [None, 'close', 'rmdir'])
+def test_interrupted_allocation_releases_directory(tmp_path, monkeypatch, interruption, cleanup_error):
+    import libreevolve.core.workload_runner as runner
+
+    owner, name = (runner, '_windows_close_handle') if os.name == 'nt' else (os, 'close')
+    close = getattr(owner, name)
+    rmdir = runner.Path.rmdir
+    closed = []
+    error = interruption()
+    calls = 0
+
+    def record_close(handle):
+        close(handle)
+        closed.append(handle)
+        if cleanup_error == 'close':
+            raise OSError('close failed')
+
+    def remove(path):
+        rmdir(path)
+        if cleanup_error == 'rmdir':
+            raise OSError('removal failed')
+
+    def clock():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return 10
+        patch.setattr(owner, name, record_close)
+        patch.setattr(runner.Path, 'rmdir', remove)
+        raise error
+
+    with monkeypatch.context() as patch, pytest.raises(interruption) as caught:
+        prepare_workload('inner_search', 3, 20, tmp_path, clock=clock)
+    assert caught.value is error
+    assert len(closed) == 1
+    if os.name != 'nt':
+        with pytest.raises(OSError):
+            os.fstat(closed[0])
+    assert list(tmp_path.iterdir()) == []

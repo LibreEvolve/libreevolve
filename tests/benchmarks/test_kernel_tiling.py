@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from packaging.requirements import Requirement
 
+from libreevolve.core.path_utils import is_path_link
 from libreevolve.problems.examples.kernel_tiling import validate
 from libreevolve.problems.loader import load_problem
 
@@ -25,14 +26,29 @@ def test_dev_setuptools_supports_offline_sdist_builds():
     assert "77.0.2" not in setuptools.specifier  # SPDX license metadata needs 77.0.3
 
 
-def test_sdist_contains_both_benchmark_assets(tmp_path):
-    root = Path(__file__).resolve().parents[2]
+TASKS = ("examples/kernel_tiling", "benchmarks/sums_differences", "benchmarks/erdos_overlap")
+ASSETS = ("validate.py", "metrics.yaml", "task_description.txt", "initial_programs/seed.py")
+
+
+def _stage_file(root, project, relative):
+    source = root
+    for part in relative.parts:
+        source = source / part
+        if is_path_link(source):
+            return
+    if source.is_file():
+        target = project / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
+
+def _build_sdist(root, tmp_path):
     project = tmp_path / "project"
     project.mkdir()
-    shutil.copy(root / "MANIFEST.in", project)
-    for directory in ("examples/kernel_tiling", "benchmarks/sums_differences", "benchmarks/erdos_overlap"):
-        relative = Path("libreevolve/problems") / directory
-        shutil.copytree(root / relative, project / relative, ignore=shutil.ignore_patterns("__pycache__"))
+    _stage_file(root, project, Path("MANIFEST.in"))
+    for directory in TASKS:
+        for asset in ASSETS:
+            _stage_file(root, project, Path("libreevolve/problems") / directory / asset)
     (project / "setup.py").write_text(
         "from setuptools import setup, find_namespace_packages\n"
         "setup(name='manifest-check', version='1', packages=find_namespace_packages())\n",
@@ -45,10 +61,48 @@ def test_sdist_contains_both_benchmark_assets(tmp_path):
     )
     with tarfile.open(next(output.glob("*.tar.gz"))) as archive:
         members = {name.split("/", 1)[1] for name in archive.getnames() if "/" in name}
-    for directory in ("examples/kernel_tiling", "benchmarks/sums_differences", "benchmarks/erdos_overlap"):
-        prefix = f"libreevolve/problems/{directory}"
-        for asset in ("validate.py", "metrics.yaml", "task_description.txt", "initial_programs/seed.py"):
-            assert f"{prefix}/{asset}" in members
+    return project, members
+
+
+def test_sdist_contains_benchmark_assets(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    _, members = _build_sdist(root, tmp_path)
+    for directory in TASKS:
+        for asset in ASSETS:
+            assert f"libreevolve/problems/{directory}/{asset}" in members
+
+
+@pytest.mark.parametrize("with_links", [False, True])
+def test_sdist_excludes_local_files_and_links(tmp_path, with_links):
+    root = tmp_path / "checkout"
+    for directory in TASKS:
+        task = root / "libreevolve/problems" / directory
+        (task / "initial_programs").mkdir(parents=True)
+        for asset in ASSETS:
+            (task / asset).write_text("")
+    _stage_file(Path(__file__).resolve().parents[2], root, Path("MANIFEST.in"))
+    prefix = Path("libreevolve/problems/benchmarks/erdos_overlap")
+    overlap = root / prefix
+    (overlap / "local.yaml").write_text("local")
+    excluded = ["local.yaml"]
+    if with_links:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "seed.py").write_text("outside")
+        (overlap / "metrics.yaml").unlink()
+        shutil.rmtree(overlap / "initial_programs")
+        try:
+            (overlap / "metrics.yaml").symlink_to(outside / "seed.py")
+            (overlap / "initial_programs").symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlink creation is unavailable: {exc}")
+        excluded = ["metrics.yaml", "initial_programs/seed.py", "local.yaml"]
+
+    project, members = _build_sdist(root, tmp_path)
+    assert (prefix / "task_description.txt").as_posix() in members
+    for asset in excluded:
+        assert not (project / prefix / asset).exists()
+        assert (prefix / asset).as_posix() not in members
 
 
 def test_seed_loads_and_scores_repeatably():

@@ -32,7 +32,8 @@ def test_stable_inventory_and_receipt(run, tmp_path):
         os.utime(path, None)
     assert provenance.collect_run_output_attestation(run) == original
     assert provenance.verify_run_output_attestation(run, receipt) == []
-    assert json.loads(receipt.read_text()) == original
+    expected = json.dumps(original, indent=2, sort_keys=True) + '\n'
+    assert receipt.read_bytes() == expected.encode('utf-8')
 
 
 @pytest.mark.parametrize('name', ['best.py', 'metrics.json'])

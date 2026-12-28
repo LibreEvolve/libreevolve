@@ -93,6 +93,18 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_roadmap_lists_kuhn_oracle_and_its_limits_in_both_available_sections():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    for section in (_available_today_section(roadmap), epic):
+        text = " ".join(section.lower().split())
+        for phrase in (
+            "kuhn", "supplied strategies", "best-response values", "nashconv",
+            "exploitability", "training", "task registration", "planned",
+        ):
+            assert phrase in text, phrase
+
+
 def test_roadmap_lists_both_offline_comparison_tools():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     assert not re.search(r"^(?:<<<<<<< |=======$|>>>>>>> )", available, re.MULTILINE)
@@ -244,6 +256,20 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
+def test_math_roadmap_lists_available_benchmarks_before_planned_work():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available, planned = epic.split("- Planned:", 1)
+    text = " ".join(available.lower().split())
+    assert "online knapsack simulator and exact offline integer oracle" in text
+    assert "kuhn poker oracle scores supplied strategies" in text
+    assert "graph_layout.py` scores supplied vertex orderings" in text
+    assert "cuthill–mckee baseline" in text
+    assert "offline fhe ntt scheduling microbenchmark" in text
+    assert "cvar_portfolio.py" in text
+    assert "kuhn poker training and task registration" in planned.lower()
+
+
 def test_benchmark_roadmap_keeps_occupancy_matrix_and_witness_capabilities():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -276,10 +302,18 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
     assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", benchmarks, re.MULTILINE)
-    entries = benchmarks.split("\n- Available today:")[1:]
+    available, *planned = benchmarks.split("\n- Planned:")
+    entries = available.split("\n- Available today:")[1:]
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
     assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
+    kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
+    schur = next(entry for entry in entries if "Schur partition checker" in entry)
+    consensus = next(entry for entry in entries if "DNA consensus scorer" in entry)
+    assert len({kuhn, consensus, schur, packing}) == 4
+    training = next(entry for entry in planned if "Kuhn poker training" in entry)
+    registration = next(entry for entry in planned if "DNA consensus example" in entry)
+    assert training != registration
     assert any("FHE NTT scheduling microbenchmark" in entry and entry != packing for entry in entries)
     assert any("graph_layout.py" in entry and entry != packing for entry in entries)
     assert any("online knapsack simulator" in entry and entry != packing for entry in entries)
@@ -338,6 +372,46 @@ def test_roadmap_distinguishes_offline_comparisons_from_held_out_results():
         ("`tools/benchmark_bundle.py`", "separating held-out scores and effects from run identities"),
     ):
         assert any(tool in entry and scope in entry for entry in entries), tool
+def test_prompt_evolution_roadmap_keeps_standalone_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    assert "<<<<<<<" not in section and ">>>>>>>" not in section
+    available = section.split("- Planned:", 1)[0]
+    assert "`tools/harness_ladder.py`" in available
+    assert "`core/context_pruner.py`" in available
+    assert "`core/exemplar_selector.py`" in available
+
+
+def test_roadmap_keeps_offline_harness_and_standalone_benchmarks():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert "(offline fixtures only): `tools/harness_ladder.py`" in prompt.split("- Planned:", 1)[0]
+    available_math = math.split("- Planned:", 1)[0]
+    assert "`problems/benchmarks/marl_coordination.py`" in available_math
+    assert "offline three-tier storage simulator" in available_math
+    assert "radial Fourier verifier" in available_math
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", roadmap, re.MULTILINE)
+
+
+def test_roadmap_keeps_ladder_and_attribution_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", roadmap, re.MULTILINE)
+    overview = _available_today_section(roadmap)
+    prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    assert "`tools/harness_attribution.py`" in overview
+    assert "`tools/harness_ladder.py`" in prompt.split("- Planned:", 1)[0]
+
+
+def test_roadmap_keeps_harness_ladder_and_benchmark_bundle_scopes():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("- Planned:", 1)[0]
+    observability = roadmap.split("### 10. Observability & Provenance", 1)[1].split("- Planned:", 1)[0]
+    ladder = " ".join(prompt.split("`tools/harness_ladder.py`", 1)[1].split("- Available today", 1)[0].split())
+    bundle = " ".join(observability.split("`tools/benchmark_bundle.py`", 1)[1].split("- Available today", 1)[0].split())
+    assert "Fixture-reported checks and usage are not independent verification" in ladder
+    assert "validated run records after paired fairness checks" in bundle
+    assert "does not ingest run directories or publish bundles" in bundle
 
 
 def test_population_roadmap_lists_standalone_tools():
@@ -386,6 +460,37 @@ def test_charter_docs_cover_every_epic_with_available_and_planned_split():
         section = section[: section.find("\n### ", 1) if "\n### " in section else len(section)]
         assert "Available today:" in section, epic
         assert "Planned:" in section, epic
+
+
+def test_roadmap_lists_standalone_benchmarks_once_each_in_distinct_entries():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", section, re.MULTILINE)
+    available = section.split("\n- Planned:", 1)[0]
+    entries = available.split("\n- Available today:")[1:]
+    benchmarks = (
+        "binpacking_distributions.py",
+        "DNA consensus scorer",
+        "graph_layout.py",
+        "online knapsack simulator",
+        "quantum_decoder.py",
+        "Schur partition checker",
+        "offline FHE NTT scheduling microbenchmark",
+    )
+    for benchmark in benchmarks:
+        matches = [entry for entry in entries if benchmark in entry]
+        assert len(matches) == 1, benchmark
+        assert sum(name in matches[0] for name in benchmarks) == 1, benchmark
+
+
+def test_roadmap_describes_quantum_recovery_checker_and_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    text = " ".join(section.lower().split())
+    assert "`quantum_decoder.py`" in text
+    assert "x component of pauli errors" in text
+    assert "repetition and rotated planar surface codes" in text
+    assert "candidate execution, scoring and held-out evaluation remain planned" in text
 
 
 def test_charter_docs_keep_honest_boundaries_and_avoid_win_claims():

@@ -6,6 +6,17 @@ from libreevolve.core.config import Config
 from libreevolve.tools.budget_estimator import RoleAssumptions, Pricing, estimate
 
 
+@pytest.mark.parametrize("call_cap", [3, 10])
+@pytest.mark.parametrize("interval", [1, 2])
+def test_meta_prompt_evolution_is_rejected(call_cap, interval):
+    config = Config(max_generations=3, proposals_per_generation=1,
+                    max_llm_calls=call_cap, max_llm_provider_attempts=10,
+                    meta_prompt_interval=interval)
+    with pytest.raises(ValueError, match="meta_prompt_interval.*not supported"):
+        estimate(config, seed_tokens=0, context_tokens=0, seed_count=1,
+                 roles={"mutation": RoleAssumptions(1, 1, 1)})
+
+
 def test_hand_calculated_metered_scenarios():
     config = Config(max_generations=2, proposals_per_generation=2,
                     max_evaluations=5, max_llm_calls=20,

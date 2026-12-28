@@ -62,7 +62,10 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
     evaluator counter limits are reported but not modeled: their consumption
     per evaluation is unknown. Zero counters prevent any evaluation or proposal.
     Missing assumptions propagate as None and are listed per scenario.
+    Meta-prompt evolution is not modeled and enabled configurations are rejected.
     """
+    if config.meta_prompt_interval:
+        raise ValueError("meta_prompt_interval must be zero: meta-prompt evolution is not supported by the estimator")
     for name, value in (("seed_tokens", seed_tokens), ("context_tokens", context_tokens),
                         ("seed_count", seed_count)):
         _number(value, name, integer=True)

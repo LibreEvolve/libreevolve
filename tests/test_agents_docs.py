@@ -46,6 +46,20 @@ EPICS = (
 PROVIDER_SDKS = ("anthropic", "openai", "google-genai", "ollama", "pypdf", "dotenv")
 
 
+def test_evaluation_roadmap_keeps_workload_wasm_and_validator_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 6. Evaluation & Sandboxing", 1)[1].split("\n### ", 1)[0]
+    text = " ".join(section.split())
+    assert "<<<<<<<" not in section and ">>>>>>>" not in section
+    assert "core/workload_runner.py" in text
+    assert "independently recompute" in text
+    assert "core/sandbox_wasm.py" in text
+    assert "enforcement depends on Wasmtime" in text
+    assert "Validator allowlists reject" in text
+    assert "PYTHONNOUSERSITE=1" in text
+    assert "not a security sandbox" in text
+
+
 def _available_today_section(text: str) -> str:
     start = text.index("## Available today")
     end = text.index("\n## ", start + 1)

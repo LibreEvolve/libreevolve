@@ -319,6 +319,22 @@ offline tests and the "Available today" lists are updated.
   site and bytecode writes even when Python ignores environment settings.
   Local subprocess execution is not a security sandbox. Candidates and validators
   retain access to host files and the network with the user's permissions.
+- Available today (offline utility, not wired into the evaluator):
+  `core/workload_runner.py` prepares a stage-bounded inner workload allowance
+  and a fresh run-local incumbent path. Before expiry, callers can capture a
+  complete length-and-SHA-256 witnessed snapshot and independently recompute
+  its score over the retained bytes. Recovery preserves the last verified
+  snapshot. Without one, a missing file is `absent` and an inaccessible or
+  replaced destination is `partial`. An uncaptured file is `partial` before
+  expiry and `stale` afterward. A failed capture can give a more specific
+  reason such as `score_mismatch` only if the file metadata still matches
+  and a bounded, identity-checked reread confirms the digest of the bytes
+  read during capture. After close, recovery uses only the
+  verified snapshot or the last capture result (defaulting to `absent`).
+  The caller must supply an independent verifier, serialize capture with its
+  completion records, close the budget (or use it as a context manager) to
+  release its pinned directory handle, and clean up the destination. Process launch, budget
+  charging, and archive admission remain with their existing owners.
 - Available today: an internal, unregistered Wasmtime 24 CLI launcher
   (`core/sandbox_wasm.py`) accepts digest-pinned module bytes, requests fuel
   and per-linear-memory limits, and grants no directories or networking.

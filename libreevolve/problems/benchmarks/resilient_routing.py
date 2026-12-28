@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import combinations
 import math
 import random
@@ -194,9 +195,11 @@ def evaluate_state(network: Network, allocations: tuple[Allocation, ...],
         utilization = {name: load / links[name].capacity for name, load in link_loads.items()}
         if any(not math.isfinite(value) for value in utilization.values()):
             raise ValueError('utilization is too large')
-        delivered = math.fsum(a.amount * min(1.0, *(links[name].capacity / link_loads[name]
-                              if link_loads[name] > links[name].capacity else 1.0
-                              for name in a.path)) for a in allocations)
+        # Keep products exact until the final rounding, including subnormal flows.
+        delivered = float(sum((Fraction(a.amount) * Fraction(min(
+            1.0, *(links[name].capacity / link_loads[name]
+                   if link_loads[name] > links[name].capacity else 1.0
+                   for name in a.path))) for a in allocations), Fraction()))
     except OverflowError as exc:
         raise ValueError('flow is too large') from exc
     return StateResult(max(utilization.values(), default=0.0), delivered, disconnected)

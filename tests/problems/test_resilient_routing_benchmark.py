@@ -108,6 +108,16 @@ def test_shared_link_bottleneck_and_extreme_small_utilization():
     assert evaluate_state(tiny, equal_cost(tiny, frozenset())).delivered_throughput == 1e-300
 
 
+def test_subnormal_delivery_is_accumulated_before_rounding():
+    unit = float.fromhex('0x0.0000000000001p-1022')
+    net = Network((Link('x', 's', 't', unit),),
+                  (Demand('d', 's', 't', 2 * unit),))
+    unsplit = (Allocation('d', ('x',), 2 * unit),)
+    split = (Allocation('d', ('x',), unit),) * 2
+    assert evaluate_state(net, unsplit).delivered_throughput == unit
+    assert evaluate_state(net, split).delivered_throughput == unit
+
+
 def test_no_failures_and_repeated_or_wrong_way_paths():
     net = Network((), (Demand('d', 's', 't', 3),))
     result = evaluate(net, equal_cost)

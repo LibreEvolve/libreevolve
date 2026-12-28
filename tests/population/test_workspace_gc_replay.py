@@ -131,3 +131,50 @@ def test_crlf_journal_accepts_complete_mixed_commit(tmp_path):
     records = [mark(victims=["one", "two"]), commit(restored=["two"])]
     (store / wr.GC_JOURNAL_NAME).write_bytes(lines(*records).replace(b"\n", b"\r\n"))
     assert list(wr.read_workspace_gc_journal(tmp_path)) == records
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("trash_kind", ["directory", "file", "dangling_link"])
+def test_incomplete_recovered_commit_preserves_pinned_trash(tmp_path, dry_run, trash_kind):
+    store = setup_store(tmp_path)
+    shutil.rmtree(store / "two")
+    trash = store / f".trash-{GC_ID}-two"
+    if trash_kind == "directory":
+        trash.mkdir()
+        (trash / "data").write_bytes(b"pinned")
+    elif trash_kind == "file":
+        trash.write_bytes(b"pinned")
+    else:
+        trash.symlink_to("missing")
+    (store / wr.GC_JOURNAL_NAME).write_bytes(
+        lines(mark(victims=["one", "two"]), commit(deleted=["one"], recovered=True))
+    )
+    roots = wr.RetentionRoots(pinned_ids=frozenset({"two"}))
+    before = snapshot(store)
+    with pytest.raises(wr.WorkspaceRetentionError, match="line 2"):
+        wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots, dry_run=dry_run)
+    assert snapshot(store) == before
+    assert trash.is_symlink() if trash_kind == "dangling_link" else trash.exists()
+
+
+@pytest.mark.parametrize("link_at_root", [False, True])
+def test_recovery_keeps_linked_live_copy_with_single_outcome(tmp_path, link_at_root):
+    store = setup_store(tmp_path)
+    if link_at_root:
+        shutil.rmtree(store / "one")
+        (store / "one").symlink_to("missing")
+    else:
+        (store / "one" / "link").symlink_to("data")
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(mark()))
+    roots = wr.RetentionRoots()
+    result = wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots)
+    assert result.recovered[0]["kept"] == ["one"]
+    assert result.recovered[0]["deleted"] == []
+    link = store / "one" if link_at_root else store / "one" / "link"
+    assert link.is_symlink()
+    assert not (store / f".trash-{GC_ID}-one").exists()
+    assert wr.read_workspace_gc_journal(tmp_path)[1] == commit(
+        deleted=[], restored=["one"], recovered=True
+    )
+    assert wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots).recovered == ()
+    assert link.is_symlink()

@@ -770,6 +770,13 @@ def _read_journal(journal: Path) -> list[dict[str, Any]]:
                     deleted_set & restored_set
                     or not accounted <= marked
                     or (not record["recovered"] and accounted != marked)
+                    or any(
+                        path.exists() or is_path_link(path)
+                        for path in (
+                            journal.parent / _trash_name(gc_id, victim)
+                            for victim in marked - accounted
+                        )
+                    )
                 ):
                     raise ValueError("commit does not match mark")
                 del active[gc_id]
@@ -818,14 +825,17 @@ def _recover_transaction(
             continue
         if trash_exists:
             remove_tree_refusing_links(trash, missing_ok=False)
-            deleted.append(program_id)
+        if is_path_link(live):
+            kept.append(program_id)
+            continue
         if live.exists() and not is_path_link(live):
             if _tree_size_refusing_links(live) is None:
                 kept.append(program_id)
                 continue
             remove_tree_refusing_links(live, missing_ok=False)
-            if program_id not in deleted:
-                deleted.append(program_id)
+            deleted.append(program_id)
+        elif trash_exists:
+            deleted.append(program_id)
     _fsync_directory(store)
     _append_journal(
         journal,

@@ -108,12 +108,21 @@ def test_callback_failure_propagates(tmp_path):
         dispatch_artifact_operation(ArtifactRole.CONTROLLER, ArtifactKind.BUDGET, ArtifactOperation.WRITE, tmp_path / "budget", tmp_path, callback)
 
 
-def test_unresolvable_path_denied_without_callback(tmp_path):
+def test_unresolvable_path_denied_without_callback(tmp_path, monkeypatch):
+    artifact = tmp_path / "protected"
+    realpath = os.path.realpath
+
+    def resolve(path, *args, **kwargs):
+        if Path(path) == artifact:
+            raise OSError("cannot resolve protected artifact")
+        return realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", resolve)
     calls = []
     with pytest.raises(ArtifactAccessDenied) as error:
         dispatch_artifact_operation(
             ArtifactRole.CANDIDATE, ArtifactKind.EDITABLE, ArtifactOperation.READ,
-            "protected\x00content", tmp_path, lambda: calls.append(1),
+            artifact, tmp_path, lambda: calls.append(1),
         )
     assert not calls
     assert "protected" not in str(error.value)

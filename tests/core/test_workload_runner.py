@@ -265,6 +265,48 @@ def test_context_manager_closes_budget(tmp_path):
         run.capture(witness(b'1', 1), verify)
 
 
+@pytest.mark.parametrize('error', [CancelledError(), asyncio.CancelledError(), KeyboardInterrupt()])
+def test_context_exit_preserves_interruption_when_close_fails(tmp_path, monkeypatch, error):
+    import libreevolve.core.workload_runner as runner
+
+    close = runner._close_directory
+    closed = []
+
+    def failing_close(handle):
+        close(handle)
+        closed.append(handle)
+        raise OSError('close failed')
+
+    def interrupted(_):
+        raise error
+
+    with pytest.raises(type(error)) as caught:
+        with prepare_workload('inner_search', 3, 20, tmp_path, clock=Clock()) as run:
+            run.incumbent_artifact_path.write_bytes(b'1')
+            monkeypatch.setattr(runner, '_close_directory', failing_close)
+            run.capture(witness(b'1', 1), interrupted)
+    assert caught.value is error
+    assert len(closed) == 1
+    assert run._directory_handle is None
+
+
+def test_context_exit_propagates_close_failure_on_success(tmp_path, monkeypatch):
+    import libreevolve.core.workload_runner as runner
+
+    close = runner._close_directory
+    error = OSError('close failed')
+
+    def failing_close(handle):
+        close(handle)
+        raise error
+
+    with pytest.raises(OSError) as caught:
+        with prepare_workload('inner_search', 3, 20, tmp_path, clock=Clock()) as run:
+            monkeypatch.setattr(runner, '_close_directory', failing_close)
+    assert caught.value is error
+    assert run._directory_handle is None
+
+
 def test_expired_capture_tracks_missing_and_late_incumbent(tmp_path):
     clock = Clock()
     with prepare_workload('inner_search', 1, 20, tmp_path, clock=clock) as run:

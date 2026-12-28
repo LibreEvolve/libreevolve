@@ -111,8 +111,13 @@ class WorkloadBudget:
     def __enter__(self) -> WorkloadBudget:
         return self
 
-    def __exit__(self, *args: object) -> None:
-        self.close()
+    def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
+        if exc_type is None:
+            self.close()
+        else:
+            # Cleanup must not replace an exception already leaving the block.
+            with suppress(BaseException):
+                self.close()
 
     def capture(self, witness: IncumbentWitness, verifier: Callable[[bytes], int | float]) -> IncumbentResult:
         """Read and verify one completion witness; never trust the reported score alone.

@@ -488,3 +488,198 @@ def test_invalid_snapshot_programs_rejected(programs):
     metadata = {"prompt_diagnostics": {"prompt_context_snapshot": snapshot}}
     with pytest.raises(TraceExportError, match="prompt_context_snapshot"):
         export_history_jsonl([row("root", metadata=metadata)])
+
+
+def duplicate_work(attempt):
+    from libreevolve.core.database import DUPLICATE_WORK_LINEAGE_SCHEMA
+
+    return {"schema": DUPLICATE_WORK_LINEAGE_SCHEMA, "attempt": attempt,
+            "original_evaluation": {"program_id": "cached", "parent_id": "b",
+                                    "lineage": ["b"], "generation": 0}}
+
+
+@pytest.mark.parametrize("field,conflict", [
+    ("program_id", "cached"), ("parent_id", "b"), ("parent_id", None),
+    ("lineage", ["b", "a"]), ("lineage", ["a"]), ("lineage", []),
+    ("generation", 2), ("generation", True), ("generation", 1.0),
+    ("backend_idx", 2), ("backend_idx", True), ("prompt_program_id", "other"),
+])
+def test_duplicate_attempt_must_match_current_proposal(field, conflict):
+    attempt = {"program_id": "child", "parent_id": "a", "lineage": ["root", "a"],
+               "generation": 1, "backend_idx": 1, "prompt_program_id": "template"}
+    metadata = {"backend_idx": 1, "prompt_program_id": "template"}
+    child = row("child", "a", generation=1, metadata=metadata)
+    rows = [child, row("a", "root"), row("root"), row("b"), row("cached", "b")]
+    expected = export_history_jsonl(rows)
+    metadata["duplicate_work_lineage"] = duplicate_work(attempt)
+    assert export_history_jsonl(rows) == expected
+    attempt[field] = conflict
+    with pytest.raises(TraceExportError):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("backend_idx", 2), ("generation", 2), ("prompt_program_id", "other"),
+])
+def test_duplicate_attempt_checked_against_recorded_only_evidence(field, value):
+    child = row("child", "root", generation=1,
+                metadata={"backend_idx": 1, "prompt_program_id": "template"})
+    stored = record_lineage(child)
+    del child["generation"]
+    child["metadata"] = {"proposal_lineage": stored,
+                         "duplicate_work_lineage": duplicate_work({field: value})}
+    with pytest.raises(TraceExportError):
+        export_history_jsonl([row("root"), child])
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_duplicate_attempt_backend_checked_against_producer(shared):
+    call = {"id": "producer", "role": "mutation"}
+    child = row("child", "root", metadata={"llm_calls": [call],
+                "duplicate_work_lineage": duplicate_work({"backend_idx": 1})})
+    rows = [child, row("root")]
+    if shared:
+        rows.append(row("sibling", "root", metadata={"llm_calls": [call], "backend_idx": 2}))
+    else:
+        call["backend_idx"] = 2
+    with pytest.raises(TraceExportError, match="backend"):
+        export_history_jsonl(rows)
+
+
+def test_duplicate_attempt_schema_and_optional_fields():
+    duplicate = duplicate_work({"program_id": "child"})
+    rows = [row("root"), row("child", "root", metadata={"duplicate_work_lineage": duplicate})]
+    assert export_history_jsonl(rows)
+    duplicate["attempt"] = []
+    with pytest.raises(TraceExportError, match="attempt"):
+        export_history_jsonl(rows)
+    duplicate["schema"] = "unknown"
+    assert export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+@pytest.mark.parametrize("invalid", ["child", "missing", "future", None, []])
+def test_snapshot_inspirations_without_selection(recorded, invalid):
+    from libreevolve.core.prompt_context_snapshot import PROMPT_CONTEXT_SNAPSHOT_SCHEMA
+
+    entry = {"role": "inspiration", "program_id": "peer", "included": True}
+    snapshot = {"schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA, "programs": [entry]}
+    child = row("child", "root", generation=1, metadata={
+        "prompt_diagnostics": {"prompt_context_snapshot": snapshot}})
+    if recorded:
+        record_lineage(child)
+    rows = [child, row("root"), row("peer", "root", generation=1),
+            row("future", "root", generation=2)]
+    assert export_history_jsonl(rows) == export_history_jsonl(rows[::-1])
+    entry["program_id"] = invalid
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl(rows)
+
+
+def test_truncated_snapshot_checks_omitted_inspirations():
+    from libreevolve.core.prompt_context_snapshot import PROMPT_CONTEXT_SNAPSHOT_SCHEMA
+
+    entry = {"role": "inspiration", "program_id": "a", "included": False}
+    snapshot = {"schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA, "programs": [entry],
+                "programs_truncated": 1}
+    child = row("child", "root", metadata={
+        "inspiration_selection": {"selected_program_ids": ["a", "b"]},
+        "prompt_diagnostics": {"prompt_context_snapshot": snapshot}})
+    rows = [child, row("root"), row("a"), row("b")]
+    assert export_history_jsonl(rows)
+    entry["program_id"] = "child"
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+@pytest.mark.parametrize("source", ["crossover_context", "crossover_decision"])
+def test_crossover_primary_parent_must_match_history(recorded, source):
+    from libreevolve.core.mutation_operators import CROSSOVER_DECISION_SCHEMA
+    from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
+
+    context = {"primary_parent_id": "a", "secondary_parent_id": "b"}
+    if source == "crossover_context":
+        context["schema"] = CROSSOVER_PROMPT_CONTEXT_SCHEMA
+        metadata = {"prompt_diagnostics": {source: context}}
+    else:
+        context["schema"] = CROSSOVER_DECISION_SCHEMA
+        metadata = {source: context}
+    child = row("child", "a", metadata=metadata)
+    if recorded:
+        record_lineage(child)
+    rows = [child, row("a"), row("b")]
+    assert export_history_jsonl(rows)
+    context.update(primary_parent_id="b", secondary_parent_id="a")
+    with pytest.raises(TraceExportError, match="parent"):
+        export_history_jsonl(rows)
+    del context["primary_parent_id"]
+    assert export_history_jsonl(rows)
+    context.update(schema="unknown", primary_parent_id="b")
+    assert export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("with_calls", [False, True])
+@pytest.mark.parametrize("field", ["prompt_program_id", "prompt_sha256"])
+def test_prompt_identity_must_agree_when_supplied(field, with_calls):
+    metadata = {"prompt_program_id": "template", "prompt_diagnostics": {"prompt_sha256": "a" * 64}}
+    if with_calls:
+        metadata["llm_calls"] = [{"id": "one", "prompt_sha256": "c" * 64}]
+    child = row("child", "root", metadata=metadata)
+    stored = record_lineage(child)
+    rows = [row("root"), child]
+    expected = export_history_jsonl(rows)
+    stored[field] = None
+    assert export_history_jsonl(rows) == expected
+    stored[field] = "other" if field == "prompt_program_id" else "b" * 64
+    with pytest.raises(TraceExportError, match="prompt"):
+        export_history_jsonl(rows)
+    source = metadata if field == "prompt_program_id" else metadata["prompt_diagnostics"]
+    del source[field]
+    assert export_history_jsonl(rows) == expected
+
+
+@pytest.mark.parametrize("field", ["prompt_program_id", "prompt_sha256"])
+@pytest.mark.parametrize("source", ["recorded", "metadata"])
+def test_malformed_prompt_identity_is_not_missing(field, source):
+    child = row("child", "root", metadata={"prompt_program_id": "p",
+                "prompt_diagnostics": {"prompt_sha256": "a" * 64}})
+    stored = record_lineage(child)
+    target = child["metadata"]
+    if source == "recorded":
+        target = stored
+    elif field == "prompt_sha256":
+        target = target["prompt_diagnostics"]
+    target[field] = 7
+    with pytest.raises(TraceExportError, match="prompt"):
+        export_history_jsonl([row("root"), child])
+
+
+@pytest.mark.parametrize("metadata", [
+    {"prompt_diagnostics": {"inspiration_provenance": {
+        "schema": "libreevolve.inspiration_role_provenance.v1",
+        "selected_inspiration_roles": [{"program_id": "child"}]}}},
+    {"inspiration_selection": {"selected_inspiration_roles": [{"program_id": "missing"}]}},
+    {"inspiration_selection": {"metric_diversity": {
+        "schema": "libreevolve.metric_diverse_inspiration.v1", "visible_program_ids": ["child"]}}},
+    {"prompt_diagnostics": {"metric_diverse_inspiration": {
+        "schema": "libreevolve.metric_diverse_inspiration.v1", "selected_program_ids": ["missing"]}}},
+    {"prompt_diagnostics": {"metric_diverse_inspiration": {
+        "schema": "libreevolve.metric_diverse_inspiration.v1", "records": [{"program_id": "child"}]}}},
+])
+def test_other_inspiration_evidence_without_selection_ids(metadata):
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl([row("root"), row("child", "root", metadata=metadata)])
+
+
+@pytest.mark.parametrize("metadata", [
+    {"prompt_retention": {"sha256": "b" * 64}},
+    {"inspiration_selection": {"metric_diversity": {
+        "schema": "libreevolve.metric_diverse_inspiration.v1", "prompt_sha256": "b" * 64}}},
+    {"prompt_diagnostics": {"metric_diverse_inspiration": {
+        "schema": "libreevolve.metric_diverse_inspiration.v1", "prompt_sha256": "b" * 64}}},
+])
+def test_other_rendered_prompt_digests_must_agree(metadata):
+    metadata.setdefault("prompt_diagnostics", {})["prompt_sha256"] = "a" * 64
+    with pytest.raises(TraceExportError, match="prompt"):
+        export_history_jsonl([row("root"), row("child", "root", metadata=metadata)])

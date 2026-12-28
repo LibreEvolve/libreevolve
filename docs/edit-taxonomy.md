@@ -75,19 +75,38 @@ and conflicts in supplied parent, ancestry, root, identity, generation or call
 evidence are errors. Missing legacy ancestry is derived from the parent graph.
 Parent IDs supplied in `metadata.parent_selection.selected_program_id` and
 `metadata.causal_reward_baseline.parent_id` must match the history parent.
-The same check applies to every parent-role program ID in a v1
-`metadata.prompt_diagnostics.prompt_context_snapshot`, even for omitted
-programs. Legacy histories may omit the snapshot. If supplied,
-`metadata.archive_admission.program_id` must match the history row ID.
+This also applies to every parent-role ID in a v1
+`metadata.prompt_diagnostics.prompt_context_snapshot` and to
+`primary_parent_id` in a v1 `metadata.prompt_diagnostics.crossover_context` or
+`metadata.crossover_decision`. A crossover can name a distinct secondary
+parent. If supplied, `metadata.archive_admission.program_id` must match the
+history row ID.
+
+For a cache hit, the v1 `metadata.duplicate_work_lineage.attempt` describes
+the current proposal. Its supplied program ID, parent, full ancestor chain
+and generation must match the history graph. The cached
+`original_evaluation` can come from a different parent or run.
+
 Supplied generations must be non-negative integers. A call ID may appear
 only once per proposal. Across proposals it must identify the same normalized
-call. Backend indices in history metadata, recorded lineage and the last
-mutation or unlabelled call must agree wherever supplied. This includes
-proposals sharing a producing call ID even when the call omits its backend.
+call. Backend indices in history metadata, recorded lineage, cache attempts
+and the last mutation or unlabelled call must agree wherever supplied.
+This includes proposals sharing a producing call ID even when the call omits
+its backend.
+
 Each inspiration must identify another program from the same or an earlier
-generation, regardless of input row order. Recorded positions must
-count from zero in sequence. Inspiration IDs must match the sampled order
-when the history also supplies a selection.
+generation, regardless of input row order. Recorded positions must count
+from zero in sequence and match the sampled order when supplied. The exporter
+also checks references in inspiration roles, v1 metric diversity records and
+v1 snapshot entries, including omitted inspirations. A snapshot may be
+truncated or appear without a selection record.
+
+Recorded `prompt_program_id` and `prompt_sha256` must agree with
+`metadata.prompt_program_id` and `metadata.prompt_diagnostics.prompt_sha256`
+where supplied, even without call records. The same checks cover the prompt
+program on cache attempts and rendered prompt digests in retention and v1
+metric diversity records. Individual calls may have distinct request digests.
+Legacy histories may omit prompt evidence.
 
 The projection maps EvoTrace edge `edit_class` and `unclassifiable_reason` to
 child rows, with null on roots. Source workspaces follow EvoTrace's `files` or

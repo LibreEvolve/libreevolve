@@ -227,6 +227,21 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
+def test_benchmark_roadmap_keeps_occupancy_matrix_and_witness_capabilities():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert "<<<<<<<" not in section and ">>>>>>>" not in section
+    assert "`problems/benchmarks/cuda_ptx_occupancy.py`" in section
+    assert "`problems/benchmarks/matrix_results.py`" in section
+    entries = section.split("\n- Available today:")[1:]
+    occupancy = next(entry for entry in entries if "cuda_ptx_occupancy.py" in entry)
+    coordination = next(entry for entry in entries if "marl_coordination.py" in entry)
+    assert occupancy != coordination
+    assert "simulation heuristic" in occupancy
+    assert "not registered as a" in coordination
+    assert "`tools.witness_export.export_witness`" in section
+    assert "`problems/benchmarks/cvar_portfolio.py`" in section
+
 def test_math_roadmap_retains_standalone_verifiers():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -246,6 +261,7 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", benchmarks, re.MULTILINE)
     entries = benchmarks.split("\n- Available today:")[1:]
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
+    assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
     assert any("FHE NTT scheduling microbenchmark" in entry and entry != packing for entry in entries)
     assert any("graph_layout.py" in entry and entry != packing for entry in entries)

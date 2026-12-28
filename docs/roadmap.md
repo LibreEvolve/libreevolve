@@ -370,6 +370,13 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `problems/benchmarks/cuda_ptx_occupancy.py` simulates launch
+  resource limits, warp occupancy, lane-address bank conflicts and global
+  segments, and checks claimed tile index coverage against a CPU reference.
+  It checks per-axis block dimensions and per-block shared memory limits.
+  Partial warps reserve full warp resources. Address counts average across
+  warps using only active lanes. The score is a simulation heuristic.
+
 - Available today: `problems/benchmarks/marl_coordination.py` simulates
   two-player repeated matrix games with local seeded randomness and reports
   mean team reward and cumulative external regret. It is not registered as a

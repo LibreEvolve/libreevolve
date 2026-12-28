@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from libreevolve.core.config import Config
@@ -77,8 +79,6 @@ def test_scheduled_config_keeps_resolved_run_identity(base):
     first, second = row.config, row.config
     assert first is not second
     assert first.run_id == second.run_id
-    if 'run_id' in base:
-        assert first.run_id == base['run_id']
     if first.compute_budget is not None:
         assert first.compute_budget is not second.compute_budget
         assert first.compute_budget['budget_id'] == second.compute_budget['budget_id'] == first.run_id
@@ -102,3 +102,47 @@ def test_config_validation_applies_to_search_and_shared_settings():
     with pytest.raises(ValueError):
         prepare_candidates([candidate()], base_config={'max_evaluations': -1},
                            training_tasks=['a'], held_out_tasks=['b'], seeds=[1])
+
+
+@pytest.mark.parametrize('base', [
+    {}, {'run_id': 'given', 'log_dir': 'artifacts', 'problem_name': 'example',
+         'compute_budget': {'enabled': True}},
+])
+def test_schedule_has_distinct_safe_paths_and_run_identities(base):
+    candidates = [candidate(), candidate(config_overrides={'explore_ratio': 0.5})]
+    plan = prepare_candidates(candidates, base_config=base,
+                              training_tasks=['../unsafe/task', 'other'],
+                              held_out_tasks=['held'], seeds=[1, 2])
+    configs = [row.config for row in plan.schedule]
+    paths = [(Path(cfg.log_dir) / cfg.problem_name).resolve() for cfg in configs]
+    assert len(set(paths)) == len(plan.schedule) == 8
+    root = Path(base.get('log_dir', 'runs')).resolve()
+    assert all(path.is_relative_to(root) for path in paths)
+    assert len({cfg.run_id for cfg in configs}) == len(configs)
+    assert [row.config.run_id for row in plan.schedule] == [cfg.run_id for cfg in configs]
+    if 'compute_budget' in base:
+        assert [cfg.compute_budget['budget_id'] for cfg in configs] == [
+            cfg.run_id for cfg in configs]
+        again = prepare_candidates(candidates, base_config=base,
+                                   training_tasks=['../unsafe/task', 'other'],
+                                   held_out_tasks=['held'], seeds=[1, 2])
+        assert [row.config.run_id for row in again.schedule] == [cfg.run_id for cfg in configs]
+
+
+def test_generated_plan_namespaces_are_distinct():
+    def make_plan():
+        return prepare_candidates([candidate()], base_config={}, training_tasks=['a'],
+                                  held_out_tasks=['b'], seeds=[1])
+    first, second = make_plan().schedule[0].config, make_plan().schedule[0].config
+    assert first.run_id != second.run_id
+    assert Path(first.log_dir) / first.problem_name != Path(second.log_dir) / second.problem_name
+
+
+def test_supplied_run_id_produces_distinct_stable_trial_and_budget_ids():
+    plan = prepare_candidates([candidate(), candidate(config_overrides={'explore_ratio': 0.5})],
+                              base_config={'run_id': 'given', 'compute_budget': {'enabled': True}},
+                              training_tasks=['a', 'b'], held_out_tasks=['held'], seeds=[1, 2])
+    ids = [row.config.run_id for row in plan.schedule]
+    assert len(set(ids)) == len(ids) == 8
+    assert [row.config.run_id for row in plan.schedule] == ids
+    assert [row.config.compute_budget['budget_id'] for row in plan.schedule] == ids

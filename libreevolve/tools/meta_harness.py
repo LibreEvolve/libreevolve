@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
@@ -133,7 +134,7 @@ def prepare_candidates(candidates: Sequence[HarnessCandidate], *, base_config: M
         raise ValueError('base_config must be a mapping')
     # JSON snapshot detaches all nested inputs, and rejects nonportable objects.
     base = json.loads(_canonical(dict(base_config)))
-    Config(**base)
+    base_validated = Config(**base)
     schedule = []
     for candidate in candidates:
         values = dict(base)
@@ -142,9 +143,13 @@ def prepare_candidates(candidates: Sequence[HarnessCandidate], *, base_config: M
         values['prompt_variants'] = [candidate.prompt_template]
         for task in train:
             for seed in seeds:
-                run_values = dict(values, seed=seed)
-                validated = Config(**run_values)
-                run_values['run_id'] = validated.run_id
+                # Hash opaque task identities instead of placing them in paths.
+                # A generated base ID namespaces independently prepared plans.
+                identity = [base_validated.run_id, candidate.identity, task, seed]
+                run_id = hashlib.sha256(_canonical(identity).encode('utf-8')).hexdigest()
+                run_values = dict(values, seed=seed, run_id=run_id,
+                                  log_dir=str(Path(base_validated.log_dir) / run_id))
+                Config(**run_values)
                 schedule.append(ScheduledEvaluation(candidate.identity, task, seed,
                                                     _canonical(run_values)))
     return CandidatePlan(candidates, train, held, seeds, tuple(schedule))

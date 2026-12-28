@@ -222,3 +222,106 @@ def test_large_integer_fitness_keeps_validity_for_edit_class(fitness):
     child = next(record for record in records if record["parent_id"] is not None)
     assert root["fitness"] == fitness
     assert child["edit_class"] == "hyperparameter_tweak"
+
+
+def record_lineage(program):
+    from libreevolve.core.proposal_lineage import build_proposal_lineage
+
+    stored = build_proposal_lineage(
+        program_id=program["id"], generation=program["generation"],
+        parent_id=program["parent_id"], lineage=[], metadata=program["metadata"])
+    program["metadata"]["proposal_lineage"] = stored
+    return stored
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_siblings_must_agree_on_shared_call(recorded):
+    first = row("a", "root", metadata={"llm_calls": [{"id": "one", "model": "gpt-5.6-luna"}]})
+    if recorded:
+        record_lineage(first)
+        del first["metadata"]["llm_calls"]
+    call = {"id": "one", "response_model": "gpt-5.6-luna"}
+    rows = [row("root"), first, row("b", "root", metadata={"llm_calls": [call]})]
+    assert export_history_jsonl(rows)
+    call["response_model"] = "private"
+    with pytest.raises(TraceExportError, match="call"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("generation", ["5", None, 1.0, -1, True])
+@pytest.mark.parametrize("recorded", [False, True])
+def test_invalid_history_generation(generation, recorded):
+    root = row("root", generation=1)
+    if recorded:
+        record_lineage(root)
+    root["generation"] = generation
+    with pytest.raises(TraceExportError, match="generation"):
+        export_history_jsonl([root, row("child", "root", generation=1)])
+
+
+@pytest.mark.parametrize("field", ["parent_id", "root_seed_id"])
+@pytest.mark.parametrize("value", [7, ""])
+def test_invalid_stored_root_identity(field, value):
+    root = row("root")
+    record_lineage(root)[field] = value
+    with pytest.raises(TraceExportError):
+        export_history_jsonl([root])
+
+
+@pytest.mark.parametrize("role", ["mutation", None])
+@pytest.mark.parametrize("mode", ["derived", "recorded", "stored_only", "metadata_backend"])
+def test_producing_call_backend(role, mode):
+    metadata = {"backend_idx": 0, "llm_calls": [
+        {"role": "mutation", "backend_idx": 0},
+        {"role": role, "backend_idx": 1},
+        {"role": "review", "backend_idx": 0},
+    ]}
+    child = row("child", "root", metadata=metadata)
+    if mode != "derived":
+        stored = record_lineage(child)
+        if mode == "stored_only":
+            metadata.clear()
+            metadata["proposal_lineage"] = stored
+        elif mode == "metadata_backend":
+            stored["backend_idx"] = None
+    with pytest.raises(TraceExportError, match="backend"):
+        export_history_jsonl([row("root"), child])
+
+
+@pytest.mark.parametrize("index", [0, None])
+def test_only_last_producer_with_known_backend_is_compared(index):
+    child = row("child", "root", metadata={"backend_idx": 0, "llm_calls": [
+        {"role": "mutation", "backend_idx": 1}, {"backend_idx": index},
+        {"role": "review", "backend_idx": 1}]})
+    assert export_history_jsonl([row("root"), child])
+
+
+def test_proposal_backend_sources_must_agree():
+    child = row("child", "root", metadata={"backend_idx": 0})
+    record_lineage(child)["backend_idx"] = 1
+    with pytest.raises(TraceExportError, match="backend"):
+        export_history_jsonl([row("root"), child])
+
+
+@pytest.mark.parametrize("metadata", [
+    {"backend_idx": False}, {"llm_calls": [{"backend_idx": "1"}]},
+    {"llm_calls": [{"id": 7}]}, {"llm_calls": [7]}, {"proposal_lineage": 7},
+])
+def test_malformed_attribution_is_not_missing(metadata):
+    with pytest.raises(TraceExportError):
+        export_history_jsonl([row("root"), row("child", "root", metadata=metadata)])
+
+
+def test_invalid_stored_call_id():
+    child = row("child", "root", metadata={"llm_calls": [{}]})
+    record_lineage(child)["calls"][0]["call_id"] = 7
+    with pytest.raises(TraceExportError):
+        export_history_jsonl([row("root"), child])
+
+
+@pytest.mark.parametrize("fields", [
+    {"lineage": False}, {"metadata": []}, {"metadata": {"llm_calls": [{"role": 7}]}},
+])
+def test_invalid_lineage_evidence_is_not_missing(fields):
+    with pytest.raises(TraceExportError):
+        export_history_jsonl([row("root"), row("child", "root", **fields)])

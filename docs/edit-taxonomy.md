@@ -73,6 +73,10 @@ them. They are not cross-run identities. The complete graph is checked before
 any string is returned: duplicate identities, invalid or absent parents, cycles,
 and conflicts in supplied parent, ancestry, root, identity, generation or call
 evidence are errors. Missing legacy ancestry is derived from the parent graph.
+Supplied generations must be non-negative integers. A call ID may appear
+only once per proposal. Across proposals it must identify the same normalized
+call. Backend indices in history metadata, recorded lineage and the last
+mutation or unlabelled call must agree wherever supplied.
 
 The projection maps EvoTrace edge `edit_class` and `unclassifiable_reason` to
 child rows, with null on roots. Source workspaces follow EvoTrace's `files` or

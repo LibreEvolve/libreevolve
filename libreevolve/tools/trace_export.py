@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 
 from libreevolve.core.proposal_lineage import (
-    build_proposal_lineage, lineage_from_history_record, ProposalLineage,
+    build_proposal_lineage, CallLineage, lineage_from_history_record, ProposalLineage,
 )
 from libreevolve.tools.evotrace import _read_jsonl, _row_island, _row_sources, analyze_history_rows
 
@@ -35,11 +35,97 @@ def _number(value: object) -> int | float | None:
     return None
 
 
+def _check_backend(value: object) -> None:
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+        raise TraceExportError("invalid backend index")
+
+
+def _check_calls(calls: object, id_key: str) -> None:
+    if calls is None:
+        return
+    if not isinstance(calls, list):
+        raise TraceExportError("invalid LLM calls")
+    for call in calls:
+        if not isinstance(call, Mapping):
+            raise TraceExportError("invalid LLM call")
+        call_id = call.get(id_key)
+        if call_id is not None and (not isinstance(call_id, str) or not call_id):
+            raise TraceExportError("invalid LLM call id")
+        role = call.get("role")
+        if role is not None and not isinstance(role, str):
+            raise TraceExportError("invalid LLM call role")
+        _check_backend(call.get("backend_idx"))
+
+
+def _validated_lineage(
+    row: Mapping[str, object], pid: str, parent: str | None,
+) -> ProposalLineage:
+    # The legacy reader defaults or discards malformed evidence during parsing.
+    generation = row.get("generation", 0)
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 0:
+        raise TraceExportError("invalid history generation")
+    metadata = row.get("metadata")
+    if metadata is None:
+        metadata = {}
+    if not isinstance(metadata, Mapping):
+        raise TraceExportError("invalid history metadata")
+    backend = metadata.get("backend_idx")
+    _check_backend(backend)
+    _check_calls(metadata.get("llm_calls"), "id")
+    stored = metadata.get("proposal_lineage")
+    if stored is not None:
+        if not isinstance(stored, Mapping):
+            raise TraceExportError("invalid proposal lineage")
+        if stored.get("program_id") != pid:
+            raise TraceExportError("proposal lineage identity disagrees with history")
+        for key in ("parent_id", "root_seed_id"):
+            value = stored.get(key)
+            if value is not None and (not isinstance(value, str) or not value):
+                raise TraceExportError(f"invalid proposal lineage {key}")
+        _check_calls(stored.get("calls"), "call_id")
+    try:
+        lineage = lineage_from_history_record(row)
+    except (ValueError, TypeError) as exc:
+        raise TraceExportError("invalid proposal lineage") from exc
+    if lineage.parent_id != parent:
+        raise TraceExportError("proposal lineage parent disagrees with history")
+    if "generation" in row and lineage.generation != generation:
+        raise TraceExportError("proposal lineage generation disagrees with history")
+
+    call_ids = tuple(call.call_id for call in lineage.calls if call.call_id is not None)
+    if (len(call_ids) != len(set(call_ids)) or
+            len(lineage.llm_call_ids) != len(set(lineage.llm_call_ids))):
+        raise TraceExportError("duplicate LLM call id")
+    if stored is not None:
+        if "llm_call_ids" in stored and lineage.llm_call_ids != call_ids:
+            raise TraceExportError("proposal lineage calls disagree with call ids")
+        if "llm_calls" in metadata:
+            try:
+                derived = ProposalLineage.from_record(build_proposal_lineage(
+                    program_id=pid, generation=lineage.generation, parent_id=parent,
+                    lineage=[], metadata=metadata))
+            except (ValueError, TypeError) as exc:
+                raise TraceExportError("invalid history call attribution") from exc
+            if lineage.calls != derived.calls or lineage.llm_call_ids != derived.llm_call_ids:
+                raise TraceExportError("proposal lineage calls disagree with history")
+
+    producer = next((call for call in reversed(lineage.calls)
+                     if call.role in (None, "mutation")), None)
+    indices = {backend, lineage.backend_idx}
+    if producer is not None:
+        indices.add(producer.backend_idx)
+    indices.discard(None)
+    if len(indices) > 1:
+        raise TraceExportError("conflicting proposal backend indices")
+    return lineage
+
+
 def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
     """Validate the full parent graph, then return a deterministic JSONL string."""
     by_id: dict[str, Mapping[str, object]] = {}
     parents: dict[str, str | None] = {}
     lineages = {}
+    calls_by_id: dict[str, CallLineage] = {}
     for row in rows:
         if not isinstance(row, Mapping):
             raise TraceExportError("history row must be an object")
@@ -51,37 +137,12 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
         parent = row.get("parent_id")
         if parent is not None and (not isinstance(parent, str) or not parent):
             raise TraceExportError("invalid parent identity")
-        try:
-            lineage = lineage_from_history_record(row)
-        except (ValueError, TypeError) as exc:
-            raise TraceExportError("invalid proposal lineage") from exc
-        call_ids = [call.call_id for call in lineage.calls if call.call_id is not None]
-        if (len(call_ids) != len(set(call_ids)) or
-                len(lineage.llm_call_ids) != len(set(lineage.llm_call_ids))):
-            raise TraceExportError("duplicate LLM call id")
-        metadata = row.get("metadata")
-        metadata = metadata if isinstance(metadata, Mapping) else {}
-        stored = metadata.get("proposal_lineage")
-        if isinstance(stored, Mapping):
-            if stored.get("program_id") != pid:
-                raise TraceExportError("proposal lineage identity disagrees with history")
-            if "generation" in row and lineage.generation != row["generation"]:
-                raise TraceExportError("proposal lineage generation disagrees with history")
-            if "llm_call_ids" in stored and lineage.llm_call_ids != tuple(
-                call.call_id for call in lineage.calls if call.call_id is not None
-            ):
-                raise TraceExportError("proposal lineage calls disagree with call ids")
-            if "llm_calls" in metadata:
-                try:
-                    derived = ProposalLineage.from_record(build_proposal_lineage(
-                        program_id=pid, generation=lineage.generation, parent_id=parent,
-                        lineage=[], metadata=metadata))
-                except (ValueError, TypeError) as exc:
-                    raise TraceExportError("invalid history call attribution") from exc
-                if lineage.calls != derived.calls or lineage.llm_call_ids != derived.llm_call_ids:
-                    raise TraceExportError("proposal lineage calls disagree with history")
-        if lineage.parent_id != parent:
-            raise TraceExportError("proposal lineage parent disagrees with history")
+        lineage = _validated_lineage(row, pid, parent)
+        for call in lineage.calls:
+            if call.call_id is None:
+                continue
+            if calls_by_id.setdefault(call.call_id, call) != call:
+                raise TraceExportError("conflicting records for shared LLM call id")
         by_id[pid] = row
         parents[pid] = parent
         lineages[pid] = lineage
@@ -125,7 +186,9 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
         expected = tuple(reversed(chain))
         # Empty ancestry and null roots occur in legacy records with no evidence.
         for ancestors in (lineage.ancestor_ids, row.get("lineage")):
-            if ancestors and (not isinstance(ancestors, (list, tuple)) or tuple(ancestors) != expected):
+            if ancestors is None:
+                continue
+            if not isinstance(ancestors, (list, tuple)) or (ancestors and tuple(ancestors) != expected):
                 raise TraceExportError("ancestry disagrees with history graph")
         if lineage.root_seed_id is not None and lineage.root_seed_id != roots[pid]:
             raise TraceExportError("root seed disagrees with history graph")

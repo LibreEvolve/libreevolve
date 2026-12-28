@@ -33,6 +33,15 @@ def saved(tmp_path, rows, winner="win"):
     return tmp_path
 
 
+def test_seed_only_markdown(tmp_path):
+    seed = row("seed", None, 0, {"a.py": "x = 1"})
+    report = build_export(saved(tmp_path, [seed], winner="seed"))
+    markdown = render_markdown(report)
+    assert 'Winner: "seed"' in markdown
+    assert 'Lineage: ["seed"]' in markdown
+    assert "## Step" not in markdown
+
+
 def test_branched_multifile_and_recorded_winner(tmp_path):
     rows = [row("seed", None, 0, {"a.py": "x = 1\n", "old.txt": "old\n"}, 1, {"speed": 2}),
             row("other", "seed", 1, {"a.py": "x = 99\n"}, 9),
@@ -40,6 +49,9 @@ def test_branched_multifile_and_recorded_winner(tmp_path):
             row("win", "middle", 2, {"a.py": "x = 3\n", "new.txt": "new\n"}, 1, {"speed": 5})]
     report = build_export(saved(tmp_path, rows))
     assert report["lineage"] == ["seed", "middle", "win"]
+    summary = render_markdown(report).split("## Step 1")[0]
+    assert 'Winner: "win"' in summary
+    assert 'Lineage: ["seed", "middle", "win"]' in summary
     first, second = report["steps"]
     assert [f["path"] for f in first["files"]] == ["a.py", "new.txt", "old.txt"]
     assert [f["change"] for f in first["files"]] == ["modified", "added", "deleted"]

@@ -284,6 +284,10 @@ def _fenced(text: str, language: str = "") -> list[str]:
 
 def render_markdown(report: dict) -> str:
     lines = ["# Private lineage diff chain", "", "Contains source code; keep this exhibit private.", ""]
+    lines.extend(_fenced(
+        f"Winner: {json.dumps(report['winner_id'])}\n"
+        f"Lineage: {json.dumps(report['lineage'])}"
+    ))
     for index, step in enumerate(report["steps"], 1):
         lines.extend([f"## Step {index}", ""])
         metadata = "\n".join([

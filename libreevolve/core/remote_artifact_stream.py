@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 import re
+from typing import TypeGuard
 
 from libreevolve.core.candidate import (
     find_candidate_path_collision,
@@ -24,14 +25,21 @@ _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _EMPTY_DIGEST = hashlib.sha256(b"").hexdigest()
 
 
+# Metadata participates in arithmetic, ordering and dictionary lookups.
+# Require built-ins so subclasses cannot override those operations.
+def _has_fields(record: object, fields: set[str]) -> TypeGuard[dict]:
+    return (type(record) is dict and len(record) == len(fields)
+            and all(type(key) is str and key in fields for key in record))
+
+
 def _integer(value: object, name: str, minimum: int = 0) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+    if type(value) is not int or value < minimum:
         raise ValueError(f"{name} must be an integer >= {minimum}")
     return value
 
 
 def _digest(value: object) -> str:
-    if not isinstance(value, str) or _DIGEST.fullmatch(value) is None:
+    if type(value) is not str or _DIGEST.fullmatch(value) is None:
         raise ValueError("invalid SHA-256 digest")
     return value
 
@@ -103,7 +111,7 @@ class WorkspaceBlobManifest:
         for raw_path, content in files.items():
             if len(normalized) >= max_files:
                 raise ValueError("file count exceeds limit")
-            if not isinstance(raw_path, str):
+            if type(raw_path) is not str:
                 raise ValueError("file path must be a string")
             path = normalize_candidate_path(raw_path)
             if path in normalized:
@@ -135,9 +143,12 @@ class WorkspaceBlobManifest:
                   max_bytes: int = DEFAULT_MAX_BYTES,
                   max_chunks: int = DEFAULT_MAX_CHUNKS) -> "WorkspaceBlobManifest":
         _limits(max_files, max_bytes, max_chunks)
-        if not isinstance(record, dict) or set(record) != {
+        if not _has_fields(record, {
             "schema", "chunk_size", "total_bytes", "chunk_count", "tree_sha256", "files"
-        } or record["schema"] != SCHEMA:
+        }):
+            raise ValueError("invalid manifest schema")
+        schema = record["schema"]
+        if type(schema) is not str or schema != SCHEMA:
             raise ValueError("invalid manifest schema")
         chunk_size = _integer(record["chunk_size"], "chunk_size", 1)
         total = _integer(record["total_bytes"], "total_bytes")
@@ -157,10 +168,10 @@ class WorkspaceBlobManifest:
         for item in files:
             if len(entries) >= max_files:
                 raise ValueError("file count exceeds limit")
-            if not isinstance(item, dict) or set(item) != {"path", "size", "sha256", "chunks"}:
+            if not _has_fields(item, {"path", "size", "sha256", "chunks"}):
                 raise ValueError("invalid file record")
             path = item["path"]
-            if not isinstance(path, str) or normalize_candidate_path(path) != path:
+            if type(path) is not str or normalize_candidate_path(path) != path:
                 raise ValueError("noncanonical path")
             if previous is not None and path <= previous:
                 raise ValueError("files must be sorted and unique")

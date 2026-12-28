@@ -221,3 +221,97 @@ def test_text_subclass_uses_underlying_utf8():
     manifest = WorkspaceBlobManifest.from_files(files, chunk_size=1)
     assert manifest == WorkspaceBlobManifest.from_files({"a": "€"}, chunk_size=1)
     assert WorkspaceBlobManifest.from_dict(manifest.to_dict()) == manifest
+
+
+def test_builder_rejects_chunk_size_that_inflates_budget():
+    class ChunkSize(int):
+        def __rmul__(self, remaining):
+            return 2
+
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_files({"a": b"ab"}, chunk_size=ChunkSize(1), max_chunks=1)
+
+
+def test_reader_rejects_size_that_hides_bytes():
+    class Size(int):
+        def __radd__(self, total):
+            return 0
+
+    record = WorkspaceBlobManifest.from_files({"a": b"a"}).to_dict()
+    record["files"][0]["size"] = Size(1)
+    record["total_bytes"] = 0
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record, max_bytes=0)
+
+
+@pytest.mark.parametrize("limit", ["max_files", "max_bytes", "max_chunks"])
+def test_manifest_rejects_integer_subclass_limits(limit):
+    class Limit(int):
+        pass
+
+    limits = {limit: Limit(1)}
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_files({}, **limits)
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(WorkspaceBlobManifest.from_files({}).to_dict(), **limits)
+
+
+def test_reader_rejects_duplicate_empty_paths_with_overridden_order():
+    class Path(str):
+        def __le__(self, other):
+            return False
+
+    record = WorkspaceBlobManifest.from_files({"a": b""}).to_dict()
+    record["files"].append(dict(record["files"][0], path=Path("a")))
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)
+
+
+def test_builder_rejects_path_that_overrides_normalization():
+    class Path(str):
+        def replace(self, old, new):
+            return "a"
+
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_files({Path("../a"): b""})
+
+
+@pytest.mark.parametrize("field", ["schema", "tree_sha256", "chunk"])
+def test_reader_rejects_strings_that_override_consistency_checks(field):
+    class AlwaysMatches(str):
+        def __ne__(self, other):
+            return False
+
+    record = WorkspaceBlobManifest.from_files({"a": b"a"}).to_dict()
+    if field == "chunk":
+        record["files"][0]["chunks"][0] = AlwaysMatches(digest(b"b"))
+    else:
+        record[field] = AlwaysMatches(digest(b"b"))
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)
+
+
+@pytest.mark.parametrize("field", ["total_bytes", "size"])
+def test_reader_rejects_keys_that_impersonate_required_fields(field):
+    class Alias(str):
+        def __hash__(self):
+            return hash(field)
+
+        def __eq__(self, other):
+            return other == field
+
+    record = WorkspaceBlobManifest.from_files({"a": b"a"}).to_dict()
+    target = record if field == "total_bytes" else record["files"][0]
+    target[Alias("unknown")] = target.pop(field)
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)
+
+
+def test_reader_rejects_dictionary_that_hides_extra_fields():
+    class HiddenField(dict):
+        def __iter__(self):
+            return (key for key in super().__iter__() if key != "extra")
+
+    record = WorkspaceBlobManifest.from_files({}).to_dict()
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(HiddenField(record, extra=True))

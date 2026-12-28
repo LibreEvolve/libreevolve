@@ -17,6 +17,11 @@ on `main`.
 
 - CPU-only tiled matmul shape harness: `problems/benchmarks/kernel_shape_matrix.py` checks all output-axis divisibility quadrants and independent contraction tails against an untiled oracle, with poisoned padding and negative controls. It does not validate accelerator execution or performance.
 - Source installation from the public checkout.
+- A standalone offline single-task gym contract (`ttt/gym_contract.py`) binds
+  an injected trusted verifier and run-local seed to each episode, verifies
+  the initial program and gates archive insertion on episode-bound results.
+  Prompts use caller-supplied training material; this is not a sandbox or a
+  training loop and is not connected to inference.
 - Python-only [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)
   with caller-supplied callbacks.
 - `core/human_steering.py` reads a bounded JSON snapshot as a standalone

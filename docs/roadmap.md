@@ -465,12 +465,18 @@ offline tests and the "Available today" lists are updated.
   It is not integrated into the optimization workflow or a held-out evaluator.
 - Available today: the offline Kuhn poker oracle scores supplied strategies and
   reports payoffs, best-response values, NashConv and exploitability.
+- Available today: `problems/benchmarks/vehicle_routing.py` checks supplied
+  multi-depot tours for capacity, time windows and one visit per customer.
+  Search, scoring and holdout maps remain planned.
 - Available today: the standalone DNA consensus scorer reports exact edit
   distance, bounded accuracy and a capped Phred-like score. Separate synthetic
   training and held-out fixtures provide aligned reads and quality scores.
 - Available today: the standalone `quantum_decoder.py` recovery checker checks
   the X component of Pauli errors for repetition and rotated planar surface codes.
   Candidate execution, scoring and held-out evaluation remain planned.
+- Available today: offline unsigned multiply and multiply-accumulate vector
+  generation and result comparison (`libreevolve/problems/benchmarks/verilog_rtl_harness.py`),
+  with exhaustive or sampled coverage and explicit output truncation.
 - Available today: the standalone Schur partition checker verifies exact
   coverage and sum-free classes for three, four or five classes; seed
   generation and bundled CLI integration remain planned.
@@ -498,6 +504,7 @@ offline tests and the "Available today" lists are updated.
 - Planned: register the DNA consensus example and integrate it with search.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
+  RTL simulator execution and synthesis remain future work.
 
 ### 8. Multi-Language Runners
 

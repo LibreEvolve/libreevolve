@@ -24,8 +24,22 @@ def test_standalone_tools_have_separate_roadmap_entries() -> None:
     for name in (
         "`libreevolve.tools.nlp_baseline.run_circle_packing` runs",
         "a standalone offline Ramsey verifier",
+        "the offline Kuhn poker oracle",
+        "`problems/benchmarks/vehicle_routing.py`",
+        "the standalone DNA consensus scorer",
         "the standalone Schur partition checker",
         "opt-in offline bin-packing distribution comparisons",
         "the offline FHE NTT scheduling microbenchmark",
     ):
-        assert any(line.startswith(f"- Available today: {name}") for line in lines)
+        assert any(line.startswith(f"- Available today: {name}") for line in lines), name
+
+
+def test_circle_packing_and_vehicle_routing_descriptions_survive_merge() -> None:
+    path = Path(__file__).resolve().parents[2] / "docs" / "roadmap.md"
+    entries = path.read_text(encoding="utf-8").split("- Available today: ")
+    circle = next(entry for entry in entries if entry.startswith("`libreevolve.tools.nlp_baseline.run_circle_packing`"))
+    routing = next(entry for entry in entries if entry.startswith("`problems/benchmarks/vehicle_routing.py`"))
+    assert "cooperative elapsed-time budget" in circle
+    assert "detects SCIP availability" in circle
+    assert "capacity, time windows and one visit per customer" in routing
+    assert "Search, scoring and holdout maps remain planned" in routing

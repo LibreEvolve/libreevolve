@@ -211,7 +211,13 @@ def reference_cases(root: str) -> list:
 def reference_score(root: str, cases: list, outputs: list) -> dict:
     """Reference-bundle phase 2: verify the candidate's JSON output."""
     del root
-    if cases != [TARGET_CIRCLES] or type(outputs) is not list or len(outputs) != 1:
+    if (
+        type(cases) is not list
+        or any(type(case) is not int for case in cases)
+        or cases != [TARGET_CIRCLES]
+        or type(outputs) is not list
+        or len(outputs) != 1
+    ):
         verdict = _verdict(None, Rejection.MALFORMED_OUTPUT, "expected one output for one case")
     else:
         verdict = verify(outputs[0])

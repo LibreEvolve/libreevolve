@@ -1,0 +1,93 @@
+"""Malformed completed runner records must never earn a score."""
+
+import copy
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "libreevolve/problems/examples"
+IMAGE = (
+    "docker.io/library/python@sha256:"
+    "6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df"  # pragma: allowlist secret
+)
+
+
+@pytest.fixture(params=["candidate_runner_c", "candidate_runner_python_oci"])
+def example(request):
+    name = request.param
+    spec = importlib.util.spec_from_file_location(name, EXAMPLES / name / "validate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    oci = name.endswith("oci")
+    record = {
+        "status": "completed",
+        "language_runner": "python_oci" if oci else "c",
+        "build_system": "python_bytecode_oci" if oci else "c_compiler",
+        "execution_environment": (
+            {"type": "oci_container_v1", "image": IMAGE, "network": "none", "pull_policy": "never"}
+            if oci else {"type": "host_subprocess_v1"}
+        ),
+        "toolchain": {"selected": {}},
+        "dependency_locks": [{"path": "toolchain.lock", "status": "match",
+                              "expected_sha256": "a" * 64, "actual_sha256": "a" * 64}],
+        "runner": {"returncode": 0, "timed_out": False, "stdout_truncated": False,
+                   "stdout": "42\n"},
+    }
+    return module, record
+
+
+def test_completed_record_passes(example):
+    validator, record = example
+    assert validator.evaluate("", "", {"candidate_runner": record}) == {
+        "score": 1.0, "is_valid": True,
+    }
+
+
+@pytest.mark.parametrize(("path", "value"), [
+    (("candidate_runner",), []),
+    (("candidate_runner",), "bad"),
+    (("runner",), []),
+    (("runner",), "bad"),
+    (("toolchain",), []),
+    (("toolchain",), "bad"),
+    (("toolchain", "selected"), []),
+    (("execution_environment",), []),
+    (("execution_environment",), "bad"),
+    (("runner", "stdout"), 42),
+    (("runner", "stdout"), None),
+    (("runner", "returncode"), False),
+    (("runner", "returncode"), 0.0),
+    (("runner", "timed_out"), 0),
+    (("runner", "stdout_truncated"), 0),
+    (("dependency_locks",), {}),
+    (("dependency_locks",), "bad"),
+    (("dependency_locks",), [None]),
+    (("dependency_locks", 0, "path"), ["toolchain.lock"]),
+    (("dependency_locks", 0, "status"), "mismatch"),
+    (("dependency_locks", 0, "expected_sha256"), "b" * 64),
+    (("dependency_locks", 0, "actual_sha256"), "b" * 64),
+    (("dependency_locks", 0, "actual_sha256"), None),
+    (("dependency_locks", 0, "expected_sha256"), "bad"),
+    (("dependency_locks",), [
+        {"path": "toolchain.lock", "status": "match", "expected_sha256": "a" * 64,
+         "actual_sha256": "a" * 64},
+        {"path": "toolchain.lock", "status": "match", "expected_sha256": "a" * 64,
+         "actual_sha256": "a" * 64},
+    ]),
+])
+def test_malformed_record_is_invalid(example, path, value):
+    validator, record = example
+    stage = {"candidate_runner": copy.deepcopy(record)}
+    target = stage if path[0] == "candidate_runner" else stage["candidate_runner"]
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    assert validator.evaluate("", "", stage) == {"score": 0.0, "is_valid": False}
+
+
+@pytest.mark.parametrize("stage", [None, [], "bad"])
+def test_malformed_stage_is_invalid(example, stage):
+    validator, _ = example
+    assert validator.evaluate("", "", stage) == {"score": 0.0, "is_valid": False}

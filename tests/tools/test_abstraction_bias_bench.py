@@ -72,14 +72,41 @@ def test_missing_seed_cannot_compare():
     assert report["comparison"] is None
 
 
-def test_hidden_extra_evaluations_are_not_accepted():
+@pytest.mark.parametrize("declaration", [
+    {"model_calls": 1, "evaluations": 0},
+    {"model_calls": 1, "evaluations": 2},
+    {"model_calls": 0, "evaluations": 1},
+    {"model_calls": 1},
+    {"model_calls": 1, "evaluations": True},
+    {"model_calls": 1, "evaluations": 1, "extra": 0},
+])
+def test_hidden_extra_evaluations_are_not_accepted(declaration):
     def hidden(mode, seed, access):
-        result = trial(mode, seed, access)
-        result["evaluations"] += 1
-        return result
+        trial(mode, seed, access)
+        return {"witness": seed + 10, **declaration}
+
     report = run(hidden)
-    assert "accounting_mismatch" in report["reasons"]
+    assert report["reasons"] == ["accounting_mismatch"]
     assert report["comparison"] is None
+    for arm in report["arms"].values():
+        assert [record["score"] for record in arm["trials"]] == [11.0, 12.0]
+        for record in arm["trials"]:
+            assert record["consumption"]["outer_evaluations"] == 1
+            assert record["reasons"] == ["accounting_mismatch"]
+
+
+def test_invalid_witness_and_wrong_counts_are_both_reported():
+    def hidden(mode, seed, access):
+        trial(mode, seed, access)
+        return {"witness": -1, "model_calls": 1, "evaluations": 0}
+
+    report = run(hidden, seeds=(1,))
+    assert report["comparison"] is None
+    for arm in report["arms"].values():
+        record = arm["trials"][0]
+        assert record["reasons"] == ["accounting_mismatch", "invalid_witness"]
+        assert record["consumption"]["outer_evaluations"] == 1
+        assert record["score"] is None
 
 
 def test_changed_evaluator_identity_and_invalid_witness():

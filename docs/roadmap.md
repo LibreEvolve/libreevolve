@@ -349,6 +349,10 @@ offline tests and the "Available today" lists are updated.
   exact integer verification, partial scoring, and a separate held-out evaluator.
   An offline three-tier storage simulator scores caller-supplied synthetic traces;
   it is not a registered example or a measurement of real devices.
+  Exact graph crossing utilities count adjacent-layer inversions and proper
+  straight-line segment intersections for a given drawing; these distinct
+  models do not establish graph crossing-number optima. They do not include a
+  runnable graph crossing task.
   An exact rational 2D star-discrepancy utility supports up to 64 points;
   a runnable low-discrepancy example is not yet bundled.
   A standalone cache-policy simulator supports set-associative traces and a

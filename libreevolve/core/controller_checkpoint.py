@@ -136,6 +136,12 @@ CONTROLLER_FINGERPRINT_SCHEMA = "libreevolve.controller_checkpoint_fingerprint.v
 JOURNAL_SEED = "seed"
 JOURNAL_PROPOSAL = "proposal"
 JOURNAL_ADMISSION = "admission"
+# Evolution may skip a proposal before it reaches the evaluator.
+STEP_STATUS_LLM_MUTATION_FAILED = "llm_mutation_failed"
+STEP_STATUS_PROMPT_GUARD_BLOCKED = "prompt_guard_blocked"
+JOURNAL_ADMISSION_STATUSES = TERMINAL_STATUSES | frozenset(
+    {STEP_STATUS_LLM_MUTATION_FAILED, STEP_STATUS_PROMPT_GUARD_BLOCKED}
+)
 JOURNAL_GENERATION_COMPLETE = "generation_complete"
 # v2 (#284): durable intent records written, with a checkpoint, BEFORE work
 # that consumes a hard limit is started.
@@ -627,7 +633,7 @@ def _validate_journal_event(event: object, index: int) -> dict:
     elif kind == JOURNAL_ADMISSION:
         _require_int(event["step"], f"{label}.step")
         _require_id(event["candidate_id"], f"{label}.candidate_id")
-        if not isinstance(event["status"], str) or event["status"] not in TERMINAL_STATUSES:
+        if not isinstance(event["status"], str) or event["status"] not in JOURNAL_ADMISSION_STATUSES:
             raise _corrupt(f"{label}.status is not supported")
         if event["status"] == STATUS_EVALUATED:
             evaluation_result_from_record(event["result"])

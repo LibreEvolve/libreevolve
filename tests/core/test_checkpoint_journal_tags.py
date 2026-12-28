@@ -69,7 +69,8 @@ def test_invalid_tags_are_corrupt_with_position(record, kind, field, value):
         cc.ControllerCheckpoint.from_record(record)
 
 
-@pytest.mark.parametrize("status", ["evaluated", "failed", "timed_out", "cancelled"])
+@pytest.mark.parametrize("status", ["evaluated", "failed", "timed_out", "cancelled",
+                                    "llm_mutation_failed", "prompt_guard_blocked"])
 def test_terminal_admission_statuses_round_trip(record, status):
     record = deepcopy(record)
     _, event = _event(record, "admission")
@@ -80,7 +81,8 @@ def test_terminal_admission_statuses_round_trip(record, status):
     assert cc.ControllerCheckpoint.from_record(record).to_record() == record
 
 
-@pytest.mark.parametrize("status", ["failed", "timed_out", "cancelled"])
+@pytest.mark.parametrize("status", ["failed", "timed_out", "cancelled",
+                                    "llm_mutation_failed", "prompt_guard_blocked"])
 def test_non_evaluated_admission_rejects_result(record, status):
     record = deepcopy(record)
     index, event = _event(record, "admission")

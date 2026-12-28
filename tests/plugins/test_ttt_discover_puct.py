@@ -251,3 +251,17 @@ def test_exact_mean_with_a_larger_past_maximum(previous, reward):
     state = StateStats(1, 2, base + 8, base + previous).record(base + reward)
     assert state.mean_reward == base + Fraction(2 * previous + reward, 3)
     assert state.max_reward == base + 8
+
+
+@pytest.mark.parametrize("base", [10**400, Fraction(1, 3) - 10**400], ids=["integer", "fraction"])
+def test_weights_beyond_float_range_preserve_unit_difference(base):
+    assert entropic_weights([base, base + 1]) == entropic_weights([0, 1])
+
+
+@pytest.mark.parametrize("base", [10**400, Fraction(1, 3) - 10**400], ids=["integer", "fraction"])
+def test_selection_beyond_float_range_preserves_exact_rewards(base):
+    first = StateStats(1).record(base)
+    states = {"a": first.record(base), "z": first.record(base + 1)}
+    assert states["z"].mean_reward == base + Fraction(1, 2)
+    assert select_state(states, value="max") == "z"
+    assert select_state(states, value="mean") == "z"

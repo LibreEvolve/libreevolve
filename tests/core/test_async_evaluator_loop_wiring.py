@@ -544,6 +544,81 @@ def test_lookahead_cancel_with_pending_work_accounts_every_candidate():
         pipeline.dispatch_state()
 
 
+def test_lookahead_timeout_settles_head_once_before_later_work():
+    started = threading.Event()
+    gate = threading.Event()
+    drain_finished = threading.Event()
+    started_codes = []
+    drained = []
+    errors = []
+
+    def evaluate(workspace, diff_error):
+        started_codes.append(workspace.code)
+        started.set()
+        assert gate.wait(WAIT)
+        return _result(0.2)
+
+    pipeline = CrossGenerationLookahead(
+        evaluate, window=2, proposals_per_generation=2, timeout_sec=1.0
+    )
+
+    def drain():
+        try:
+            drained.extend(pipeline.drain_all())
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            drain_finished.set()
+
+    thread = None
+    try:
+        pipeline.submit(order=0, generation=0, payload="head",
+                        workspace=_workspace("head=1\n"), candidate_id="head")
+        assert started.wait(WAIT)
+        pipeline.submit(order=1, generation=1, payload="queued",
+                        workspace=_workspace("queued=1\n"), candidate_id="queued")
+        pipeline.submit(order=2, generation=1, payload="resolved", resolved=_result(0.3))
+        thread = threading.Thread(target=drain, daemon=True)
+        thread.start()
+        assert drain_finished.wait(10), "lookahead drain did not report the timeout"
+        thread.join(timeout=WAIT)
+        assert len(errors) == 1
+        assert isinstance(errors[0], RuntimeError)
+        assert "head" in str(errors[0]) and "timed_out" in str(errors[0])
+        assert drained == []
+        assert pipeline.pending_count == 2
+        assert started_codes == ["head=1\n"]
+        assert pipeline.telemetry()["admitted_candidates"] == 0
+
+        # Release the blocked worker only after close has cancelled queued work.
+        _hook_cancel(pipeline._dispatcher, lambda sequence: gate.set())
+        pipeline.close(cancel_pending=True, join_timeout=WAIT)
+        ledger = pipeline.dispatch_ledger()
+        _ledger_ok(ledger)
+        assert ledger["dispatched"] == 2
+        assert ledger["started"] == 1
+        assert ledger["not_started"] == 1
+        assert ledger["charged_evaluations"] == 1
+        assert ledger["uncertain_evaluations_charged"] == 0
+        assert ledger["dispositions"]["released:timed_out"] == 1
+        assert ledger["dispositions"]["settled_at_close:cancelled"] == 1
+        assert started_codes == ["head=1\n"]
+        pipeline.close(cancel_pending=True, join_timeout=WAIT)
+        assert pipeline.dispatch_ledger() == ledger
+        telemetry = pipeline.telemetry()
+        assert telemetry["abandoned_pending_candidates"] == 2
+        report = telemetry[CONTROLLER_KEY]["controller"]
+        assert validate_async_evaluation_report(report)["ok"] is True
+        assert report["validation"]["ok"] is True
+        assert report["status_counts"]["timed_out"] == 1
+        assert report["status_counts"]["cancelled"] == 1
+    finally:
+        gate.set()
+        if thread is not None:
+            thread.join(timeout=WAIT)
+        pipeline.close(cancel_pending=True, join_timeout=WAIT)
+
+
 def test_lookahead_capacity_still_refuses_over_dispatch():
     pipeline = CrossGenerationLookahead(_plain_evaluate, window=2, proposals_per_generation=1)
     pipeline.submit(order=0, generation=0, payload="p0", resolved=_result(0.1))

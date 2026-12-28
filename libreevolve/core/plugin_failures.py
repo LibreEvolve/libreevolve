@@ -9,40 +9,22 @@ This helper does not wire itself into the run lifecycle or configuration.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
 from typing import Generic, Literal, TypeVar
 
+from libreevolve.core.cancellation import contains_cancellation
 from libreevolve.core.jsonl import append_strict_jsonl
-from libreevolve.llm.adapter_contract import ProviderAdapterError, ProviderErrorKind
-from libreevolve.llm.anthropic import AnthropicCancelledError
-from libreevolve.llm.codex_cli import CodexCancelledError
-from libreevolve.llm.live_cancellation import ProviderCallCancelled
-from libreevolve.llm.ollama import OllamaCallCancelledError
 
 T = TypeVar("T")
 Status = Literal["success", "failed", "skipped"]
-_CANCELLATIONS = (
-    CancelledError,
-    CodexCancelledError,
-    ProviderCallCancelled,
-    AnthropicCancelledError,
-    OllamaCallCancelledError,
-)
 _HOOKS = frozenset({
     "on_run_start", "on_generation_start", "on_prompt_build",
     "build_extra_context", "on_candidate_evaluated", "on_evaluated",
     "on_generation_end", "on_run_end", "prompt_context",
     "prompt_context_metadata", "run_artifacts_metadata",
 })
-
-
-def _is_cancellation(error: BaseException) -> bool:
-    return isinstance(error, _CANCELLATIONS) or (
-        isinstance(error, ProviderAdapterError) and error.kind is ProviderErrorKind.CANCELLED
-    )
 
 
 @dataclass(frozen=True)
@@ -104,9 +86,7 @@ class PluginFailureBoundary:
             try:
                 value = call()
             except Exception as error:
-                if self._policy == "fail_closed" or _is_cancellation(error):
-                    raise
-                if isinstance(error, ExceptionGroup) and error.subgroup(_is_cancellation) is not None:
+                if self._policy == "fail_closed" or contains_cancellation(error):
                     raise
                 self._counts[slot] += 1
             else:

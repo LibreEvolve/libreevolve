@@ -15,6 +15,8 @@ import math
 MAX_ROWS = 200
 MAX_LABEL = 120
 MAX_CATEGORIES = 100
+# Decimal formatting works even at Python's lowest configurable digit limit.
+MAX_METRIC_INTEGER = 10**640 - 1
 
 
 def _label(value: object) -> str:
@@ -46,13 +48,13 @@ def _objective(objective: tuple[str, str]) -> tuple[str, str]:
 
 
 def _number(value: object) -> int | float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool):
         return None
-    try:
-        result = float(value)
-    except OverflowError:
-        return None
-    return value if math.isfinite(result) else None
+    if isinstance(value, int):
+        if not -MAX_METRIC_INTEGER <= value <= MAX_METRIC_INTEGER:
+            raise ValueError("integer metrics must have at most 640 digits")
+        return value
+    return value if isinstance(value, float) and math.isfinite(value) else None
 
 
 def _position(value: int | float, low: int | float, high: int | float) -> float:
@@ -72,6 +74,7 @@ def render_pareto(
 
     Directions are explicit ("maximize" or "minimize"). Missing or non-finite
     metric pairs are omitted, never projected onto an invented second axis.
+    Integer metrics with more than 640 decimal digits raise ValueError.
     """
     x_name, x_direction = _objective(x_objective)
     y_name, y_direction = _objective(y_objective)
@@ -127,18 +130,20 @@ def render_lineage(rows: Sequence[Mapping[str, object]]) -> str:
     if len(set(ids)) != len(ids):
         raise ValueError('duplicate program IDs')
     positions = {pid: 25 + i * 24 for i, pid in enumerate(ids)}
+    lane_start, lane_spacing = 270, 6
+    width = max(400, lane_start + len(nodes) * lane_spacing)
     height = max(50, 25 + len(nodes) * 24)
     out = ['<section><h2>Parent lineage</h2>',
-           f'<svg viewBox="0 0 400 {height}" role="img" aria-label="Recorded parent links">']
+           f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="Recorded parent links">']
     for i, (pid, parent) in enumerate(nodes):
         if parent in positions:
             start, end = positions[parent], positions[pid]
-            lane = 270 + i * 0.6
+            lane = lane_start + i * lane_spacing
             if parent == pid:
-                path = (f'M 254 {start - 2} H {lane:.1f} V {end + 8} '
+                path = (f'M 254 {start - 2} H {lane} V {end + 8} '
                         f'H 258 V {end}')
             else:
-                path = f'M 254 {start} H {lane:.1f} V {end} H 258'
+                path = f'M 254 {start} H {lane} V {end} H 258'
             out.append(f'<path d="{path}" fill="none" stroke="currentColor"/>')
             out.append(f'<polygon points="254,{end} 260,{end - 3} 260,{end + 3}" '
                        f'fill="currentColor"/>')

@@ -41,7 +41,10 @@ def test_pareto_missing_invalid_constant_and_extreme_values():
         render_pareto(rows, ("x", "sideways"), ("y", "minimize"))
 
 
-@pytest.mark.parametrize(('low', 'high'), [(2**53, 2**53 + 1), (1.0000001, 1.0000002)])
+@pytest.mark.parametrize(('low', 'high'), [
+    (2**53, 2**53 + 1), (1.0000001, 1.0000002), (1, 10**309),
+    (-(10**640 - 1), 10**640 - 1),
+], ids=["adjacent", "close", "beyond-float", "integer-limits"])
 def test_pareto_preserves_exact_large_integers_and_close_floats(low, high):
     rows = [{"id": "low", "metrics": {"quality": low, "cost": 1}},
             {"id": "high", "metrics": {"quality": high, "cost": 1}}]
@@ -50,6 +53,28 @@ def test_pareto_preserves_exact_large_integers_and_close_floats(low, high):
     assert f'<td>high</td><td>{high}</td><td>1</td><td>Pareto</td>' in html
     circles = ET.fromstring(html).findall('.//circle')
     assert [circle.get('cx') for circle in circles] == ['30.000', '370.000']
+
+
+@pytest.mark.parametrize("value", [10**640, -(10**640)], ids=["positive", "negative"])
+def test_pareto_rejects_oversized_integer_metrics(value):
+    rows = [{"id": "a", "metrics": {"x": 1, "y": value}}]
+    with pytest.raises(ValueError, match="640 digits"):
+        render_pareto(rows, ("x", "maximize"), ("y", "maximize"))
+
+
+@pytest.mark.parametrize("size", [4, 200])
+def test_lineage_overlapping_links_have_separate_visible_lanes(size):
+    rows = [{"id": str(i)} for i in range(size)]
+    rows[-2]["parent_id"] = "0"
+    rows[-1]["parent_id"] = "1"
+    svg = ET.fromstring(render_lineage(rows)).find("svg")
+    first, second = svg.findall("path")
+    a, b = (path.get("d").split() for path in (first, second))
+    assert float(a[2]) < float(b[2]) < float(a[6]) < float(b[6])
+    x1, x2 = float(a[4]), float(b[4])
+    r1, r2 = (float(path.get("stroke-width", "1")) / 2 for path in (first, second))
+    assert abs(x2 - x1) > r1 + r2
+    assert max(x1 + r1, x2 + r2) < float(svg.get("viewBox").split()[2])
 
 
 def test_lineage_missing_parent_and_cycles_do_not_invent_ancestry():
@@ -67,9 +92,9 @@ def test_lineage_routes_skips_branches_and_self_links_with_arrows():
             {"id": "D", "parent_id": "A"}, {"id": "E", "parent_id": "E"}]
     svg = ET.fromstring(render_lineage(rows)).find('svg')
     paths = [path.get('d') for path in svg.findall('path')]
-    assert paths == ['M 254 25 H 271.2 V 73 H 258',
-                     'M 254 25 H 271.8 V 97 H 258',
-                     'M 254 119 H 272.4 V 129 H 258 V 121']
+    assert paths == ['M 254 25 H 282 V 73 H 258',
+                     'M 254 25 H 288 V 97 H 258',
+                     'M 254 119 H 294 V 129 H 258 V 121']
     arrows = [polygon.get('points') for polygon in svg.findall('polygon')]
     assert arrows == ['254,73 260,70 260,76', '254,97 260,94 260,100',
                       '254,121 260,118 260,124']

@@ -2,9 +2,10 @@
 
 JSON contains a license statement reference and one scientific claim. Evidence
 kinds are cited_observation, local_measurement and independent_reproduction.
-Each status requires evidence of that kind; reproduction also needs a cited
-observation and a different actor and reference from the original author and
-citation or original-author evidence. References and actors are identifiers, not independently verified.
+Each status requires evidence of that kind; every reproduction entry also needs
+a cited observation and a different actor and reference from the original author
+and citation or original-author evidence. References and actors are identifiers,
+not independently verified.
 No source-rights receipt or publication decision is represented here.
 """
 
@@ -98,13 +99,13 @@ def read_release_claims(raw: str | bytes) -> ReleaseClaims:
         evidence.append(entry)
     if not any(entry.kind == status for entry in evidence):
         raise ValueError("status requires corresponding evidence")
-    if status == "independent_reproduction":
+    reproductions = [entry for entry in evidence if entry.kind == "independent_reproduction"]
+    if reproductions:
         citations = {entry.reference for entry in evidence if entry.kind == "cited_observation"}
         original_references = {entry.reference for entry in evidence if entry.actor == author}
-        if not citations or not any(
-            entry.kind == status and entry.actor != author
-            and entry.reference not in citations | original_references
-            for entry in evidence
+        if not citations or any(
+            entry.actor == author or entry.reference in citations | original_references
+            for entry in reproductions
         ):
             raise ValueError("independent reproduction requires a distinct actor and reference")
     return ReleaseClaims(SCHEMA, license_statement, ScientificClaim(

@@ -74,6 +74,41 @@ def test_independence_needs_distinct_actor_and_reference():
         read(data)
 
 
+@pytest.mark.parametrize("status", ["cited_observation", "local_measurement", "independent_reproduction"])
+@pytest.mark.parametrize("actor,reference", [
+    ("author", "new:1"),
+    ("other", "paper:1"),
+    ("other", "run:1"),
+])
+def test_each_reproduction_row_must_be_independent(status, actor, reference):
+    data = record(status)
+    evidence = data["claim"]["evidence"]
+    if status == "cited_observation":
+        evidence.append({"id": "local", "kind": "local_measurement", "reference": "run:1", "actor": "author"})
+    evidence.append({"id": "bad", "kind": "independent_reproduction", "reference": reference, "actor": actor})
+    with pytest.raises(ValueError, match="independent reproduction"):
+        read(data)
+
+
+@pytest.mark.parametrize("status", ["cited_observation", "local_measurement"])
+def test_valid_reproduction_on_lower_status(status):
+    data = record(status)
+    data["claim"]["evidence"].append(
+        {"id": "reproduction", "kind": "independent_reproduction", "reference": "report:1", "actor": "other"}
+    )
+    assert read_release_claims(read(data).to_json()) == read(data)
+
+
+def test_reproduction_row_requires_citation_even_at_lower_status():
+    data = record("local_measurement")
+    data["claim"]["evidence"] = [
+        {"id": "local", "kind": "local_measurement", "reference": "run:1", "actor": "author"},
+        {"id": "reproduction", "kind": "independent_reproduction", "reference": "report:1", "actor": "other"},
+    ]
+    with pytest.raises(ValueError, match="independent reproduction"):
+        read(data)
+
+
 @pytest.mark.parametrize("raw", ['{"schema":1,"schema":2}',
     '{"schema":"libreevolve.release_claims.v1","license":{"identifier":"MIT","identifier":"X"}}',
     '[]', 'not json'])

@@ -79,6 +79,42 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_roadmap_overview_lists_hint_diagnostics_alongside_standalone_tools():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    assert "[synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)" in available
+    assert "`problems/benchmarks/kernel_shape_matrix.py`" in available
+    assert "`core/human_steering.py`" in available
+    assert "`cyclic_difference_set`" in available
+    assert "`erdos_szekeres_points`" in available
+    graph = next(item for item in available.split("\n- ") if "`unit_distance_graph`" in item)
+    assert "standalone verifier" in graph
+    assert "benchmark registration remains planned" in graph
+
+
+def test_synthetic_hint_diagnostics_are_listed_as_available_today():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    available = plugins.split("Available today:", 1)[1].split("Planned:", 1)[0]
+    text = " ".join(available.split())
+    assert "`GZeroCoevolutionPlugin`" in text
+    assert "Python-only" in text
+    assert "no plugin or adapter" not in text
+    for limit in ("registry activation", "live generation", "training"):
+        assert limit in text
+
+
+def test_plugin_roadmap_preserves_diagnostics_and_standalone_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    available = " ".join(plugins.split("- Planned:", 1)[0].split())
+    assert "`GZeroCoevolutionPlugin`" in available
+    assert "libreevolve/plugins/ttt_discover.py" in available
+    assert "libreevolve/plugins/coral_kb.py" in available
+    assert "fictional duplicate-admission replay" in available
+    assert "not a plugin adapter" in available
+    assert "no registry activation" in available
+
+
 def test_standalone_verifier_and_scorer_have_separate_roadmap_entries():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     names = ("erdos_szekeres_points", "cyclic_difference_set", "unit_distance_graph")

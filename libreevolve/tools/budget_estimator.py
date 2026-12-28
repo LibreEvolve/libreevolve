@@ -46,7 +46,8 @@ def _number(value: object, name: str, *, integer: bool = False) -> None:
 def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
              seed_count: int, roles: Mapping[str, RoleAssumptions],
              pricing: Pricing | None = None,
-             evaluation_seconds: float | None = None) -> dict:
+             evaluation_seconds: float | None = None,
+             feedback_labels: tuple[str, ...] | None = None) -> dict:
     """Project a validated Config and caller-supplied local sizes and assumptions.
 
     The evaluation ceiling clips this model under its one-evaluation-per-proposal
@@ -54,6 +55,12 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
     serial sum of projected model calls and seed/candidate evaluations, excluding
     all other overhead. Configured time, token and cost limits are reported,
     but do not clamp projections: they may stop work or overshoot in flight.
+    Feedback labels are grader names in call order, one per assumed feedback
+    call per proposal. Wildcard feedback limits share a counter across graders;
+    the feedback route limit also applies to the whole family. If exact grader
+    limits exist without labels, affected scenarios are unknown. Positive
+    evaluator counter limits are reported but not modeled: their consumption
+    per evaluation is unknown. Zero counters prevent any evaluation or proposal.
     Missing assumptions propagate as None and are listed per scenario.
     """
     for name, value in (("seed_tokens", seed_tokens), ("context_tokens", context_tokens),
@@ -70,6 +77,11 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
                 _number(value, f"{name}.{field}", integer=field != "seconds")
         if role.calls_per_proposal is None or (name == "mutation" and role.calls_per_proposal != 1):
             raise ValueError("mutation requires one call per proposal; role call counts are required")
+    if feedback_labels is not None:
+        if ("feedback" not in roles or len(feedback_labels) != roles["feedback"].calls_per_proposal
+                or any(not isinstance(name, str) or not name or ":" in name or "*" in name
+                       for name in feedback_labels)):
+            raise ValueError("feedback_labels must contain one grader name per feedback call")
     if pricing is not None:
         if pricing.kind not in {"metered", "oauth_subscription"}:
             raise ValueError("unknown pricing kind")
@@ -79,13 +91,21 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
                 _number(value, f"pricing.{field}")
 
     names = [name for name in ("mutation", "critique", "feedback") if name in roles]
-    capacity = config.max_generations * config.proposals_per_generation
+    evaluator_counters = ("max_evaluator_subprocess_attempts", "max_evaluator_stage_samples",
+                          "max_evaluator_retry_attempts", "max_evaluator_timeouts",
+                          "max_evaluator_sample_budget_exhaustions",
+                          "max_evaluator_stage_budget_exhaustions")
+    stopped = any(getattr(config, name) == 0 for name in evaluator_counters)
+    seed_evaluations = 0 if stopped else seed_count
+    if config.max_evaluations is not None:
+        seed_evaluations = min(seed_evaluations, config.max_evaluations)
+    capacity = 0 if stopped else config.max_generations * config.proposals_per_generation
     if config.max_evaluations is not None:
         capacity = min(capacity, max(0, config.max_evaluations - seed_count))
     limits = {name: getattr(config, name) for name in (
         "max_generations", "proposals_per_generation", "max_evaluations", "max_llm_calls",
         "max_llm_provider_attempts", "max_llm_tokens", "max_llm_cost_microusd",
-        "max_llm_seconds", "max_runtime_seconds", "max_evaluator_seconds")}
+        "max_llm_seconds", "max_runtime_seconds", "max_evaluator_seconds", *evaluator_counters)}
     limits["llm_role_route_call_limits"] = {name: route["max_calls"] for name, route in config.llm_role_routes.items()
                                              if route.get("max_calls") is not None}
     limits["llm_role_call_limits"] = dict(config.llm_role_call_limits)
@@ -94,10 +114,17 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
     limits["llm_role_cost_microusd_limits"] = dict(config.llm_role_cost_microusd_limits)
     limits["llm_role_seconds_limits"] = dict(config.llm_role_seconds_limits)
 
+    # Pick an anonymous role that cannot accidentally match a configured exact
+    # grader scope. It still matches the shared feedback wildcard.
+    anonymous = "feedback:unknown"
+    while any(anonymous in budgets for budgets in (config.llm_role_call_limits,
+                                                    config.llm_role_provider_attempt_limits)):
+        anonymous += "_"
     scenarios = {}
     for label, target in (("minimum", 0), ("expected", (capacity + 1) // 2), ("worst", capacity)):
         calls = {name: 0 for name in names}
         total = 0
+        logical_calls: dict[str, int] = {}
         proposals = 0
         global_caps = [x for x in (config.max_llm_calls, config.max_llm_provider_attempts) if x is not None]
         global_cap = min(global_caps) if global_caps else None
@@ -109,16 +136,38 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
                 break
             proposals += 1
             for name in names:
-                role_caps = [d[name] for d in (config.llm_role_call_limits,
-                             config.llm_role_provider_attempt_limits,
-                             limits["llm_role_route_call_limits"]) if name in d]
-                count = roles[name].calls_per_proposal
-                if role_caps:
-                    count = min(count, max(0, min(role_caps) - calls[name]))
-                if global_cap is not None:
-                    count = min(count, max(0, global_cap - total))
-                calls[name] += count
-                total += count
+                if name == "feedback":
+                    logical_roles = ([f"feedback:{label}" for label in feedback_labels]
+                                     if feedback_labels is not None else
+                                     [anonymous] * roles[name].calls_per_proposal)
+                else:
+                    logical_roles = [name] * roles[name].calls_per_proposal
+                for logical_role in logical_roles:
+                    route_cap = limits["llm_role_route_call_limits"].get(name)
+                    if route_cap is not None and calls[name] >= route_cap:
+                        break
+                    if global_cap is not None and total >= global_cap:
+                        break
+                    blocked = False
+                    for budgets in (config.llm_role_call_limits,
+                                    config.llm_role_provider_attempt_limits):
+                        for scope, limit in budgets.items():
+                            matches = (logical_role.startswith(scope[:-1]) if scope.endswith(":*")
+                                       else logical_role == scope)
+                            if matches:
+                                used = sum(count for role, count in logical_calls.items()
+                                           if (role.startswith(scope[:-1]) if scope.endswith(":*")
+                                               else role == scope))
+                                if used >= limit:
+                                    blocked = True
+                                    break
+                        if blocked:
+                            break
+                    if blocked:
+                        continue
+                    calls[name] += 1
+                    logical_calls[logical_role] = logical_calls.get(logical_role, 0) + 1
+                    total += 1
         missing = []
         prompt = completion = duration = 0
         for name, count in calls.items():
@@ -136,10 +185,10 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
                 duration += count * role.seconds
         prompt_total = None if any(x.endswith('.prompt_tokens') for x in missing) else prompt
         completion_total = None if any(x.endswith('.completion_tokens') for x in missing) else completion
-        if seed_count + proposals and evaluation_seconds is None:
+        if seed_evaluations + proposals and evaluation_seconds is None:
             missing.append("evaluation_seconds")
         elif evaluation_seconds is not None:
-            duration += (seed_count + proposals) * evaluation_seconds
+            duration += (seed_evaluations + proposals) * evaluation_seconds
         elapsed = None if any(x.endswith('.seconds') or x == 'evaluation_seconds' for x in missing) else duration
         cost = None
         if pricing is not None and pricing.kind == "oauth_subscription":
@@ -158,6 +207,17 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
                 cost = (prompt_total * pricing.input_per_million + completion_total * pricing.output_per_million) / 1_000_000
             else:
                 status = "cost_unknown"
+        unresolved = (feedback_labels is None and calls.get("feedback", 0) > 0
+                      and any(scope.startswith("feedback:") and not scope.endswith(":*")
+                              for budgets in (config.llm_role_call_limits,
+                                              config.llm_role_provider_attempt_limits)
+                              for scope in budgets))
+        if unresolved:
+            missing.append("feedback_labels")
+            proposals = None
+            calls = {name: None for name in calls}
+            prompt_total = completion_total = cost = elapsed = None
+            status = "cost_unknown"
         scenarios[label] = {"proposals": proposals, "calls": calls, "prompt_tokens": prompt_total,
                             "completion_tokens": completion_total, "cost_usd": cost,
                             "cost_status": status, "elapsed_seconds": elapsed,

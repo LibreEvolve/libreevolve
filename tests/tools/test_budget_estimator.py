@@ -87,3 +87,69 @@ def test_route_and_provider_attempt_limits_clip_calls():
     assert result["scenarios"]["worst"]["calls"] == {"mutation": 2, "critique": 1}
     assert result["scenarios"]["worst"]["proposals"] == 2
     assert result["scenarios"]["worst"]["elapsed_seconds"] == 6
+
+
+@pytest.mark.parametrize("field", ["llm_role_call_limits", "llm_role_provider_attempt_limits"])
+def test_feedback_wildcard_bare_and_exact_limits(field):
+    role = RoleAssumptions(0, 0, 0)
+    roles = {"mutation": role, "feedback": replace(role, calls_per_proposal=2)}
+    def run(limits, labels=("a", "b"), route=None):
+        config = Config(max_generations=3, proposals_per_generation=1,
+                        max_llm_calls=20, max_llm_provider_attempts=20,
+                        llm_role_routes=route or {}, **{field: limits})
+        return estimate(config, seed_tokens=0, context_tokens=0, seed_count=0,
+                        roles=roles, feedback_labels=labels, evaluation_seconds=0)["scenarios"]["worst"]
+
+    assert run({"feedback:*": 0})["calls"]["feedback"] == 0
+    assert run({"feedback": 0})["calls"]["feedback"] == 6
+    assert run({"feedback:a": 1, "feedback:*": 3})["calls"]["feedback"] == 3
+    assert run({}, route={"feedback": {"backends": [0], "max_calls": 3}})["calls"]["feedback"] == 3
+    unresolved = run({"feedback:a": 0}, labels=None)
+    assert unresolved["calls"]["feedback"] is None
+    assert unresolved["proposals"] is None
+    assert unresolved["prompt_tokens"] is None
+    assert "feedback_labels" in unresolved["missing_inputs"]
+    assert "feedback_labels" in run({"feedback:unknown": 0}, labels=None)["missing_inputs"]
+    assert run({"feedback:*": 0}, labels=None)["calls"]["feedback"] == 0
+
+
+def test_feedback_labels_must_match_assumed_calls():
+    with pytest.raises(ValueError, match="feedback_labels"):
+        estimate(Config(), seed_tokens=0, context_tokens=0, seed_count=0,
+                 roles={"mutation": RoleAssumptions(), "feedback": RoleAssumptions()},
+                 feedback_labels=("a", "b"))
+
+
+@pytest.mark.parametrize("cap,seconds,expected,missing", [(1, 5, 5, False), (0, None, 0, False)])
+def test_seed_evaluations_respect_cap(cap, seconds, expected, missing):
+    result = estimate(Config(max_evaluations=cap), seed_tokens=0, context_tokens=0,
+                      seed_count=2, roles={"mutation": RoleAssumptions()},
+                      evaluation_seconds=seconds)
+    for scenario in result["scenarios"].values():
+        assert scenario["proposals"] == 0
+        assert scenario["elapsed_seconds"] == expected
+        assert ("evaluation_seconds" in scenario["missing_inputs"]) == missing
+
+
+@pytest.mark.parametrize("field", ["max_evaluator_subprocess_attempts", "max_evaluator_stage_samples",
+                                   "max_evaluator_retry_attempts", "max_evaluator_timeouts",
+                                   "max_evaluator_sample_budget_exhaustions",
+                                   "max_evaluator_stage_budget_exhaustions"])
+@pytest.mark.parametrize("limit", [0, 2])
+def test_evaluator_counter_limits_are_reported_and_zero_stops_work(field, limit):
+    result = estimate(Config(**{field: limit}), seed_tokens=0, context_tokens=0,
+                      seed_count=1, roles={"mutation": RoleAssumptions(0, 0, 0)},
+                      evaluation_seconds=5)
+    assert result["limits"][field] == limit
+    worst = result["scenarios"]["worst"]
+    if limit == 0:
+        assert worst["proposals"] == 0
+        assert worst["elapsed_seconds"] == 0
+        assert "evaluation_seconds" not in worst["missing_inputs"]
+        without_time = estimate(Config(**{field: 0}), seed_tokens=0, context_tokens=0,
+                                seed_count=1, roles={"mutation": RoleAssumptions()})
+        assert without_time["scenarios"]["worst"]["elapsed_seconds"] == 0
+        assert "evaluation_seconds" not in without_time["scenarios"]["worst"]["missing_inputs"]
+    else:
+        assert worst["proposals"] > 0
+        assert worst["elapsed_seconds"] > 0

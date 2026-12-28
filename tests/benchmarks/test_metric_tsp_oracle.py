@@ -123,3 +123,26 @@ def test_weight_bounds_accept_boundary_and_exact_values():
         result = solve_metric_tsp(2, [(0, 1, weight)])
         assert result.edges[0][2] == Fraction(weight)
         assert result.cost == 2 * Fraction(weight)
+
+
+def test_generator_reusing_edge_buffer():
+    def edges():
+        row = [0, 1, 1]
+        yield row
+        row[2] = 5
+        yield row
+
+    result = solve_metric_tsp(2, edges())
+    assert result.edges == ((0, 1, Fraction(1)), (0, 1, Fraction(5)))
+    assert result.cost == 2
+
+
+def test_edge_limit_reads_only_one_extra_row():
+    def edges():
+        for _ in range(MAX_EDGES):
+            yield (0, 1)
+        yield None
+        pytest.fail("read beyond the overflow row")
+
+    with pytest.raises(MetricTSPInputError, match="edges exceeds the limit"):
+        solve_metric_tsp(2, edges())

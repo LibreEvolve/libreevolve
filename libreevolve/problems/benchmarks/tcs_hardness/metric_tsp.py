@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from itertools import islice
 import numbers
-from typing import Iterable, Mapping
+from typing import Iterable, Iterator, Mapping
 
 import numpy as np
 
@@ -45,15 +45,15 @@ class MetricTour:
     cost: Fraction
 
 
-def _bounded_list(value: object, limit: int, where: str) -> list:
+def _bounded_items(value: object, limit: int, where: str) -> Iterator[object]:
     if (isinstance(value, (str, bytes, Mapping))
             or isinstance(value, np.ndarray) and value.ndim == 0
             or not isinstance(value, Iterable)):
         raise MetricTSPInputError(f"{where} must be a sequence")
-    items = list(islice(value, limit + 1))
-    if len(items) > limit:
-        raise MetricTSPInputError(f"{where} exceeds the limit of {limit}")
-    return [item.item() if isinstance(item, np.generic) else item for item in items]
+    for index, item in enumerate(islice(value, limit + 1)):
+        if index == limit:
+            raise MetricTSPInputError(f"{where} exceeds the limit of {limit}")
+        yield item.item() if isinstance(item, np.generic) else item
 
 
 def _bounded_weight(value: object, where: str) -> Fraction:
@@ -90,12 +90,10 @@ def solve_metric_tsp(n: object, edges: object) -> MetricTour:
         count = _as_int(n, "n")
         if not 2 <= count <= MAX_VERTICES:
             raise MetricTSPInputError(f"n must be between 2 and {MAX_VERTICES}")
-        rows = _bounded_list(edges, MAX_EDGES, "edges")
-        if not rows:
-            raise MetricTSPInputError("at least one edge is required")
         parsed = []
-        for i, row in enumerate(rows):
-            items = _bounded_list(row, 3, f"edges[{i}]")
+        # A producer may reuse its row buffer on the next iteration.
+        for i, row in enumerate(_bounded_items(edges, MAX_EDGES, "edges")):
+            items = list(_bounded_items(row, 3, f"edges[{i}]"))
             if len(items) not in (2, 3):
                 raise MetricTSPInputError(f"edges[{i}] must have two or three items")
             u = _as_int(items[0], f"edges[{i}][0]")
@@ -106,6 +104,8 @@ def solve_metric_tsp(n: object, edges: object) -> MetricTour:
             if weight <= 0:
                 raise MetricTSPInputError(f"edges[{i}] weight must be positive")
             parsed.append((u, v, weight))
+        if not parsed:
+            raise MetricTSPInputError("at least one edge is required")
     except GadgetInputError as exc:
         raise MetricTSPInputError(str(exc)) from exc
 

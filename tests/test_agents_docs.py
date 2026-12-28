@@ -174,6 +174,19 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
+def test_math_roadmap_retains_standalone_verifiers():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    text = " ".join(section.lower().split())
+    for verifier in ("hadamard verifier", "binary codebook verifier",
+                     "van der waerden coloring verifier", "regular graph verifier"):
+        assert verifier in text
+    assert "exact rational 2d star-discrepancy utility supports up to 64 points" in text
+    assert "a runnable low-discrepancy example is not yet bundled" in text
+    assert "standalone cache-policy simulator" in text
+    assert "a runnable cache benchmark is still planned" in text
+
+
 def test_roadmap_lists_offline_benchmark_tools_separately():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -417,6 +430,7 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
 def test_roadmap_keeps_standalone_benchmarks_after_merge():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert "bounded standalone Hadamard verifier" in section
     assert "three-tier storage simulator" in section
     assert "exact rational 2D star-discrepancy utility" in section
     assert "cache-policy simulator" in section

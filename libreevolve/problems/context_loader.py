@@ -64,6 +64,10 @@ CONTEXT_MANIFEST_NAMES = ("context.yaml", "context.yml")
 CONTEXT_TEXT_EXTENSIONS = (".md", ".py", ".txt")
 CONTEXT_PDF_EXTENSION = ".pdf"
 CONTEXT_EXCERPT_POLICIES = ("head", "bm25_chunks")
+CONTEXT_SOURCE_ROLES = frozenset({
+    "human_instructions", "equations", "code_snippets", "literature_pdfs",
+    "background_references",
+})
 
 # The prompt layer accepts at most this many characters per context source
 # (``core.prompt._MAX_DIRECT_CONTEXT_CHARS``); rendered excerpts never exceed it.
@@ -86,6 +90,7 @@ _MANIFEST_FIELDS = frozenset(
         "max_context_depth",
         "on_source_failure",
         "excerpt_policy",
+        "source_roles",
     }
 )
 _SOURCE_FAILURE_POLICIES = ("error", "skip")
@@ -262,6 +267,9 @@ def load_context_files(
             "max_chars": manifest["max_chars_per_source"],
             "extraction_status": "ok",
         }
+        role = manifest["source_roles"].get(rel)
+        if role is not None:
+            source["source_role"] = {"role": role}
         if chunk_spans is not None:
             # Spans index the decoded, newline-normalized source text; the
             # sha256 above still covers the exact source bytes.
@@ -371,6 +379,7 @@ def _load_manifest(context_dir: Path) -> dict:
     return {
         "manifest": name,
         "excerpt_policy": excerpt_policy,
+        "source_roles": _source_roles(label, raw),
         "include": _patterns(label, raw, "include", ["**"]),
         "exclude": _patterns(label, raw, "exclude", []),
         "max_chars_per_source": _bounded_int(
@@ -407,6 +416,42 @@ def _bounded_int(
             f"{field} must be an integer between 1 and {maximum}",
         )
     return value
+
+
+def _source_roles(label: str, raw: Mapping[str, object]) -> dict[str, str]:
+    value = raw.get("source_roles", {})
+    if not isinstance(value, Mapping):
+        raise ContextLoadError(
+            ContextLoadFailure.MANIFEST_INVALID, label, "source_roles must be a mapping"
+        )
+    roles: dict[str, str] = {}
+    normalized: set[str] = set()
+    for path, role in value.items():
+        if not isinstance(path, str):
+            raise ContextLoadError(
+                ContextLoadFailure.MANIFEST_INVALID, label, "source_roles keys must be paths"
+            )
+        if _unsafe_pattern(path):
+            raise ContextLoadError(
+                ContextLoadFailure.PATH_TRAVERSAL, label,
+                "source_roles paths must stay inside the context directory",
+            )
+        for component in path.split("/"):
+            _validate_component(component, path)
+        normalized_path = _context_label(path)
+        if normalized_path in normalized:
+            raise ContextLoadError(
+                ContextLoadFailure.DUPLICATE_PATH, path,
+                "source_roles paths duplicate after Unicode normalization",
+            )
+        normalized.add(normalized_path)
+        if not isinstance(role, str) or role not in CONTEXT_SOURCE_ROLES:
+            raise ContextLoadError(
+                ContextLoadFailure.MANIFEST_INVALID, label,
+                f"source_roles values must be one of {sorted(CONTEXT_SOURCE_ROLES)}",
+            )
+        roles[path] = role
+    return roles
 
 
 def _patterns(

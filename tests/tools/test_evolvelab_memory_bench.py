@@ -44,6 +44,43 @@ def test_budget_mismatch_rejected():
         bench.compare(configs(), {"keyword": 3, "recency": 3, "no_memory": 3})
 
 
+@pytest.mark.parametrize("name", ["no_memory", "source_calls_per_arm"])
+def test_accounting_names_cannot_be_used_as_config_names(name):
+    with pytest.raises(ValueError, match="configs"):
+        bench.compare({name: MemoryConfig()}, {name: 2, "no_memory": 2})
+
+
+def test_transfer_recency_uses_steps_after_each_family_history(monkeypatch):
+    sources = {
+        "packing": (
+            Trajectory("old", "success", 10, 0, 1, hypothesis="packing bestfit bins capacity"),
+            Trajectory("new", "success", 110, 0, 1, hypothesis="packing unrelated"),
+        ),
+        "routing": (Trajectory("route", "success", 250, 0, 1, hypothesis="routing nearest"),),
+    }
+    steps = []
+    original = bench.MemorySystem.render_prompt_section
+
+    def render(self, query, *, now_step):
+        steps.append((query, now_step))
+        return original(self, query, now_step=now_step)
+
+    monkeypatch.setattr(bench.MemorySystem, "render_prompt_section", render)
+    arm = {"mixed": MemoryConfig(weights=RetrievalWeights(3000, 0, 7000), top_k=1)}
+    result = bench.compare(arm, {"mixed": 2, "no_memory": 2}, sources=sources)
+    assert result["families"]["packing"]["mixed"]["transfer_delta"] == 0
+    assert [step for query, step in steps if query.startswith("packing")] == [111, 112, 111, 112]
+    assert [step for query, step in steps if query.startswith("routing")] == [251, 252, 251, 252]
+
+
+def test_empty_source_history_is_supported():
+    result = bench.compare({"arm": MemoryConfig()}, {"arm": 2, "no_memory": 2},
+                           sources={"packing": (), "routing": ()})
+    for family in result["families"].values():
+        assert family["source_calls_per_arm"] == 0
+        assert family["arm"]["transfer"] == family["arm"]["cold"]
+
+
 def test_irrelevant_transfer_does_not_improve_score():
     irrelevant = (Trajectory("other", "success", 0, 0, 1, hypothesis="unrelated gardening"),)
     result = bench.compare(configs(), {"keyword": 2, "recency": 2, "no_memory": 2},
@@ -95,7 +132,7 @@ def test_token_count_counts_only_rendered_memory_section():
     system.observe(Trajectory("source", "success", 0, 0, 1, hypothesis="packing bestfit"))
     section = system.render_prompt_section("packing bins capacity", now_step=2)
     count = len(bench._TOKEN.findall(section))
-    result = bench._evaluate("packing", system)
+    result = bench._evaluate("packing", system, 2)
     assert result["prompt_token_overhead"] == 2 * count
     assert result["calls"] == 2
     assert len(system.store.records()) == 1

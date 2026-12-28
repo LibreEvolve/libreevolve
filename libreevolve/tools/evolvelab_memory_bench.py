@@ -91,12 +91,12 @@ def _score(family: str, choices: Sequence[int]) -> float:
     return successes / len(choices)
 
 
-def _evaluate(family: str, system: MemorySystem | None) -> dict[str, object]:
+def _evaluate(family: str, system: MemorySystem | None, first_step: int) -> dict[str, object]:
     choices = []
     overhead = 0
     for step, _instance in enumerate(_TARGETS[family]):
         section = "" if system is None else system.render_prompt_section(
-            _QUERIES[family], now_step=2 + step
+            _QUERIES[family], now_step=first_step + step
         )
         overhead += len(_TOKEN.findall(section))
         choices.append(_choose(family, section))
@@ -115,8 +115,10 @@ def compare(
     ``budgets`` must name every configuration and ``no_memory`` and equal the
     fixed number of target proposals per family. Optional source trajectories
     replace the default fixture for each family, for controlled experiments.
+    Target steps start after the latest source step, or at zero for empty history.
+    ``no_memory`` and ``source_calls_per_arm`` are reserved result fields.
     """
-    if not configs or "no_memory" in configs or not all(
+    if not configs or {"no_memory", "source_calls_per_arm"} & configs.keys() or not all(
         isinstance(name, str) and name and isinstance(config, MemoryConfig)
         for name, config in configs.items()
     ):
@@ -142,16 +144,17 @@ def compare(
         history = tuple(source_data[family])
         if not all(isinstance(item, Trajectory) for item in history):
             raise ValueError("sources must contain trajectories")
+        first_step = max((trajectory.step for trajectory in history), default=-1) + 1
         rows: dict[str, object] = {"source_calls_per_arm": len(history),
-                                   "no_memory": _evaluate(family, None)}
+                                   "no_memory": _evaluate(family, None, first_step)}
         for name in sorted(configs):
             source = MemorySystem(configs[name])
             for trajectory in history:
                 source.observe(trajectory)
             transfer = MemorySystem.from_snapshot(source.to_snapshot())
             cold = MemorySystem(configs[name])
-            cold_result = _evaluate(family, cold)
-            transfer_result = _evaluate(family, transfer)
+            cold_result = _evaluate(family, cold, first_step)
+            transfer_result = _evaluate(family, transfer, first_step)
             rows[name] = {"cold": cold_result, "transfer": transfer_result,
                           "transfer_delta": transfer_result["score"] - cold_result["score"]}
         families[family] = rows

@@ -1,6 +1,7 @@
 """Invented records for matrix reporting contracts; no result is certified."""
 
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
@@ -76,3 +77,11 @@ def test_readers_do_not_mutate_input():
     before = deepcopy(record)
     mr.sweep_space_from_record(record)
     assert record == before
+
+
+def test_roadmap_retains_matrix_readers_and_witness_export():
+    roadmap = (Path(__file__).resolve().parents[2] / "docs" / "roadmap.md").read_text(encoding="utf-8")
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    assert "problems/benchmarks/matrix_results.py" in benchmarks
+    assert "tools.witness_export.export_witness" in benchmarks
+    assert not any(marker in benchmarks for marker in ("<<<<<<<", "=======", ">>>>>>>"))

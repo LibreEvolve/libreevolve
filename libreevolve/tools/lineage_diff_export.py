@@ -32,6 +32,7 @@ from libreevolve.core.mutation_operators import CROSSOVER_DECISION_METADATA_KEY,
 from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
 from libreevolve.core.prompt_context_snapshot import PROGRAM_ROLE_PARENT, PROMPT_CONTEXT_SNAPSHOT_SCHEMA
 from libreevolve.core.proposal_lineage import lineage_from_history_record
+from libreevolve.problems.loader import SeedValidationCode
 from libreevolve.tools.evotrace import EDIT_TAXONOMY_VERSION, classify_edit
 
 SCHEMA = "libreevolve.lineage_diff_export.v1"
@@ -97,10 +98,56 @@ def _check_seed_inventory(seed: dict, files: dict[str, str]) -> None:
             raise LineageExportError(f"conflicting primary source file for {seed['id']!r}")
 
 
-def _check_workspace(row: dict, files: dict[str, str]) -> None:
+def _manifest_seed_source(seed: dict, manifest: dict) -> dict:
+    sources = _object(manifest.get("problem")).get("seed_sources")
+    metadata = _object(seed.get("metadata"))
+    validation = _object(metadata.get("seed_validation"))
+    index = metadata.get("seed_index", validation.get("seed_index"))
+    if not isinstance(sources, list) or not sources or index is None:
+        return {}
+    if type(index) is not int or not 0 <= index < len(sources):
+        raise LineageExportError(f"invalid seed index for {seed['id']!r}")
+    source = _object(sources[index])
+    for record in (validation, source):
+        recorded = record.get("seed_index", index)
+        if type(recorded) is not int or recorded != index:
+            raise LineageExportError(f"conflicting seed index for {seed['id']!r}")
+    return source
+
+
+def _seed_workspace_digests(seed: dict, manifest: dict) -> list[str]:
+    metadata = _object(seed.get("metadata"))
+    validation = _object(metadata.get("seed_validation"))
+    proposal = _object(metadata.get("proposal_lineage"))
+    pins = []
+    if "pinned_workspace_sha256" in validation:
+        pins.append(validation["pinned_workspace_sha256"])
+    if proposal.get("seed_digest") is not None:
+        pins.append(proposal["seed_digest"])
+    # A seed policy can also record the load-time pin in both source records.
+    for source in (metadata, _manifest_seed_source(seed, manifest)):
+        if "seed_sha256" in source:
+            pins.append(source["seed_sha256"])
+
+    observed = validation.get("observed_workspace_sha256")
+    if validation.get("code") == SeedValidationCode.WORKSPACE_MUTATED.value:
+        # The pin describes the original seed. Only the observation describes
+        # the changed workspace saved after evaluation.
+        if observed is None or observed in pins:
+            raise LineageExportError(f"conflicting mutated workspace evidence for {seed['id']!r}")
+        for pin in pins:
+            if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin) or pin != pins[0]:
+                raise LineageExportError(f"invalid original workspace pin for {seed['id']!r}")
+        return [observed]
+    if observed is not None:
+        pins.append(observed)
+    return pins
+
+
+def _check_workspace(row: dict, files: dict[str, str], manifest: dict) -> None:
     metadata = _object(row.get("metadata"))
     evaluation_metadata = _object(_object(row.get("evaluation")).get("metadata"))
-    digests = []
+    digests = _seed_workspace_digests(row, manifest) if row.get("parent_id") is None else []
     for container in (metadata, evaluation_metadata):
         cache = _object(container.get("evaluation_cache"))
         if (cache.get("schema") == "libreevolve.evaluation_cache_record.v1"
@@ -333,7 +380,7 @@ def build_export(run_dir: str | Path) -> dict:
         _check_lineage(row, ids)
         ids.append(row["id"])
         files = _sources(row)
-        _check_workspace(row, files)
+        _check_workspace(row, files, manifest)
         _check_scores(row)
         sources.append(files)
     _check_seed_inventory(chain[0], sources[0])

@@ -80,9 +80,18 @@ inspiration links. Duplicate IDs, cycles, missing ancestors, inconsistent
 lineage and missing saved source stop the export. Recorded ancestor lists,
 root IDs, seed status, archive admission IDs and primary parents in v1 prompt
 snapshots and crossover records must agree with the reconstructed chain.
-When both are recorded, the proposal seed digest must match the pinned
-workspace digest. Versioned rows must include a saved file map and identify
-its primary file. When both `code` and a file map are saved, `code` must
+
+The exporter checks recorded seed digests even without a cache record or
+file inventory. It hashes the saved primary path, text files and static file
+metadata. The observed digest, validation pin, proposal `seed_digest` and
+`seed_sha256` in history and the manifest entry identified by `seed_index`
+must match that hash when supplied. If validation records
+`seed_workspace_mutated`, the original pins must agree with each other and
+differ from the required observed digest. The saved workspace must match
+that observation.
+
+Versioned rows must include a saved file map and identify its primary file.
+When both `code` and a file map are saved, `code` must
 match the primary file (defaulting to `main.py` for unversioned rows without
 a primary). Only unversioned rows can fall back to `code` alone.
 The seed's recorded file list, file count and primary file must agree with

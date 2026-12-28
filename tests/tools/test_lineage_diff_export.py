@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.database import _validator_execution_policy
 from libreevolve.core.evaluator import _validator_boundary_metadata
 from libreevolve.core.export_validator_boundary import (
@@ -11,6 +12,7 @@ from libreevolve.core.mutation_operators import CROSSOVER_DECISION_SCHEMA
 from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
 from libreevolve.core.prompt_context_snapshot import PROMPT_CONTEXT_SNAPSHOT_SCHEMA
 from libreevolve.core.proposal_lineage import PROPOSAL_LINEAGE_SCHEMA
+from libreevolve.problems.abstractions import workspace_sha256
 from libreevolve.tools.lineage_diff_export import (
     LineageExportError,
     _delta,
@@ -29,10 +31,12 @@ def row(pid, parent, generation, files, fitness=1.0, metrics=None):
             "metadata": {"validator_boundary": _validator_boundary_metadata("host")}}}
 
 
-def saved(tmp_path, rows, winner="win"):
+def saved(tmp_path, rows, winner="win", *, seed_sources=None):
     policy = _validator_execution_policy("host")
     manifest = {"policies": {"validator_execution": policy},
                 "runtime": {"best_artifact_export": {"status": "completed"}}}
+    if seed_sources is not None:
+        manifest["problem"] = {"seed_sources": seed_sources}
     path = tmp_path / "manifest.json"
     history = tmp_path / "history.jsonl"
     path.write_text(json.dumps(manifest), encoding="utf-8")
@@ -170,21 +174,122 @@ def test_primary_parent_evidence(tmp_path, recorded, source):
 
 
 def test_seed_digest_evidence_is_optional_but_must_agree(tmp_path):
-    seed = row("win", None, 0, {"x": "a"})
+    workspace = CandidateWorkspace({"main.py": "a"})
+    digest = workspace_sha256(workspace)
+    seed = row("win", None, 0, workspace.files)
     proposal = seed["metadata"]["proposal_lineage"] = {
         "schema": PROPOSAL_LINEAGE_SCHEMA, "program_id": "win", "generation": 0,
-        "candidate_type": "seed", "root_seed_id": "win", "seed_digest": "a" * 64,
+        "candidate_type": "seed", "root_seed_id": "win", "seed_digest": digest,
     }
     run = tmp_path / "run"
     run.mkdir()
     assert build_export(saved(run, [seed]))["lineage"] == ["win"]
     seed["metadata"]["seed_validation"] = {"pinned_workspace_sha256": proposal.pop("seed_digest")}
     assert build_export(saved(run, [seed]))["lineage"] == ["win"]
-    proposal["seed_digest"] = "a" * 64
+    proposal["seed_digest"] = digest
     assert build_export(saved(run, [seed]))["lineage"] == ["win"]
     proposal["seed_digest"] = "b" * 64
     out = tmp_path / "private"
     with pytest.raises(LineageExportError, match="seed_digest"):
+        write_export(saved(run, [seed]), out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("evidence", ["validation", "pin", "observed", "proposal", "source", "manifest"])
+def test_seed_workspace_digest_without_cache_or_inventory(tmp_path, evidence):
+    workspace = CandidateWorkspace({"app.py": "import helper", "helper.py": "# café",
+                                    "data.bin": b"fixture"}, primary_file="app.py")
+    digest = workspace_sha256(workspace)
+    seed = row("seed", None, 0, dict(workspace.files))
+    seed.update(primary_file=workspace.primary_file, static_files=list(workspace.static_files))
+    metadata = seed["metadata"]
+    sources = None
+    if evidence == "validation":
+        metadata["seed_validation"] = {"code": "seed_valid", "pinned_workspace_sha256": digest,
+                                       "observed_workspace_sha256": digest}
+    elif evidence in ("pin", "observed"):
+        field = "pinned_workspace_sha256" if evidence == "pin" else "observed_workspace_sha256"
+        metadata["seed_validation"] = {field: digest}
+    elif evidence == "proposal":
+        metadata["proposal_lineage"] = {
+            "schema": PROPOSAL_LINEAGE_SCHEMA, "program_id": "seed", "generation": 0,
+            "seed_digest": digest,
+        }
+    elif evidence == "source":
+        metadata["seed_sha256"] = digest
+    else:
+        metadata["seed_index"] = 1
+        sources = [{"seed_index": 0, "seed_sha256": "0" * 64},
+                   {"seed_index": 1, "seed_sha256": digest}]
+
+    run = tmp_path / "run"
+    run.mkdir()
+    rows = [seed, row("win", "seed", 1, workspace.files)]
+    saved(run, rows, seed_sources=sources)
+    assert build_export(run)["steps"][0]["files"] == []
+    del seed["files"]["helper.py"]
+    (run / "history.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="workspace"):
+        write_export(run, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("location", ["metadata", "validation", "manifest"])
+def test_seed_pin_requires_consistent_index(tmp_path, location):
+    workspace = CandidateWorkspace({"main.py": "x = 1"})
+    seed = row("win", None, 0, workspace.files)
+    source = {"seed_index": 0, "seed_sha256": workspace_sha256(workspace)}
+    validation = {"seed_index": 0}
+    seed["metadata"]["seed_validation"] = validation
+    assert build_export(saved(tmp_path, [seed], seed_sources=[source]))["winner_id"] == "win"
+    records = {"metadata": seed["metadata"], "validation": validation, "manifest": source}
+    seed["metadata"]["seed_index"] = 0
+    records[location]["seed_index"] = 1
+    with pytest.raises(LineageExportError, match="seed index"):
+        build_export(saved(tmp_path, [seed], seed_sources=[source]))
+
+
+@pytest.mark.parametrize("damage", [
+    "source", "missing_observation", "same_pin", "unmarked", "cache", "conflicting_pin", "malformed_pin",
+])
+def test_mutated_seed_uses_observed_workspace(tmp_path, damage):
+    from libreevolve.problems.loader import SeedPin, classify_seed
+
+    original = CandidateWorkspace({"main.py": "x = 1"})
+    changed = CandidateWorkspace({"main.py": "x = 2"})
+    pin = SeedPin.from_workspace(0, original)
+    seed = row("win", None, 0, dict(changed.files))
+    validation = classify_seed(pin, workspaces_after=[changed], evaluation=seed["evaluation"],
+                               metrics={}, fitness=1, declared_metrics=[], valid_threshold=0).to_record()
+    proposal = {"schema": PROPOSAL_LINEAGE_SCHEMA, "program_id": "win", "generation": 0,
+                "seed_digest": pin.sha256}
+    seed["metadata"].update(seed_validation=validation, proposal_lineage=proposal, seed_sha256=pin.sha256)
+    run = tmp_path / "run"
+    run.mkdir()
+    assert build_export(saved(run, [seed]))["lineage"] == ["win"]
+
+    if damage == "source":
+        seed["files"] = original.files
+    elif damage == "missing_observation":
+        del validation["observed_workspace_sha256"]
+    elif damage == "same_pin":
+        seed["files"] = original.files
+        validation["observed_workspace_sha256"] = pin.sha256
+    elif damage == "unmarked":
+        validation["code"] = "seed_valid"
+    elif damage == "conflicting_pin":
+        seed["metadata"]["seed_sha256"] = "0" * 64
+    elif damage == "malformed_pin":
+        validation["pinned_workspace_sha256"] = "bad"
+        proposal["seed_digest"] = "bad"
+        seed["metadata"]["seed_sha256"] = "bad"
+    else:
+        seed["metadata"]["evaluation_cache"] = {
+            "schema": "libreevolve.evaluation_cache_record.v1", "workspace_sha256": pin.sha256,
+        }
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="workspace"):
         write_export(saved(run, [seed]), out)
     assert not out.exists()
 
@@ -551,7 +656,6 @@ def test_legacy_primary_defaults_to_main_when_code_and_files_are_saved(tmp_path)
     ("metadata", 1, "digest"),
 ])
 def test_current_workspace_digest(tmp_path, evidence, index, damage):
-    from libreevolve.core.candidate import CandidateWorkspace
     from libreevolve.core.database import DUPLICATE_WORK_LINEAGE_SCHEMA
     from libreevolve.core.loop import _workspace_sha256
 

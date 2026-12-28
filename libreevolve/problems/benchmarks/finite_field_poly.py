@@ -221,11 +221,20 @@ def verify_polynomial(
     if not isinstance(coefficients, Sequence) or isinstance(coefficients, (str, bytes, bytearray)):
         return invalid("coefficients must be a sequence")
     try:
+        if isinstance(coefficients, memoryview) and coefficients.ndim != 1:
+            return invalid("coefficients must be one-dimensional")
         length = len(coefficients)
+    except ValueError:
+        return invalid("coefficients must be readable")
     except OverflowError:
         return invalid("degree must be between 1 and 31")
     if not 2 <= length <= 32:
         return invalid("degree must be between 1 and 31")
+    if isinstance(coefficients, memoryview):
+        try:
+            coefficients = coefficients.tolist()
+        except NotImplementedError:
+            return invalid("unsupported coefficient format")
     if any(type(c) is not int or not 0 <= c < p for c in coefficients):
         return invalid("coefficients must be canonical integers in the field")
     if coefficients[-1] != 1:

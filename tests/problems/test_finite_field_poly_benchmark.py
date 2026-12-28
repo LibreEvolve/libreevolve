@@ -25,6 +25,8 @@ def test_issue_examples_and_eligibility():
     ([True, 1], 2, False), ([1.0, 1], 2, False),
     ([1] * 33, 2, False), ([1, 1], True, False),
     (range(2**100), 2, False),
+    (memoryview(bytes(1)).cast("B", shape=[]), 2, False),
+    (memoryview(bytes(4)).cast("B", shape=[2, 2]), 2, False),
     ([1, 1], 7, False), ([1, 1], 2, 1),
     ("11", 2, False), (None, 2, False),
 ])
@@ -32,6 +34,21 @@ def test_malformed_inputs(coefficients, p, require):
     result = verify_polynomial(coefficients, p, require_primitive=require)
     assert result.status == "invalid_input"
     assert not result.eligible and result.weight is None and result.diagnostic
+
+
+def test_unreadable_memoryviews():
+    from ctypes import c_int
+
+    released = memoryview(bytes(2))
+    released.release()
+    for view in (released, memoryview((c_int * 2)(1, 1))):
+        result = verify_polynomial(view, 2)
+        assert result.status == "invalid_input"
+        assert not result.eligible and result.weight is None and result.diagnostic
+
+
+def test_flat_integer_memoryview():
+    assert verify_polynomial(memoryview(bytes([1, 1])), 2) == verify_polynomial([1, 1], 2)
 
 
 def test_oversized_sequence_has_degree_diagnostic():

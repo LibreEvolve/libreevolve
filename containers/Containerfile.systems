@@ -1,0 +1,32 @@
+# Supply BASE_IMAGE as a verified Debian-compatible image reference ending in
+# @sha256:<64 lowercase hex digits>. For systems_cpp_rust supply exact apt
+# versions GCC_VERSION, GXX_VERSION, MAKE_VERSION, RUSTC_VERSION and
+# CARGO_VERSION. For rtl_verilog supply IVERILOG_VERSION and YOSYS_VERSION.
+# Select the desired final stage with --target. Versions must exist in the
+# base's configured apt repositories. Transitive dependencies and repository
+# state are not locked by these direct pins.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE} AS systems_cpp_rust
+ARG BASE_IMAGE
+ARG GCC_VERSION
+ARG GXX_VERSION
+ARG MAKE_VERSION
+ARG RUSTC_VERSION
+ARG CARGO_VERSION
+RUN : "${BASE_IMAGE:?}" "${GCC_VERSION:?}" "${GXX_VERSION:?}" "${MAKE_VERSION:?}" "${RUSTC_VERSION:?}" "${CARGO_VERSION:?}" \
+    && printf '%s\n' "$BASE_IMAGE" | grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$' \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends "gcc=${GCC_VERSION}" "g++=${GXX_VERSION}" "make=${MAKE_VERSION}" "rustc=${RUSTC_VERSION}" "cargo=${CARGO_VERSION}" \
+    && rm -rf /var/lib/apt/lists/*
+USER 65534:65534
+
+FROM ${BASE_IMAGE} AS rtl_verilog
+ARG BASE_IMAGE
+ARG IVERILOG_VERSION
+ARG YOSYS_VERSION
+RUN : "${BASE_IMAGE:?}" "${IVERILOG_VERSION:?}" "${YOSYS_VERSION:?}" \
+    && printf '%s\n' "$BASE_IMAGE" | grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$' \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends "iverilog=${IVERILOG_VERSION}" "yosys=${YOSYS_VERSION}" \
+    && rm -rf /var/lib/apt/lists/*
+USER 65534:65534

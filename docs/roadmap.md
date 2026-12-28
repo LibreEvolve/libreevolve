@@ -319,6 +319,8 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  An exact rational 2D star-discrepancy utility supports up to 64 points;
+  a runnable low-discrepancy example is not yet bundled.
   A standalone cache-policy simulator supports set-associative traces and a
   reference LRU policy. A runnable cache benchmark is still planned.
   The standalone binary codebook verifier checks exact Hamming distances and

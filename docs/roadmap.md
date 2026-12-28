@@ -462,6 +462,9 @@ offline tests and the "Available today" lists are updated.
   It is not integrated into the optimization workflow or a held-out evaluator.
 - Available today: the offline Kuhn poker oracle scores supplied strategies and
   reports payoffs, best-response values, NashConv and exploitability.
+- Available today: `problems/benchmarks/vehicle_routing.py` checks supplied
+  multi-depot tours for capacity, time windows and one visit per customer.
+  Search, scoring and holdout maps remain planned.
 - Available today: the standalone DNA consensus scorer reports exact edit
   distance, bounded accuracy and a capped Phred-like score. Separate synthetic
   training and held-out fixtures provide aligned reads and quality scores.

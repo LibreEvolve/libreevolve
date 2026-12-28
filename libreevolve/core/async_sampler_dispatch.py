@@ -198,8 +198,8 @@ class ControllerSamplerDispatcher:
         """Pull requests on the caller thread as queue and backlog space opens.
 
         Use finite inputs. The ordered result list retains all requests.
-        If iteration fails, shutdown cancels queued work and waits for running
-        calls. Overlapping batches on this dispatcher are rejected.
+        If iteration or submission fails, the controller cancels queued work
+        and shutdown waits for running calls. Overlapping batches are rejected.
         Concurrent close drains accepted requests. The caller checks for
         exhaustion and raises RuntimeError if another request was rejected.
         """
@@ -212,7 +212,7 @@ class ControllerSamplerDispatcher:
         finally:
             self._batch_lock.release()
 
-    def _run_batch(self, iterator: Iterator[SamplerRequest]) -> list[SamplerOutcome]:
+    def _run_batch(self, iterator: Iterator[SamplerRequest | Exception]) -> list[SamplerOutcome]:
         # A single outstanding demand lets the caller run arbitrary
         # iterator code without blocking the loop or its shutdown.
         demand: SimpleQueue[bool] = SimpleQueue()
@@ -245,9 +245,11 @@ class ControllerSamplerDispatcher:
         outcomes = self._result(batch)
         # Shutdown can interrupt a pull or a capacity wait. Check for one
         # rejected item on the caller thread only, after accepted work drains.
+        if pulled == len(outcomes) and not isinstance(request, Exception):
+            request = next(iterator, None)
         if isinstance(request, Exception):
-            raise request  # close interrupted delivery of the producer error
-        if pulled > len(outcomes) or next(iterator, None) is not None:
+            raise request
+        if request is not None:
             raise RuntimeError("sampler dispatcher is closed")
         return outcomes
 

@@ -618,16 +618,26 @@ def test_interval_overlap_summary_counts_strict_overlap_only():
         interval_overlap_summary([(0.0, float("inf"))])
 
 
-def test_sample_all_surfaces_submission_errors_without_hanging():
+@pytest.mark.parametrize("accepted", [1, 2])
+def test_sample_all_surfaces_submission_errors_without_hanging(accepted):
     async def scenario():
-        async with AsyncLLMSamplerController([FakeLLM("a")], queue_capacity=1) as controller:
-            with pytest.raises(ValueError, match="duplicate request_id"):
-                await asyncio.wait_for(
-                    controller.sample_all([_request(0), _request(0, "other")]), WAIT
-                )
-            return await controller.collect(wait=True)
+        gate = threading.Event()
+        llm = FakeLLM("a", gates={"p0": gate})
+        requests = [_request(i) for i in range(accepted)]
+        async with AsyncLLMSamplerController([llm], queue_capacity=accepted) as controller:
+            try:
+                with pytest.raises(ValueError, match="duplicate request_id"):
+                    await controller.sample_all([*requests, _request(0, "other")])
+                assert controller.snapshot()["queue"]["queued_count"] == accepted - 1
+            finally:
+                gate.set()
+            outcomes = await controller.collect(wait=True)
+            if len(outcomes) < accepted:
+                outcomes.extend(await controller.collect(wait=True))
+            assert [outcome.request for outcome in outcomes] == requests
+            assert all(outcome.status == STATUS_SUCCEEDED for outcome in outcomes)
 
-    assert [outcome.request_id for outcome in asyncio.run(scenario())] == ["req-0"]
+    asyncio.run(asyncio.wait_for(scenario(), WAIT))
 
 
 @pytest.mark.parametrize("iteration_error", [False, True], ids=["budget", "iteration"])

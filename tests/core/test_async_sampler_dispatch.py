@@ -1155,3 +1155,50 @@ def test_dispatcher_closes_retained_iterator_on_rejection():
     with pytest.raises(ValueError, match="duplicate"):
         dispatch.sample_all(source)
     assert closed == [threading.get_ident()]
+
+
+@pytest.mark.parametrize(
+    ("rejected", "error", "message"),
+    [
+        (SamplerRequest("a", "duplicate"), ValueError, "duplicate request_id"),
+        (SamplerRequest("c", "over budget"), RuntimeError, "budget exhausted"),
+        (None, ValueError, "request must be a SamplerRequest"),
+    ],
+)
+def test_rejection_cancels_queue_before_iterator_cleanup(rejected, error, message):
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+    cleanup = []
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            calls.append(prompt)
+            started.set()
+            assert release.wait(timeout=5)
+            return prompt, 0
+
+    dispatch = ControllerSamplerDispatcher(
+        Sampler, worker_count=1, queue_capacity=3, max_calls_by_role={"mutation": 2}
+    )
+
+    def requests():
+        try:
+            yield SamplerRequest("a", "running")
+            assert started.wait(timeout=5)
+            yield SamplerRequest("b", "queued")
+            yield rejected
+        finally:
+            # Let the worker finish before dispatcher shutdown can cancel anything.
+            release.set()
+            _wait_for_count(dispatch, "finished_count", 2)
+            cleanup.append(threading.get_ident())
+
+    with pytest.raises(error, match=message):
+        dispatch.sample_all(requests())
+    assert cleanup == [threading.get_ident()]
+    assert calls == ["running"]
+    report = dispatch.controller_report()
+    assert report["status_counts"]["cancelled"] == 1
+    assert report["status_counts"]["succeeded"] == 1
+    assert report["validation"]["ok"]

@@ -209,7 +209,9 @@ def _request_telemetry(request: SamplerRequest) -> dict[str, Any]:
     }
 
 
-def _batch_requests(requests: Iterable[SamplerRequest]) -> Generator[SamplerRequest, None, None]:
+def _batch_requests(
+    requests: Iterable[SamplerRequest],
+) -> Generator[SamplerRequest | Exception, None, None]:
     # Defer even iter(requests) to the producer. Only exhaustion may signal EOF.
     source = iter(requests)
     exhausted = False
@@ -223,6 +225,10 @@ def _batch_requests(requests: Iterable[SamplerRequest]) -> Generator[SamplerRequ
             if not isinstance(request, SamplerRequest):
                 raise ValueError("request must be a SamplerRequest")
             yield request
+    except Exception as exc:
+        # Keep the source suspended until the loop has handled the failure.
+        # Its close() may unblock a worker with more requests queued.
+        yield exc
     finally:
         # Close even caller-retained iterators, preserving any earlier error.
         try:
@@ -237,7 +243,7 @@ def _batch_requests(requests: Iterable[SamplerRequest]) -> Generator[SamplerRequ
 _PullResult = SamplerRequest | Exception | None
 
 
-def _next_request(iterator: Iterator[SamplerRequest]) -> _PullResult:
+def _next_request(iterator: Iterator[SamplerRequest | Exception]) -> _PullResult:
     # Carry ordinary producer errors back to the loop so it can check for
     # ordered backend cancellations before propagating the error.
     try:
@@ -1166,6 +1172,14 @@ class AsyncLLMSamplerController:
             while self._outstanding():
                 outcomes.extend(await self.collect(wait=True))
             return outcomes
+        except BaseException:
+            if dispatcher_owned:
+                # The caller closes the iterator before starting shutdown.
+                # Stop queued calls before that cleanup can release a worker.
+                async with condition:
+                    self._cancel_queued()
+                    condition.notify_all()
+            raise
         finally:
             self._batch_owner = None
             self._dispatcher_head = None

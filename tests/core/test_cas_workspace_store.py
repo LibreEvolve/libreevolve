@@ -10,6 +10,27 @@ from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.cas_store import CASWorkspaceStore
 
 
+requires_cas_filesystem = pytest.mark.skipif(
+    not (
+        all(hasattr(os, flag) for flag in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))
+        and {os.open, os.mkdir, os.link, os.unlink} <= os.supports_dir_fd
+    ),
+    reason="CAS requires no-follow and descriptor-relative filesystem operations",
+)
+
+
+def test_unsupported_directory_descriptors(tmp_path, monkeypatch):
+    # Exercise the native Windows error path on POSIX as well.
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    store = CASWorkspaceStore(tmp_path / "run")
+    with pytest.raises(NotImplementedError, match="directory descriptors"):
+        store.save(CandidateWorkspace.from_code("hello"))
+    with pytest.raises(NotImplementedError, match="directory descriptors"):
+        store.load("0" * 64)
+    assert not store.run_dir.exists()
+
+
+@requires_cas_filesystem
 def test_round_trip_and_legacy_workspace(tmp_path):
     workspace = CandidateWorkspace(
         {"src/é.py": "print('雪')\r\n", "copy.txt": "print('雪')\r\n", "asset.bin": b"\x00\xff"},
@@ -42,6 +63,7 @@ def test_invalid_keys(tmp_path, key):
         CASWorkspaceStore(tmp_path).load(key)
 
 
+@requires_cas_filesystem
 def test_corrupt_and_missing_objects_and_index(tmp_path):
     store = CASWorkspaceStore(tmp_path)
     workspace = CandidateWorkspace.from_code("value")
@@ -61,6 +83,7 @@ def test_corrupt_and_missing_objects_and_index(tmp_path):
         store.load(key)
 
 
+@requires_cas_filesystem
 def test_concurrent_saves(tmp_path):
     store = CASWorkspaceStore(tmp_path)
     workspace = CandidateWorkspace({"main.py": "abc", "x": b"\x00\xff"})
@@ -71,6 +94,7 @@ def test_concurrent_saves(tmp_path):
     assert len(list((tmp_path / "objects").iterdir())) == 2
 
 
+@requires_cas_filesystem
 def test_storage_reduction_for_hundred_snapshots(tmp_path):
     store = CASWorkspaceStore(tmp_path)
     original = 0
@@ -89,6 +113,7 @@ def test_storage_reduction_for_hundred_snapshots(tmp_path):
     assert all(store.load(key).code.endswith(f"# {i}\n") for i, key in enumerate(keys))
 
 
+@requires_cas_filesystem
 def test_index_entries_are_validated_even_when_index_digest_matches(tmp_path):
     store = CASWorkspaceStore(tmp_path)
     key = store.save(CandidateWorkspace.from_code("hello"))
@@ -113,6 +138,7 @@ def test_index_entries_are_validated_even_when_index_digest_matches(tmp_path):
         store.load(put_index(index))
 
 
+@requires_cas_filesystem
 def test_failed_atomic_creation_cleans_temporary_file(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path)
 
@@ -133,6 +159,7 @@ def _write_index(root, index):
     return key
 
 
+@requires_cas_filesystem
 @pytest.mark.parametrize("count,size", [(256, 1), (1, 2_000_001), (6, 2_000_000)])
 def test_oversized_static_manifest_rejected_before_object_reads(tmp_path, monkeypatch, count, size):
     store = CASWorkspaceStore(tmp_path)
@@ -154,6 +181,7 @@ def test_oversized_static_manifest_rejected_before_object_reads(tmp_path, monkey
         store.load(key)
 
 
+@requires_cas_filesystem
 def test_text_limits_checked_while_loading(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path)
     key = store.save(CandidateWorkspace.from_code("hello"))
@@ -175,6 +203,7 @@ def test_text_limits_checked_while_loading(tmp_path, monkeypatch):
     assert len(reads) == 2
 
 
+@requires_cas_filesystem
 def test_index_limit_counts_encoded_bytes_before_writes(tmp_path, monkeypatch):
     workspace = CandidateWorkspace({"雪.py": "hello"}, primary_file="雪.py")
     store = CASWorkspaceStore(tmp_path / "run")
@@ -193,6 +222,7 @@ def test_index_limit_counts_encoded_bytes_before_writes(tmp_path, monkeypatch):
     assert not other.run_dir.exists()
 
 
+@requires_cas_filesystem
 @pytest.mark.parametrize("directory", ["objects", "indexes"])
 def test_corrupt_entry_reads_are_bounded(tmp_path, monkeypatch, directory):
     store = CASWorkspaceStore(tmp_path)
@@ -232,6 +262,7 @@ def test_corrupt_entry_reads_are_bounded(tmp_path, monkeypatch, directory):
     assert read_sizes == [limit + 1]
 
 
+@requires_cas_filesystem
 def test_text_file_byte_ceiling_before_object_read(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path)
     key = store.save(CandidateWorkspace.from_code("hello"))
@@ -249,6 +280,7 @@ def test_text_file_byte_ceiling_before_object_read(tmp_path, monkeypatch):
         store.load(key)
 
 
+@requires_cas_filesystem
 def test_decoded_text_limit_and_multibyte_boundary(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path)
     good = store.save(CandidateWorkspace.from_code("😀" * 4))
@@ -266,6 +298,7 @@ def _symlink(path, target):
         pytest.skip(f"Cannot create symlinks: {exc}")
 
 
+@requires_cas_filesystem
 @pytest.mark.parametrize("directory", ["parent", "run", "run/objects", "run/indexes"])
 def test_linked_store_directory_rejects_reads_and_redirected_writes(tmp_path, directory):
     parent = tmp_path / "parent"
@@ -283,6 +316,7 @@ def test_linked_store_directory_rejects_reads_and_redirected_writes(tmp_path, di
         store.load(key)
 
 
+@requires_cas_filesystem
 @pytest.mark.parametrize("directory", ["objects", "indexes"])
 @pytest.mark.parametrize("kind", ["matching link", "dangling link", "hard link", "directory"])
 def test_reject_unsafe_digest_entries(tmp_path, directory, kind):
@@ -307,6 +341,7 @@ def test_reject_unsafe_digest_entries(tmp_path, directory, kind):
         store.save(workspace)
 
 
+@requires_cas_filesystem
 def test_reject_junction_before_creating_objects(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path / "run")
     store.run_dir.mkdir()
@@ -316,6 +351,7 @@ def test_reject_junction_before_creating_objects(tmp_path, monkeypatch):
     assert not list(store.run_dir.iterdir())
 
 
+@requires_cas_filesystem
 def test_concurrent_publication_finishes_before_reuse(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path)
     workspace = CandidateWorkspace.from_code("hello")
@@ -330,6 +366,7 @@ def test_concurrent_publication_finishes_before_reuse(tmp_path, monkeypatch):
     assert not temporary.exists()
 
 
+@requires_cas_filesystem
 def test_reject_extra_link_created_during_publication(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path / "run")
     link = os.link
@@ -345,6 +382,7 @@ def test_reject_extra_link_created_during_publication(tmp_path, monkeypatch):
     assert not list((store.run_dir / "objects").glob(".tmp-*"))
 
 
+@requires_cas_filesystem
 @pytest.mark.parametrize("directory", ["objects", "indexes"])
 def test_directory_swap_before_temp_creation(tmp_path, monkeypatch, directory):
     store = CASWorkspaceStore(tmp_path / "run")
@@ -368,6 +406,7 @@ def test_directory_swap_before_temp_creation(tmp_path, monkeypatch, directory):
     assert not list(moved.glob(".tmp-*"))
 
 
+@requires_cas_filesystem
 @pytest.mark.parametrize("directory", ["objects", "indexes"])
 def test_read_stays_in_open_directory(tmp_path, monkeypatch, directory):
     store = CASWorkspaceStore(tmp_path / "run")
@@ -390,6 +429,8 @@ def test_read_stays_in_open_directory(tmp_path, monkeypatch, directory):
     assert folder.is_symlink()
 
 
+@requires_cas_filesystem
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires FIFOs")
 def test_check_opened_file_type(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path)
     key = store.save(CandidateWorkspace.from_code("hello"))
@@ -408,6 +449,7 @@ def test_check_opened_file_type(tmp_path, monkeypatch):
         store.load(key)
 
 
+@requires_cas_filesystem
 def test_shared_temp_rejected_before_write(tmp_path, monkeypatch):
     store = CASWorkspaceStore(tmp_path / "run")
     outside = tmp_path / "outside"
@@ -424,3 +466,33 @@ def test_shared_temp_rejected_before_write(tmp_path, monkeypatch):
         store.save(CandidateWorkspace.from_code("hello"))
     assert outside.read_bytes() == b""
     assert not list((store.run_dir / "objects").iterdir())
+
+
+@requires_cas_filesystem
+@pytest.mark.parametrize("directory", ["run", "objects"])
+@pytest.mark.parametrize("rotate_after", ["objects", "indexes"])
+@pytest.mark.parametrize("replace", [False, True])
+def test_directory_rotation_during_save(tmp_path, monkeypatch, directory, rotate_after, replace):
+    store = CASWorkspaceStore(tmp_path / "run")
+    folder = store.run_dir if directory == "run" else store.run_dir / "objects"
+    moved = tmp_path / "moved"
+    put = store._put
+
+    def rotate_after_put(*args):
+        digest = put(*args)
+        if args[-2] == rotate_after:
+            folder.rename(moved)
+            if replace:
+                folder.mkdir()
+        return digest
+
+    monkeypatch.setattr(store, "_put", rotate_after_put)
+    with pytest.raises(ValueError, match="directory changed"):
+        store.save(CandidateWorkspace.from_code("hello"))
+    assert moved.is_dir()
+    if replace:
+        assert not list(folder.iterdir())
+    else:
+        assert not folder.exists()
+    if rotate_after == "objects":
+        assert not (store.run_dir / "indexes").exists()

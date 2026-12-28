@@ -50,9 +50,10 @@ class CASWorkspaceStore:
         self.run_dir = Path(run_dir)
 
     @contextmanager
-    def _folder(self, directory: str, *, create: bool = False) -> Iterator[int]:
+    def _folder(
+        self, directory: str = "", *, create: bool = False, run_fd: int | None = None
+    ) -> Iterator[int]:
         """Pin each parent until its child has been opened without following links."""
-        path = self.run_dir / directory
         if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
             raise NotImplementedError("CAS requires no-follow directory descriptors")
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -65,11 +66,17 @@ class CASWorkspaceStore:
                     raise ValueError("CAS path contains a link or non-directory") from exc
                 raise
 
-        root = path.anchor or "."
-        fd = os.open(root, flags)
+        if run_fd is None:
+            path = self.run_dir / directory
+            current = Path(path.anchor or ".")
+            parts = path.relative_to(current).parts
+            fd = os.open(current, flags)
+        else:
+            current = self.run_dir
+            parts = (directory,)
+            fd = os.dup(run_fd)
         try:
-            current = Path(root)
-            for part in path.relative_to(root).parts:
+            for part in parts:
                 current /= part
                 if hasattr(current, "is_junction") and current.is_junction():
                     raise ValueError("CAS path contains a link")
@@ -125,19 +132,23 @@ class CASWorkspaceStore:
             raise ValueError(f"Corrupt {directory} entry: {digest}")
         return data
 
-    def _put(self, directory: str, data: bytes) -> str:
+    def _put(self, folder: int, directory: str, data: bytes) -> str:
         digest = _digest(data)
-        with self._folder(directory, create=True) as folder:
-            try:
-                self._read_at(folder, directory, digest, len(data))
-            except FileNotFoundError:
-                self._publish(folder, digest, data)
-                self._read_at(folder, directory, digest, len(data))
-            # A renamed folder is safe to use but may no longer be reachable.
-            with self._folder(directory) as current:
-                if not os.path.samestat(os.fstat(folder), os.fstat(current)):
-                    raise ValueError("CAS directory changed during save")
+        try:
+            self._read_at(folder, directory, digest, len(data))
+        except FileNotFoundError:
+            self._publish(folder, digest, data)
+            self._read_at(folder, directory, digest, len(data))
         return digest
+
+    def _check_directory(self, folder: int, directory: str = "") -> None:
+        try:
+            with self._folder(directory) as current:
+                if os.path.samestat(os.fstat(folder), os.fstat(current)):
+                    return
+        except FileNotFoundError:
+            pass  # The original path disappeared without a replacement.
+        raise ValueError("CAS directory changed during save")
 
     @staticmethod
     def _publish(folder: int, digest: str, data: bytes) -> None:
@@ -189,9 +200,22 @@ class CASWorkspaceStore:
         encoded = json.dumps(index, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         if len(encoded) > _MAX_INDEX_BYTES:
             raise ValueError(f"CAS workspace index exceeds {_MAX_INDEX_BYTES} bytes")
-        for data in blobs.values():
-            self._put("objects", data)
-        return self._put("indexes", encoded)
+        with (
+            self._folder(create=True) as run,
+            self._folder("objects", run_fd=run, create=True) as objects,
+        ):
+            for data in blobs.values():
+                self._put(objects, "objects", data)
+            # Avoid publishing an index if the objects have already moved.
+            self._check_directory(run)
+            self._check_directory(objects, "objects")
+            with self._folder("indexes", run_fd=run, create=True) as indexes:
+                key = self._put(indexes, "indexes", encoded)
+                # Pinned directories remain writable even after a rename.
+                self._check_directory(indexes, "indexes")
+                self._check_directory(objects, "objects")
+                self._check_directory(run)
+                return key
 
     def load(self, key: str) -> CandidateWorkspace:
         """Restore a snapshot after checking the index, bytes and workspace rules."""

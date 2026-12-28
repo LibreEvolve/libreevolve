@@ -1,4 +1,5 @@
 from dataclasses import replace
+from textwrap import indent
 
 import numpy as np
 import pytest
@@ -436,6 +437,44 @@ def test_guard_keeps_trailing_comment_edit_as_tokens(prefix, suffix, adjacent):
         assert guard.check({}, {'other.py': copied.replace('é', 'unrelated')}) is None
     assert guard.check({}, {'other.py': 'é = 1'}) is None
     assert guard.check({}, {'other.py': 'é = 1  # different guidance'}) is None
+
+
+@pytest.mark.parametrize('label', ['old', 'new'])
+@pytest.mark.parametrize('nested', [False, True])
+def test_guard_keeps_standalone_comment_runs(label, nested):
+    comments = '# old guidance\n'
+    if nested:
+        comments += '# old details\n'
+    body = 'start(1)\n' + comments + 'finish(2)\n'
+    if nested:
+        body = 'if ready:\n' + indent(body, '    ')
+    before = 'def run():\n' + indent(body, '    ')
+    after = before.replace('old', 'new')
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    copied = comments.replace('old', label)
+    candidate = 'def other():\n    begin(3)\n' + indent(copied, '    ') + '    end(4)\n'
+    assert guard.check({}, {'other.py': candidate})['reasons'] == ['example_copy_verbatim']
+    assert guard.check({}, {'other.py': 'start(1)\nfinish(2)\n'}) is None
+    if nested:
+        assert guard.check({}, {'other.py': f'# {label} guidance\n'}) is None
+
+
+def test_guard_ignores_comment_like_rows_inside_multiline_strings():
+    before = 'def run():\n    text = """first\n    # old guidance\n    last"""\n'
+    after = before.replace('old', 'new')
+    example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    for label in ('old', 'new'):
+        assert guard.check({}, {'other.py': f'# {label} guidance\n'}) is None
+
+
+def test_guard_ignores_standalone_comment_in_moved_function():
+    moved = 'def run():\n    # guidance\n    start(1)\n'
+    other = 'def other():\n    begin(3)\n    wait()\n    end(4)\n'
+    example = choose([record('p', 0, moved + other), record('c', 1, other + moved, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    assert guard.check({}, {'other.py': '# guidance\n'}) is None
 
 
 @pytest.mark.parametrize('old_prefix, new_prefix, suffix', [

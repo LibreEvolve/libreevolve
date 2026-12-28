@@ -6,9 +6,9 @@ of example texts (joined with a newline). Rendering must budget its own wrapper,
 register the returned copy examples, and run the leak guard on the final prompt.
 The caller must reserve guard capacity for any other configured examples.
 Changed Python statements and reordered sibling sequences are fingerprinted
-across line diff boundaries. Uncovered text runs (including trailing comments)
-and non-Python files use token matching only. Edits exceeding guard limits
-are skipped. Fingerprints cover complete regions and can miss fragments.
+across line diff boundaries. Uncovered text runs (including standalone and
+trailing comments) and non-Python files use token matching only. Edits exceeding
+guard limits are skipped. Fingerprints cover complete regions and can miss fragments.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import math
 import re
 from numbers import Integral, Real
 from textwrap import dedent
+import tokenize
 
 from libreevolve.core.candidate import extract_evolve_blocks, validate_evolve_blocks
 from libreevolve.core.prompt_guards import (
@@ -210,27 +211,38 @@ def _uncovered_runs(
     lines: list[str], other_lines: list[str], spans: list[tuple[int, int]],
     suites: list[list[ast.stmt]], matches: dict[ast.stmt, ast.stmt],
 ) -> Iterator[tuple[int, int]]:
-    """Keep changed lines with text beyond the innermost statements' byte spans."""
-    ends = {}
+    """Keep changed standalone comments and text outside statement spans."""
+    if not suites or not spans:
+        yield from spans
+        return
+
+    # A statement's span includes comment lines between its children. Use
+    # Python tokens so a '#' inside a multiline string stays part of the string.
+    comments = {
+        token.start[0] - 1
+        for token in tokenize.generate_tokens(StringIO(''.join(lines)).readline)
+        if token.type == tokenize.COMMENT and not token.line[:token.start[1]].strip()
+    }
+    covering = {}
     # Suites are visited outside in. A nested statement can end before a
     # trailing comment even when the enclosing definition continues past it.
     for body in suites:
         for node in body:
-            for row in range(_statement_start(lines, node), node.end_lineno - 1):
-                ends[row] = None
-            ends[node.end_lineno - 1] = node
+            for row in range(_statement_start(lines, node), node.end_lineno):
+                covering[row] = node
 
     def tail(rows: list[str], node: ast.stmt) -> bytes:
         return rows[node.end_lineno - 1].encode('utf-8')[node.end_col_offset:].strip()
 
     for start, stop in spans:
         for row in range(start, stop):
-            if row not in ends:
+            node = covering.get(row)
+            # A matched statement can move with its comments unchanged.
+            if node is None or (row in comments and node not in matches):
                 continue
             if start < row:
                 yield start, row
-            node = ends[row]
-            if node is not None:
+            if row == node.end_lineno - 1:
                 suffix = tail(lines, node)
                 # A move may carry the same trailing comment on both sides.
                 if suffix and (node not in matches or suffix != tail(other_lines, matches[node])):

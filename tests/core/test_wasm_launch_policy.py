@@ -122,6 +122,16 @@ def test_diagnostics_are_bounded(executable):
     assert len(result.stdout) <= 4096 and len(result.stderr) <= 4096
 
 
+def test_fuel_diagnostic_after_output_limit(executable):
+    stderr = "y" * 4096 + "wasm trap: all fuel consumed by WebAssembly"
+    process = FakeProcess(subprocess.CompletedProcess([], 1, "x" * 9000, stderr))
+    result = WasmCandidateRunner(config(allow_wasi_stdio=True), which=lambda _: executable,
+                                 run_process=process).run(MODULE, timeout_sec=1)
+    assert result.failure_reason == "wasm_fuel_exhausted"
+    assert result.stdout == "x" * 4096
+    assert result.stderr == "y" * 4096
+
+
 def test_relative_runtime_is_rejected():
     process = FakeProcess()
     with pytest.raises(WasmRuntimeUnavailableError):

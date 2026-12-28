@@ -115,8 +115,7 @@ class WasmCandidateRunner:
                 return WasmRunResult(None, _bounded(exc.stdout), _bounded(exc.stderr), "wasm_timeout")
             except (OSError, subprocess.SubprocessError):
                 return WasmRunResult(None, "", "", "wasm_runtime_failure")
-            stdout, stderr = _bounded(completed.stdout), _bounded(completed.stderr)
             reason = None
             if completed.returncode != 0:
-                reason = "wasm_fuel_exhausted" if "all fuel consumed by WebAssembly" in stderr else "wasm_runtime_failure"
-            return WasmRunResult(completed.returncode, stdout, stderr, reason)
+                reason = "wasm_fuel_exhausted" if "all fuel consumed by WebAssembly" in (completed.stderr or "") else "wasm_runtime_failure"
+            return WasmRunResult(completed.returncode, _bounded(completed.stdout), _bounded(completed.stderr), reason)

@@ -57,6 +57,7 @@ from libreevolve.problems.context_retrieval import (
     extract_pdf_pages,
     ranked_excerpt,
 )
+from libreevolve.problems.context_roles import CONTEXT_SOURCE_ROLES
 
 CONTEXT_POLICY_SCHEMA = "libreevolve.problem_context_policy.v1"
 CONTEXT_DIRNAME = "context"
@@ -64,10 +65,6 @@ CONTEXT_MANIFEST_NAMES = ("context.yaml", "context.yml")
 CONTEXT_TEXT_EXTENSIONS = (".md", ".py", ".txt")
 CONTEXT_PDF_EXTENSION = ".pdf"
 CONTEXT_EXCERPT_POLICIES = ("head", "bm25_chunks")
-CONTEXT_SOURCE_ROLES = frozenset({
-    "human_instructions", "equations", "code_snippets", "literature_pdfs",
-    "background_references",
-})
 
 # The prompt layer accepts at most this many characters per context source
 # (``core.prompt._MAX_DIRECT_CONTEXT_CHARS``); rendered excerpts never exceed it.

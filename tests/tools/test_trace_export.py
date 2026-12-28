@@ -1224,3 +1224,138 @@ def test_cache_conflicts_individually(conflict):
         cache["workspace_sha256"] = "different"
     with pytest.raises(TraceExportError):
         export_history_jsonl(rows)
+
+
+def test_filtered_sampler_roles_are_pool_evidence(tmp_path):
+    from libreevolve.core.loop import _filter_inspirations_by_policy
+    from tests.population.test_metric_diverse_inspirations import _trade_off_db
+
+    db = _trade_off_db(tmp_path)
+    pool = db.sample_diverse(20, strategy="metric_diverse")
+    selected, selection = _filter_inspirations_by_policy(
+        pool, db.last_sample_metadata(), required_metric="speed", metric_thresholds={},
+        metric_ranking=None, requested_count=1, pool_requested_count=20)
+    roles = selection["selected_inspiration_roles"]
+    assert len(roles) == len(pool) > len(selected) == 1
+    child = row("child", "root", metadata={"inspiration_selection": selection})
+    record_lineage(child)
+    rows = [row("root"), child, *(row(program.id) for program in pool)]
+    assert export_history_jsonl(rows)
+    excluded = next(role for role in roles if role["program_id"] != selected[0].id)
+    child["metadata"]["prompt_diagnostics"] = {"inspiration_provenance": {
+        "schema": "libreevolve.inspiration_role_provenance.v1",
+        "selected_inspiration_roles": [excluded]}}
+    with pytest.raises(TraceExportError, match="role outside selection"):
+        export_history_jsonl(rows)
+    del child["metadata"]["prompt_diagnostics"]
+    excluded["program_id"] = "missing"
+    with pytest.raises(TraceExportError, match="inspiration reference"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("source", ["selection", "metric_diversity", "diagnostics"])
+def test_empty_recorded_inspirations_conflict_with_full_selection(source):
+    selection = {"selected_program_ids": ["peer"]}
+    child = row("child", "root", metadata={"inspiration_selection": selection})
+    stored = record_lineage(child)
+    if source != "selection":
+        diversity = {"schema": "libreevolve.metric_diverse_inspiration.v1",
+                     "selected_program_ids": selection.pop("selected_program_ids")}
+        if source == "metric_diversity":
+            selection["metric_diversity"] = diversity
+        else:
+            child["metadata"]["prompt_diagnostics"] = {"metric_diverse_inspiration": diversity}
+    rows = [row("root"), row("peer"), child]
+    stored["inspirations"] = []
+    with pytest.raises(TraceExportError, match="conflicting inspiration selections"):
+        export_history_jsonl(rows)
+    del stored["inspirations"]
+    assert export_history_jsonl(rows)
+
+
+def cached_child(pid, source, generation=1):
+    duplicate = duplicate_work({"run_id": "run", "program_id": pid})
+    duplicate["original_evaluation"] = {
+        "run_id": "run", "program_id": source, "parent_id": "root",
+        "lineage": ["root"], "lineage_status": "resolved_from_run_history"}
+    return row(pid, "root", generation=generation, metadata={
+        "duplicate_work_lineage": duplicate, "evaluation_cache": {}})
+
+
+@pytest.mark.parametrize("dependency", ["cache", "prompt"])
+def test_local_cache_dependency_cycles(dependency):
+    a = cached_child("a", "b")
+    b = (cached_child("b", "a") if dependency == "cache" else
+         row("b", "root", generation=1, metadata={
+             "inspiration_selection": {"selected_program_ids": ["a"]}}))
+    rows = [row("root"), a, b]
+    with pytest.raises(TraceExportError, match="cycle"):
+        export_history_jsonl(rows)
+    original = a["metadata"]["duplicate_work_lineage"]["original_evaluation"]
+    original.update(run_id="external", lineage_status="not_in_run_history")
+    assert export_history_jsonl(rows)
+
+
+def test_local_cache_source_cannot_be_from_future():
+    child = cached_child("child", "source")
+    rows = [child, row("root"), row("source", "root", generation=2)]
+    with pytest.raises(TraceExportError, match="generation"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("original_gen,cache_gen", [
+    (8, 1), (1, 8), (8, 8), (None, 8), (8, None), (True, 1), (1, 1.0)])
+def test_cache_source_generation_agreement(original_gen, cache_gen):
+    child = cached_child("child", "source")
+    metadata = child["metadata"]
+    metadata["evaluation_cache"]["source_generation"] = cache_gen
+    metadata["duplicate_work_lineage"]["original_evaluation"]["generation"] = original_gen
+    with pytest.raises(TraceExportError, match="generation"):
+        export_history_jsonl([row("root"), row("source", "root", generation=1), child])
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_original_workspace_matches_cached_workspace(stored):
+    child = cached_child("child", "source")
+    metadata = child["metadata"]
+    cache = metadata["evaluation_cache"]
+    cache["workspace_sha256"] = "current"
+    if stored:
+        cache["stored_workspace_sha256"] = "stored"
+    original = metadata["duplicate_work_lineage"]["original_evaluation"]
+    original["workspace_sha256"] = "stored" if stored else "current"
+    rows = [row("root"), row("source", "root", generation=1), child]
+    assert export_history_jsonl(rows)
+    original["workspace_sha256"] = "current" if stored else "stored"
+    with pytest.raises(TraceExportError, match="workspace"):
+        export_history_jsonl(rows)
+
+
+def test_filtered_sampler_roles_beyond_filtered_id_limit():
+    filtered = [f"peer-{i}" for i in range(21)]
+    selection = {
+        "selected_program_ids": [],
+        "pre_filter_selected_count": len(filtered),
+        "inspiration_filter_filtered_count": len(filtered),
+        "inspiration_filter_filtered_program_ids": filtered[:20],
+        "selected_inspiration_roles": [{"program_id": pid} for pid in filtered],
+    }
+    child = row("child", "root", metadata={"inspiration_selection": selection})
+    rows = [row("root"), child, *(row(pid) for pid in filtered)]
+    assert export_history_jsonl(rows)
+    rows[-1]["metadata"]["inspiration_selection"] = {"selected_program_ids": ["child"]}
+    with pytest.raises(TraceExportError, match="cycle"):
+        export_history_jsonl(rows)
+
+
+def test_external_source_generation_checked_only_against_cache():
+    child = cached_child("child", "source")
+    metadata = child["metadata"]
+    original = metadata["duplicate_work_lineage"]["original_evaluation"]
+    original.update(run_id="external", lineage_status="not_in_run_history", generation=8)
+    metadata["evaluation_cache"]["source_generation"] = 8
+    rows = [row("root"), row("source", "root", generation=1), child]
+    assert export_history_jsonl(rows)
+    original["generation"] = 9
+    with pytest.raises(TraceExportError, match="generation"):
+        export_history_jsonl(rows)

@@ -102,9 +102,12 @@ For a cache hit, the v1 `metadata.duplicate_work_lineage.attempt` describes
 the current proposal. Its supplied program ID, parent, full ancestor chain
 and generation must match the history graph. The cached
 `original_evaluation` can come from a different parent or run. Supplied source
-identities and current workspace digests must agree across records; a stored
-workspace may differ. Same-run self-reuse is invalid, and resolved local source
-ancestry must match the source program.
+identities, source generations and current workspace digests must agree across
+records. The original workspace digest must match the stored digest, or the
+current digest if the stored digest is absent. The stored and current workspaces
+may differ. Resolved local sources participate in cycle checks, must belong to
+the same or an earlier generation, and must match the supplied source generation
+and ancestry. External sources do not create local edges.
 
 Supplied generations must be non-negative integers. A call ID may appear
 only once per proposal. Across proposals it must identify the same normalized
@@ -118,13 +121,16 @@ Each inspiration must identify another program from the same or an earlier
 generation, regardless of input row order. Recorded positions must count
 from zero in sequence. All full `selected_program_ids` lists in the selection
 and both v1 metric diversity records must agree in order with each other and
-with recorded inspirations. A `visible_program_ids` list may include only a
+with recorded inspirations, including an explicit empty list. Legacy histories
+may omit the list. A `visible_program_ids` list may include only a
 subset of the selection. Both copies must agree on the visible set when
 supplied. Metric records must refer to visible programs, or to selected
 programs when only the selection is available. Any recorded generation
 must match the referenced program. Snapshot inspirations and provenance roles
-must belong to an explicit selection. Metric leaders may be filtered out but
-must still reference valid programs and participate in cycle checks.
+must belong to the final selection when supplied. The loop retains sampler
+roles for the pre-filter pool and lists up to 20 filtered IDs. Filtered sampler
+roles and metric leaders still require valid references and participate in
+cycle checks.
 
 For each inspiration, a known recorded `prompt_visible` must agree with the
 v1 prompt snapshot. Any `included: true` entry for that inspiration counts

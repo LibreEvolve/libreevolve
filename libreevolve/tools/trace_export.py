@@ -82,7 +82,7 @@ def _record(value: object, schema: str | None = None) -> Mapping[str, object]:
 
 def _check_attempt(
     metadata: Mapping[str, object], lineage: ProposalLineage, ancestors: tuple[str, ...],
-    parents: Mapping[str, str | None],
+    cache_source: str | None, parents: Mapping[str, str | None],
 ) -> Mapping[str, object]:
     # Only the attempt describes this proposal. The cached evaluation can be
     # from another branch or even another run.
@@ -107,35 +107,59 @@ def _check_attempt(
                           _record(metadata.get("proposal_lineage")).get("prompt_program_id"),
                           metadata.get("prompt_program_id"), attempt.get("prompt_program_id"))
     _check_backend(attempt.get("backend_idx"))
-    cache = _record(metadata.get("evaluation_cache"))
-    original = _record(duplicate.get("original_evaluation"))
-    _check_identity_field("cache source program", cache.get("source_program_id"), original.get("program_id"))
-    _check_identity_field("cache source run", cache.get("source_run_id"), original.get("run_id"))
-    _check_identity_field("workspace_sha256", cache.get("workspace_sha256"), attempt.get("workspace_sha256"))
-    source = original.get("program_id") or cache.get("source_program_id")
-    source_run = original.get("run_id") or cache.get("source_run_id")
-    attempt_run = attempt.get("run_id")
-    if source_run is not None and attempt_run is not None and source_run == attempt_run and source == lineage.program_id:
-        raise TraceExportError("attempt reuses its own evaluation")
-    resolved = original.get("lineage_status") == "resolved_from_run_history"
-    local = source_run is not None and source_run == attempt_run and source in parents
-    if resolved or local:
-        if source == lineage.program_id:
-            raise TraceExportError("attempt reuses its own evaluation")
-        if source not in parents:
-            raise TraceExportError("missing resolved cache source")
-        if source_run is not None and attempt_run is not None and source_run != attempt_run:
-            raise TraceExportError("resolved cache source is external")
-        if "parent_id" in original and original["parent_id"] != parents[source]:
+    if cache_source is not None:
+        original = _record(duplicate.get("original_evaluation"))
+        if "parent_id" in original and original["parent_id"] != parents[cache_source]:
             raise TraceExportError("cache source parent disagrees with history")
         chain = []
-        cursor = parents[source]
+        cursor = parents[cache_source]
         while cursor is not None:
             chain.append(cursor)
             cursor = parents[cursor]
         if original.get("lineage") is not None and original["lineage"] != list(reversed(chain)):
             raise TraceExportError("cache source ancestry disagrees with history")
     return attempt
+
+
+def _check_cache_source(
+    metadata: Mapping[str, object], lineage: ProposalLineage, lineages: Mapping[str, ProposalLineage],
+) -> str | None:
+    """Validate shared cache evidence and return only a local dependency."""
+    duplicate = _record(metadata.get(DUPLICATE_WORK_LINEAGE_METADATA_KEY),
+                        DUPLICATE_WORK_LINEAGE_SCHEMA)
+    attempt = _record(duplicate.get("attempt"))
+    cache = _record(metadata.get("evaluation_cache"))
+    original = _record(duplicate.get("original_evaluation"))
+    _check_identity_field("cache source program", cache.get("source_program_id"), original.get("program_id"))
+    _check_identity_field("cache source run", cache.get("source_run_id"), original.get("run_id"))
+    _check_identity_field("workspace_sha256", cache.get("workspace_sha256"), attempt.get("workspace_sha256"))
+    _check_identity_field("original workspace_sha256", original.get("workspace_sha256"),
+                          cache.get("stored_workspace_sha256", cache.get("workspace_sha256")))
+    generations = [value for value in (cache.get("source_generation"), original.get("generation"))
+                   if value is not None]
+    if any(isinstance(g, bool) or not isinstance(g, int) or g < 0 for g in generations):
+        raise TraceExportError("invalid cache source generation")
+    if len(set(generations)) > 1:
+        raise TraceExportError("conflicting cache source generations")
+    source = original.get("program_id") or cache.get("source_program_id")
+    source_run = original.get("run_id") or cache.get("source_run_id")
+    attempt_run = attempt.get("run_id")
+    resolved = original.get("lineage_status") == "resolved_from_run_history"
+    same_run = source_run is not None and source_run == attempt_run
+    if not resolved and not (same_run and source in lineages):
+        return None
+    if source_run is not None and attempt_run is not None and not same_run:
+        raise TraceExportError("resolved cache source is external")
+    if not isinstance(source, str) or source not in lineages:
+        raise TraceExportError("missing resolved cache source")
+    if source == lineage.program_id:
+        raise TraceExportError("attempt reuses its own evaluation")
+    generation = lineages[source].generation
+    if generation > lineage.generation:
+        raise TraceExportError("cache source generation exceeds attempt generation")
+    if generations and generations[0] != generation:
+        raise TraceExportError("cache source generation disagrees with history")
+    return source
 
 
 def _check_identity_field(field: str, *values: object) -> None:
@@ -234,8 +258,7 @@ def _prompt_dependencies(
         return pid
 
     # Only full selections preserve the sample order. Visibility can be partial.
-    selected = (lineage.inspiration_ids if lineage.source == LINEAGE_SOURCE_RECORDED
-                and lineage.inspiration_ids else None)
+    selected = None
     for source in (selection, *diversity):
         if "selected_program_ids" not in source:
             continue
@@ -246,6 +269,13 @@ def _prompt_dependencies(
         if selected is not None and selected != ordered:
             raise TraceExportError("conflicting inspiration selections")
         selected = ordered
+
+    if lineage.source == LINEAGE_SOURCE_RECORDED and isinstance(stored.get("inspirations"), list):
+        if selected is not None and selected != lineage.inspiration_ids:
+            raise TraceExportError("conflicting inspiration selections")
+        # Snapshot-only histories also serialize an empty list without a full selection.
+        if selected is None and lineage.inspiration_ids:
+            selected = lineage.inspiration_ids
 
     delta = _record(diagnostics.get("semantic_delta_context"), SEMANTIC_DELTA_CONTEXT_SCHEMA)
     children = delta.get("rendered_child_ids", [])
@@ -306,7 +336,16 @@ def _prompt_dependencies(
             raise TraceExportError("conflicting visible inspirations")
         visible_ids = visible_set
 
-    def check_records(entries: object, *, metric: bool = False) -> None:
+    # The loop retains sampler roles from before filtering. Its list of
+    # excluded IDs is capped at 20, so it may only describe part of the pool.
+    filtered = selection.get("inspiration_filter_filtered_program_ids", [])
+    filtered_count = selection.get("inspiration_filter_filtered_count", 0)
+    if not isinstance(filtered, list):
+        raise TraceExportError("invalid filtered inspiration ids")
+    filtered_ids = {check_inspiration(pid) for pid in filtered}
+    truncated = type(filtered_count) is int and filtered_count > len(filtered) == 20
+
+    def check_records(entries: object, *, metric: bool = False, sampler: bool = False) -> None:
         if not isinstance(entries, list):
             raise TraceExportError("invalid inspiration records")
         for entry in entries:
@@ -316,6 +355,8 @@ def _prompt_dependencies(
                 continue
             pid = check_inspiration(entry.get("program_id"), entry.get("role"))
             if not metric:
+                if sampler and (pid in filtered_ids or truncated):
+                    continue
                 if selected_ids is not None and pid not in selected_ids:
                     raise TraceExportError("inspiration role outside selection")
                 continue
@@ -328,7 +369,7 @@ def _prompt_dependencies(
                         or generation < 0 or generation != lineages[pid].generation):
                     raise TraceExportError("inspiration generation disagrees with history")
 
-    check_records(selection.get("selected_inspiration_roles", []))
+    check_records(selection.get("selected_inspiration_roles", []), sampler=True)
     check_records(provenance.get("selected_inspiration_roles", []))
     for source in (selection, *diversity):
         targets = source.get("target_metrics", [])
@@ -457,10 +498,11 @@ def _check_backends(
 
 def _check_graph(
     by_id: Mapping[str, Mapping[str, object]], lineages: Mapping[str, ProposalLineage],
-) -> None:
+) -> dict[str, str]:
     # EvoTrace sees primary parents and sampled lineage. Check all additional
     # links together with those edges before walking any ancestry chain.
     graph = TopologicalSorter()
+    cache_sources = {}
     for pid, row in by_id.items():
         lineage = lineages[pid]
         parent = lineage.parent_id
@@ -477,11 +519,16 @@ def _check_graph(
         dependencies = _prompt_dependencies(row, lineage, lineages)
         if parent is not None:
             dependencies.add(parent)
+        source = _check_cache_source(metadata, lineage, lineages)
+        if source is not None:
+            dependencies.add(source)
+            cache_sources[pid] = source
         graph.add(pid, *dependencies)
     try:
         graph.prepare()
     except CycleError:
         raise TraceExportError("lineage cycle") from None
+    return cache_sources
 
 
 def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
@@ -511,7 +558,7 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
         parents[pid] = parent
         lineages[pid] = lineage
 
-    _check_graph(by_id, lineages)
+    cache_sources = _check_graph(by_id, lineages)
     roots: dict[str, str] = {}
     producer_backends: dict[str, int] = {}
     for pid, row in by_id.items():
@@ -523,7 +570,7 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
             chain.append(cursor)
             cursor = parents[cursor]
         expected = tuple(reversed(chain))
-        attempt = _check_attempt(metadata, lineage, expected, parents)
+        attempt = _check_attempt(metadata, lineage, expected, cache_sources.get(pid), parents)
         _check_backends(metadata, attempt, lineage, producer_backends)
         roots[pid] = expected[0] if expected else pid
         # Empty ancestry and null roots occur in legacy records with no evidence.

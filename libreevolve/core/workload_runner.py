@@ -65,6 +65,13 @@ def _finite_number(value: object) -> bool:
         return False
 
 
+def _read_clock(clock: Callable[[], float]) -> float:
+    now = clock()
+    if not _finite_number(now):
+        raise ValueError('clock must return a finite time')
+    return now
+
+
 def _builtin_score(score: int | float) -> int | float:
     # Subclass comparisons can round the other operand to floating point.
     return int.__int__(score) if isinstance(score, int) else float.__float__(score)
@@ -157,7 +164,7 @@ class WorkloadBudget:
         verifier: Callable[[bytes], int | float],
     ) -> tuple[IncumbentResult, str | None]:
         """Return the outcome and the digest of the bytes actually read."""
-        if self._clock() >= self.deadline:
+        if _read_clock(self._clock) >= self.deadline:
             return IncumbentResult('stale'), None
         read = read_selected_artifact(source, max_bytes=self.max_bytes)
         if not read.ok or read.data is None:
@@ -165,7 +172,7 @@ class WorkloadBudget:
         digest = read.content_sha256
         if len(read.data) != witness.size:
             return IncumbentResult('partial'), digest
-        if digest != witness.sha256 or self._clock() >= self.deadline:
+        if digest != witness.sha256 or _read_clock(self._clock) >= self.deadline:
             return IncumbentResult('stale'), digest
         try:
             verified_score = verifier(read.data)
@@ -173,7 +180,7 @@ class WorkloadBudget:
             if contains_cancellation(error):
                 raise
             return IncumbentResult('partial'), digest
-        if self._clock() >= self.deadline:
+        if _read_clock(self._clock) >= self.deadline:
             return IncumbentResult('stale'), digest
         if not _finite_number(verified_score):
             return IncumbentResult('score_mismatch'), digest
@@ -220,7 +227,7 @@ class WorkloadBudget:
             )
             if read.ok:
                 return self._last
-        return IncumbentResult('stale' if self._clock() >= self.deadline else 'partial')
+        return IncumbentResult('stale' if _read_clock(self._clock) >= self.deadline else 'partial')
 
 
 def prepare_workload(
@@ -234,10 +241,11 @@ def prepare_workload(
 ) -> WorkloadBudget:
     """Allocate a private destination and a positive allowance within the stage.
 
-    Deadlines and the injected clock use the same monotonic time base. A fresh
-    directory prevents a previous workload's incumbent from being mistaken for
-    this one's output. Close the budget to release its directory handle; the
-    run owner is responsible for destination cleanup.
+    Deadlines and the injected clock use the same monotonic time base.
+    Preparation, capture and recovery raise ValueError on any invalid clock
+    reading. A fresh directory prevents a previous workload's incumbent from
+    being mistaken for this one's output. Close the budget to release its
+    directory handle. The run owner is responsible for destination cleanup.
     """
     if kind not in {'inner_search', 'ml_training'}:
         raise ValueError('unsupported workload kind')
@@ -247,9 +255,7 @@ def prepare_workload(
         raise ValueError('stage deadline must be finite')
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not 0 <= max_bytes <= MAX_READ_BYTES:
         raise ValueError('invalid incumbent byte limit')
-    now = clock()
-    if not _finite_number(now):
-        raise ValueError('clock must return a finite time')
+    now = _read_clock(clock)
     allowance = min(inner_time_budget_sec, stage_deadline - now)
     deadline = min(stage_deadline, now + allowance)
     if not _finite_number(allowance) or allowance <= 0 or deadline <= now:
@@ -269,9 +275,7 @@ def prepare_workload(
                 or snapshot.get('reparse_point') is True
                 or _directory_key(directory) != identity):
             raise ValueError('workload directory identity unavailable')
-        now = clock()
-        if not _finite_number(now):
-            raise ValueError('clock must return a finite time')
+        now = _read_clock(clock)
         allowance = min(allowance, deadline - now)
         if not _finite_number(allowance) or allowance <= 0:
             raise ValueError('stage has no remaining time')

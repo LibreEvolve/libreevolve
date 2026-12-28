@@ -120,6 +120,52 @@ def test_capture_expiring_during_verification_is_not_accepted(tmp_path):
     assert run.recover().score is None
 
 
+@pytest.mark.parametrize('phase', ['before_read', 'before_verification', 'after_verification'])
+def test_invalid_capture_clock_preserves_verified_snapshot(tmp_path, monkeypatch, phase):
+    import libreevolve.core.workload_runner as runner
+
+    clock = Clock()
+    with prepare_workload('inner_search', 3, 20, tmp_path, clock=clock) as run:
+        path = run.incumbent_artifact_path
+        path.write_bytes(b'1')
+        snapshot = run.capture(witness(b'1', 1), verify)
+        assert snapshot.status == 'verified'
+
+        path.write_bytes(b'2')
+        read = runner.read_selected_artifact
+
+        def read_candidate(*args, **kwargs):
+            assert phase != 'before_read'
+            result = read(*args, **kwargs)
+            if phase == 'before_verification':
+                clock.now = math.nan
+            return result
+
+        def score(data):
+            if phase != 'after_verification':
+                pytest.fail('verification started with an invalid clock')
+            value = verify(data)
+            clock.now = math.nan
+            return value
+
+        monkeypatch.setattr(runner, 'read_selected_artifact', read_candidate)
+        if phase == 'before_read':
+            clock.now = math.nan
+        with pytest.raises(ValueError, match='clock must return a finite time'):
+            run.capture(witness(b'2', 2), score)
+        assert run.recover() == snapshot
+
+
+@pytest.mark.parametrize('invalid', [math.nan, math.inf, -math.inf, True, None])
+def test_recovery_rejects_invalid_clock_for_uncaptured_file(tmp_path, invalid):
+    clock = Clock()
+    with prepare_workload('ml_training', 3, 20, tmp_path, clock=clock) as run:
+        run.incumbent_artifact_path.write_bytes(b'1')
+        clock.now = invalid
+        with pytest.raises(ValueError, match='clock must return a finite time'):
+            run.recover()
+
+
 @pytest.mark.parametrize('kind', ['inner_search', 'ml_training'])
 def test_fractional_stage_deadline_rejects_capture_at_expiry(tmp_path, kind):
     clock = Clock()

@@ -15,6 +15,7 @@ ARG RUSTC_VERSION
 ARG CARGO_VERSION
 RUN : "${BASE_IMAGE:?}" "${GCC_VERSION:?}" "${GXX_VERSION:?}" "${MAKE_VERSION:?}" "${RUSTC_VERSION:?}" "${CARGO_VERSION:?}" \
     && printf '%s\n' "$BASE_IMAGE" | grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$' \
+    && for version in "$GCC_VERSION" "$GXX_VERSION" "$MAKE_VERSION" "$RUSTC_VERSION" "$CARGO_VERSION"; do dpkg --validate-version -- "$version" || exit 1; done \
     && apt-get update \
     && apt-get install -y --no-install-recommends "gcc=${GCC_VERSION}" "g++=${GXX_VERSION}" "make=${MAKE_VERSION}" "rustc=${RUSTC_VERSION}" "cargo=${CARGO_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
@@ -26,6 +27,7 @@ ARG IVERILOG_VERSION
 ARG YOSYS_VERSION
 RUN : "${BASE_IMAGE:?}" "${IVERILOG_VERSION:?}" "${YOSYS_VERSION:?}" \
     && printf '%s\n' "$BASE_IMAGE" | grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$' \
+    && for version in "$IVERILOG_VERSION" "$YOSYS_VERSION"; do dpkg --validate-version -- "$version" || exit 1; done \
     && apt-get update \
     && apt-get install -y --no-install-recommends "iverilog=${IVERILOG_VERSION}" "yosys=${YOSYS_VERSION}" \
     && rm -rf /var/lib/apt/lists/*

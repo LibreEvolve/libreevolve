@@ -12,6 +12,7 @@ ARG SCIPY_VERSION
 ARG SKLEARN_VERSION
 RUN : "${BASE_IMAGE:?}" "${PYTHON_VERSION:?}" "${NUMPY_VERSION:?}" "${SCIPY_VERSION:?}" "${SKLEARN_VERSION:?}" \
     && printf '%s\n' "$BASE_IMAGE" | grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$' \
+    && for version in "$PYTHON_VERSION" "$NUMPY_VERSION" "$SCIPY_VERSION" "$SKLEARN_VERSION"; do dpkg --validate-version -- "$version" || exit 1; done \
     && apt-get update \
     && apt-get install -y --no-install-recommends "python3=${PYTHON_VERSION}" "python3-numpy=${NUMPY_VERSION}" "python3-scipy=${SCIPY_VERSION}" "python3-sklearn=${SKLEARN_VERSION}" \
     && rm -rf /var/lib/apt/lists/*

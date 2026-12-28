@@ -79,6 +79,14 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
+    text = " ".join(entry.lower().split())
+    assert "standalone scorer" in text
+    assert "runnable benchmark is pending" in text
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")
@@ -281,3 +289,11 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     assert "container_runtime_and_kernel_not_verified_by_libreevolve" in Path(
         "libreevolve/core/evaluator.py"
     ).read_text(encoding="utf-8")
+
+
+def test_prompt_evolution_roadmap_keeps_both_standalone_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    assert "<<<<<<<" not in section and ">>>>>>>" not in section
+    assert "`tools/harness_ladder.py`" in section
+    assert "`core/context_pruner.py`" in section

@@ -23,12 +23,14 @@ from libreevolve.core.mutation_operators import (
 )
 from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
 from libreevolve.core.prompt_context_snapshot import (
-    PROGRAM_ROLE_INSPIRATION, PROGRAM_ROLE_PARENT, PROMPT_CONTEXT_SNAPSHOT_SCHEMA,
+    PROGRAM_ROLE_INSPIRATION, PROGRAM_ROLE_PARENT, PROGRAM_ROLE_SEMANTIC_DELTA,
+    PROMPT_CONTEXT_SNAPSHOT_SCHEMA,
 )
 from libreevolve.core.proposal_lineage import (
     build_proposal_lineage, CallLineage, lineage_from_history_record, LINEAGE_SOURCE_RECORDED,
     ProposalLineage,
 )
+from libreevolve.core.semantic_delta import SEMANTIC_DELTA_CONTEXT_SCHEMA
 from libreevolve.tools.evotrace import _row_island, _row_sources, analyze_history_rows
 
 TRACE_SCHEMA = "libreevolve.trace_projection.v1"
@@ -51,7 +53,7 @@ def _number(value: object) -> int | float | None:
 
 
 def _check_backend(value: object) -> None:
-    if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
         raise TraceExportError("invalid backend index")
 
 
@@ -174,6 +176,9 @@ def _prompt_dependencies(
 
     # Per-call request digests have a different scope from the rendered prompt.
     stored = _record(metadata.get("proposal_lineage"))
+    _check_identity_field("inspiration_strategy", stored.get("inspiration_strategy"),
+                          selection.get("strategy"),
+                          *(source.get("selection_strategy") for source in diversity))
     _check_identity_field("prompt_sha256", stored.get("prompt_sha256"),
                           diagnostics.get("prompt_sha256"),
                           _record(metadata.get("prompt_retention")).get("sha256"),
@@ -182,12 +187,16 @@ def _prompt_dependencies(
     references: set[str] = set()
     secondary_roles: set[str] = set()
 
-    def check_inspiration(pid: object, role: object = None) -> str:
+    def check_reference(pid: object, kind: str) -> str:
         if not isinstance(pid, str) or pid == lineage.program_id or pid not in lineages:
-            raise TraceExportError("invalid inspiration reference")
+            raise TraceExportError(f"invalid {kind} reference")
         if lineages[pid].generation > lineage.generation:
-            raise TraceExportError("inspiration generation exceeds proposal generation")
+            raise TraceExportError(f"{kind} generation exceeds proposal generation")
         references.add(pid)
+        return pid
+
+    def check_inspiration(value: object, role: object = None) -> str:
+        pid = check_reference(value, "inspiration")
         if role == SECONDARY_PARENT_ROLE:
             secondary_roles.add(pid)
         return pid
@@ -205,6 +214,13 @@ def _prompt_dependencies(
             raise TraceExportError("conflicting inspiration selections")
         selected = ordered
 
+    delta = _record(diagnostics.get("semantic_delta_context"), SEMANTIC_DELTA_CONTEXT_SCHEMA)
+    children = delta.get("rendered_child_ids", [])
+    if not isinstance(children, list):
+        raise TraceExportError("invalid semantic delta child ids")
+    for child in children:
+        check_reference(child, "semantic delta child")
+
     # The snapshot may be truncated or be the only evidence of an inspiration.
     snapshot = _record(diagnostics.get("prompt_context_snapshot"), PROMPT_CONTEXT_SNAPSHOT_SCHEMA)
     programs = snapshot.get("programs", [])
@@ -214,6 +230,9 @@ def _prompt_dependencies(
     for entry in programs:
         if not isinstance(entry, Mapping):
             raise TraceExportError("invalid prompt_context_snapshot program")
+        if entry.get("role") == PROGRAM_ROLE_SEMANTIC_DELTA:
+            check_reference(entry.get("program_id"), "semantic delta child")
+            continue
         if "program_id" not in entry:
             continue
         if entry.get("role") == PROGRAM_ROLE_PARENT and entry["program_id"] != lineage.parent_id:
@@ -232,26 +251,47 @@ def _prompt_dependencies(
                 and inspiration.prompt_visible != rendered[pid]):
             raise TraceExportError("inspiration visibility disagrees with prompt snapshot")
 
-    def check_records(entries: object) -> None:
+    selected_ids = set(selected) if selected is not None else None
+    visible_ids = None
+    for source in diversity:
+        if "visible_program_ids" not in source:
+            continue
+        visible = source["visible_program_ids"]
+        if not isinstance(visible, list):
+            raise TraceExportError("invalid inspiration ids")
+        visible_set = {check_inspiration(pid) for pid in visible}
+        if selected_ids is not None and not visible_set <= selected_ids:
+            raise TraceExportError("visible inspiration outside selection")
+        if visible_ids is not None and visible_ids != visible_set:
+            raise TraceExportError("conflicting visible inspirations")
+        visible_ids = visible_set
+
+    def check_records(entries: object, *, metric: bool = False) -> None:
         if not isinstance(entries, list):
             raise TraceExportError("invalid inspiration records")
         for entry in entries:
             if not isinstance(entry, Mapping):
                 raise TraceExportError("invalid inspiration record")
-            if "program_id" in entry:
-                check_inspiration(entry["program_id"], entry.get("role"))
+            if not metric and "program_id" not in entry:
+                continue
+            pid = check_inspiration(entry.get("program_id"), entry.get("role"))
+            if not metric:
+                continue
+            allowed = visible_ids if visible_ids is not None else selected_ids
+            if allowed is not None and pid not in allowed:
+                raise TraceExportError("metric record outside visible inspirations")
+            if "generation" in entry:
+                generation = entry["generation"]
+                if (isinstance(generation, bool) or not isinstance(generation, int)
+                        or generation < 0 or generation != lineages[pid].generation):
+                    raise TraceExportError("inspiration generation disagrees with history")
 
     provenance = _record(diagnostics.get("inspiration_provenance"),
                          "libreevolve.inspiration_role_provenance.v1")
     check_records(selection.get("selected_inspiration_roles", []))
     check_records(provenance.get("selected_inspiration_roles", []))
     for source in diversity:
-        check_records(source.get("records", []))
-        visible = source.get("visible_program_ids", [])
-        if not isinstance(visible, list):
-            raise TraceExportError("invalid inspiration ids")
-        for pid in visible:
-            check_inspiration(pid)
+        check_records(source.get("records", []), metric=True)
     references.update(_secondary_parents(row, lineage, lineages, secondary_roles))
     return references
 
@@ -297,6 +337,8 @@ def _validated_lineage(
             value = stored.get(key)
             if value is not None and (not isinstance(value, str) or not value):
                 raise TraceExportError(f"invalid proposal lineage {key}")
+        _check_identity_field("parent_selection_strategy", stored.get("parent_selection_strategy"),
+                              _record(metadata.get("parent_selection")).get("strategy"))
         _check_calls(stored.get("calls"), "call_id")
     _check_identity_field("seed_digest", _record(stored).get("seed_digest"),
                           _record(metadata.get("seed_validation")).get("pinned_workspace_sha256"))
@@ -335,9 +377,15 @@ def _check_backends(
 ) -> None:
     backend = metadata.get("backend_idx")
     _check_backend(backend)
+    reward = metadata.get("backend_reward")
+    if reward is not None and not isinstance(reward, Mapping):
+        raise TraceExportError("invalid backend reward")
+    reward_backend = _record(reward).get("backend_idx")
+    _check_backend(reward_backend)
+    _check_backend(lineage.backend_idx)
     producer = next((call for call in reversed(lineage.calls)
                      if call.role in (None, "mutation")), None)
-    indices = {backend, lineage.backend_idx, attempt.get("backend_idx")}
+    indices = {backend, reward_backend, lineage.backend_idx, attempt.get("backend_idx")}
     if producer is not None:
         indices.add(producer.backend_idx)
     # A shared producing call can lack its own index even when proposals supply one.

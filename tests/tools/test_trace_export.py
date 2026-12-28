@@ -903,3 +903,158 @@ def test_malformed_seed_digest_is_not_missing(source):
         validation["pinned_workspace_sha256"] = ""
     with pytest.raises(TraceExportError, match="seed"):
         export_history_jsonl([seed])
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+@pytest.mark.parametrize("invalid", [1, False, "0"])
+def test_backend_reward_matches_producer(recorded, invalid):
+    child = row("child", "root", metadata={"backend_idx": 0, "llm_calls": [
+        {"id": "call", "role": "mutation", "backend_idx": 0}]})
+    if recorded:
+        record_lineage(child)
+    rows = [row("root"), child]
+    legacy = export_history_jsonl(rows)
+    child["metadata"]["backend_reward"] = {"backend_idx": 0}
+    assert export_history_jsonl(rows) == legacy
+    child["metadata"]["backend_reward"]["backend_idx"] = invalid
+    with pytest.raises(TraceExportError, match="backend"):
+        export_history_jsonl(rows)
+
+
+def test_shared_producer_reward_indices_must_agree():
+    rows = [row("root")] + [
+        row(pid, "root", metadata={"llm_calls": [{"id": "shared"}],
+                                   "backend_reward": {"backend_idx": index}})
+        for index, pid in enumerate(("a", "b"))]
+    with pytest.raises(TraceExportError, match="backend"):
+        export_history_jsonl(rows)
+
+
+@pytest.fixture(params=["selection", "diagnostics"])
+def metric_history(request):
+    diversity = {"schema": "libreevolve.metric_diverse_inspiration.v1",
+                 "visible_program_ids": ["a"], "records": [{"program_id": "a", "generation": 1}]}
+    selection = {"selected_program_ids": ["a", "b"]}
+    diagnostics = {}
+    if request.param == "selection":
+        selection["metric_diversity"] = diversity
+    else:
+        diagnostics["metric_diverse_inspiration"] = diversity
+    child = row("child", "root", generation=2, metadata={
+        "inspiration_selection": selection, "prompt_diagnostics": diagnostics})
+    rows = [child, row("root")] + [row(pid, "root", generation=1) for pid in "abc"]
+    return rows, diversity
+
+
+@pytest.mark.parametrize("conflict", ["visible", "record", "record_only"])
+def test_metric_visibility_with_partial_selection(metric_history, conflict):
+    rows, diversity = metric_history
+    assert export_history_jsonl(rows)
+    if conflict == "visible":
+        diversity["visible_program_ids"].append("c")
+    elif conflict == "record":
+        diversity["records"][0]["program_id"] = "b"
+    else:
+        del diversity["visible_program_ids"]
+        diversity["records"][0]["program_id"] = "c"
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("invalid", [3, -1, True, 1.0, None])
+def test_metric_record_generation(metric_history, invalid):
+    rows, diversity = metric_history
+    record = diversity["records"][0]
+    del record["generation"]
+    assert export_history_jsonl(rows)
+    record["generation"] = invalid
+    with pytest.raises(TraceExportError, match="generation"):
+        export_history_jsonl(rows)
+
+
+def delta_diagnostics(source, peer):
+    snapshot = {"schema": "libreevolve.prompt_context_snapshot.v1", "programs": []}
+    diagnostics = {"prompt_context_snapshot": snapshot}
+    if source == "snapshot":
+        snapshot["programs"].append({"role": "semantic_delta_child", "program_id": peer})
+    else:
+        snapshot["programs_truncated"] = 1
+        diagnostics["semantic_delta_context"] = {
+            "schema": "libreevolve.semantic_delta_context.v1", "rendered_child_ids": [peer]}
+    return diagnostics
+
+
+@pytest.mark.parametrize("source", ["snapshot", "context"])
+def test_semantic_delta_dependencies(source):
+    child = row("child", "root", generation=2, metadata={
+        "prompt_diagnostics": delta_diagnostics(source, "peer")})
+    rows = [child, row("root")]
+    assert export_history_jsonl(rows + [row("peer", "root", generation=1)])
+    with pytest.raises(TraceExportError):
+        export_history_jsonl(rows)
+    with pytest.raises(TraceExportError):
+        export_history_jsonl(rows + [row("peer", "root", generation=3)])
+
+
+def test_semantic_delta_cycle_across_prompt_sources():
+    a = row("a", "root", metadata={"prompt_diagnostics": delta_diagnostics("snapshot", "b")})
+    b = row("b", "root", metadata={"prompt_diagnostics": delta_diagnostics("context", "a")})
+    with pytest.raises(TraceExportError, match="cycle"):
+        export_history_jsonl([a, b, row("root")])
+
+
+@pytest.mark.parametrize("source, field", [
+    ("parent_selection", "parent_selection_strategy"),
+    ("inspiration_selection", "inspiration_strategy"),
+])
+def test_recorded_selection_strategy_matches_metadata(source, field):
+    selection = {"strategy": "metric"}
+    child = row("child", "root", metadata={source: selection})
+    stored = record_lineage(child)
+    rows = [row("root"), child]
+    expected = export_history_jsonl(rows)
+    stored[field] = "exploit"
+    with pytest.raises(TraceExportError, match="strategy"):
+        export_history_jsonl(rows)
+    del selection["strategy"]
+    assert export_history_jsonl(rows) == expected
+    del stored[field]
+    selection["strategy"] = "metric"
+    assert export_history_jsonl(rows) == expected
+
+
+@pytest.mark.parametrize("reward", [[], {"backend_idx": -1}])
+def test_invalid_backend_reward_without_other_indices(reward):
+    with pytest.raises(TraceExportError, match="backend"):
+        export_history_jsonl([row("root"), row("child", "root", metadata={"backend_reward": reward})])
+
+
+@pytest.mark.parametrize("conflict", ["visible", "record", "strategy"])
+def test_metric_copies_must_agree(metric_history, conflict):
+    rows, diversity = metric_history
+    metadata = rows[0]["metadata"]
+    selection = metadata["inspiration_selection"]
+    diagnostics = metadata["prompt_diagnostics"]
+    other = {"schema": diversity["schema"], "selection_strategy": "metric"}
+    if "metric_diversity" in selection:
+        diagnostics["metric_diverse_inspiration"] = other
+    else:
+        selection["metric_diversity"] = other
+    selection["strategy"] = "metric"
+    assert export_history_jsonl(rows)
+    if conflict == "visible":
+        other["visible_program_ids"] = ["a", "b"]
+    elif conflict == "record":
+        other["records"] = [{"program_id": "b"}]
+    else:
+        other["selection_strategy"] = "exploit"
+    with pytest.raises(TraceExportError, match="inspiration"):
+        export_history_jsonl(rows)
+
+
+def test_malformed_semantic_delta_ids():
+    diagnostics = delta_diagnostics("context", "peer")
+    diagnostics["semantic_delta_context"]["rendered_child_ids"] = "peer"
+    with pytest.raises(TraceExportError, match="semantic delta"):
+        export_history_jsonl([row("root"), row("peer", "root"),
+                              row("child", "root", metadata={"prompt_diagnostics": diagnostics})])

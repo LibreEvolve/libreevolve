@@ -84,7 +84,10 @@ This also applies to every parent-role ID in a v1
 `metadata.prompt_diagnostics.prompt_context_snapshot` and to
 `primary_parent_id` in a v1 `metadata.prompt_diagnostics.crossover_context` or
 `metadata.crossover_decision`. If supplied, `metadata.archive_admission.program_id`
-must match the history row ID.
+must match the history row ID. Recorded parent and inspiration selection
+strategies must agree with the corresponding selection metadata when both
+are supplied. This includes the inspiration strategy in v1 metric diversity
+records.
 
 A v1 crossover must identify the same partner across the decision, prompt
 context, `metadata.secondary_parent_ids` and any `secondary_parent` roles
@@ -100,8 +103,9 @@ and generation must match the history graph. The cached
 
 Supplied generations must be non-negative integers. A call ID may appear
 only once per proposal. Across proposals it must identify the same normalized
-call. Backend indices in history metadata, recorded lineage, cache attempts
-and the last mutation or unlabelled call must agree wherever supplied.
+call. Backend indices must be non-negative integers and agree across history
+metadata, including `backend_reward.backend_idx`, recorded lineage, cache
+attempts and the last mutation or unlabelled call wherever supplied.
 This includes proposals sharing a producing call ID even when the call omits
 its backend.
 
@@ -109,14 +113,21 @@ Each inspiration must identify another program from the same or an earlier
 generation, regardless of input row order. Recorded positions must count
 from zero in sequence. All full `selected_program_ids` lists in the selection
 and both v1 metric diversity records must agree in order with each other and
-with recorded inspirations. A `visible_program_ids` list may be partial.
+with recorded inspirations. A `visible_program_ids` list may include only a
+subset of the selection. Both copies must agree on the visible set when
+supplied. Metric records must refer to visible programs, or to selected
+programs when only the selection is available. Any recorded generation
+must match the referenced program.
 
 For each inspiration, a known recorded `prompt_visible` must agree with the
 v1 prompt snapshot. Any `included: true` entry for that inspiration counts
 as visible. A truncated snapshot leaves visibility unknown for missing IDs.
 The cycle check combines primary and secondary parents with all inspiration
 references, including those found only in roles, metric diversity records
-or snapshots, even when omitted from the rendered prompt.
+or snapshots, even when omitted from the rendered prompt. It also checks
+prior edits identified by v1 `semantic_delta_child` snapshot entries and
+`semantic_delta_context.rendered_child_ids`. Each must reference another
+program from the same or an earlier generation, even with a truncated snapshot.
 
 Recorded `prompt_program_id` and `prompt_sha256` must agree with
 `metadata.prompt_program_id` and `metadata.prompt_diagnostics.prompt_sha256`

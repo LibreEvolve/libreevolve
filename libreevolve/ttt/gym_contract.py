@@ -10,38 +10,62 @@ from __future__ import annotations
 import math
 import random
 import threading
+from collections import namedtuple
 from collections.abc import Callable
-from dataclasses import dataclass
+from typing import NamedTuple
 
 
-@dataclass(frozen=True, slots=True)
-class Task:
+class Task(namedtuple("TaskBase", "identity instructions examples")):
+    __slots__ = ()
     identity: str
     instructions: str
     examples: tuple[str, ...]
 
-    def __post_init__(self) -> None:
-        if (not isinstance(self.identity, str) or not self.identity
-                or not isinstance(self.instructions, str)
-                or not isinstance(self.examples, tuple)
-                or any(not isinstance(item, str) for item in self.examples)):
+    def __new__(cls, identity: str, instructions: str, examples: tuple[str, ...]):
+        if (not isinstance(identity, str) or not identity
+                or not isinstance(instructions, str)
+                or not isinstance(examples, tuple)
+                or any(not isinstance(item, str) for item in examples)):
             raise ValueError("task requires an identity and immutable training text")
+        return super().__new__(cls, identity, instructions, examples)
+
+    @classmethod
+    def _make(cls, iterable):
+        return cls(*iterable)
+
+    def _replace(self, **kwargs):
+        values = self._asdict()
+        if kwargs.keys() - values.keys():
+            raise ValueError("unexpected field names")
+        values.update(kwargs)
+        return type(self)(**values)
 
 
-@dataclass(frozen=True, slots=True)
-class Evaluation:
+class Evaluation(namedtuple("EvaluationBase", "valid score")):
+    __slots__ = ()
     valid: bool
     score: float
 
-    def __post_init__(self) -> None:
-        if (type(self.valid) is not bool or isinstance(self.score, bool)
-                or not isinstance(self.score, (int, float))
-                or not math.isfinite(self.score)):
+    def __new__(cls, valid: bool, score: float):
+        if (type(valid) is not bool or isinstance(score, bool)
+                or not isinstance(score, (int, float))
+                or not math.isfinite(score)):
             raise ValueError("evaluation requires a boolean and a finite score")
+        return super().__new__(cls, valid, score)
+
+    @classmethod
+    def _make(cls, iterable):
+        return cls(*iterable)
+
+    def _replace(self, **kwargs):
+        values = self._asdict()
+        if kwargs.keys() - values.keys():
+            raise ValueError("unexpected field names")
+        values.update(kwargs)
+        return type(self)(**values)
 
 
-@dataclass(frozen=True, slots=True)
-class Program:
+class Program(NamedTuple):
     episode: int
     index: int
     code: str
@@ -49,23 +73,20 @@ class Program:
     parent_index: int | None
 
 
-@dataclass(frozen=True, slots=True)
-class Prompt:
+class Prompt(NamedTuple):
     instructions: str
     examples: tuple[str, ...]
     parent: Program
 
 
-@dataclass(frozen=True, slots=True)
-class Proposal:
+class Proposal(NamedTuple):
     episode: int
     index: int
     parent: Program
     code: str
 
 
-@dataclass(frozen=True, slots=True)
-class Verification:
+class Verification(NamedTuple):
     proposal: Proposal
     verifier_identity: str
     evaluation: Evaluation

@@ -1,4 +1,3 @@
-from dataclasses import FrozenInstanceError, replace
 from threading import Event, Thread
 
 import pytest
@@ -64,7 +63,7 @@ def test_results_must_match_and_be_used_once():
     r = g.verify(p)
     before = g.archive
     with pytest.raises(ValueError):
-        g.insert(replace(r, evaluation=Evaluation(True, 100)))
+        g.insert(r._replace(evaluation=Evaluation(True, 100)))
     assert g.archive == before
     assert g.insert(r).code == "child"
     with pytest.raises(ValueError):
@@ -85,7 +84,7 @@ def test_reset_invalidates_work_and_archive_is_immutable():
     proposal = g.propose(parent, "child")
     result = g.verify(proposal)
     view = g.archive
-    with pytest.raises(FrozenInstanceError):
+    with pytest.raises(AttributeError):
         view[0].code = "changed"
     g.reset(Task("second", "new", ()), 2, "new seed")
     assert [p.code for p in g.archive] == ["new seed"]
@@ -113,6 +112,47 @@ def test_shared_records_have_no_writable_instance_dictionary():
         g.insert(result)
     assert g.archive[0].code == "seed"
     assert g.prepare_prompt(g.sample_parent()).parent.code == "seed"
+
+
+def test_reinitializing_shared_records_cannot_change_gym_state():
+    g = gym()
+    training = task()
+    seed = g.reset(training, 1, "seed")
+    rejected = g.verify(g.propose(seed, "bad"))
+    accepted = g.verify(g.propose(seed, "child"))
+
+    attempts = (
+        (training, ("other", "changed instructions", ())),
+        (rejected.evaluation, (True, 100.0)),
+        (accepted.proposal, (accepted.proposal.episode, accepted.proposal.index, seed, "bad")),
+        (accepted, (rejected.proposal, "other verifier", rejected.evaluation)),
+        (g.archive[0], (seed.episode, seed.index, "changed seed", seed.evaluation, None)),
+        (seed.evaluation, (False, 0.0)),
+    )
+    for record, args in attempts:
+        before = tuple(record)
+        try:
+            record.__init__(*args)
+        except TypeError:
+            pass
+        assert tuple(record) == before
+
+    with pytest.raises(ValueError):
+        g.insert(rejected)
+    assert g.insert(accepted).code == "child"
+    prompt = g.prepare_prompt(seed)
+    assert prompt.instructions == "training instructions"
+    assert prompt.parent.code == "seed"
+    assert prompt.parent.evaluation.valid
+
+
+def test_task_and_evaluation_replacements_preserve_validation():
+    with pytest.raises(ValueError):
+        task()._replace(examples=["mutable"])
+    with pytest.raises(ValueError):
+        Evaluation(True, 1.0)._replace(score=float("nan"))
+    with pytest.raises(ValueError):
+        Evaluation._make((True, float("inf")))
 
 
 def test_inflight_verification_cannot_cross_reset():

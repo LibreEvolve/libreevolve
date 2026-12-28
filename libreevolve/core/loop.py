@@ -3370,10 +3370,12 @@ def _controller_state_validation_record(controller_state: object) -> dict:
     status_models = {
         "terminal_synchronous_controller_drained": "single_process_serial_loop",
     }
-    if controller_status not in status_models:
+    if not isinstance(controller_status, str) or controller_status not in status_models:
         issues.append("controller_state_status_not_terminal_drained")
     controller_model = controller_state.get("controller_model")
-    expected_controller_model = status_models.get(controller_status)
+    expected_controller_model = (
+        status_models.get(controller_status) if isinstance(controller_status, str) else None
+    )
     if controller_model != expected_controller_model:
         issues.append("controller_model_status_mismatch")
     resume_scope = controller_state.get("resume_scope")
@@ -3414,7 +3416,7 @@ def _controller_state_validation_record(controller_state: object) -> dict:
         ):
             issues.append("invalid_event_stream_event_count")
         status = event_stream.get("status")
-        if status not in {"present", "absent"}:
+        if not isinstance(status, str) or status not in {"present", "absent"}:
             issues.append("invalid_event_stream_status")
     for field in (
         "async_resume_ready",

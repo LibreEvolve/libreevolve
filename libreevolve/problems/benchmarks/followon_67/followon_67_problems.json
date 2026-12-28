@@ -773,12 +773,16 @@
         }
       },
       "libreevolve": {
-        "status": "contract_only",
+        "status": "verifier_only",
         "problem_dir": null,
         "benchmark": null,
-        "verifiers": [],
-        "tests": [],
-        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+        "verifiers": [
+          "libreevolve/problems/benchmarks/cohn_elkies.py::verify_signs"
+        ],
+        "tests": [
+          "tests/benchmarks/test_cohn_elkies_signs.py::test_dimension_eight_linear_witness"
+        ],
+        "scope": "Exact origin and half-line sign checks for bounded rational Laguerre coefficients in dimensions 4, 8 and 24. Root isolation can be inconclusive; no density score, benchmark or reported bound is checked."
       },
       "notes": "Matched Cohn-Elkies baselines to about 4 digits in low dimensions and beat those baselines in higher dimensions; no new state of the art."
     },

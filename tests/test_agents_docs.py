@@ -93,11 +93,28 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_roadmap_lists_both_offline_comparison_tools():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    assert not re.search(r"^(?:<<<<<<< |=======$|>>>>>>> )", available, re.MULTILINE)
+    for module in ("harness_attribution", "sample_efficiency_compare"):
+        assert f"`tools/{module}.py`" in available
+
+
+def test_roadmap_keeps_attribution_and_hint_diagnostics_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    assert "`tools/harness_attribution.py`" in available
+    assert "[synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)" in available
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    assert "`GZeroCoevolutionPlugin`" in plugins.split("Planned:", 1)[0]
+
+
 def test_roadmap_overview_lists_hint_diagnostics_alongside_standalone_tools():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     assert "[synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)" in available
     assert "`problems/benchmarks/kernel_shape_matrix.py`" in available
     assert "`core/human_steering.py`" in available
+    assert "`consistent_hashing_lb`" in available
     assert "`cyclic_difference_set`" in available
     assert "`erdos_szekeres_points`" in available
     graph = next(item for item in available.split("\n- ") if "`unit_distance_graph`" in item)
@@ -124,14 +141,30 @@ def test_plugin_roadmap_preserves_diagnostics_and_standalone_tools():
     assert "`GZeroCoevolutionPlugin`" in available
     assert "libreevolve/plugins/ttt_discover.py" in available
     assert "libreevolve/plugins/coral_kb.py" in available
+    assert "libreevolve/plugins/adaptive_reward_shaping.py" in available
     assert "fictional duplicate-admission replay" in available
     assert "not a plugin adapter" in available
     assert "no registry activation" in available
 
 
-def test_standalone_verifier_and_scorer_have_separate_roadmap_entries():
+def test_shard_simulator_roadmap_distinguishes_planned_work():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
-    names = ("erdos_szekeres_points", "cyclic_difference_set", "unit_distance_graph")
+    entry = next(
+        (item for item in available.split("\n- ") if "`consistent_hashing_lb`" in item), ""
+    )
+    description = " ".join(entry.lower().split())
+    assert "standalone synthetic" in description
+    assert "cli registration and held-out evaluation remain planned" in description
+
+
+def test_standalone_examples_have_separate_roadmap_entries():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    names = (
+        "consistent_hashing_lb",
+        "erdos_szekeres_points",
+        "cyclic_difference_set",
+        "unit_distance_graph",
+    )
     entries = available.split("\n- ")
     for name in names:
         matches = [entry for entry in entries if f"`{name}`" in entry]
@@ -157,6 +190,19 @@ def test_unit_distance_graph_roadmap_describes_standalone_scope():
     assert "benchmark registration remains planned" in entry
 
 
+def test_shard_and_unit_distance_entries_survive_merge():
+    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+    entries = available.split("\n- ")
+    for name, description in (
+        ("`consistent_hashing_lb`", "standalone synthetic simulator"),
+        ("`unit_distance_graph`", "standalone verifier"),
+    ):
+        matches = [" ".join(entry.split()) for entry in entries if name in entry]
+        assert len(matches) == 1
+        assert description in matches[0]
+    assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", available, re.MULTILINE)
+
+
 def test_roadmap_lists_standalone_benchmark_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
@@ -180,6 +226,16 @@ def test_lattice_verifier_coexists_with_main_benchmark_tools():
         assert capability in benchmarks
 
 
+def test_shard_and_cache_simulators_remain_documented_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert "`consistent_hashing_lb`" in available
+    assert "standalone synthetic" in available
+    assert "cache-policy simulator" in benchmarks
+    assert "LRU" in benchmarks
+
+
 def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entry = next((item for item in available.split("\n- ") if "`cyclic_difference_set`" in item), "")
@@ -187,6 +243,21 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "standalone scorer" in text
     assert "runnable benchmark is pending" in text
 
+
+def test_benchmark_roadmap_keeps_occupancy_matrix_and_witness_capabilities():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert "<<<<<<<" not in section and ">>>>>>>" not in section
+    assert "`problems/benchmarks/cuda_ptx_occupancy.py`" in section
+    assert "`problems/benchmarks/matrix_results.py`" in section
+    entries = section.split("\n- Available today:")[1:]
+    occupancy = next(entry for entry in entries if "cuda_ptx_occupancy.py" in entry)
+    coordination = next(entry for entry in entries if "marl_coordination.py" in entry)
+    assert occupancy != coordination
+    assert "simulation heuristic" in occupancy
+    assert "not registered as a" in coordination
+    assert "`tools.witness_export.export_witness`" in section
+    assert "`problems/benchmarks/cvar_portfolio.py`" in section
 
 def test_math_roadmap_retains_standalone_verifiers():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
@@ -207,6 +278,7 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", benchmarks, re.MULTILINE)
     entries = benchmarks.split("\n- Available today:")[1:]
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
+    assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
     assert any("FHE NTT scheduling microbenchmark" in entry and entry != packing for entry in entries)
     assert any("graph_layout.py" in entry and entry != packing for entry in entries)
@@ -225,35 +297,34 @@ def test_roadmap_keeps_abstraction_and_distribution_comparisons():
     assert "(binpacking-distributions.md)" in packing
 
 
-def test_population_roadmap_keeps_standalone_components():
+def test_population_roadmap_lists_standalone_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    assert not re.search(r"^(<<<<<<< |=======$|>>>>>>> )", roadmap, re.MULTILINE)
     section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
     assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
-    available = section.split("- Planned:", 1)[0]
-    for module in ("diversity_monitor.py", "lexicase.py", "novelty_archive.py", "mcgs.py"):
-        assert f"`population/{module}`" in available
-        assert (Path("libreevolve/population") / module).is_file()
-    entries = available.split("\n- ")
-    monitor = next(entry for entry in entries if "`population/diversity_monitor.py`" in entry)
-    lexicase = next(entry for entry in entries if "`population/lexicase.py`" in entry)
-    novelty = next(entry for entry in entries if "`population/novelty_archive.py`" in entry)
-    graph = next(entry for entry in entries if "`population/mcgs.py`" in entry)
+    entries = section.split("- Planned:", 1)[0].split("\n- ")[1:]
+
+    def entry(module):
+        assert (Path("libreevolve/population") / f"{module}.py").is_file()
+        matches = [item for item in entries if f"`population/{module}.py`" in item]
+        assert len(matches) == 1, module
+        assert matches[0].startswith("Available today"), module
+        return matches[0]
+
+    illumination = entry("illumination")
+    monitor = entry("diversity_monitor")
+    ast = entry("descriptors")
+    lexicase = entry("lexicase")
+    novelty = entry("novelty_archive")
+    graph = entry("mcgs")
+    assert len({illumination, monitor, ast, lexicase, novelty, graph}) == 6
     assert "Island sampling and persistent events are not connected" in " ".join(monitor.split())
+    assert "AST structural descriptor" in ast and "not connected" in ast
+    assert "does not change the archive" in illumination and "not wired" in illumination
     assert "epsilon-lexicase selection" in lexicase
     assert "not yet wired into parent selection" in lexicase
     assert "training evidence" in novelty and "not wired" in novelty
     assert "not connected to mutation execution" in graph and "archive sampling" in graph
-
-
-def test_population_roadmap_lists_monitor_ast_and_lexicase_separately():
-    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
-    section = roadmap.split("### 5. Population/QD", 1)[1].split("\n### ", 1)[0]
-    entries = section.split("\n- ")
-    ast, = [entry for entry in entries if "`population/descriptors.py`" in entry]
-    lexicase, = [entry for entry in entries if "`population/lexicase.py`" in entry]
-    monitor, = [entry for entry in entries if "`population/diversity_monitor.py`" in entry]
-    assert len({monitor, ast, lexicase}) == 3
-    assert "AST structural descriptor" in ast and "not connected" in ast
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
@@ -460,6 +531,42 @@ def test_threat_model_agent_and_verifier_claims_match_the_code():
     ).read_text(encoding="utf-8")
 
 
+def test_roadmap_distinguishes_dna_consensus_tools_from_planned_integration():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    entries = [" ".join(item.lower().split()) for item in section.split("\n- ")]
+    assert any(
+        entry.startswith("available today:")
+        and all(term in entry for term in ("standalone", "dna consensus", "scorer", "synthetic", "fixtures"))
+        for entry in entries
+    )
+    assert any(
+        entry.startswith("planned:")
+        and all(term in entry for term in ("dna consensus", "example", "search"))
+        for entry in entries
+    )
+
+
+def test_benchmark_roadmap_retains_dna_knapsack_and_graph_layout_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+    available = section.split("\n- Planned:", 1)[0]
+    entries = [" ".join(item.lower().split()) for item in available.split("\n- ")]
+    assert any(
+        entry.startswith("available today:")
+        and "online knapsack" in entry
+        and "exact offline integer oracle" in entry
+        for entry in entries
+    )
+    assert any("available today:" in entry and "dna consensus" in entry for entry in entries)
+    assert any(
+        entry.startswith("available today:")
+        and all(term in entry for term in ("graph_layout.py", "bandwidth", "profile", "cuthill"))
+        for entry in entries
+    )
+
+
 def test_ensemble_roadmap_distinguishes_routing_replay_and_gemini_limits():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     ensemble = roadmap.split("### 2. LLM Ensemble", 1)[1].split("\n### ", 1)[0]
@@ -499,6 +606,10 @@ def test_merge_keeps_benchmark_manifest_and_roadmap_entries():
     assert "offline FHE NTT scheduling microbenchmark" in available
     assert "online knapsack simulator and exact offline integer oracle" in available
     assert "problems/benchmarks/graph_layout.py" in available
+    assert "standalone DNA consensus scorer" in available
+    assert "standalone Schur partition checker" in available
+    assert "problems/benchmarks/binpacking_distributions.py" in available
+    assert "problems/benchmarks/cvar_portfolio.py" in available
 
 
 def test_math_roadmap_keeps_both_certificate_and_sign_checks():

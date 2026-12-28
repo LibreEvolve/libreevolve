@@ -280,12 +280,12 @@ def validate_run_artifact_bundle_report(report: object) -> dict:
                 }
             )
         seen: set[str] = set()
-        for name in streams:
+        for index, name in enumerate(streams):
             if not isinstance(name, str) or not name:
                 issues.append(
                     {
                         "code": f"invalid_{family}_streams",
-                        "message": f"{family} streams must be a list of names",
+                        "message": f"{family} stream at index {index} must be a non-empty name",
                     }
                 )
                 continue
@@ -293,14 +293,14 @@ def validate_run_artifact_bundle_report(report: object) -> dict:
                 issues.append(
                     {
                         "code": f"unknown_{family}_stream",
-                        "message": f"{family} stream is not in its schema family: {name}",
+                        "message": f"{family} stream at index {index} is not in its schema family",
                     }
                 )
             if name in seen:
                 issues.append(
                     {
                         "code": f"duplicate_{family}_stream",
-                        "message": f"{family} stream is listed more than once: {name}",
+                        "message": f"{family} stream at index {index} is listed more than once",
                     }
                 )
             seen.add(name)

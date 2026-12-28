@@ -2,9 +2,13 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import shutil
 from unittest.mock import patch
 
 import pytest
+from click.testing import CliRunner
+
+from libreevolve.cli import cli
 
 import libreevolve.core.loop as loop_module
 from libreevolve.core.artifact_schema import (
@@ -17,7 +21,7 @@ from libreevolve.problems.loader import Problem
 
 
 @pytest.fixture(scope="module")
-def saved_report(tmp_path_factory):
+def saved_run_path(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("offline")
     problem_dir = tmp_path / "problem"
     problem_dir.mkdir()
@@ -35,7 +39,12 @@ def saved_report(tmp_path_factory):
     config = Config(max_generations=0, log_dir=str(tmp_path / "runs"), problem_name="offline")
     with patch.object(loop_module, "build_llm", side_effect=AssertionError("provider")):
         evolve(problem, config)
-    manifest = json.loads((tmp_path / "runs" / "offline" / "manifest.json").read_text())
+    return tmp_path / "runs" / "offline"
+
+
+@pytest.fixture(scope="module")
+def saved_report(saved_run_path):
+    manifest = json.loads((saved_run_path / "manifest.json").read_text())
     return manifest, manifest["runtime"]["run_artifact_bundle_report"]
 
 
@@ -122,3 +131,41 @@ def test_inventory_must_be_a_list(saved_report, field):
     codes = {issue["code"] for issue in result["issues"]}
     assert f"invalid_{field}" in codes
     assert "promotion_gate_passed_with_report_issues" in codes
+
+
+@pytest.mark.parametrize("family", ["accepted", "quarantine"])
+def test_stream_diagnostics_omit_untrusted_names(saved_report, family):
+    _, original = saved_report
+    report = deepcopy(original)
+    sensitive = "credential-example-very-private\nforged log line" + "x" * 1000
+    report[f"{family}_streams"] = [sensitive, sensitive]
+    report[f"{family}_stream_count"] = 2
+    issues = validate_run_artifact_bundle_report(report)["issues"]
+    relevant = [issue for issue in issues if issue["code"] in {
+        f"unknown_{family}_stream", f"duplicate_{family}_stream"
+    }]
+    assert [(issue["code"], issue["message"]) for issue in relevant] == [
+        (f"unknown_{family}_stream", f"{family} stream at index 0 is not in its schema family"),
+        (f"unknown_{family}_stream", f"{family} stream at index 1 is not in its schema family"),
+        (f"duplicate_{family}_stream", f"{family} stream at index 1 is listed more than once"),
+    ]
+    assert "credential-example" not in str(issues)
+    assert "forged log line" not in str(issues)
+
+
+@pytest.mark.parametrize("family", ["accepted", "quarantine"])
+def test_show_does_not_print_untrusted_stream_names(saved_run_path, tmp_path, family):
+    run_dir = tmp_path / "run"
+    shutil.copytree(saved_run_path, run_dir)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    report = manifest["runtime"]["run_artifact_bundle_report"]
+    report[f"{family}_streams"] = ["credential-example-very-private\nforged log line"]
+    report[f"{family}_stream_count"] = 1
+    manifest_path.write_text(json.dumps(manifest))
+    result = CliRunner().invoke(cli, ["show", str(run_dir)])
+    assert result.exit_code != 0
+    assert f"unknown_{family}_stream" in result.output
+    assert f"{family} stream at index 0" in result.output
+    assert "credential-example" not in result.output
+    assert "forged log line" not in result.output

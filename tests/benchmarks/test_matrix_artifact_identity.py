@@ -157,3 +157,56 @@ def test_symlink_escape(tmp_path):
         pytest.skip("symlinks unavailable")
     with pytest.raises(InventoryError):
         inventory_artifacts(root, ["escape/data"])
+
+
+@needs_safe_open
+@pytest.mark.parametrize("replacement", ["symlink", "directory", "file", "growth"])
+def test_recheck_refuses_changes_while_reading_later_member(tmp_path, monkeypatch, replacement):
+    parent = tmp_path / "a"
+    parent.mkdir()
+    populate(parent)
+    member = parent / "nested" / "a.json"
+    later = tmp_path / "z"
+    later.write_bytes(b"last")
+    record = inventory_artifacts(tmp_path, ["a/nested/a.json", "z"])
+    read = os.read
+
+    def swap_during_read(fd, size):
+        chunk = read(fd, size)
+        if chunk == b"last":
+            old = tmp_path / "old"
+            if replacement == "symlink":
+                parent.rename(old)
+                parent.symlink_to(old, target_is_directory=True)
+            elif replacement == "directory":
+                # Only the outer directory changes identity.
+                parent.rename(old)
+                parent.mkdir()
+                (old / "nested").rename(parent / "nested")
+            elif replacement == "file":
+                member.rename(old)
+                member.write_bytes(b"hello")
+            else:
+                member.write_bytes(b"changed")
+        return chunk
+
+    monkeypatch.setattr(os, "read", swap_during_read)
+    assert not recheck_inventory(tmp_path, record)
+
+
+@needs_safe_open
+def test_inventory_refuses_parent_swap_during_read(tmp_path, monkeypatch):
+    populate(tmp_path)
+    read = os.read
+
+    def replace_parent(fd, size):
+        chunk = read(fd, size)
+        if chunk:
+            (tmp_path / "nested").rename(tmp_path / "old")
+            (tmp_path / "nested").mkdir()
+            (tmp_path / "nested" / "a.json").write_bytes(b"other")
+        return chunk
+
+    monkeypatch.setattr(os, "read", replace_parent)
+    with pytest.raises(InventoryError):
+        inventory_artifacts(tmp_path, ["nested/a.json"])

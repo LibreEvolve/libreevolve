@@ -15,6 +15,18 @@ command for them yet. They make no model or network request.
 | `benchmark_provider_profile` | `libreevolve.benchmark_provider_profile.v1`, `libreevolve.benchmark_run_declaration.v1` | Describes the intended live lane and budget. The backend must pass main's `Config.validate`, so Codex is limited to the preview `gpt-5.6-luna`/`high` lane, with local auth and no CI. The profile stays `not_certified` and never claim-ready. `validate_run_declaration` binds a contract, a profile and a prompt by digest, and requires a `live_model` contract. |
 | `appendix_b_registry` | `libreevolve.appendix_b_target_registry.v1` (`alphaevolve_appendix_b.json`), `libreevolve.appendix_b_row_comparison.v1` | The 13 Appendix B families as target rows: direction, plus the prior and reported values as decimal strings at the paper's stated precision. All rows are labelled `paper_reported_not_reproduced`. A row links to a verifier or bundled benchmark only where main has one. `compare_outcome_to_row` labels a comparison `verified_<tier>` only after re-checking the outcome's proof. |
 
+## Matrix artifact inventory under concurrent changes
+
+After hashing all selected files, inventory creation and rechecking walk each
+path again from the same open root without following links. Each directory and
+file must still match the original open descriptor. File size, modification
+time and change time must also match the initial values.
+
+These checks run in sequence. A component can change after its last check,
+even before the function returns. The root stays pinned to the directory
+opened at the start. Callers that need a consistent snapshot should use an
+immutable tree or prevent concurrent changes through subsequent use.
+
 ## Evidence tiers and verification
 
 Every record carries one evidence tier:

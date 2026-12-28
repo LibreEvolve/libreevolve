@@ -69,16 +69,23 @@ def _names(names: Iterable[str], max_files: int) -> list[str]:
     return sorted(result)
 
 
-def _open_member(root_fd: int, name: str, stack: ExitStack) -> int:
+def _open_member(root_fd: int, name: str, stack: ExitStack) -> list[int]:
+    descriptors = []
     directory = root_fd
     parts = name.split("/")
     for part in parts[:-1]:
         fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
         stack.callback(os.close, fd)
+        descriptors.append(fd)
         directory = fd
     fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     stack.callback(os.close, fd)
-    return fd
+    descriptors.append(fd)
+    return descriptors
+
+
+def _version(info: os.stat_result) -> tuple[int, int, int]:
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def inventory_artifacts(
@@ -92,8 +99,9 @@ def inventory_artifacts(
 
     Records contain sorted POSIX relative names, byte lengths, content SHA-256,
     and a digest over the schema and file records in canonical JSON. Names are
-    limited to 4096 characters and 64 components. Files that
-    change while read are refused. No file contents or root path are returned.
+    limited to 4096 characters and 64 components. Each path is checked again
+    from the open root after hashing. These checks are sequential and cannot
+    guarantee an atomic snapshot. No file contents or root path are returned.
     """
     _limits(max_files, max_bytes)
     selected = _names(names, max_files)
@@ -109,16 +117,17 @@ def inventory_artifacts(
             members = []
             total = 0
             for name in selected:
-                fd = _open_member(root_fd, name, stack)
-                info = os.fstat(fd)
+                chain = _open_member(root_fd, name, stack)
+                info = os.fstat(chain[-1])
                 if not stat.S_ISREG(info.st_mode):
                     raise InventoryError("member is not a regular file")
                 total += info.st_size
                 if total > max_bytes:
                     raise InventoryError("byte limit exceeded")
-                members.append((name, fd, info))
+                members.append((name, chain, info))
             files = []
-            for name, fd, before in members:
+            for name, chain, before in members:
+                fd = chain[-1]
                 digest = hashlib.sha256()
                 length = 0
                 while True:
@@ -129,12 +138,20 @@ def inventory_artifacts(
                     if length > before.st_size:
                         raise InventoryError("member changed during read")
                     digest.update(chunk)
-                after = os.fstat(fd)
-                if length != before.st_size or (
-                    before.st_size, before.st_mtime_ns, before.st_ctime_ns
-                ) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                if length != before.st_size or _version(before) != _version(os.fstat(fd)):
                     raise InventoryError("member changed during read")
                 files.append({"path": name, "size_bytes": length, "sha256": digest.hexdigest()})
+
+            # A rename can detach an entire subtree without changing the leaf.
+            # Keep the original descriptors pinned until all reads are complete.
+            for name, chain, before in members:
+                with ExitStack() as verification:
+                    current = _open_member(root_fd, name, verification)
+                    for original, reopened in zip(chain, current, strict=True):
+                        if not os.path.sameopenfile(original, reopened):
+                            raise InventoryError("member path changed during read")
+                    if _version(before) != _version(os.fstat(current[-1])):
+                        raise InventoryError("member changed during read")
     except (OSError, ValueError, TypeError):
         raise InventoryError("cannot safely read selected artifacts") from None
     record = {"schema": SCHEMA, "files": files}

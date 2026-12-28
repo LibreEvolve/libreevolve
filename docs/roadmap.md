@@ -465,6 +465,9 @@ offline tests and the "Available today" lists are updated.
   scores bounded arithmetic expressions by negative RMSE and inverse node count.
   Callers supply samples, choose training and holdout splits, and handle archive
   integration.
+- Available today: `libreevolve.tools.nlp_baseline.run_circle_packing` runs
+  offline SciPy SLSQP starts under a cooperative elapsed-time budget. It only
+  detects SCIP availability and runs separately from the ablation runner.
 - Available today: a standalone offline Ramsey verifier checks two-color
   constructions for forbidden cliques and includes an editable five-cycle seed.
   It is not integrated into the optimization workflow or a held-out evaluator.

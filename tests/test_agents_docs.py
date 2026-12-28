@@ -378,6 +378,27 @@ def test_roadmap_lists_standalone_benchmark_tools():
         "exactly and reports pair coverage. A bundled MOLS task is still planned."
     ) in " ".join(section.split())
 
+    entries = [" ".join(item.split()) for item in section.split("\n- Available today: ")[1:]]
+
+    def entry_for(name):
+        matches = [item for item in entries if name in item]
+        assert len(matches) == 1, name
+        return matches[0]
+
+    circle = entry_for("libreevolve.tools.nlp_baseline.run_circle_packing")
+    consensus = entry_for("standalone DNA consensus scorer")
+    assert circle != consensus
+    assert "cooperative elapsed-time budget" in circle
+    assert "only detects SCIP availability" in circle
+    assert "runs separately from the ablation runner" in circle
+    scheduling = entry_for("offline FHE NTT scheduling microbenchmark")
+    assert "simulated cycle and spill model" in scheduling
+    assert "not a measurement of TPU performance or a security assurance" in scheduling
+    knapsack = entry_for("online knapsack simulator and exact offline integer oracle")
+    assert "example task and held-out evaluator are still planned" in knapsack
+    packing = entry_for("binpacking_distributions.py")
+    assert len({circle, packing, scheduling, knapsack}) == 4
+
 
 def test_lattice_verifier_coexists_with_main_benchmark_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
@@ -419,6 +440,33 @@ def test_benchmark_roadmap_retains_merged_verifier_descriptions():
     assert "standalone integer van der Waerden coloring verifier" in section
     assert "does not provide a registered benchmark or search" in section
     assert "problems/benchmarks/graph_layout.py" in section
+
+
+def test_math_roadmap_preserves_circle_packing_and_kuhn_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available = epic.split("- Planned:", 1)[0]
+    entries = available.split("\n- Available today:")
+    circle = next(entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry)
+    kuhn = next(entry for entry in entries if "Kuhn poker oracle" in entry)
+    assert circle != kuhn
+    assert "cooperative elapsed-time budget" in circle
+    assert "detects SCIP availability" in circle
+    assert "best-response values" in kuhn
+    assert "exploitability" in kuhn
+
+
+def test_math_roadmap_keeps_symbolic_and_circle_packing_separate():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    entries = epic.split("- Planned:", 1)[0].split("\n- Available today:")
+    symbolic = next(entry for entry in entries if "symbolic regression scorer" in entry)
+    circle = next(entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry)
+    assert symbolic != circle
+    assert "negative RMSE and inverse node count" in symbolic
+    assert "training and holdout splits" in symbolic
+    assert "cooperative elapsed-time budget" in circle
+    assert "detects SCIP availability" in circle
 
 
 def test_math_roadmap_lists_available_benchmarks_before_planned_work():

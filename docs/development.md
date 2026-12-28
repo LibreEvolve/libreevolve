@@ -63,6 +63,20 @@ The command requires both a wheel and sdist in `dist/` and writes
 `dist/release_artifact_provenance.json` by default. The provenance record is
 build evidence, not a release or registry-publication claim.
 
+For an offline comparison, save a record in each build directory immediately
+after its build, using `--dist` and `--output` to select that directory. Then run:
+
+```bash
+.venv/bin/python -m libreevolve.tools.release_artifact_provenance --dist build1 --compare-dist build2 --source-date-epoch 1700000000
+```
+
+Each directory must contain `release_artifact_provenance.json`. The command
+checks its artifact inventory against that saved record and compares the clean
+source identities and artifact bytes. The epoch is a declaration, not evidence
+that it was used; v1 records do not capture toolchains or untracked inputs.
+Receipts and matching artifact paths must resolve to regular files; special
+files are rejected without including their paths in the error.
+
 ## Repository and CI boundaries
 
 Preserve unrelated changes in a dirty checkout. Do not reset, clean, stash,

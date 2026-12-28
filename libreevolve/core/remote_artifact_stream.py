@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 import re
+import sys
 from typing import TypeGuard
 
 from libreevolve.core.candidate import (
@@ -70,7 +71,13 @@ def _snapshot(content: str | bytes | bytearray, limit: int) -> bytes:
         if _text_size(content) <= limit:
             return str.encode(content, "utf-8")
     elif isinstance(content, (bytes, bytearray)):
-        with memoryview(content) as view:
+        if sys.version_info >= (3, 12):
+            # memoryview() now honors a subclass's __buffer__ override.
+            base = bytes if isinstance(content, bytes) else bytearray
+            view = base.__buffer__(content, 0)
+        else:
+            view = memoryview(content)
+        with view:
             if view.nbytes <= limit:
                 return view.tobytes()
     else:

@@ -229,6 +229,22 @@ def test_binary_subclass_cannot_hide_excess_bytes(base, limit):
         )
 
 
+@pytest.mark.parametrize("base", [bytes, bytearray])
+def test_binary_subclass_cannot_substitute_buffer(base):
+    class SubstituteBuffer(base):
+        def __buffer__(self, flags):
+            return memoryview(b"x")
+
+    files = {"a": SubstituteBuffer(b"abc")}
+    with pytest.raises(ValueError, match="manifest limits"):
+        WorkspaceBlobManifest.from_files(files, chunk_size=1, max_bytes=1)
+    with pytest.raises(ValueError, match="manifest limits"):
+        WorkspaceBlobManifest.from_files(files, chunk_size=1, max_chunks=1)
+
+    manifest = WorkspaceBlobManifest.from_files(files, chunk_size=1, max_bytes=3, max_chunks=3)
+    assert manifest == WorkspaceBlobManifest.from_files({"a": b"abc"}, chunk_size=1)
+
+
 def test_text_subclass_uses_underlying_utf8():
     class MisleadingText(str):
         def __iter__(self):

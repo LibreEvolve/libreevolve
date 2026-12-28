@@ -394,3 +394,45 @@ def test_recorded_inspiration_order_must_be_sequential():
     record_lineage(child)["inspirations"][0]["order"] = 1
     with pytest.raises(TraceExportError, match="inspiration"):
         export_history_jsonl([row("root"), row("other"), child])
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+@pytest.mark.parametrize("field,key", [
+    ("parent_selection", "selected_program_id"),
+    ("causal_reward_baseline", "parent_id"),
+])
+def test_sampled_parent_must_match_history(recorded, field, key):
+    metadata = {"parent_selection": {"selected_program_id": "a"},
+                "causal_reward_baseline": {"parent_id": "a"}}
+    child = row("child", "a", metadata=metadata)
+    if recorded:
+        record_lineage(child)
+    rows = [child, row("a"), row("b")]
+    assert export_history_jsonl(rows)
+    metadata[field][key] = "b"
+    with pytest.raises(TraceExportError, match="parent"):
+        export_history_jsonl(rows)
+
+
+@pytest.mark.parametrize("field", ["parent_selection", "causal_reward_baseline"])
+def test_malformed_parent_evidence_rejected(field):
+    with pytest.raises(TraceExportError, match="parent"):
+        export_history_jsonl([row("root"), row("child", "root", metadata={field: []})])
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_inspiration_generation_cannot_exceed_proposal(recorded):
+    child = row("child", "root", generation=1, metadata={
+        "inspiration_selection": {"selected_program_ids": ["sibling"]}})
+    sibling = row("sibling", "root", generation=1)
+    if recorded:
+        record_lineage(child)
+        del child["metadata"]["inspiration_selection"]
+        record_lineage(sibling)
+    rows = [child, row("root"), sibling]
+    assert export_history_jsonl(rows) == export_history_jsonl(rows[::-1])
+    sibling["generation"] = 2
+    if recorded:
+        record_lineage(sibling)
+    with pytest.raises(TraceExportError, match="inspiration generation"):
+        export_history_jsonl(rows)

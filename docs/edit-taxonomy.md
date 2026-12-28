@@ -73,14 +73,17 @@ them. They are not cross-run identities. The complete graph is checked before
 any string is returned: duplicate identities, invalid or absent parents, cycles,
 and conflicts in supplied parent, ancestry, root, identity, generation or call
 evidence are errors. Missing legacy ancestry is derived from the parent graph.
+Parent IDs supplied in `metadata.parent_selection.selected_program_id` and
+`metadata.causal_reward_baseline.parent_id` must match the history parent.
 Supplied generations must be non-negative integers. A call ID may appear
 only once per proposal. Across proposals it must identify the same normalized
 call. Backend indices in history metadata, recorded lineage and the last
 mutation or unlabelled call must agree wherever supplied. This includes
 proposals sharing a producing call ID even when the call omits its backend.
-Each inspiration must identify another program in the input, regardless of
-row order. Recorded positions must count from zero in sequence. Inspiration
-IDs must match the sampled order when the history also supplies a selection.
+Each inspiration must identify another program from the same or an earlier
+generation, regardless of input row order. Recorded positions must
+count from zero in sequence. Inspiration IDs must match the sampled order
+when the history also supplies a selection.
 
 The projection maps EvoTrace edge `edit_class` and `unclassifiable_reason` to
 child rows, with null on roots. Source workspaces follow EvoTrace's `files` or

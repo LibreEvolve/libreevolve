@@ -70,6 +70,15 @@ def _validated_lineage(
         metadata = {}
     if not isinstance(metadata, Mapping):
         raise TraceExportError("invalid history metadata")
+    for field, key in (("parent_selection", "selected_program_id"),
+                       ("causal_reward_baseline", "parent_id")):
+        evidence = metadata.get(field)
+        if evidence is None:
+            continue
+        if not isinstance(evidence, Mapping):
+            raise TraceExportError(f"invalid parent evidence in {field}")
+        if key in evidence and evidence[key] != parent:
+            raise TraceExportError(f"parent in {field} disagrees with history")
     backend = metadata.get("backend_idx")
     _check_backend(backend)
     _check_calls(metadata.get("llm_calls"), "id")
@@ -191,6 +200,8 @@ def export_history_jsonl(rows: Sequence[Mapping[str, object]]) -> str:
                 raise TraceExportError("invalid inspiration order")
             if inspiration.program_id == pid or inspiration.program_id not in by_id:
                 raise TraceExportError("invalid inspiration reference")
+            if lineages[inspiration.program_id].generation > lineage.generation:
+                raise TraceExportError("inspiration generation exceeds proposal generation")
         metadata = row.get("metadata")
         metadata = metadata if isinstance(metadata, Mapping) else {}
         for candidate_type in (lineage.candidate_type, metadata.get("candidate_type")):

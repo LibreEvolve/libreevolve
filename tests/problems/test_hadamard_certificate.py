@@ -92,16 +92,47 @@ def test_numpy_durations_are_invalid(unit):
     assert not result.orthogonal and not result.skew
 
 
-@pytest.mark.parametrize("entry", [np.int64(-1), np.int64(1), np.uint64(1)])
+@pytest.mark.parametrize("entry", [
+    np.int64(-1), np.int64(1), np.uint64(1), np.longlong(-1), np.ulonglong(1),
+])
 def test_numpy_integer_signs_are_valid(entry):
-    result = verify_hadamard([[entry]], 1)
+    result = verify_hadamard(((entry,),), 1)
     assert result.valid and result.hadamard and result.penalty == 0
+    assert result.skew == (entry == 1)
+
+
+@pytest.mark.parametrize("scalar", [np.int64, np.uint64])
+def test_numpy_subclass_cannot_turn_zero_into_a_sign(scalar):
+    class Sign(scalar):
+        def __index__(self):
+            return 1
+
+    result = verify_hadamard([[Sign(0)]], 1)
+    assert not result.valid and result.penalty is None
+    assert not result.hadamard and not result.skew
+
+
+def test_reported_class_cannot_turn_an_object_into_an_integer():
+    class PretendInt:
+        @property
+        def __class__(self):
+            return int
+
+        def __index__(self):
+            return 1
+
+    result = verify_hadamard([[PretendInt()]], 1)
+    assert not result.valid and result.penalty is None
 
 
 @pytest.mark.parametrize("container", [list, tuple])
 @pytest.mark.parametrize("outer", [True, False])
 def test_container_subclasses_cannot_hide_extra_entries(container, outer):
-    class MisleadingLength(container):
+    class EqualToContainer(type):
+        def __eq__(cls, other):
+            return other is container
+
+    class MisleadingLength(container, metaclass=EqualToContainer):
         def __len__(self):
             return 1
 

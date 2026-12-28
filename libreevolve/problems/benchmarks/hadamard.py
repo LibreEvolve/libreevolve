@@ -6,12 +6,11 @@ penalty; skew reports the additional matrix condition even for a near miss.
 """
 
 from dataclasses import dataclass
-from numbers import Integral
-from operator import index
 
 import numpy as np
 
 MAX_ORDER = 256
+_NUMPY_INTEGER_TYPES = tuple(np.dtype(code).type for code in np.typecodes["AllInteger"])
 
 
 @dataclass(frozen=True)
@@ -35,27 +34,28 @@ class HadamardResult:
 def verify_hadamard(matrix: object, order: int) -> HadamardResult:
     """Check an order-``order`` matrix, with orders bounded by MAX_ORDER.
 
-    Only integer -1 and 1 entries are accepted, excluding booleans. Python
-    integers are used for all arithmetic. Invalid orders or matrices return an
-    invalid result rather than a misleading numerical score.
+    Entries must be -1 or 1, stored as Python integers (excluding booleans)
+    or built-in NumPy signed or unsigned integer scalars. All arithmetic uses
+    Python integers. Invalid orders or matrices return an invalid result.
     """
     invalid = HadamardResult(False, False, None, False)
     if type(order) is not int or not 1 <= order <= MAX_ORDER:
         return invalid
-    if type(matrix) not in (list, tuple) or len(matrix) != order:
+    if (type(matrix) is not list and type(matrix) is not tuple) or len(matrix) != order:
         return invalid
     rows: list[list[int]] = []
     for row in matrix:
-        if type(row) not in (list, tuple) or len(row) != order:
+        if (type(row) is not list and type(row) is not tuple) or len(row) != order:
             return invalid
         normalized = []
         for x in row:
-            if (isinstance(x, bool) or not isinstance(x, Integral)
-                    or (isinstance(x, np.generic) and x.dtype.kind not in ("i", "u"))):
-                return invalid
-            try:
-                value = index(x)
-            except (TypeError, ValueError, OverflowError):
+            # Read the stored integer without calling subclass conversion hooks.
+            kind = type(x)
+            if kind is not bool and issubclass(kind, int):
+                value = int.__index__(x)
+            elif any(kind is scalar for scalar in _NUMPY_INTEGER_TYPES):
+                value = int(x)
+            else:
                 return invalid
             if value not in (-1, 1):
                 return invalid

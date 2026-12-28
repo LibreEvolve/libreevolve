@@ -2,13 +2,18 @@ import json
 
 import pytest
 
-from libreevolve.core.export_validator_boundary import EXPORT_VALIDATOR_BOUNDARY_BINDING_SCHEMA
+from libreevolve.core.database import _validator_execution_policy
+from libreevolve.core.evaluator import _validator_boundary_metadata
+from libreevolve.core.export_validator_boundary import (
+    ValidatorBoundaryBindingError, compute_validator_boundary_binding,
+)
 from libreevolve.core.mutation_operators import CROSSOVER_DECISION_SCHEMA
 from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
 from libreevolve.core.prompt_context_snapshot import PROMPT_CONTEXT_SNAPSHOT_SCHEMA
 from libreevolve.core.proposal_lineage import PROPOSAL_LINEAGE_SCHEMA
 from libreevolve.tools.lineage_diff_export import (
     LineageExportError,
+    _delta,
     build_export,
     render_json,
     render_markdown,
@@ -19,17 +24,29 @@ from libreevolve.tools.lineage_diff_export import (
 def row(pid, parent, generation, files, fitness=1.0, metrics=None):
     return {"id": pid, "parent_id": parent, "generation": generation,
             "files": files, "fitness": fitness, "metrics": metrics or {},
-            "metadata": {}, "evaluation": {"is_valid": True}}
+            "metadata": {}, "evaluation": {"is_valid": True,
+            "stages": [{"name": "validator", "passed": True}],
+            "metadata": {"validator_boundary": _validator_boundary_metadata("host")}}}
 
 
 def saved(tmp_path, rows, winner="win"):
-    (tmp_path / "history.jsonl").write_text(
-        "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-    binding = {"schema": EXPORT_VALIDATOR_BOUNDARY_BINDING_SCHEMA,
-               "validator_boundary_verified": True, "best_program_id": winner}
-    manifest = {"runtime": {"best_artifact_export": {
-        "status": "completed", "validator_boundary_binding": binding}}}
-    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    policy = _validator_execution_policy("host")
+    manifest = {"policies": {"validator_execution": policy},
+                "runtime": {"best_artifact_export": {"status": "completed"}}}
+    path = tmp_path / "manifest.json"
+    history = tmp_path / "history.jsonl"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    history.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    try:
+        binding = compute_validator_boundary_binding(tmp_path, manifest, rows, winner)
+    except ValidatorBoundaryBindingError:
+        # Bad-chain tests still need a complete binding to reach chain checks.
+        good = row(winner, None, 0, {"main.py": "pass"})
+        history.write_text(json.dumps(good) + "\n", encoding="utf-8")
+        binding = compute_validator_boundary_binding(tmp_path, manifest, [good], winner)
+        history.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    manifest["runtime"]["best_artifact_export"]["validator_boundary_binding"] = binding
+    path.write_text(json.dumps(manifest), encoding="utf-8")
     return tmp_path
 
 
@@ -321,7 +338,7 @@ def test_checks_each_lineage_copy_against_chain(tmp_path, location, key, value):
                "lineage": ["seed", "middle"]}
     duplicate = {"schema": DUPLICATE_WORK_LINEAGE_SCHEMA, "attempt": attempt,
                  "original_evaluation": {"parent_id": "other", "lineage": ["seed", "other"]}}
-    winner["metadata"].update(archive_admission={"program_id": "win"},
+    winner["metadata"].update(archive_admission={"program_id": "win", "admitted": True},
                               parent_selection={"selected_program_id": "middle"},
                               causal_reward_baseline={"parent_id": "middle"},
                               duplicate_work_lineage=duplicate)
@@ -454,13 +471,72 @@ def test_seed_inventory_must_match_saved_source(tmp_path, damage):
 
 @pytest.mark.parametrize("end", [1e308, -1e308])
 def test_overflowing_float_deltas(tmp_path, end):
-    rows = [row("seed", None, 0, {"x": "a"}, -end, {"score": -end}),
-            row("win", "seed", 1, {"x": "b"}, end, {"score": end})]
+    rows = [row("seed", None, 0, {"x": "a"}, max(0, -end), {"score": -end}),
+            row("win", "seed", 1, {"x": "b"}, max(0, end), {"score": end})]
     report = build_export(saved(tmp_path, rows))
     expected = 2 * int(end)
+    assert _delta(-end, end) == expected
     step = json.loads(render_json(report))["steps"][0]
     assert step["metric_deltas"] == {"score": expected}
-    assert step["fitness_delta"] == expected
+    fitness_delta = int(end)
+    assert step["fitness_delta"] == fitness_delta
     markdown = render_markdown(report)
     assert f'Metric deltas: {{"score": {expected}}}' in markdown
-    assert f"Fitness delta: {expected}" in markdown
+    assert f"Fitness delta: {fitness_delta}" in markdown
+
+
+@pytest.mark.parametrize("damage", ["truncated", "policy", "boundary", "evaluator", "result", "history"])
+def test_binding_must_match_run_evidence(tmp_path, damage):
+    run = tmp_path / "run"
+    run.mkdir()
+    saved(run, [row("win", None, 0, {"main.py": "ok"})])
+    path = run / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    binding = manifest["runtime"]["best_artifact_export"]["validator_boundary_binding"]
+    assert build_export(run)["winner_id"] == "win"
+    if damage == "truncated":
+        for key in list(binding):
+            if key not in ("schema", "validator_boundary_verified", "best_program_id"):
+                del binding[key]
+    elif damage == "history":
+        history = run / "history.jsonl"
+        entry = json.loads(history.read_text(encoding="utf-8"))
+        entry["evaluation"]["stages"][0]["passed"] = False
+        history.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    elif damage == "result":
+        binding["result"]["stages"] = ["other"]
+    else:
+        key = {"policy": "validator_execution_policy_sha256", "boundary": "validator_boundary_sha256", "evaluator": "evaluator_bundle_sha256"}[damage]
+        binding[key] = "incorrect"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="binding"):
+        write_export(run, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("code", ["conflict", None, 123])
+def test_primary_source_copies_must_agree(tmp_path, index, code):
+    run = tmp_path / "run"
+    run.mkdir()
+    rows = [row("seed", None, 0, {"main.py": "a"}),
+            row("win", "seed", 1, {"main.py": "b"})]
+    for item in rows:
+        item["primary_file"] = "main.py"
+        item["code"] = item["files"]["main.py"]
+    assert build_export(saved(run, rows))["lineage"] == ["seed", "win"]
+    rows[index]["code"] = code
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="source"):
+        write_export(saved(run, rows), out)
+    assert not out.exists()
+
+
+def test_legacy_primary_defaults_to_main_when_code_and_files_are_saved(tmp_path):
+    item = row("win", None, 0, {"main.py": "ok"})
+    item["code"] = "ok"
+    assert build_export(saved(tmp_path, [item]))["winner_id"] == "win"
+    item["files"] = {"other.py": "ok"}
+    with pytest.raises(LineageExportError, match="source"):
+        build_export(saved(tmp_path, [item]))

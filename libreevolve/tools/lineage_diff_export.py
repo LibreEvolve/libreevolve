@@ -22,7 +22,10 @@ import sys
 from libreevolve.core.database import (
     DUPLICATE_WORK_LINEAGE_METADATA_KEY, DUPLICATE_WORK_LINEAGE_SCHEMA,
 )
-from libreevolve.core.export_validator_boundary import EXPORT_VALIDATOR_BOUNDARY_BINDING_SCHEMA
+from libreevolve.core.export_validator_boundary import (
+    EXPORT_VALIDATOR_BOUNDARY_BINDING_SCHEMA, ValidatorBoundaryBindingError,
+    compute_validator_boundary_binding, require_matching_binding,
+)
 from libreevolve.core.jsonl import iter_strict_jsonl_objects, load_strict_json_object
 from libreevolve.core.mutation_operators import CROSSOVER_DECISION_METADATA_KEY, CROSSOVER_DECISION_SCHEMA
 from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
@@ -52,6 +55,10 @@ def _sources(row: dict) -> dict[str, str]:
         primary = row.get("primary_file")
         if (versioned or primary is not None) and (not isinstance(primary, str) or primary not in files):
             raise LineageExportError(f"unavailable source for {row['id']!r}")
+        if "code" in row:
+            code_primary = primary if primary is not None else "main.py"
+            if code_primary not in files or row["code"] != files[code_primary]:
+                raise LineageExportError(f"conflicting source for {row['id']!r}")
         return dict(files)
     if versioned or files not in (None, {}):
         raise LineageExportError(f"unavailable source for {row['id']!r}")
@@ -268,6 +275,11 @@ def build_export(run_dir: str | Path) -> dict:
         ids.append(row["id"])
     sources = [_sources(row) for row in chain]
     _check_seed_inventory(chain[0], sources[0])
+    try:
+        computed = compute_validator_boundary_binding(root, manifest, rows, winner)
+        require_matching_binding(binding, computed)
+    except ValidatorBoundaryBindingError as exc:
+        raise LineageExportError(f"invalid winner binding: {exc}") from exc
     steps = []
     for i in range(1, len(chain)):
         parent, child = chain[i - 1], chain[i]

@@ -72,7 +72,9 @@ python -m libreevolve.tools.lineage_diff_export RUN --out-dir PRIVATE_EXHIBIT
 
 It uses `runtime.best_artifact_export.validator_boundary_binding.best_program_id`
 from a completed best-artifact export. The exporter requires a v1 binding
-with `validator_boundary_verified` set to `true`. It follows history
+with `validator_boundary_verified` set to `true` and recomputes the full
+binding from the saved policy and evaluation evidence. The recorded binding
+must match. It follows history
 `parent_id` links to a generation-zero seed, excluding sibling branches and
 inspiration links. Duplicate IDs, cycles, missing ancestors, inconsistent
 lineage and missing saved source stop the export. Recorded ancestor lists,
@@ -80,7 +82,9 @@ root IDs, seed status, archive admission IDs and primary parents in v1 prompt
 snapshots and crossover records must agree with the reconstructed chain.
 When both are recorded, the proposal seed digest must match the pinned
 workspace digest. Versioned rows must include a saved file map and identify
-its primary file. Only unversioned rows can fall back to `code` alone.
+its primary file. When both `code` and a file map are saved, `code` must
+match the primary file (defaulting to `main.py` for unversioned rows without
+a primary). Only unversioned rows can fall back to `code` alone.
 The seed's recorded file list, file count and primary file must agree with
 the saved source whenever supplied. The exporter never reads the current
 workspace as a replacement and does not execute candidate code.

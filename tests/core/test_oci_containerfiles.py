@@ -188,13 +188,43 @@ fi
             assert not marker.exists(), (version, invalid)
 
 
-def test_source_distribution_contains_recipes(tmp_path):
+def _build_sdist(tmp_path):
+    import stat
     import subprocess
-    import sys
+
+    # Setuptools stages files in its working directory even with --outdir.
+    source = tmp_path / "source"
+    (source / "containers").mkdir(parents=True)
+    assert stat.S_ISDIR((ROOT / "containers").lstat().st_mode)
+    inputs = ["pyproject.toml", "MANIFEST.in", *(f"containers/{name}" for name in RECIPES)]
+    for relative in inputs:
+        path = ROOT / relative
+        assert stat.S_ISREG(path.lstat().st_mode), relative
+        shutil.copyfile(path, source / relative, follow_symlinks=False)
+
+    subprocess.run(
+        [sys.executable, "-m", "build", "--sdist", "--no-isolation", "--outdir", str(tmp_path)],
+        cwd=source, check=True, capture_output=True, text=True,
+    )
+
+
+def test_sdist_build_uses_only_temporary_inputs(tmp_path):
+    from unittest.mock import patch
+
+    with patch("subprocess.run") as run:
+        _build_sdist(tmp_path)
+    # Even a short-lived setuptools staging directory affects concurrent replay.
+    source = run.call_args.kwargs["cwd"].resolve()
+    assert source.is_relative_to(tmp_path.resolve())
+    assert {p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()} == {
+        "pyproject.toml", "MANIFEST.in", *(f"containers/{name}" for name in RECIPES),
+    }
+
+
+def test_source_distribution_contains_recipes(tmp_path):
     import tarfile
 
-    subprocess.run([sys.executable, "-m", "build", "--sdist", "--no-isolation",
-                    "--outdir", str(tmp_path)], cwd=ROOT, check=True, capture_output=True, text=True)
+    _build_sdist(tmp_path)
     archive = next(tmp_path.glob("*.tar.gz"))
     with tarfile.open(archive) as source:
         names = source.getnames()

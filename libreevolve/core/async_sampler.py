@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import CancelledError as FutureCancelledError, ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from copy import deepcopy
@@ -209,12 +209,29 @@ def _request_telemetry(request: SamplerRequest) -> dict[str, Any]:
     }
 
 
-def _batch_requests(requests: Iterable[SamplerRequest]) -> Iterator[SamplerRequest]:
+def _batch_requests(requests: Iterable[SamplerRequest]) -> Generator[SamplerRequest, None, None]:
     # Defer even iter(requests) to the producer. Only exhaustion may signal EOF.
-    for request in requests:
-        if not isinstance(request, SamplerRequest):
-            raise ValueError("request must be a SamplerRequest")
-        yield request
+    source = iter(requests)
+    exhausted = False
+    try:
+        while True:
+            try:
+                request = next(source)
+            except StopIteration:
+                exhausted = True
+                break
+            if not isinstance(request, SamplerRequest):
+                raise ValueError("request must be a SamplerRequest")
+            yield request
+    finally:
+        # Close even caller-retained iterators, preserving any earlier error.
+        try:
+            close = getattr(source, "close", None)
+            if close is not None:
+                close()
+        except BaseException:
+            if exhausted:
+                raise
 
 
 _PullResult = SamplerRequest | Exception | None
@@ -429,6 +446,7 @@ class AsyncLLMSamplerController:
         self._cancel_pending = False
         self._batch_owner: asyncio.Task[Any] | None = None
         self._batch_collect_ready = False
+        self._dispatcher_head: int | None = None
         self._pending_submissions = 0
 
         self._jobs: dict[int, _Job] = {}
@@ -523,10 +541,7 @@ class AsyncLLMSamplerController:
         assert condition is not None
         async with condition:
             if cancel_pending:
-                self._cancel_pending = True
-                for job in self._jobs.values():
-                    if job.state == "queued":
-                        self._finish_cancelled(job)
+                self._cancel_queued()
             condition.notify_all()
         for queue in self._queues:
             queue.put_nowait(_STOP)
@@ -907,6 +922,25 @@ class AsyncLLMSamplerController:
             }
         self._deliver(execution)
 
+        # The dispatcher may be waiting for input. Advance the completed
+        # prefix here, under the condition, before any worker takes more work.
+        while self._dispatcher_head is not None:
+            head = self._jobs.get(self._dispatcher_head)
+            if head is None or head.outcome is None:
+                break
+            failure = head.outcome.error
+            if failure is not None and _must_propagate(failure):
+                self._dispatcher_head = None
+                self._cancel_queued()
+                break
+            self._dispatcher_head += 1
+
+    def _cancel_queued(self) -> None:
+        self._cancel_pending = True
+        for job in self._jobs.values():
+            if job.state == "queued":
+                self._finish_cancelled(job)
+
     def _finish_cancelled(self, job: _Job) -> None:
         self._queued -= 1
         job.state = STATUS_CANCELLED
@@ -1050,13 +1084,25 @@ class AsyncLLMSamplerController:
         # A blocking iterator must not occupy the executor needed by generate.
         producer = ThreadPoolExecutor(max_workers=1)
         context = copy_context()
+        pending: asyncio.Future[_PullResult] | None = None
+
+        def pull() -> asyncio.Future[_PullResult]:
+            nonlocal pending
+            pending = loop.run_in_executor(producer, context.run, _next_request, iterator)
+            return pending
+
         try:
-            return await self._sample_all(
-                lambda: loop.run_in_executor(producer, context.run, _next_request, iterator)
-            )
+            return await self._sample_all(pull)
         finally:
-            # A running next() cannot be interrupted on cancellation.
-            producer.shutdown(wait=False, cancel_futures=True)
+            # Serialize cleanup behind any running next(), even if the loop
+            # exits before it returns. Cancellation must not wait for input.
+            try:
+                if pending is not None:
+                    cleanup = producer.submit(context.run, iterator.close)
+                    if not pending.cancelled():
+                        await asyncio.shield(asyncio.wrap_future(cleanup))
+            finally:
+                producer.shutdown(wait=False)
 
     async def _sample_all(
         self,
@@ -1078,6 +1124,8 @@ class AsyncLLMSamplerController:
             # Standalone callers can recover unmerged results after submission
             # errors. A dispatcher closes on error, so merge eagerly there.
             self._batch_collect_ready = dispatcher_owned
+            if dispatcher_owned:
+                self._dispatcher_head = self._next_merge
 
         outcomes: list[SamplerOutcome] = []
 
@@ -1120,6 +1168,7 @@ class AsyncLLMSamplerController:
             return outcomes
         finally:
             self._batch_owner = None
+            self._dispatcher_head = None
 
     # ------------------------------------------------------------------ rewards
 

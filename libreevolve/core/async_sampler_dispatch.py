@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import Context
 from copy import deepcopy
 from dataclasses import dataclass
@@ -207,12 +207,12 @@ class ControllerSamplerDispatcher:
         if not self._batch_lock.acquire(blocking=False):
             raise RuntimeError("a sampler batch is already active")
         try:
-            with self._operation():
-                return self._run_batch(requests)
+            with self._operation(), closing(_batch_requests(requests)) as iterator:
+                return self._run_batch(iterator)
         finally:
             self._batch_lock.release()
 
-    def _run_batch(self, requests: Iterable[SamplerRequest]) -> list[SamplerOutcome]:
+    def _run_batch(self, iterator: Iterator[SamplerRequest]) -> list[SamplerOutcome]:
         # A single outstanding demand lets the caller run arbitrary
         # iterator code without blocking the loop or its shutdown.
         demand: SimpleQueue[bool] = SimpleQueue()
@@ -225,7 +225,6 @@ class ControllerSamplerDispatcher:
             finally:
                 self._pending_request = None
 
-        iterator = _batch_requests(requests)
         batch = self._post(lambda: self._controller._sample_all(pull, dispatcher_owned=True))
         batch.add_done_callback(lambda _: demand.put(False))
         pulled = 0

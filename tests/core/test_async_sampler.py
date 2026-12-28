@@ -8,6 +8,7 @@ for timing or makes network or model calls.
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import itertools
 import threading
 
@@ -659,3 +660,51 @@ def test_sample_all_propagates_ready_cancellation_before_error(iteration_error):
             assert controller.snapshot()["merge_count"] == 1
 
     asyncio.run(asyncio.wait_for(scenario(), WAIT))
+
+
+@pytest.mark.parametrize("cancel_pull", [False, True])
+def test_batch_closes_iterator_on_producer(cancel_pull):
+    owner = ContextVar("owner", default=None)
+    lock = threading.RLock()
+    pulling = threading.Event()
+    resume = threading.Event()
+    closed = threading.Event()
+    cleanup = []
+
+    def requests():
+        token = owner.set(threading.get_ident())
+        with lock:
+            try:
+                yield _request(0)
+                pulling.set()
+                if cancel_pull:
+                    assert resume.wait(WAIT)
+                yield _request(0)
+                yield _request(2)
+            finally:
+                cleanup.append(owner.get() == threading.get_ident())
+                owner.reset(token)
+                closed.set()
+
+    async def scenario():
+        source = requests()  # Keep a reference so cleanup cannot rely on GC.
+        async with AsyncLLMSamplerController([FakeLLM("a")], queue_capacity=2) as controller:
+            batch = asyncio.create_task(controller.sample_all(source))
+            if cancel_pull:
+                try:
+                    assert await asyncio.to_thread(pulling.wait, WAIT)
+                    batch.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await batch
+                finally:
+                    resume.set()
+                assert await asyncio.to_thread(closed.wait, WAIT)
+            else:
+                with pytest.raises(ValueError, match="duplicate"):
+                    await batch
+            assert cleanup == [True]
+            assert lock.acquire(timeout=WAIT)
+            lock.release()
+            assert owner.get() is None
+
+    asyncio.run(asyncio.wait_for(scenario(), 2 * WAIT))

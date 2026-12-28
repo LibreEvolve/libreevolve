@@ -1094,3 +1094,64 @@ def test_ready_cancellation_after_success_stops_next_pull():
         batch.result(timeout=5)
     assert caught.value is cancellation
     assert dispatch.controller_report()["merge_count"] == 2
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+def test_ordered_cancellation_stops_queue_during_pull(prefix):
+    pulling = threading.Event()
+    release_first = threading.Event()
+    cancellation = asyncio.CancelledError("backend cancelled")
+    calls = []
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            calls.append(prompt)
+            if prompt == "prefix":
+                assert release_first.wait(timeout=5)
+            if prompt == "cancel":
+                assert pulling.wait(timeout=5)
+                raise cancellation
+            return prompt, 0
+
+    dispatch = ControllerSamplerDispatcher(
+        Sampler, worker_count=2 if prefix else 1, queue_capacity=4
+    )
+
+    def requests():
+        if prefix:
+            yield SamplerRequest("0", "prefix")
+        yield SamplerRequest("1", "cancel")
+        yield SamplerRequest("2", "queued")
+        if not prefix:
+            yield SamplerRequest("3", "queued")
+        pulling.set()
+        _wait_for_count(dispatch, "finished_count", 1)
+        release_first.set()
+        _wait_for_count(dispatch, "finished_count", 3)
+
+    with pytest.raises(asyncio.CancelledError) as caught:
+        dispatch.sample_all(requests())
+    assert caught.value is cancellation
+    assert "queued" not in calls
+    report = dispatch.controller_report()
+    assert report["status_counts"]["cancelled"] == (1 if prefix else 2)
+    assert report["validation"]["ok"]
+
+
+def test_dispatcher_closes_retained_iterator_on_rejection():
+    closed = []
+
+    def requests():
+        try:
+            yield SamplerRequest("a", "one")
+            yield SamplerRequest("a", "two")
+        finally:
+            closed.append(threading.get_ident())
+
+    source = requests()
+    dispatch = ControllerSamplerDispatcher(
+        lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=2
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        dispatch.sample_all(source)
+    assert closed == [threading.get_ident()]

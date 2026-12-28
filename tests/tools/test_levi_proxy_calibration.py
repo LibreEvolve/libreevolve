@@ -1,5 +1,6 @@
 """Offline paired-score and model-comparison diagnostics."""
 
+from fractions import Fraction
 import math
 
 import pytest
@@ -122,3 +123,31 @@ def test_adjacent_large_costs_and_qualities_preserve_dominance():
     ], quality_direction="minimize")
     assert result.nondominated == ("best",)
     assert result.dominated == ("pricier", "worse")
+
+
+def test_fractional_scores_preserve_order():
+    high = 1 + Fraction(1, 2**54)
+    result = evaluate_proxy(scores([Fraction(1), high]), scores([1, 2]), k=1, threshold=1)
+    assert result.top_k_recall == 1
+    assert result.spearman == 1
+    assert result.status == "meets_threshold"
+
+
+def test_fractional_cost_and_quality_preserve_dominance():
+    high = 1 + Fraction(1, 2**54)
+    result = compare_configurations([
+        ModelConfiguration("best", 1.0, 1.0),
+        ModelConfiguration("pricier", high, 1.0),
+        ModelConfiguration("worse", 1.0, high),
+    ], quality_direction="minimize")
+    assert result.dominated == ("pricier", "worse")
+
+
+def test_fractional_threshold_above_one_is_rejected():
+    with pytest.raises(ValueError, match="threshold"):
+        evaluate_proxy(scores([1, 2]), scores([1, 2]), k=1, threshold=1 + Fraction(1, 2**54))
+
+
+def test_tiny_negative_cost_is_rejected():
+    with pytest.raises(ValueError, match="cost"):
+        compare_configurations([ModelConfiguration("negative", -Fraction(1, 10**400), 1)])

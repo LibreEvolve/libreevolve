@@ -1,5 +1,8 @@
 """Offline diagnostics for paired proxy scores and model configurations.
 
+Numeric inputs must be finite integers, floats, or other real numbers that
+provide an exact as_integer_ratio(). Comparisons preserve their ordering.
+
 Observations must have unique, matching candidate IDs. Rank correlations use
 average ranks for tied scores, after orienting each objective independently.
 Top-k contains exactly k candidates per stage: ties at the boundary are broken
@@ -14,17 +17,19 @@ These descriptive calculations make no model calls or routing decisions.
 """
 
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 from numbers import Integral, Real
 from typing import Iterable, Literal
 
+_Number = int | float | Fraction
 Direction = Literal["maximize", "minimize"]
 
 
 @dataclass(frozen=True)
 class ScoreObservation:
     candidate_id: str
-    score: float
+    score: _Number
 
 
 @dataclass(frozen=True)
@@ -38,8 +43,8 @@ class ProxyDiagnostic:
 @dataclass(frozen=True)
 class ModelConfiguration:
     configuration_id: str
-    cost: float | None
-    quality: float
+    cost: _Number | None
+    quality: _Number
 
 
 @dataclass(frozen=True)
@@ -49,19 +54,21 @@ class ConfigurationComparison:
     unranked: tuple[str, ...]
 
 
-def _number(value: object, name: str) -> int | float:
+def _number(value: object, name: str) -> _Number:
     if isinstance(value, bool) or not isinstance(value, Real):
         raise ValueError(f"{name} must be a finite number")
-    # Converting adjacent large integers to float can create false ties.
     if isinstance(value, Integral):
         return int(value)
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite number")
+        return value
+    # Rounding other reals to float can create ties or hide range violations.
     try:
-        result = float(value)
-    except (OverflowError, ValueError):
-        raise ValueError(f"{name} must be a finite number") from None
-    if not math.isfinite(result):
-        raise ValueError(f"{name} must be a finite number")
-    return result
+        numerator, denominator = value.as_integer_ratio()
+        return Fraction(int(numerator), int(denominator))
+    except (AttributeError, OverflowError, TypeError, ValueError, ZeroDivisionError):
+        raise ValueError(f"{name} must be a finite number with an exact integer ratio") from None
 
 
 def _direction(value: str) -> None:
@@ -75,8 +82,8 @@ def _identifier(value: object) -> str:
     return value
 
 
-def _observations(items: Iterable[ScoreObservation]) -> dict[str, float]:
-    result: dict[str, float] = {}
+def _observations(items: Iterable[ScoreObservation]) -> dict[str, _Number]:
+    result: dict[str, _Number] = {}
     for item in items:
         if not isinstance(item, ScoreObservation):
             raise ValueError("expected ScoreObservation")
@@ -87,7 +94,7 @@ def _observations(items: Iterable[ScoreObservation]) -> dict[str, float]:
     return result
 
 
-def _ranks(values: dict[str, float], direction: Direction) -> dict[str, float]:
+def _ranks(values: dict[str, _Number], direction: Direction) -> dict[str, float]:
     ordered = sorted(values, key=values.__getitem__, reverse=direction == "maximize")
     ranks = {}
     start = 0
@@ -102,14 +109,14 @@ def _ranks(values: dict[str, float], direction: Direction) -> dict[str, float]:
     return ranks
 
 
-def _top(values: dict[str, float], direction: Direction, k: int) -> set[str]:
+def _top(values: dict[str, _Number], direction: Direction, k: int) -> set[str]:
     # Stable sorting preserves ascending ID order for equal scores.
     ordered = sorted(values)
     ordered.sort(key=values.__getitem__, reverse=direction == "maximize")
     return set(ordered[:k])
 
 
-def _meets_threshold(correlation: float, threshold: float,
+def _meets_threshold(correlation: float, threshold: _Number,
                      x: list[float], y: list[float]) -> bool:
     # A rounded correlation of 1 does not prove exact rank agreement.
     return x == y if threshold == 1 else correlation >= threshold
@@ -120,7 +127,7 @@ def evaluate_proxy(
     full: Iterable[ScoreObservation],
     *,
     k: int,
-    threshold: float,
+    threshold: _Number,
     proxy_direction: Direction = "maximize",
     full_direction: Direction = "maximize",
 ) -> ProxyDiagnostic:
@@ -167,7 +174,7 @@ def compare_configurations(
 ) -> ConfigurationComparison:
     """Return ID-sorted Pareto classes; equal cost and quality do not dominate."""
     _direction(quality_direction)
-    known: dict[str, tuple[float, float]] = {}
+    known: dict[str, tuple[_Number, _Number]] = {}
     unknown: list[str] = []
     seen: set[str] = set()
     for item in configurations:

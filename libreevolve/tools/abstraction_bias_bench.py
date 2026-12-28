@@ -22,6 +22,13 @@ MODE_ABSTRACTIONS = {
 MODES = tuple(MODE_ABSTRACTIONS)
 
 
+def _well_formed_evaluation(result):
+    if not isinstance(result, dict) or type(result.get("valid")) is not bool:
+        return False
+    score = result.get("score")
+    return type(score) is int or (type(score) is float and math.isfinite(score))
+
+
 class TrialAccess:
     """Meter calls before invoking the supplied offline fixtures."""
 
@@ -50,14 +57,17 @@ class TrialAccess:
             self.reasons.add("trial_failed")
             raise
 
-    def evaluate(self, witness, *, inner=True):
+    def evaluate(self, witness):
+        return self._evaluate(witness, outer=False)
+
+    def _evaluate(self, witness, *, outer):
         if self.inner_evaluations + self.outer_evaluations >= self._evaluator_allowance:
             self.reasons.add("budget_exceeded")
             raise RuntimeError("evaluator allowance exhausted")
-        if inner:
-            self.inner_evaluations += 1
-        else:
+        if outer:
             self.outer_evaluations += 1
+        else:
+            self.inner_evaluations += 1
         try:
             result = self._evaluator(witness)
         except LookupError:
@@ -68,6 +78,8 @@ class TrialAccess:
             raise
         if not isinstance(result, dict) or result.get("evaluator") != self._identity:
             self.reasons.add("evaluator_identity_mismatch")
+        if not _well_formed_evaluation(result):
+            self.reasons.add("malformed_evaluation")
         return result
 
 
@@ -79,8 +91,11 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
     ``trial(mode, seed, access)`` returns a mapping with ``witness`` and the
     total ``model_calls`` and inner ``evaluations`` it performed. The evaluator
     returns ``evaluator`` identity, boolean ``valid``, and a finite numeric
-    ``score``. Missing fixtures raise LookupError. Failed or incomplete trials,
-    invalid witnesses and unmatched consumption make the comparison unavailable.
+    ``score`` on every call. Malformed responses make the comparison unavailable,
+    even if a later witness check succeeds. Trial-facing evaluations count as
+    inner work; only the harness counts witness checks as outer work. Missing
+    fixtures raise LookupError. Failed or incomplete trials, invalid witnesses
+    and unmatched consumption make the comparison unavailable.
     Only trusted callbacks can guarantee no unreported out-of-band work.
     """
     if (not isinstance(seeds, (tuple, list)) or not seeds
@@ -109,13 +124,11 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
                         or type(result.get("model_calls")) is not int
                         or type(result.get("evaluations")) is not int
                         or result["model_calls"] != access.model_calls
-                        or result["evaluations"] != access.inner_evaluations + access.outer_evaluations):
+                        or result["evaluations"] != access.inner_evaluations):
                     local.add("accounting_mismatch")
                 else:
-                    verification = access.evaluate(result["witness"], inner=False)
-                    if (not isinstance(verification, dict) or verification.get("valid") is not True
-                            or type(verification.get("score")) not in (int, float)
-                            or not math.isfinite(verification["score"])):
+                    verification = access._evaluate(result["witness"], outer=True)
+                    if not _well_formed_evaluation(verification) or verification["valid"] is not True:
                         local.add("invalid_witness")
                     elif verification.get("evaluator") == evaluator_identity:
                         score = verification["score"]

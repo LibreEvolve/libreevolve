@@ -16,7 +16,7 @@ def evaluator(witness):
 
 def trial(mode, seed, access):
     access.model("proposal")
-    access.evaluate(seed, inner=True)
+    access.evaluate(seed)
     return {"witness": seed, "model_calls": 1, "evaluations": 1}
 
 
@@ -75,10 +75,10 @@ def test_denied_extra_evaluation_has_no_callback_side_effect():
         seen.append(witness)
         return evaluator(witness)
     def over(mode, seed, access):
-        access.evaluate(seed, inner=True)
-        access.evaluate(seed, inner=True)
+        access.evaluate(seed)
+        access.evaluate(seed)
         with pytest.raises(RuntimeError):
-            access.evaluate(seed, inner=True)
+            access.evaluate(seed)
         return {"witness": seed, "model_calls": 0, "evaluations": 2}
     report = run(over, counted, (1,))
     assert len(seen) == 8
@@ -176,3 +176,35 @@ def test_mutating_original_seeds_does_not_change_trials():
     for arm in report["arms"].values():
         assert [record["seed"] for record in arm["trials"]] == [1, 2]
         assert [record["score"] for record in arm["trials"]] == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("inner_result", [
+    {"evaluator": "eval-v1"},
+    {"evaluator": "eval-v1", "valid": 1, "score": 1},
+    {"evaluator": "eval-v1", "valid": True, "score": float("inf")},
+    {"evaluator": "eval-v1", "valid": True, "score": True},
+])
+def test_malformed_inner_evaluation_cannot_be_hidden_by_verification(inner_result):
+    calls = iter([inner_result, evaluator(1)] * len(MODES))
+    report = run(verify=lambda witness: next(calls), seeds=(1,))
+    assert report["status"] == "not_comparable"
+    assert report["comparison"] is None
+    for arm in report["arms"].values():
+        record = arm["trials"][0]
+        assert "malformed_evaluation" in record["reasons"]
+        assert record["score"] == 1.0
+        assert record["consumption"]["outer_evaluations"] == 1
+
+
+def test_trial_cannot_classify_evaluation_as_outer():
+    def callback(mode, seed, access):
+        access.model("proposal")
+        with pytest.raises(TypeError):
+            access.evaluate(seed, inner=False)
+        access.evaluate(seed)
+        return {"witness": seed, "model_calls": 1, "evaluations": 1}
+
+    report = run(callback, seeds=(1,))
+    assert report["status"] == "comparable"
+    for arm in report["arms"].values():
+        assert arm["consumption"] == {"model_calls": 1, "inner_evaluations": 1, "outer_evaluations": 1}

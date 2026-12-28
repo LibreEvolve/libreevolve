@@ -184,6 +184,54 @@ def test_recovery_keeps_linked_live_copy_with_single_outcome(tmp_path, link_at_r
     assert link.is_symlink()
 
 
+def test_legacy_recovery_commit_with_overlapping_outcomes(tmp_path):
+    store = setup_store(tmp_path)
+    (store / "one" / "link").symlink_to("data")
+    journal = store / wr.GC_JOURNAL_NAME
+    journal.write_bytes(lines(mark()))
+    # Reproduce main's old unretained-victim recovery and journal writer.
+    deleted, kept = [], []
+    live, trash = store / "one", store / f".trash-{GC_ID}-one"
+    if trash.exists() or wr.is_path_link(trash):
+        wr.remove_tree_refusing_links(trash, missing_ok=False)
+        deleted.append("one")
+    if live.exists() and not wr.is_path_link(live):
+        if wr._tree_size_refusing_links(live) is None:
+            kept.append("one")
+        else:
+            wr.remove_tree_refusing_links(live, missing_ok=False)
+            if "one" not in deleted:
+                deleted.append("one")
+    wr._append_journal(journal, {
+        "op": "commit", "gc_id": GC_ID, "deleted": sorted(deleted),
+        "restored": sorted(kept), "recovered": True,
+    })
+    records = [mark(), commit(deleted=["one"], restored=["one"], recovered=True)]
+    assert wr.read_workspace_gc_journal(tmp_path) == records
+    for dry_run in (True, False, False):
+        report = wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=wr.RetentionRoots(), dry_run=dry_run
+        )
+        assert report.recovered == ()
+        assert (store / "one" / "link").is_symlink()
+    assert wr.read_workspace_gc_journal(tmp_path)[:2] == records
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_legacy_overlap_with_remaining_trash_is_rejected(tmp_path, dry_run):
+    store = setup_store(tmp_path)
+    records = [mark(), commit(deleted=["one"], restored=["one"], recovered=True)]
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(*records))
+    before = snapshot(store)
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.read_workspace_gc_journal(tmp_path)
+    with pytest.raises(wr.WorkspaceRetentionError):
+        wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=wr.RetentionRoots(), dry_run=dry_run
+        )
+    assert snapshot(store) == before
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize("recovered", [False, True])
 @pytest.mark.parametrize("restored", [False, True])

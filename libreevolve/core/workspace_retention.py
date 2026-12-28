@@ -793,8 +793,11 @@ def _read_journal(
                 accounted = deleted_set | restored_set
                 marked = active[gc_id]
                 # Recovery may find victims already deleted before a crash.
+                # Older recovery could list a victim in both outcomes after
+                # removing its trash and keeping a linked live tree.
+                overlap = deleted_set & restored_set
                 if (
-                    deleted_set & restored_set
+                    (overlap and not record["recovered"])
                     or not accounted <= marked
                     or (not record["recovered"] and accounted != marked)
                 ):
@@ -803,6 +806,8 @@ def _read_journal(
                     trash = journal.parent / _trash_name(gc_id, victim)
                     if not (is_path_link(trash) or trash.exists()):
                         continue
+                    if victim in overlap:
+                        raise ValueError("legacy commit conflicts with transaction trash")
                     # Recovery records a retained live copy as restored before
                     # the next plan removes its redundant trash.
                     live = journal.parent / victim

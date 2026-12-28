@@ -82,14 +82,16 @@ class TrialAccess:
             self.reasons.add("trial_failed")
             raise
         try:
-            if not _matches_evaluator(result, self._identity):
+            fields = ({key: result.get(key) for key in ("evaluator", "valid", "score")}
+                      if isinstance(result, dict) else {})
+            if not _matches_evaluator(fields, self._identity):
                 self.reasons.add("evaluator_identity_mismatch")
-            if not _well_formed_evaluation(result):
+            if not _well_formed_evaluation(fields):
                 self.reasons.add("malformed_evaluation")
         except Exception:
             self.reasons.add("malformed_evaluation")
             raise
-        return result
+        return fields if outer else result
 
 
 def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str,

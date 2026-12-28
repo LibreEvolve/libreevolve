@@ -128,6 +128,30 @@ def test_nonfinite_score_and_inner_identity_mismatch_fail_closed():
     assert report["comparison"] is None
 
 
+def test_verification_reports_the_same_fields_that_were_validated():
+    class DivergentResponse(dict):
+        def __init__(self, *args):
+            super().__init__(*args)
+            self.reads = set()
+
+        def get(self, key, default=None):
+            assert key not in self.reads
+            self.reads.add(key)
+            return super().get(key, default)
+
+        def __getitem__(self, key):
+            if key == "score":
+                return float("nan")
+            return super().__getitem__(key)
+
+    report = run(verify=lambda w: DivergentResponse(evaluator(w)), seeds=(1,))
+    assert report["status"] == "comparable"
+    for mode in MODES:
+        assert report["arms"][mode]["trials"][0]["score"] == 1.0
+        assert report["comparison"][mode] == [1.0]
+    json.dumps(report, allow_nan=False)
+
+
 @pytest.mark.parametrize("meter", ["model", "evaluate"])
 @pytest.mark.parametrize("error, reason", [(LookupError, "missing_trial"), (OSError, "trial_failed")])
 def test_caught_fixture_failure_prevents_comparison(meter, error, reason):

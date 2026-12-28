@@ -125,3 +125,54 @@ def test_nonfinite_score_and_inner_identity_mismatch_fail_closed():
     report = run(verify=lambda w: {"evaluator": next(calls), "valid": True, "score": 1}, seeds=(1,))
     assert "evaluator_identity_mismatch" in report["reasons"]
     assert report["comparison"] is None
+
+
+@pytest.mark.parametrize("meter", ["model", "evaluate"])
+@pytest.mark.parametrize("error, reason", [(LookupError, "missing_trial"), (OSError, "trial_failed")])
+def test_caught_fixture_failure_prevents_comparison(meter, error, reason):
+    def fixture_model(prompt):
+        if meter == "model" and prompt == "missing":
+            raise error("fixture failure")
+        return prompt
+
+    def fixture_evaluator(witness):
+        if meter == "evaluate" and witness == -1:
+            raise error("fixture failure")
+        return evaluator(witness)
+
+    def fallback(mode, seed, access):
+        try:
+            access.model("missing" if mode == MODES[0] and meter == "model" else "ok")
+            if meter == "evaluate":
+                access.evaluate(-1 if mode == MODES[0] else seed)
+        except error:
+            pass
+        return {"witness": seed, "model_calls": 1, "evaluations": int(meter == "evaluate")}
+
+    report = run_abstraction_bias_comparison(
+        seeds=[1], task="task", evaluator_identity="eval-v1", model_allowance=1,
+        evaluator_allowance=2 if meter == "evaluate" else 1,
+        trial=fallback, model=fixture_model, evaluator=fixture_evaluator,
+    )
+    assert report["status"] == "not_comparable"
+    assert report["comparison"] is None
+    assert report["reasons"] == [reason]
+    assert report["arms"][MODES[0]]["trials"][0]["reasons"] == [reason]
+    assert all(not report["arms"][mode]["trials"][0]["reasons"] for mode in MODES[1:])
+
+
+def test_mutating_original_seeds_does_not_change_trials():
+    seeds = [2, 1]
+
+    def consuming(mode, seed, access):
+        if seeds:
+            seeds.pop(0)
+        return trial(mode, seed, access)
+
+    report = run(consuming, seeds=seeds)
+    assert seeds == []
+    assert report["status"] == "comparable"
+    assert report["seeds"] == [1, 2]
+    for arm in report["arms"].values():
+        assert [record["seed"] for record in arm["trials"]] == [1, 2]
+        assert [record["score"] for record in arm["trials"]] == [1.0, 2.0]

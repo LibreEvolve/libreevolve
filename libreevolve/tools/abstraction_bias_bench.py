@@ -41,7 +41,14 @@ class TrialAccess:
             self.reasons.add("budget_exceeded")
             raise RuntimeError("model allowance exhausted")
         self.model_calls += 1
-        return self._model(prompt)
+        try:
+            return self._model(prompt)
+        except LookupError:
+            self.reasons.add("missing_trial")
+            raise
+        except Exception:
+            self.reasons.add("trial_failed")
+            raise
 
     def evaluate(self, witness, *, inner=True):
         if self.inner_evaluations + self.outer_evaluations >= self._evaluator_allowance:
@@ -51,7 +58,14 @@ class TrialAccess:
             self.inner_evaluations += 1
         else:
             self.outer_evaluations += 1
-        result = self._evaluator(witness)
+        try:
+            result = self._evaluator(witness)
+        except LookupError:
+            self.reasons.add("missing_trial")
+            raise
+        except Exception:
+            self.reasons.add("trial_failed")
+            raise
         if not isinstance(result, dict) or result.get("evaluator") != self._identity:
             self.reasons.add("evaluator_identity_mismatch")
         return result
@@ -72,6 +86,7 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
     if (not isinstance(seeds, (tuple, list)) or not seeds
             or any(type(seed) is not int for seed in seeds) or len(set(seeds)) != len(seeds)):
         raise ValueError("seeds must be a nonempty set of distinct integers")
+    seeds = sorted(seeds)
     if any(not isinstance(s, str) or not s.strip() for s in (task, evaluator_identity)):
         raise ValueError("task and evaluator identity are required")
     if any(type(n) is not int or n <= 0 for n in (model_allowance, evaluator_allowance)):
@@ -84,7 +99,7 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
     for mode, abstraction in MODE_ABSTRACTIONS.items():
         records = []
         totals = {"model_calls": 0, "inner_evaluations": 0, "outer_evaluations": 0}
-        for seed in sorted(seeds):
+        for seed in seeds:
             access = TrialAccess(model, evaluator, model_allowance, evaluator_allowance, evaluator_identity)
             local = access.reasons
             score = None
@@ -120,7 +135,7 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
                       "consumption": totals, "trials": records}
     return {
         "schema": "libreevolve.abstraction_bias_report.v1",
-        "task": task, "evaluator": evaluator_identity, "seeds": sorted(seeds),
+        "task": task, "evaluator": evaluator_identity, "seeds": seeds,
         "allowances": {"model_calls": model_allowance, "evaluations": evaluator_allowance},
         "arms": arms, "status": "not_comparable" if reasons else "comparable",
         "reasons": sorted(reasons),

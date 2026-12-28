@@ -5,6 +5,8 @@ requests are combined and each distinct key is routed once per membership
 state, in first-appearance order. Load is the sum of its request weights.
 Node snapshots are fresh lists of dictionaries with id, capacity and load.
 The callback receives (key, snapshot, deterministic_seed) and returns a node id.
+For a given simulation seed, each key gets the same 64-bit seed across
+membership states and trace orders.
 Each state's total capacity must not exceed int(sys.float_info.max), so that
 relative utilization remains representable as a float.
 
@@ -19,6 +21,7 @@ No network, held-out data, or candidate execution sandbox is provided here.
 from __future__ import annotations
 
 from collections import Counter
+from hashlib import blake2b
 from math import ceil, isfinite
 from random import Random
 import sys
@@ -93,7 +96,7 @@ def simulate(assign_shard: Policy, states: tuple[State, ...], seed: int) -> Resu
     Failure results contain no partial metrics or loads.
     """
     _check_states(states)
-    rng = Random(seed)
+    seed_prefix = blake2b(f"{seed:x}:".encode("ascii"), digest_size=8)
     all_loads = []
     ratios = []
     previous: dict[int, int] | None = None
@@ -108,8 +111,11 @@ def simulate(assign_shard: Policy, states: tuple[State, ...], seed: int) -> Resu
         for key, weight in weights.items():
             snapshot = [{"id": node, "capacity": capacity, "load": loads[node]}
                         for node, capacity in state.nodes]
+            digest = seed_prefix.copy()
+            digest.update(f"{key:x}".encode("ascii"))
+            policy_seed = int.from_bytes(digest.digest(), "big")
             try:
-                choice = assign_shard(key, snapshot, rng.getrandbits(64))
+                choice = assign_shard(key, snapshot, policy_seed)
             except Exception as exc:
                 return Result((), 0.0, 0.0, f"state {index}: callback failed: {type(exc).__name__}")
             if type(choice) is not int or choice not in capacities:

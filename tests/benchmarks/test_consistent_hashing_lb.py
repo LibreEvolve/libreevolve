@@ -45,6 +45,40 @@ def test_replay_zipf_and_local_random_state():
     assert [tuple(n for n, _ in s.nodes) for s in states] == [(0, 1), (0, 1, 2), (1, 2)]
 
 
+def test_seed_dependent_policy_has_no_churn_with_unchanged_membership():
+    nodes = ((0, 10), (1, 10))
+    state = sim.State(nodes, ((7, 1),))
+    expanded = sim.State(nodes, ((-2, 1), (7, 1)))
+    reordered = sim.State(nodes, tuple(reversed(expanded.trace)))
+
+    def policy(key, nodes, seed):
+        return seed % 2
+
+    result = sim.simulate(policy, (state, state, expanded, reordered), 0)
+    assert result.error is None
+    assert result.remapping_churn_fraction == 0
+
+
+def test_policy_seeds_depend_only_on_simulation_seed_and_key():
+    state = sim.State(((0, 10),), ((-1, 1), (-2, 1)))
+
+    def seeds_for(trace, simulation_seed):
+        seeds = {}
+
+        def record(key, nodes, seed):
+            seeds[key] = seed
+            return 0
+
+        result = sim.simulate(record, (state._replace(trace=trace),), simulation_seed)
+        assert result.error is None
+        return seeds
+
+    seeds = seeds_for(state.trace, 0)
+    assert seeds == seeds_for(tuple(reversed(state.trace)), 0)
+    assert seeds[-1] != seeds[-2]
+    assert seeds != seeds_for(state.trace, 1)
+
+
 def test_candidate_cannot_mutate_internal_state():
     states = (sim.State(((0, 10), (1, 10)), ((0, 3), (1, 2))),)
     def vandal(key, nodes, seed):

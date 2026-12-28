@@ -32,6 +32,7 @@ from libreevolve.core.mutation_operators import CROSSOVER_DECISION_METADATA_KEY,
 from libreevolve.core.prompt import CROSSOVER_PROMPT_CONTEXT_SCHEMA
 from libreevolve.core.prompt_context_snapshot import PROGRAM_ROLE_PARENT, PROMPT_CONTEXT_SNAPSHOT_SCHEMA
 from libreevolve.core.proposal_lineage import lineage_from_history_record
+from libreevolve.population.program import ID_DIGEST_HEX_CHARS
 from libreevolve.problems.loader import SeedValidationCode
 from libreevolve.tools.evotrace import EDIT_TAXONOMY_VERSION, classify_edit
 
@@ -104,7 +105,8 @@ def _check_seed_inventory(seed: dict, files: dict[str, str], manifest_source: di
 def _manifest_seed_source(seed: dict, manifest: dict) -> dict:
     metadata = _object(seed.get("metadata"))
     validation = _object(metadata.get("seed_validation"))
-    index = None
+    match = _seed_id_parts(seed)
+    index = int(match.group(1)) if match else None
     for record in (metadata, validation):
         if "seed_index" not in record:
             continue
@@ -132,6 +134,13 @@ def _manifest_seed_source(seed: dict, manifest: dict) -> dict:
     return source
 
 
+def _seed_id_parts(seed: dict):
+    return re.fullmatch(
+        rf"candidate-seed-(0|[1-9][0-9]*)-([0-9a-f]{{{ID_DIGEST_HEX_CHARS}}})",
+        seed["id"],
+    )
+
+
 def _seed_workspace_digests(seed: dict, manifest_source: dict) -> list[str]:
     metadata = _object(seed.get("metadata"))
     validation = _object(metadata.get("seed_validation"))
@@ -155,6 +164,9 @@ def _seed_workspace_digests(seed: dict, manifest_source: dict) -> list[str]:
         for pin in pins:
             if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin) or pin != pins[0]:
                 raise LineageExportError(f"invalid original workspace pin for {seed['id']!r}")
+        match = _seed_id_parts(seed)
+        if match and (not pins or not pins[0].startswith(match.group(2))):
+            raise LineageExportError(f"conflicting original workspace pin for {seed['id']!r}")
         return [observed]
     if observed is not None:
         pins.append(observed)
@@ -165,10 +177,15 @@ def _check_workspace(row: dict, files: dict[str, str], manifest: dict) -> None:
     metadata = _object(row.get("metadata"))
     evaluation_metadata = _object(_object(row.get("evaluation")).get("metadata"))
     digests = []
+    seed_prefix = None
     if row.get("parent_id") is None:
         source = _manifest_seed_source(row, manifest)
         primary = _check_seed_inventory(row, files, source)
         digests = _seed_workspace_digests(row, source)
+        match = _seed_id_parts(row)
+        validation = _object(metadata.get("seed_validation"))
+        if match and validation.get("code") != SeedValidationCode.WORKSPACE_MUTATED.value:
+            seed_prefix = match.group(2)
     else:
         primary = _effective_primary(row)
     for container in (metadata, evaluation_metadata):
@@ -182,7 +199,7 @@ def _check_workspace(row: dict, files: dict[str, str], manifest: dict) -> None:
         attempt = _object(duplicate.get("attempt"))
         if "workspace_sha256" in attempt:
             digests.append(attempt["workspace_sha256"])
-    if not digests:
+    if not digests and seed_prefix is None:
         return
 
     static = row.get("static_files", [])
@@ -196,7 +213,7 @@ def _check_workspace(row: dict, files: dict[str, str], manifest: dict) -> None:
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     actual = hashlib.sha256(encoded).hexdigest()
-    if any(digest != actual for digest in digests):
+    if any(digest != actual for digest in digests) or (seed_prefix and not actual.startswith(seed_prefix)):
         raise LineageExportError(f"conflicting workspace source digest for {row['id']!r}")
 
 
@@ -414,6 +431,10 @@ def build_export(run_dir: str | Path) -> dict:
     steps = []
     for i in range(1, len(chain)):
         parent, child = chain[i - 1], chain[i]
+        baseline = _object(_object(child.get("metadata")).get("causal_reward_baseline"))
+        if (baseline.get("source") == "parent_program" and "score" in baseline
+                and not _same_score(baseline["score"], parent.get("fitness"))):
+            raise LineageExportError(f"conflicting parent baseline score for {child['id']!r}")
         old, new = sources[i - 1], sources[i]
         files = []
         for path in sorted(old.keys() | new.keys()):

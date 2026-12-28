@@ -838,3 +838,76 @@ def test_legacy_seed_inventory_uses_code_primary(tmp_path):
     with pytest.raises(LineageExportError, match="primary"):
         write_export(saved(run, [seed]), out)
     assert not out.exists()
+
+
+@pytest.mark.parametrize("damage", ["missing_helper", "digest", "metadata_index", "validation_index"])
+def test_deterministic_seed_id_checks_inventory_and_workspace(tmp_path, damage):
+    from libreevolve.population.program import format_seed_candidate_id
+
+    files = {"main.py": "import helper", "helper.py": "x = 1"}
+    digest = workspace_sha256(CandidateWorkspace(files))
+    seed_id = format_seed_candidate_id(0, digest)
+    seed = row(seed_id, None, 0, dict(files))
+    rows = [seed, row("win", seed_id, 1, dict(files))]
+    sources = [{"seed_index": 0, "files": sorted(files)}]
+    run = tmp_path / "run"
+    run.mkdir()
+    assert not build_export(saved(run, rows, seed_sources=sources))["steps"][0]["files"]
+    if damage == "missing_helper":
+        del seed["files"]["helper.py"]
+    elif damage == "digest":
+        seed["files"]["helper.py"] = "changed"
+    elif damage == "metadata_index":
+        seed["metadata"]["seed_index"] = 1
+    else:
+        seed["metadata"]["seed_validation"] = {"seed_index": 1}
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError):
+        write_export(saved(run, rows, seed_sources=sources), out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("damage", ["pin", "missing_pin", "observation"])
+def test_deterministic_mutated_seed_id_checks_original_pin(tmp_path, damage):
+    from libreevolve.population.program import format_seed_candidate_id
+    from libreevolve.problems.loader import SeedPin, classify_seed
+
+    original = CandidateWorkspace({"main.py": "before"})
+    changed = CandidateWorkspace({"main.py": "after"})
+    pin = SeedPin.from_workspace(0, original)
+    seed_id = format_seed_candidate_id(0, pin.sha256)
+    seed = row(seed_id, None, 0, dict(changed.files))
+    validation = classify_seed(pin, workspaces_after=[changed], evaluation=seed["evaluation"],
+                               metrics={}, fitness=1, declared_metrics=[], valid_threshold=0).to_record()
+    seed["metadata"]["seed_validation"] = validation
+    rows = [seed, row("win", seed_id, 1, dict(changed.files))]
+    run = tmp_path / "run"
+    run.mkdir()
+    assert not build_export(saved(run, rows))["steps"][0]["files"]
+    if damage == "pin":
+        validation["pinned_workspace_sha256"] = "0" * 64
+    elif damage == "missing_pin":
+        del validation["pinned_workspace_sha256"]
+    else:
+        seed["files"]["main.py"] = "lost"
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="workspace"):
+        write_export(saved(run, rows), out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("score", [0.8, True, None])
+def test_parent_baseline_score_conflict_stops_export(tmp_path, score):
+    seed = row("seed", None, 0, {"x": "a"}, 0.8)
+    child = row("win", "seed", 1, {"x": "b"}, 0.6)
+    baseline = {"source": "parent_program", "parent_id": "seed", "score": 0.8}
+    child["metadata"]["causal_reward_baseline"] = baseline
+    run = tmp_path / "run"
+    run.mkdir()
+    assert build_export(saved(run, [seed, child]))["steps"][0]["fitness_delta"] == -0.2
+    seed["fitness"] = 0.2
+    baseline["score"] = score
+    out = tmp_path / "private"
+    with pytest.raises(LineageExportError, match="baseline score"):
+        write_export(saved(run, [seed, child]), out)
+    assert not out.exists()

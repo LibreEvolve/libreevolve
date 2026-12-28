@@ -301,6 +301,8 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  A standalone cache-policy simulator supports set-associative traces and a
+  reference LRU policy. A runnable cache benchmark is still planned.
   The standalone binary codebook verifier checks exact Hamming distances and
   optional constant weight; it is not a runnable benchmark example.
   A standalone integer van der Waerden coloring verifier checks supplied

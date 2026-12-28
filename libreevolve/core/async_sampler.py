@@ -358,6 +358,9 @@ class AsyncLLMSamplerController:
         self._closing = False
         self._closed = False
         self._cancel_pending = False
+        self._batch_owner: asyncio.Task[Any] | None = None
+        self._batch_producer: asyncio.Task[None] | None = None
+        self._pending_submissions = 0
 
         self._jobs: dict[int, _Job] = {}
         self._request_ids: set[str] = set()
@@ -497,6 +500,11 @@ class AsyncLLMSamplerController:
         assert condition is not None
         async with condition:
             self._check_open()
+            if (
+                self._batch_owner is not None
+                and asyncio.current_task() is not self._batch_producer
+            ):
+                raise RuntimeError("sampler batch is active")
             if request.request_id in self._request_ids:
                 raise ValueError(f"duplicate request_id {request.request_id!r}")
             remaining = self.remaining_role_call_capacity(request.role)
@@ -508,6 +516,7 @@ class AsyncLLMSamplerController:
             self._request_ids.add(request.request_id)
             self._role_calls[request.role] = self._role_calls.get(request.role, 0) + 1
             waited = False
+            self._pending_submissions += 1
             try:
                 while not (
                     self._queued < self._queue_capacity
@@ -524,6 +533,8 @@ class AsyncLLMSamplerController:
                 else:
                     del self._role_calls[request.role]
                 raise
+            finally:
+                self._pending_submissions -= 1
             sequence = self._next_sequence
             self._next_sequence += 1
             worker_index = sequence % self._worker_count
@@ -881,6 +892,11 @@ class AsyncLLMSamplerController:
         released: list[SamplerOutcome] = []
         async with condition:
             while True:
+                if (
+                    self._batch_owner is not None
+                    and asyncio.current_task() is not self._batch_owner
+                ):
+                    raise RuntimeError("sampler batch is active")
                 job = self._jobs.get(self._next_merge)
                 if job is not None and job.outcome is not None:
                     error = job.outcome.error
@@ -941,20 +957,34 @@ class AsyncLLMSamplerController:
     async def sample_all(self, requests: Iterable[SamplerRequest]) -> list[SamplerOutcome]:
         """Submit ``requests`` with backpressure; return outcomes in submission order.
 
-        If a submission fails, its exception propagates; outcomes not yet
-        merged stay collectable with :meth:`collect`.
+        Requires no uncollected work or submissions waiting for capacity. While
+        active, other batches, submissions and collectors are rejected. If a
+        submission fails or the batch is cancelled, unmerged outcomes remain
+        collectable with :meth:`collect`.
         """
 
         request_list = list(requests)
         await self.start()
+        condition = self._condition
+        assert condition is not None
+        async with condition:
+            self._check_open()
+            if self._batch_owner is not None:
+                raise RuntimeError("sampler batch is active")
+            if self._outstanding() or self._pending_submissions:
+                raise RuntimeError("sampler has outstanding work or submissions")
+            self._batch_owner = asyncio.current_task()
+
         outcomes: list[SamplerOutcome] = []
 
         async def produce() -> None:
             for request in request_list:
                 await self.submit(request)
 
-        producer = asyncio.create_task(produce())
+        producer: asyncio.Task[None] | None = None
         try:
+            producer = asyncio.create_task(produce())
+            self._batch_producer = producer
             while len(outcomes) < len(request_list):
                 if producer.done() and producer.exception() is not None:
                     break
@@ -964,9 +994,15 @@ class AsyncLLMSamplerController:
                     await asyncio.sleep(0)
                 outcomes.extend(batch)
             await producer
-        except BaseException:
-            producer.cancel()
-            raise
+        finally:
+            if producer is not None and not producer.done():
+                producer.cancel()
+            try:
+                if producer is not None:
+                    await asyncio.gather(producer, return_exceptions=True)
+            finally:
+                self._batch_producer = None
+                self._batch_owner = None
         return outcomes
 
     # ------------------------------------------------------------------ rewards

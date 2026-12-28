@@ -1,3 +1,4 @@
+from fractions import Fraction
 import math
 import random
 
@@ -71,6 +72,15 @@ def test_reject_invalid_priorities(bad):
     instance = Instance((((0, 1),),), (1,), 1)
     with pytest.raises(ValueError, match='priority'):
         simulate(instance, lambda *args: bad)
+
+
+def test_large_fraction_priorities_preserve_exact_order():
+    instance = Instance((((0, 1),), ((0, 2),)), (0, 1), 1)
+    result = simulate(
+        instance, lambda duration, remaining, load, index, due: Fraction(10**400 + due, 3)
+    )
+    assert [op.job for op in result.schedule] == [1, 0]
+    assert_schedule(instance, result)
 
 
 def test_large_integer_priorities_and_evaluation():

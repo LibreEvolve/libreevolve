@@ -17,10 +17,10 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import math
-from numbers import Integral, Real
+from numbers import Rational, Real
 import random
 
-Priority = Callable[[int, int, int, int, int], float]
+Priority = Callable[[int, int, int, int, int], float | Rational]
 
 
 @dataclass(frozen=True)
@@ -131,7 +131,7 @@ def simulate(instance: Instance, priority: Priority) -> ScheduleResult:
                 value = priority(duration, remaining, loads[machine], index, instance.due_times[job])
                 try:
                     valid = (not isinstance(value, bool) and
-                             (isinstance(value, Integral) or
+                             (isinstance(value, Rational) or
                               (isinstance(value, Real) and math.isfinite(value))))
                 except (TypeError, OverflowError):
                     valid = False

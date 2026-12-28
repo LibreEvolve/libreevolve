@@ -24,7 +24,7 @@ same LLM or backend instance. Blocking ``generate`` calls run in a thread via
   whether they stayed within the worker cap, and how many completions arrived
   out of submission order before being merged back into it.
 * Per-request budgets live on :class:`SamplerRequest`, never on the shared LLM
-  object: ``max_attempts`` retries an ``Exception`` from ``generate`` (each
+  object: ``max_attempts`` retries ordinary errors from ``generate`` (each
   retry reserves one more role call), ``deadline_sec`` bounds the time since
   the first attempt started, and ``max_queue_wait_sec`` fails a request
   without a provider call if it waited too long for its worker.
@@ -47,6 +47,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import CancelledError as FutureCancelledError
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import math
@@ -84,7 +85,11 @@ SAMPLER_STATUSES = (STATUS_CANCELLED, STATUS_FAILED, STATUS_SUCCEEDED)
 
 @dataclass(frozen=True)
 class _BackendCancellation:
-    error: asyncio.CancelledError
+    error: asyncio.CancelledError | FutureCancelledError
+
+
+def _must_propagate(error: BaseException) -> bool:
+    return not isinstance(error, Exception) or isinstance(error, FutureCancelledError)
 
 
 def _call_backend(fn: Callable, *args: Any, **kwargs: Any) -> Any:
@@ -92,8 +97,11 @@ def _call_backend(fn: Callable, *args: Any, **kwargs: Any) -> Any:
     # asyncio worker itself must still interrupt the await normally.
     try:
         return fn(*args, **kwargs)
-    except asyncio.CancelledError as exc:
+    except (asyncio.CancelledError, FutureCancelledError) as exc:
         return _BackendCancellation(exc)
+    except StopIteration as exc:
+        # asyncio futures cannot carry StopIteration as an exception.
+        raise RuntimeError("sampler backend exhausted an iterator") from exc
 
 
 __all__ = [
@@ -666,7 +674,7 @@ class AsyncLLMSamplerController:
     ) -> tuple[str | None, int | None, BaseException | None, list[dict[str, Any]], str]:
         """Run up to ``max_attempts`` calls for ``job`` on its worker's LLM.
 
-        Only ``Exception`` failures are retried. Each retry first reserves one
+        Cancellations bypass retries. Each retry first reserves one
         more call for the request's role under the controller lock, so retries
         never overshoot ``max_calls_by_role``. The deadline is measured from
         ``started`` on the controller clock.
@@ -743,6 +751,8 @@ class AsyncLLMSamplerController:
                     ),
                 }
             )
+            if attempt_error is not None and _must_propagate(attempt_error):
+                return None, None, attempt_error, attempts, TERMINATION_NON_RETRYABLE
             elapsed = attempt_finished - started
             if request.deadline_sec is not None and elapsed > request.deadline_sec:
                 deadline_error = SamplerDeadlineExceeded(
@@ -750,14 +760,10 @@ class AsyncLLMSamplerController:
                     f"after {elapsed:g}s; deadline_sec is {request.deadline_sec:g}"
                 )
                 deadline_error.__cause__ = attempt_error
-                if attempt_error is not None and not isinstance(attempt_error, Exception):
-                    return None, None, attempt_error, attempts, TERMINATION_NON_RETRYABLE
                 return None, None, deadline_error, attempts, TERMINATION_DEADLINE_EXCEEDED
             if attempt_error is None:
                 return response, backend_idx, None, attempts, TERMINATION_COMPLETED
             error = attempt_error
-            if not isinstance(attempt_error, Exception):
-                return None, None, error, attempts, TERMINATION_NON_RETRYABLE
             if len(attempts) >= request.max_attempts:
                 return None, None, error, attempts, TERMINATION_ATTEMPTS_EXHAUSTED
 
@@ -900,9 +906,9 @@ class AsyncLLMSamplerController:
 
         Only the contiguous prefix of finished requests is released; a slow
         early request holds back later ones. With ``wait`` the call waits until
-        at least one outcome is released or nothing is outstanding. A
-        ``BaseException`` that is not an ``Exception`` raised by ``generate``
-        is re-raised unchanged when its outcome is reached.
+        at least one outcome is released or nothing is outstanding. Backend
+        cancellations and other exceptions outside the ``Exception`` hierarchy
+        are re-raised unchanged when their outcome is reached.
         """
 
         if not self._started:
@@ -920,7 +926,7 @@ class AsyncLLMSamplerController:
                 job = self._jobs.get(self._next_merge)
                 if job is not None and job.outcome is not None:
                     error = job.outcome.error
-                    if error is not None and not isinstance(error, Exception):
+                    if error is not None and _must_propagate(error):
                         if released:
                             break  # return what was merged; the next call raises
                         self._merge_head(job)

@@ -373,3 +373,109 @@ def test_loop_failure_before_first_callback_wakes_caller(monkeypatch, failure):
     assert not dispatch._thread.is_alive()
     with pytest.raises(RuntimeError, match="closed"):
         dispatch.start()
+
+
+@pytest.mark.parametrize("reward", [False, True])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_backend_future_cancellation_and_iterator_exhaustion(monkeypatch, reward, cancelled):
+    from concurrent.futures import CancelledError
+
+    sampler = FakeSampler(0, None, None)
+    dispatch = ControllerSamplerDispatcher(lambda: sampler, worker_count=1, queue_capacity=1)
+    future = Future()
+    future.cancel()
+    errors = []
+
+    def fail(*args, **kwargs):
+        try:
+            if cancelled:
+                future.result()
+            next(iter(()))
+        except (CancelledError, StopIteration) as exc:
+            errors.append(exc)
+            raise
+
+    request = SamplerRequest("a", "prompt", max_attempts=3 if cancelled else 1)
+    if reward:
+        outcome, = dispatch.sample_all([request])
+        monkeypatch.setattr(sampler, "record_reward", fail)
+        result = _in_thread(lambda: dispatch.record_reward(outcome.task_id, 1))
+    else:
+        monkeypatch.setattr(sampler, "generate", fail)
+        result = _in_thread(lambda: dispatch.sample_all([request]))
+
+    if cancelled:
+        with pytest.raises(CancelledError) as caught:
+            result.result(timeout=5)
+        assert caught.value is errors[0]
+    else:
+        if reward:
+            with pytest.raises(RuntimeError) as caught:
+                result.result(timeout=5)
+            error = caught.value
+        else:
+            outcome, = result.result(timeout=5)
+            error = outcome.error
+        assert isinstance(error, RuntimeError)
+        assert error.__cause__ is errors[0]
+    assert len(errors) == 1
+    report = _in_thread(dispatch.close).result(timeout=5)
+    assert report["validation"]["ok"]
+    assert report["reward_count"] == 0
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+@pytest.mark.parametrize("reward", [False, True])
+def test_close_between_start_and_submission(monkeypatch, reward):
+    dispatch = ControllerSamplerDispatcher(
+        lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1
+    )
+    paused = threading.Event()
+    resume = threading.Event()
+
+    def pause():
+        paused.set()
+        assert resume.wait(timeout=5)
+
+    def requests():
+        pause()
+        yield SamplerRequest("a", "prompt")
+
+    if reward:
+        outcome, = dispatch.sample_all([SamplerRequest("a", "prompt")])
+        start = dispatch.start
+
+        def delayed_start():
+            start()
+            pause()
+
+        monkeypatch.setattr(dispatch, "start", delayed_start)
+        caller = _in_thread(lambda: dispatch.record_reward(outcome.task_id, 1))
+    else:
+        caller = _in_thread(lambda: dispatch.sample_all(requests()))
+
+    assert paused.wait(timeout=5)
+    close_loop = dispatch._loop.close
+    close_dispatch = dispatch.close
+    rejected = threading.Event()
+
+    def cleanup(**kwargs):
+        # The caller reached _operation's error handler before loop.close.
+        rejected.set()
+        return close_dispatch(**kwargs)
+
+    def delayed_loop_close():
+        # run_forever has returned, but the loop still accepts callbacks.
+        resume.set()
+        rejected.wait(timeout=5)
+        close_loop()
+
+    monkeypatch.setattr(dispatch, "close", cleanup)
+    monkeypatch.setattr(dispatch._loop, "close", delayed_loop_close)
+    report = _in_thread(close_dispatch).result(timeout=10)
+    assert rejected.is_set()
+    with pytest.raises(RuntimeError, match="sampler dispatcher is closed"):
+        caller.result(timeout=5)
+    assert report["submitted_count"] == int(reward)
+    assert report["reward_count"] == 0

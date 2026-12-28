@@ -58,7 +58,7 @@ class ControllerSamplerDispatcher:
         )
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
-        self._start_lock = threading.Lock()
+        self._state_lock = threading.RLock()
         self._batch_lock = threading.Lock()
         self._close_lock = threading.RLock()
         self._entered = False
@@ -81,7 +81,9 @@ class ControllerSamplerDispatcher:
         finally:
             loop.close()
 
-    def _call(self, factory: Callable[[], Coroutine[Any, Any, _T]]) -> _T:
+    def _call(
+        self, factory: Callable[[], Coroutine[Any, Any, _T]], *, during_shutdown: bool = False
+    ) -> _T:
         assert self._loop is not None
 
         async def guarded() -> _T | _Raised:
@@ -90,7 +92,12 @@ class ControllerSamplerDispatcher:
             except BaseException as exc:  # noqa: BLE001 - propagated on calling thread
                 return _Raised(exc)
 
-        future = asyncio.run_coroutine_threadsafe(guarded(), self._loop)
+        # Shutdown must not stop the loop between checking and posting.
+        # Release the lock before waiting so close can cancel pending work.
+        with self._state_lock:
+            if self._closed and not during_shutdown:
+                raise RuntimeError("sampler dispatcher is closed")
+            future = asyncio.run_coroutine_threadsafe(guarded(), self._loop)
         try:
             result = future.result()
         except BaseException:
@@ -101,7 +108,7 @@ class ControllerSamplerDispatcher:
         return result
 
     def start(self) -> None:
-        with self._start_lock:
+        with self._state_lock:
             self._start()
 
     def _start(self) -> None:
@@ -125,7 +132,9 @@ class ControllerSamplerDispatcher:
             self._closed = True
             if running:
                 try:
-                    self._call(lambda: self._controller.aclose(cancel_pending=True))
+                    self._call(
+                        lambda: self._controller.aclose(cancel_pending=True), during_shutdown=True
+                    )
                 except BaseException:  # noqa: BLE001 - preserve startup error
                     pass
                 try:
@@ -179,16 +188,16 @@ class ControllerSamplerDispatcher:
             return self._close(cancel_pending=cancel_pending)
 
     def _close(self, *, cancel_pending: bool) -> dict[str, Any]:
-        if self._closed:
-            if self._close_error is not None:
-                raise self._close_error
-            return self.controller_report()
-        if not self._entered:
-            self.start()
-        self._closed = True
+        with self._state_lock:
+            if self._closed:
+                if self._close_error is not None:
+                    raise self._close_error
+                return self.controller_report()
+            self._start()
+            self._closed = True
         try:
             self._final_report = self._call(
-                lambda: self._controller.aclose(cancel_pending=cancel_pending)
+                lambda: self._controller.aclose(cancel_pending=cancel_pending), during_shutdown=True
             )
         except BaseException as exc:
             self._close_error = exc
@@ -218,7 +227,7 @@ class ControllerSamplerDispatcher:
             await loop.shutdown_default_executor()
 
         try:
-            self._call(shutdown)
+            self._call(shutdown, during_shutdown=True)
         finally:
             loop.call_soon_threadsafe(loop.stop)
             self._thread.join()

@@ -37,3 +37,21 @@ Before any reproduction or implementation claim:
 4. Run paired, budget-matched experiments only with authorized compute and retain seeds, prompts, checkpoints, source revision and raw measurements. Independently check the statistical and mathematical conclusions. No such run is claimed here.
 
 The pre-implementation [model-update contract](../../model-update-contract.md) for [#217](https://github.com/LibreEvolve/libreevolve/issues/217) defines the fields a future adapter proposal must declare. It is a validator, not an adapter or experiment.
+
+## Mock duplicate-admission replay
+
+`libreevolve.plugins.theta_admission.replay_admission` is a standalone,
+inference-only mock using fictional, pre-scored `Child` records. Give it a
+sequence of unique initial identity strings, positive parent and response
+counts, and exactly one child for every zero-based `(parent, response)` slot.
+It validates the entire batch before replay, then processes slots in
+parent-major order regardless of arrival order. The result contains ordered
+slot decisions and the resulting identity sequence; inputs are not mutated.
+
+This mock compares exact identity strings. Invalid children are rejected first
+and do not reserve their identity. Valid children already in the initial
+population are marked `previously_present`; those matching an earlier admitted
+child are `duplicate_in_batch`; otherwise they are `admitted`. These choices
+are an explicit mock policy, not a claim about upstream equivalence, scores or
+penalties. It does not evaluate code, train, normalize rewards, or interact with
+`ProgramDatabase`. Upstream semantics and independent review remain open.

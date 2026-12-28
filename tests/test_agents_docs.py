@@ -289,6 +289,21 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
+def test_roadmap_keeps_router_alongside_other_standalone_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 1. Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
+    available = section.split("- Planned:", 1)[0]
+    assert "`core/hardware_tiers.py`" in available
+    assert "`core/evaluation_patience.py`" in available
+    assert "`distributed/throughput_benchmark.py`" in available
+    population = roadmap.split("### 5. Population/QD", 1)[1].split("- Planned:", 1)[0]
+    assert "`population/lexicase.py`" in population
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available_benchmarks = benchmarks.split("- Planned:", 1)[0]
+    assert "binpacking_distributions.py" in available_benchmarks
+    assert "`problems/benchmarks/cuda_ptx_occupancy.py`" in available_benchmarks
+
+
 def test_benchmark_roadmap_keeps_occupancy_matrix_and_witness_capabilities():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -304,6 +319,7 @@ def test_benchmark_roadmap_keeps_occupancy_matrix_and_witness_capabilities():
     assert "`tools.witness_export.export_witness`" in section
     assert "`problems/benchmarks/cvar_portfolio.py`" in section
 
+
 def test_math_roadmap_retains_standalone_verifiers():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -315,6 +331,14 @@ def test_math_roadmap_retains_standalone_verifiers():
     assert "a runnable low-discrepancy example is not yet bundled" in text
     assert "standalone cache-policy simulator" in text
     assert "a runnable cache benchmark is still planned" in text
+
+
+def test_roadmap_keeps_router_and_hadamard_available_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    core = roadmap.split("### 1. Core Loop & Async Distributed", 1)[1].split("- Planned:", 1)[0]
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert "`core/hardware_tiers.py`" in core
+    assert "Hadamard verifier" in math
 
 
 def test_roadmap_lists_offline_benchmark_tools_separately():

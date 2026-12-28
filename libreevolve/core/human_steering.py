@@ -13,6 +13,7 @@ assembled prompt before dispatch. This module does not poll or mutate a run.
 
 from __future__ import annotations
 
+from collections import UserString
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from enum import Enum
@@ -98,8 +99,9 @@ def read_steering(
         raise ValueError("timestamp must be a non-empty string")
     if not isinstance(guard, HoldoutLeakGuard):
         raise TypeError("guard must be a HoldoutLeakGuard")
-    if isinstance(known_lineages, str):
+    if isinstance(known_lineages, (str, UserString)):
         raise TypeError("known_lineages must be a collection of lineage IDs, not a string")
+    known = frozenset(known_lineages)
     try:
         with open(path, "rb") as stream:
             content = stream.read(MAX_STEERING_BYTES + 1)
@@ -121,8 +123,8 @@ def read_steering(
                 raise ValueError("invalid hint")
             if text_has_held_out_label(hint) or guard.scan(hint):
                 raise ValueError("hint rejected")
-        pin = _lineages(document.get("pin", []), known_lineages)
-        ban = _lineages(document.get("ban", []), known_lineages)
+        pin = _lineages(document.get("pin", []), known)
+        ban = _lineages(document.get("ban", []), known)
         if set(pin) & set(ban):
             raise ValueError("conflicting lineages")
     except (UnicodeDecodeError, ValueError, RecursionError):

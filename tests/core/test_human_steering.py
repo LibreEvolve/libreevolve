@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import sys
+from collections import UserString
 
 import pytest
 
@@ -112,7 +113,8 @@ def test_prompt_guard_is_rechecked_for_unchanged_bytes(tmp_path):
 
 
 @pytest.mark.parametrize("directive", ["pin", "ban"])
-def test_bare_string_lineages_rejected_before_open(tmp_path, monkeypatch, directive):
+@pytest.mark.parametrize("known", ["lineage-123", UserString("lineage-123")])
+def test_bare_string_lineages_rejected_before_open(tmp_path, monkeypatch, directive, known):
     path = tmp_path / "steering.json"
     write(path, {directive: ["123"]})
 
@@ -121,7 +123,26 @@ def test_bare_string_lineages_rejected_before_open(tmp_path, monkeypatch, direct
 
     monkeypatch.setattr("builtins.open", unexpected_open)
     with pytest.raises(TypeError, match="known_lineages"):
-        read(path, known="lineage-123")
+        read(path, known=known)
+
+
+@pytest.mark.parametrize("directive", ["pin", "ban"])
+def test_lineage_membership_uses_iterated_ids(tmp_path, directive):
+    class SubstringCollection:
+        def __iter__(self):
+            return iter(["lineage-123"])
+
+        def __len__(self):
+            return 1
+
+        def __contains__(self, item):
+            return item in "lineage-123"
+
+    path = tmp_path / "steering.json"
+    write(path, {directive: ["123"]})
+    assert read(path, known=SubstringCollection()).status is SteeringStatus.REJECTED
+    write(path, {directive: ["lineage-123"]})
+    assert read(path, known=SubstringCollection()).status is SteeringStatus.ACCEPTED
 
 
 def test_snapshot_change_between_opens_reads_once(tmp_path, monkeypatch):

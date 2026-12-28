@@ -96,3 +96,64 @@ def test_unresolvable_path_denied_without_callback(tmp_path):
         )
     assert not calls
     assert "protected" not in str(error.value)
+
+
+@pytest.mark.parametrize("aliased_problem", [False, True])
+@pytest.mark.parametrize("held_out", [False, True])
+@pytest.mark.parametrize("operation", list(ArtifactOperation))
+def test_candidate_combined_symlink_and_parent_components(
+    tmp_path, aliased_problem, held_out, operation
+):
+    container = tmp_path / "container"
+    problem = container / "problem"
+    public_dir = problem / "work" / "held_out"
+    public_dir.mkdir(parents=True)
+    (problem / "work" / "subdir").mkdir()
+    protected_dir = problem / "held_out"
+    (protected_dir / "subdir").mkdir(parents=True)
+    (public_dir / "report").write_text("public")
+    (protected_dir / "report").write_text("protected")
+    (container / "subdir").mkdir()
+    problem_link = tmp_path / "problem_link"
+    path_link = problem / "link"
+    try:
+        problem_link.symlink_to(container / "subdir", target_is_directory=True)
+        path_link.symlink_to(
+            protected_dir / "subdir" if held_out else problem / "work" / "subdir",
+            target_is_directory=True,
+        )
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    problem_arg = problem_link / ".." / "problem" if aliased_problem else problem
+    path = path_link / ".." / ("report" if held_out else "held_out/report")
+    assert path.read_text() == ("protected" if held_out else "public")
+    calls = []
+    args = (ArtifactRole.CANDIDATE, ArtifactKind.EDITABLE, operation, path, problem_arg,
+            lambda: calls.append(1))
+    if held_out:
+        with pytest.raises(ArtifactAccessDenied):
+            dispatch_artifact_operation(*args)
+        assert not calls
+    else:
+        dispatch_artifact_operation(*args)
+        assert calls == [1]
+
+
+def test_candidate_denied_when_problem_root_has_symlink_and_parent(tmp_path):
+    container = tmp_path / "container"
+    held = container / "problem" / "held_out"
+    held.mkdir(parents=True)
+    (held / "report").write_text("protected")
+    (container / "subdir").mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(container / "subdir", target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    calls = []
+    with pytest.raises(ArtifactAccessDenied):
+        dispatch_artifact_operation(
+            ArtifactRole.CANDIDATE, ArtifactKind.EDITABLE, ArtifactOperation.READ,
+            held / "report", link / ".." / "problem", lambda: calls.append(1),
+        )
+    assert not calls

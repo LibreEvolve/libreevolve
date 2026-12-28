@@ -105,6 +105,11 @@ offline tests and the "Available today" lists are updated.
 
 ### 2. LLM Ensemble
 
+- Available today: the SDK-independent compatible-server policy validates
+  explicit endpoints and the `generic`, `vllm`, `sglang`, and `llamacpp`
+  flavors. HTTP and placeholder credentials require a syntactic loopback
+  endpoint; the placeholder requires explicit opt-in and ignores ambient keys.
+  This policy is standalone and is not yet connected to a backend or config.
 - Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
   in `llm/bandit_policies.py` are tested offline; ensemble integration and
   role-specific exploration settings remain planned.

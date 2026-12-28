@@ -331,7 +331,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 9. Optional Plugins/ThetaEvolve
 
-- Available today: no plugin or adapter. A declaration-only
+- Available today: an explicit, standalone TTT-Discover-inspired state selector
+  and entropic reward weighting helper (`libreevolve/plugins/ttt_discover.py`).
+  These helpers do not register a plugin, alter default sampling, train a model,
+  or use held-out evaluation. A declaration-only
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
   inputs, identities, resource bounds, failure handling and review records; it

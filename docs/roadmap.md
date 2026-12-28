@@ -208,7 +208,7 @@ offline tests and the "Available today" lists are updated.
   benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
 - Available today: `problems/benchmarks/cvar_portfolio.py` provides synthetic
-  correlated training and separately seeded stress returns, allocation
+  correlated training and stress returns using distinct seeds, allocation
   validation and empirical CVaR scoring. It is a standalone offline layer;
   the executable allocation problem and seed are still planned.
 - Planned: mathematical-construction and systems tasks with documented

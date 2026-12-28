@@ -34,6 +34,7 @@ def generate_scenario_sets(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return expected returns, training returns and separately seeded stress returns.
 
+    Seeds must be distinct nonnegative integers to avoid reusing the same draws.
     Both regimes share a positive common-factor correlation; stress doubles
     volatility and shifts returns downward. No global random state is changed.
     """
@@ -43,6 +44,8 @@ def generate_scenario_sets(
     for name, value in (("train_seed", train_seed), ("stress_seed", stress_seed)):
         if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
             raise ValueError(f"{name} must be a nonnegative integer")
+    if int(train_seed) == int(stress_seed):
+        raise ValueError("train_seed and stress_seed must differ")
     expected = np.linspace(0.001, 0.003, n_assets)
     volatility = np.linspace(0.01, 0.03, n_assets)
 

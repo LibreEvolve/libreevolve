@@ -23,10 +23,18 @@ def test_scenarios_reproducible_independent_and_local():
     np.testing.assert_array_equal(first[1], different_stress[1])
     assert not np.array_equal(first[2], different_stress[2])
     different_train = generate_scenario_sets(5, 9, n_assets=3, n_scenarios=200)
+    np.testing.assert_array_equal(first[0], different_train[0])
+    assert not np.array_equal(first[1], different_train[1])
     np.testing.assert_array_equal(first[2], different_train[2])
     assert not np.array_equal(first[1], first[2])
     assert np.corrcoef(first[1].T)[0, 1] > 0.1
     assert first[2].std() > first[1].std()
+
+
+@pytest.mark.parametrize("seed", [0, 4, np.uint64(17)])
+def test_equal_seeds_rejected(seed):
+    with pytest.raises(ValueError, match="train_seed and stress_seed must differ"):
+        generate_scenario_sets(int(seed), seed)
 
 
 def test_fractional_tail_with_ties_and_small_samples():

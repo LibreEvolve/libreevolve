@@ -5,6 +5,7 @@ command for them yet. They make no model or network request.
 
 | Module | Record | What it checks |
 |---|---|---|
+| `matrix_artifact_identity` | `libreevolve.matrix_artifact_inventory.v1` | Inventories explicitly named local regular files with bounded reads and rechecks their bytes; names are limited to 4096 characters and 64 components. Requires descriptor-relative no-follow access and fails closed where unavailable. It does not discover or publish artifacts. |
 | `benchmark_run_contract` | `libreevolve.benchmark_run_contract.v1`, `libreevolve.benchmark_run_record.v1` | A run declares its bundled benchmark, evidence tier, pinned seeds (with a minimum count), score precision, verifier-bundle digest, input pins, held-out fingerprints and expected artifacts. The run record must cover every pinned seed exactly once. Its artifacts are re-hashed from disk. |
 | `benchmark_hardening` | `libreevolve.benchmark_hardening_report.v1` | Re-pins the reference verifier and the inputs. Checks the run against its contract. Scans every artifact for held-out case fingerprints. Requires an independent replay to reproduce each seed's candidate digest, receipt digest and quantized score. A check that did not run is reported as `not_run`, never as `passed`. |
 | `result_certification` | `libreevolve.result_claim.v1` → `libreevolve.result_certification.v1` | Re-checks a claim from its hashed artifacts. A matrix decomposition is re-certified exactly with `matrix_certification`. A benchmark candidate is re-scored by a freshly pinned reference verifier, through `cli_benchmarks.verify_benchmark`. A tensor-rank witness is re-checked with `tensor_rank_witness`, and a Heilbronn, spherical-code or polygon construction with `combinatorial_geometry`; geometry values are exact rationals, quantized for the claim. The stored certificate is never trusted. Every refusal has a typed reason. |
@@ -13,6 +14,26 @@ command for them yet. They make no model or network request.
 | `benchmark_goal_prompt` | `libreevolve.benchmark_goal_prompt.v1` | Pins the task text a run gives the model: its SHA-256, character count and limit, the target lane, a `no_secrets` redaction policy and a "not evidence" boundary. Refuses secret-like text, using main's credential scanner and redaction rules, and refuses held-out cases found in the prompt. |
 | `benchmark_provider_profile` | `libreevolve.benchmark_provider_profile.v1`, `libreevolve.benchmark_run_declaration.v1` | Describes the intended live lane and budget. The backend must pass main's `Config.validate`, so Codex is limited to the preview `gpt-5.6-luna`/`high` lane, with local auth and no CI. The profile stays `not_certified` and never claim-ready. `validate_run_declaration` binds a contract, a profile and a prompt by digest, and requires a `live_model` contract. |
 | `appendix_b_registry` | `libreevolve.appendix_b_target_registry.v1` (`alphaevolve_appendix_b.json`), `libreevolve.appendix_b_row_comparison.v1` | The 13 Appendix B families as target rows: direction, plus the prior and reported values as decimal strings at the paper's stated precision. All rows are labelled `paper_reported_not_reproduced`. A row links to a verifier or bundled benchmark only where main has one. `compare_outcome_to_row` labels a comparison `verified_<tier>` only after re-checking the outcome's proof. |
+
+## Matrix artifact inventory under concurrent changes
+
+Inventory creation and rechecking open each component of the root directory
+path without following symbolic links. A trailing slash or `/.` leaves this
+check in effect.
+
+After hashing all selected files, inventory creation and rechecking walk each
+path again from the same open root without following links. The root and selected
+files stay open throughout. The initial walk reuses up to 63 open directories
+across files and closes any additional directories after each path. Each
+directory below the root must retain its device, inode and change time.
+An unrelated change in one of these directories can therefore cause a refusal.
+Each file must match its original open descriptor, size, modification time
+and change time.
+
+These checks run in sequence. A component can change after its last check,
+even before the function returns. The root stays pinned to the directory
+opened at the start. Callers that need a consistent snapshot should use an
+immutable tree or prevent concurrent changes through subsequent use.
 
 ## Evidence tiers and verification
 

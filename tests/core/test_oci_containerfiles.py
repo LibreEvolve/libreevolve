@@ -105,11 +105,13 @@ def test_guard_prerequisites(monkeypatch, ubuntu, missing):
         require_guard_tools()
 
 
-def test_dev_dependencies_include_build_backend():
+def test_build_and_dev_require_setuptools_with_spdx_support():
     import tomllib
 
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert "setuptools>=68" in project["project"]["optional-dependencies"]["dev"]
+    backend = "setuptools>=77.0.3"
+    assert backend in project["build-system"]["requires"]
+    assert backend in project["project"]["optional-dependencies"]["dev"]
 
 
 @pytest.mark.parametrize(

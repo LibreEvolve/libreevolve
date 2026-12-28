@@ -434,3 +434,84 @@ def test_golden_state_record_is_pinned():
     }
     assert snapshot["decision"] == GOLDEN_DECISION
     assert snapshot["best_minimize"] == 0.125 and snapshot["best_maximize"] == 0.375
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("rule_path", None),
+        ("rule_path", 123),
+        ("rule_path", []),
+        ("contributing_reasons", "wall_clock_deadline"),
+        ("contributing_reasons", {"wall_clock_deadline": 1}),
+        ("contributing_reasons", []),
+        ("contributing_reasons", ["target_reached"]),
+        ("contributing_reasons", ["wall_clock_deadline", "unknown"]),
+        ("elapsed_seconds", 11.0),
+    ],
+)
+def test_restore_rejects_mutated_latched_decision(field, value):
+    controller, clock = _controller({"wall_clock_seconds": 5.0})
+    clock.advance(5.0)
+    controller.check()
+    clock.advance(5.0)
+    snapshot = controller.snapshot()
+    snapshot["decision"][field] = value
+    with pytest.raises(StoppingPolicyError):
+        StoppingController.restore(snapshot, controller.policy, clock=ManualClock())
+
+
+@pytest.mark.parametrize("field", ["scope_elapsed_seconds", "tolerance"])
+def test_decision_rejects_negative_durations_and_tolerances(field):
+    spec = {"kind": "scope_time_budget", "scope_kind": "phase", "scope": "x", "seconds": 2}
+    if field == "tolerance":
+        spec = {"kind": "target_score", "threshold": 1}
+    controller, clock = _controller(spec)
+    controller.enter_scope("phase", "x")
+    controller.observe_score(1)
+    clock.advance(2)
+    assert controller.check() is not None
+    snapshot = controller.snapshot()
+    snapshot["decision"][field] = -1
+    with pytest.raises(StoppingPolicyError):
+        StoppingController.restore(snapshot, controller.policy, clock=ManualClock())
+
+
+def test_latched_decision_saved_later_and_resumed_scope_round_trip():
+    spec = {"kind": "scope_time_budget", "scope_kind": "phase", "scope": "x", "seconds": 2}
+    controller, clock = _controller(spec)
+    controller.enter_scope("phase", "x")
+    clock.advance(1)
+    resumed_clock = ManualClock(1000)
+    resumed = StoppingController.restore(controller.snapshot(), controller.policy, clock=resumed_clock)
+    resumed.start()
+    resumed.enter_scope("phase", "x")
+    resumed_clock.advance(1)
+    decision = resumed.check()
+    resumed_clock.advance(3)
+    snapshot = resumed.snapshot()
+    assert snapshot["elapsed_seconds"] == 5
+    assert decision.elapsed_seconds == 2
+    assert StoppingController.restore(snapshot, resumed.policy, clock=ManualClock()).check() == decision
+
+
+def test_nested_and_external_decisions_round_trip():
+    spec = {"kind": "all", "rules": [
+        {"kind": "any", "rules": [
+            {"kind": "wall_clock_deadline", "seconds": 1},
+            {"kind": "target_score", "threshold": 1},
+        ]},
+        {"kind": "all", "rules": [
+            {"kind": "target_score", "threshold": 1},
+            {"kind": "wall_clock_deadline", "seconds": 1},
+        ]},
+    ]}
+    controller, clock = _controller(spec)
+    controller.observe_score(1)
+    clock.advance(1)
+    decision = controller.check()
+    assert len(decision.contributing_reasons) == 3
+    assert StoppingController.restore(controller.snapshot(), controller.policy, clock=ManualClock()).check() == decision
+    external, _ = _controller(spec)
+    decision = external.record_external_stop(StopReason.STAGNATION_PATIENCE)
+    assert StoppingController.restore(external.snapshot(), external.policy, clock=ManualClock()).check() == decision

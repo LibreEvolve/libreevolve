@@ -47,6 +47,58 @@ def populate(root):
 
 
 @needs_safe_open
+@pytest.mark.parametrize("shared", [True, False], ids=["shared", "separate"])
+def test_deep_selection_under_descriptor_limit(tmp_path, shared):
+    resource = pytest.importorskip("resource")
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    soft, hard = limits
+    if soft != resource.RLIM_INFINITY and soft < 256:
+        pytest.skip("insufficient descriptors for the default file count")
+    names = []
+    for index in range(128):
+        parent = tmp_path / ("shared" if shared else str(index)) / "a/b/c/d/e/f"
+        parent.mkdir(parents=True, exist_ok=True)
+        member = parent / str(index)
+        member.touch()
+        names.append(member.relative_to(tmp_path).as_posix())
+
+    try:
+        if soft == resource.RLIM_INFINITY or soft > 1024:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1024, hard))
+        record = inventory_artifacts(tmp_path, names)
+        assert len(record["files"]) == len(names)
+        assert recheck_inventory(tmp_path, record)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+
+
+@needs_safe_open
+def test_uncached_directory_change_during_read(tmp_path, monkeypatch):
+    first = "a/" * 63 + "empty"
+    (tmp_path / first).parent.mkdir(parents=True)
+    (tmp_path / first).touch()
+    parent = tmp_path / "z"
+    parent.mkdir()
+    (parent / "data").write_bytes(b"last")
+    record = inventory_artifacts(tmp_path, [first, "z/data"])
+    before = parent.stat().st_ctime_ns
+    read = os.read
+
+    def change_directory(fd, size):
+        chunk = read(fd, size)
+        if chunk == b"last":
+            (parent / "other").touch()
+        return chunk
+
+    monkeypatch.setattr(os, "read", change_directory)
+    valid = recheck_inventory(tmp_path, record)
+    assert (parent / "other").exists()
+    if parent.stat().st_ctime_ns == before:
+        pytest.skip("directory change time did not advance")
+    assert not valid
+
+
+@needs_safe_open
 def test_deterministic_and_rechecks(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir()

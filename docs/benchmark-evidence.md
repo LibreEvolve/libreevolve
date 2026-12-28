@@ -22,9 +22,13 @@ path without following symbolic links. A trailing slash or `/.` leaves this
 check in effect.
 
 After hashing all selected files, inventory creation and rechecking walk each
-path again from the same open root without following links. Each directory and
-file must still match the original open descriptor. File size, modification
-time and change time must also match the initial values.
+path again from the same open root without following links. The root and selected
+files stay open throughout. The initial walk reuses up to 63 open directories
+across files and closes any additional directories after each path. Each
+directory below the root must retain its device, inode and change time.
+An unrelated change in one of these directories can therefore cause a refusal.
+Each file must match its original open descriptor, size, modification time
+and change time.
 
 These checks run in sequence. A component can change after its last check,
 even before the function returns. The root stays pinned to the directory

@@ -87,19 +87,37 @@ def _open_root(root: str | Path, stack: ExitStack) -> int:
     return fd
 
 
-def _open_member(root_fd: int, name: str, stack: ExitStack) -> list[int]:
-    descriptors = []
+def _open_member(
+    root_fd: int,
+    name: str,
+    stack: ExitStack,
+    pinned: dict[tuple[str, ...], int] | None = None,
+) -> tuple[int, list[tuple[int, int, int]]]:
+    parts = tuple(name.split("/"))
     directory = root_fd
-    parts = name.split("/")
-    for part in parts[:-1]:
-        fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+    ancestors = []
+    # Retain at most one path's worth of directory descriptors across members.
+    # Verification always walks from the root with an empty cache.
+    with ExitStack() as walk:
+        for index, part in enumerate(parts[:-1], 1):
+            prefix = parts[:index]
+            fd = pinned.get(prefix) if pinned is not None else None
+            if fd is None:
+                flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                fd = os.open(part, flags, dir_fd=directory)
+                if pinned is not None and len(pinned) < MAX_NAME_COMPONENTS - 1:
+                    stack.callback(os.close, fd)
+                    pinned[prefix] = fd
+                else:
+                    walk.callback(os.close, fd)
+            directory = fd
+            info = os.fstat(fd)
+            # Include change time because closed directories can lose their inode
+            # to a replacement before the final walk.
+            ancestors.append((info.st_dev, info.st_ino, info.st_ctime_ns))
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         stack.callback(os.close, fd)
-        descriptors.append(fd)
-        directory = fd
-    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-    stack.callback(os.close, fd)
-    descriptors.append(fd)
-    return descriptors
+        return fd, ancestors
 
 
 def _version(info: os.stat_result) -> tuple[int, int, int]:
@@ -131,20 +149,20 @@ def inventory_artifacts(
     try:
         with ExitStack() as stack:
             root_fd = _open_root(root, stack)
+            pinned: dict[tuple[str, ...], int] = {}
             members = []
             total = 0
             for name in selected:
-                chain = _open_member(root_fd, name, stack)
-                info = os.fstat(chain[-1])
+                fd, ancestors = _open_member(root_fd, name, stack, pinned)
+                info = os.fstat(fd)
                 if not stat.S_ISREG(info.st_mode):
                     raise InventoryError("member is not a regular file")
                 total += info.st_size
                 if total > max_bytes:
                     raise InventoryError("byte limit exceeded")
-                members.append((name, chain, info))
+                members.append((name, fd, ancestors, info))
             files = []
-            for name, chain, before in members:
-                fd = chain[-1]
+            for name, fd, _, before in members:
                 digest = hashlib.sha256()
                 length = 0
                 while True:
@@ -160,14 +178,12 @@ def inventory_artifacts(
                 files.append({"path": name, "size_bytes": length, "sha256": digest.hexdigest()})
 
             # A rename can detach an entire subtree without changing the leaf.
-            # Keep the original descriptors pinned until all reads are complete.
-            for name, chain, before in members:
+            for name, fd, ancestors, before in members:
                 with ExitStack() as verification:
-                    current = _open_member(root_fd, name, verification)
-                    for original, reopened in zip(chain, current, strict=True):
-                        if not os.path.sameopenfile(original, reopened):
-                            raise InventoryError("member path changed during read")
-                    if _version(before) != _version(os.fstat(current[-1])):
+                    current, parents = _open_member(root_fd, name, verification)
+                    if ancestors != parents or not os.path.sameopenfile(fd, current):
+                        raise InventoryError("member path changed during read")
+                    if _version(before) != _version(os.fstat(current)):
                         raise InventoryError("member changed during read")
     except (OSError, ValueError, TypeError):
         raise InventoryError("cannot safely read selected artifacts") from None

@@ -219,3 +219,34 @@ def test_removing_sibling_does_not_guard_unchanged_definition():
     example = choose([record('p', 0, before), record('c', 1, after, 'p')])[0]
     guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
     assert guard.check({}, {'other.py': 'def keep():\n    return 123\n'}) is None
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('longer, shorter', [
+    ('values = [\n    1,\n    2,\n]\n', 'values = [\n    1,\n]\n'),
+    ('if ready:\n    start()\n    finish()\n', 'if ready:\n    start()\n'),
+])
+def test_guard_keeps_both_multiline_statements(longer, shorter, reverse):
+    before, after = (shorter, longer) if reverse else (longer, shorter)
+    example = choose([record('p', 0, 'import math\n' + before),
+                      record('c', 1, 'import math\n' + after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    for statement in (shorter, longer):
+        candidate = 'import random\n' + statement
+        assert guard.check({}, {'other.py': candidate})['action'] == 'rejected'
+
+
+@pytest.mark.parametrize('prefix', ['', 'def run():\n    '])
+@pytest.mark.parametrize('before, after', [
+    ('x = 1; y = 2', 'x = 1; y = 3'),
+    ('y = 2; x = 1', 'y = 300; x = 1'),
+    ('x = 1; y = 2', 'x = 1'),
+    ('x = 1', 'x = 1; y = 2'),
+])
+def test_guard_ignores_unchanged_sibling(prefix, before, after):
+    context = 'import math\n' + prefix
+    example = choose([record('p', 0, context + before),
+                      record('c', 1, context + after, 'p')])[0]
+    guard = ExampleCopyGuard(mode='reject', examples=example.copy_examples)
+    assert guard.check({}, {'other.py': 'x = 1'}) is None
+    assert guard.check({}, {'other.py': 'y = 2'})['action'] == 'rejected'

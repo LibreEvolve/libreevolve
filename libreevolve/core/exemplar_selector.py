@@ -81,12 +81,14 @@ def _valid(record: HistoricalRecord) -> bool:
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
-def _python_regions(text: str, lines: list[str]) -> list[tuple[ast.stmt, int, int]]:
+def _python_regions(
+    text: str, lines: list[str],
+) -> tuple[list[tuple[ast.stmt, int, int]], set[ast.stmt]]:
     """Locate top-level statements, nested definitions and same-line statements."""
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return []
+        return [], set()
     selected = set(tree.body)
     for parent in ast.walk(tree):
         for _, body in ast.iter_fields(parent):
@@ -97,19 +99,20 @@ def _python_regions(text: str, lines: list[str]) -> list[tuple[ast.stmt, int, in
                     selected.update((left, right))
     regions = []
     for node in ast.walk(tree):
-        if not isinstance(node, _DEFINITIONS) and node not in selected:
+        if not isinstance(node, ast.stmt):
             continue
         if node.end_lineno is None or node.end_col_offset is None:
             continue
         start = node.lineno - 1
         if isinstance(node, _DEFINITIONS):
+            selected.add(node)
             if node.decorator_list:
                 # A parenthesized decorator expression can start below its @.
                 start = node.decorator_list[0].lineno - 1
                 while start and not lines[start].lstrip().startswith('@'):
                     start -= 1
         regions.append((node, start, node.end_lineno))
-    return regions
+    return regions, selected
 
 
 def _statement_text(lines: list[str], node: ast.stmt, start: int, end: int) -> str:
@@ -135,38 +138,44 @@ def _changed_regions(path: str, before: str | None, after: str | None):
     spans = [[(op[i], op[i + 1]) for op in opcodes if op[0] != 'equal' and op[i] < op[i + 1]]
              for i in (1, 3)]
     if is_python:
-        regions = [_python_regions(text, lines[i]) for i, text in enumerate(sides)]
-        # Match surviving definitions by unchanged header row. A deletion has
-        # no rows on the shorter side and can move the end of the definition.
-        # Carry edits across that gap without including an adjacent sibling.
-        matching_rows = {a + offset: b + offset
-                         for tag, a, end, b, _ in opcodes if tag == 'equal'
-                         for offset in range(end - a)}
-        children = {node.lineno - 1: node for node, _, _ in regions[1]
-                    if isinstance(node, _DEFINITIONS)}
-        partners = {}
-        for node, _, _ in regions[0]:
-            if isinstance(node, _DEFINITIONS):
-                child = children.get(matching_rows.get(node.lineno - 1))
-                if child is not None:
-                    partners[node] = child
-                    partners[child] = node
+        # Align unchanged starts by row and byte column. Within a replaced
+        # run align by individual statement text, since an earlier sibling
+        # can change width or disappear. Include lone nested statements in
+        # the comparison even if only their former siblings are guarded.
+        anchors = [{}, {}]
+        for i, (tag, a, b, c, d) in enumerate(opcodes):
+            for side, rows in enumerate((range(a, b), range(c, d))):
+                for offset, row in enumerate(rows):
+                    anchors[side][row] = (i, offset if tag == 'equal' else None)
 
-        changed = set()
-        for side, nodes in enumerate(regions):
+        regions = [_python_regions(text, lines[i]) for i, text in enumerate(sides)]
+        statements = [{}, {}]
+        for side, (nodes, _) in enumerate(regions):
+            for node, start, end in nodes:
+                run, offset = anchors[side][node.lineno - 1]
+                column = node.col_offset if offset is not None else None
+                source = _statement_text(lines[side], node, start, end)
+                statements[side][node] = (run, offset, column, source)
+
+        for side, (nodes, selected) in enumerate(regions):
+            other = Counter(statements[1 - side].values())
             covered = set()
             for node, start, end in nodes:
+                key = statements[side][node]
+                unchanged = other[key] > 0
+                if unchanged:
+                    other[key] -= 1
+                if node not in selected:
+                    continue
                 overlaps = {i for i, (a, b) in enumerate(spans[side]) if start < b and a < end}
-                if overlaps:
-                    covered.update(overlaps)
-                    changed.add(node)
-                    if node in partners:
-                        changed.add(partners[node])
+                covered.update(overlaps)
+                # A deletion can leave no changed rows on the shorter side,
+                # even at a compound statement's end. Compare both complete
+                # statements when both files parsed, falling back to line
+                # overlap when the opposite file has no usable statements.
+                if not unchanged and (overlaps or statements[1 - side]):
+                    yield key[-1]
             spans[side] = [span for i, span in enumerate(spans[side]) if i not in covered]
-        for side, nodes in enumerate(regions):
-            for node, start, end in nodes:
-                if node in changed:
-                    yield _statement_text(lines[side], node, start, end)
     for side, runs in enumerate(spans):
         for start, end in runs:
             yield dedent(''.join(lines[side][start:end]))

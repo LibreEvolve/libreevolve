@@ -1478,7 +1478,8 @@ def test_workspace_rejects_source_copy_static_file_hash_mismatch(tmp_path):
     ) as excinfo:
         workspace.materialize(tmp_path / "candidate")
     assert excinfo.value.reason == "static_source_copy_sha256_mismatch"
-    assert excinfo.value.paths == ("fixtures/input.bin", str(source))
+    assert excinfo.value.paths == ("fixtures/input.bin",)
+    assert str(tmp_path) not in str(excinfo.value)
 
 
 @pytest.mark.parametrize(
@@ -2131,6 +2132,17 @@ def test_workspace_full_mode_empty_existing_file_still_requires_change():
 
     assert result == workspace
     assert err == "empty.py:no_valid_changes"
+
+
+def test_workspace_oversized_primary_replacement_rolls_back():
+    workspace = CandidateWorkspace.from_code("x = 1\n", "main.py")
+    response = "x" * (DEFAULT_MAX_CANDIDATE_FILE_CHARS + 1)
+
+    result, err = apply_workspace_mutation(workspace, response, mutation_mode="full")
+
+    assert result is workspace
+    assert workspace.code == "x = 1\n"
+    assert err.startswith("candidate_workspace_error:")
 
 
 def test_workspace_path_prefix_can_create_command_leading_filenames():

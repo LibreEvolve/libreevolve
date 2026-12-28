@@ -167,6 +167,12 @@ def _smoke_spherical_code() -> bool:
     return cg.verify_spherical_code(cg.baseline_spherical_code(12, 3), dimension=3, n=12).valid
 
 
+def _smoke_cohn_elkies() -> bool:
+    from libreevolve.problems.benchmarks.cohn_elkies import verify_signs
+
+    return verify_signs([5, 1], 8, 9).status == "valid"
+
+
 def _smoke_sums_differences() -> bool:
     import math
 
@@ -184,6 +190,7 @@ def _smoke_sums_differences() -> bool:
 
 #: One deterministic valid-baseline run per verifier reference the audit may name.
 SMOKE_CHECKS: Mapping[str, Callable[[], bool]] = {
+    "libreevolve/problems/benchmarks/cohn_elkies.py::verify_signs": _smoke_cohn_elkies,
     "libreevolve/problems/benchmarks/sums_differences/validate.py::verify": _smoke_sums_differences,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_kissing_benchmark": _smoke_kissing,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_circle_packing_benchmark": _smoke_circle_packing,

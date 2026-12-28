@@ -727,7 +727,7 @@ def _pre_archive_reason(program: Program, threshold: object) -> str | None:
     fitness = program.fitness
     if isinstance(fitness, bool) or not isinstance(fitness, (int, float)):
         return "invalid_fitness_type"
-    if not math.isfinite(fitness):
+    if not _is_finite(fitness):
         return "non_finite_fitness"
     if fitness < threshold:  # type: ignore[operator]
         return "below_threshold"
@@ -971,11 +971,12 @@ def _is_int(value: object) -> bool:
 
 
 def _is_finite(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _is_cell(value: object) -> bool:

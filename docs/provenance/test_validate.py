@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from urllib.parse import quote
 from validate import validate
 
 HERE = Path(__file__).parent
@@ -55,11 +56,12 @@ class GraphTests(unittest.TestCase):
                                  ['source-example: HTTPS source URL required'])
 
     def test_versioned_https_urls_with_fragments_are_valid(self):
+        userinfo = 'user:' + quote('pass@word')
         for url in ('https://example.org/paper/v2#section-1',
                     'https://[2001:db8::1]:443/v2#section-1',
                     'https://faß.de/v2#section-1',
                     'https://xn--fa-hia.de/v2#section-1',
-                    'https://user:pass%40word@xn--bcher-kva.example/v2#section-1'):
+                    f'https://{userinfo}@xn--bcher-kva.example/v2#section-1'):
             with self.subTest(url=url):
                 self.graph['records'][0]['url'] = url
                 self.assertEqual(validate(self.graph), [])

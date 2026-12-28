@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.parse import quote
 
 HERE = Path(__file__).parent
 
@@ -71,13 +72,14 @@ class TraceTests(unittest.TestCase):
                                  ['source-example: HTTPS source URL required'])
 
     def test_versioned_source_fragment_is_preserved(self):
+        userinfo = 'user:' + quote('pass@word')
         graph = json.loads((HERE / 'example.json').read_text())
         for url in ('https://example.org/paper/v2#section-1',
                     'https://[2001:db8::1]:443/v2#section-1',
                     'https://faß.de/v2#section-1',
                     'https://xn--fa-hia.de/v2#section-1',
                     'https://bücher.example/v2#section-1',
-                    'https://user:pass%40word@xn--bcher-kva.example/v2#section-1'):
+                    f'https://{userinfo}@xn--bcher-kva.example/v2#section-1'):
             with self.subTest(url=url):
                 graph['records'][0]['url'] = url
                 result = self.run_trace(graph)

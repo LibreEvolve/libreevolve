@@ -105,8 +105,8 @@ _QUERY_OR_FRAGMENT = re.compile(rf"(?:{_NAME_CHAR}|[:@/?])*")
 def _https_url(value: object) -> bool:
     if not isinstance(value, str):
         return False
-    # urlsplit silently strips some controls, but paths retain the original URL.
-    if any(char.isspace() or category(char) == "Cc" for char in value):
+    # Reject controls and surrogates before parsing the original URL.
+    if any(char.isspace() or category(char) in {"Cc", "Cs"} for char in value):
         return False
     if re.search(r"%(?![0-9a-fA-F]{2})", value):
         return False

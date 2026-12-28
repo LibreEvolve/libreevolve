@@ -146,7 +146,7 @@ def test_source_url_requires_hostname_and_valid_port(graph, url):
 
 @pytest.mark.parametrize("suffix", [
     "/<paper>", "/a\\b", "/paper;version={1}", "?q=[paper]",
-    '/paper?q="title"', "#section|2", "#one#two",
+    '/paper?q="title"', "#section|2", "#one#two", "/" + chr(0xD800),
 ])
 def test_source_url_rejects_illegal_raw_characters(graph, suffix):
     source = replace(graph.sources[0], url="https://example.org" + suffix)

@@ -30,6 +30,7 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
+from libreevolve.core.evidence_partition import HeldOutIsolationError, require_public_paths
 from libreevolve.core.prompt_context_policy import PromptTemplateError
 
 PROMPT_ALTERNATIVE_SELECTION_SCHEMA = "libreevolve.prompt_alternative_selection.v1"
@@ -141,6 +142,12 @@ def load_prompt_alternative_file(
     resolved = candidate.resolve()
     if root != resolved and root not in resolved.parents:
         raise PromptVariantError(f"{label}.path escapes the problem directory")
+    try:
+        require_public_paths(root, [resolved], label="prompt alternative")
+    except HeldOutIsolationError:
+        raise PromptVariantError(
+            "prompt alternative path must not resolve into the held-out partition"
+        ) from None
     if not resolved.is_file():
         raise PromptVariantError(f"{label}.path {rel.as_posix()!r} is not a file")
     if resolved.stat().st_size > PROMPT_ALTERNATIVE_MAX_FILE_BYTES:

@@ -38,7 +38,8 @@ def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 
     """Return JSON-compatible evidence and proposed changes; never mutate inputs.
 
     The last ``window`` summaries determine velocity; latest occupancy determines
-    entropy. A velocity <= 0 is stalled, and entropy < 0.5 is collapsed.
+    entropy. A velocity <= 0 is stalled, and entropy below 0.5 is collapsed,
+    except within an absolute tolerance of 1e-12 for floating-point rounding.
     Exploration rises by 0.1 (to 1); inspirations by one (up to 10);
     enabled migration becomes one generation more frequent (minimum 1); and
     the strong-model share rises by 0.1 (up to 0.95). Existing settings above
@@ -110,7 +111,8 @@ def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 
                    -sum((n / total) * math.log(n / total) for n in scaled if n > 0)
                    / math.log(len(counts)))
     stalled = velocity is not None and velocity <= 0
-    collapsed = entropy is not None and entropy < 0.5
+    collapsed = (entropy is not None and entropy < 0.5
+                 and not math.isclose(entropy, 0.5, rel_tol=0.0, abs_tol=1e-12))
     evidence = {"window": window, "observations": len(recent),
                 "first_generation": recent[0][0] if recent else None,
                 "last_generation": recent[-1][0] if recent else None,

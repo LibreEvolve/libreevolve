@@ -102,6 +102,17 @@ def test_entropy_counts_all_cells_and_extreme_finite_counts():
     assert 0 <= result["evidence"]["entropy"] <= 1
 
 
+def test_entropy_collapse_threshold_with_rounding():
+    boundary = advise(observations((1, 2), (1, 1, 1, 0, 0, 0, 0, 0, 0)), settings())
+    assert boundary["evidence"]["entropy"] == pytest.approx(0.5)
+    assert not boundary["evidence"]["collapsed"]
+    assert boundary["changes"] == []
+
+    lower = advise(observations((1, 2), (1, 1, 0, 0, 0, 0, 0, 0, 0)), settings())
+    assert lower["evidence"]["collapsed"]
+    assert len(lower["changes"]) == 5
+
+
 @pytest.mark.parametrize("window", [1, 0, True, 2.5])
 def test_invalid_window(window):
     with pytest.raises(ValueError):

@@ -15,6 +15,7 @@ are heuristics, not evidence of improved search quality.
 """
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping, Sequence
 from fractions import Fraction
@@ -37,6 +38,9 @@ def _number(value: object, name: str) -> float:
 
 def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 5) -> dict:
     """Return JSON-compatible evidence and proposed changes; never mutate inputs.
+
+    Raises ValueError if a result integer exceeds Python's active decimal
+    conversion limit.
 
     The last ``window`` summaries determine velocity; latest occupancy determines
     entropy. No gain in fitness is stalled, and entropy below 0.5 is collapsed,
@@ -156,4 +160,6 @@ def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 
            migration_interval=proposed["migration_interval"])
     parse_role_routes({"mutation": {"backends": [0, 1], "weights": proposed["model_weights"]}},
                       backend_count=2)
-    return {"schema": "libreevolve.evox_advice.v1", "evidence": evidence, "changes": changes}
+    result = {"schema": "libreevolve.evox_advice.v1", "evidence": evidence, "changes": changes}
+    json.dumps(result, allow_nan=False)
+    return result

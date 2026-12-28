@@ -1,5 +1,6 @@
 import copy
 import json
+import sys
 
 import pytest
 
@@ -39,8 +40,35 @@ def test_positive_gain_with_underflowing_velocity_is_not_stalled():
     data = observations((0, 1), (1, 1))
     data[1]["generation"] = 10**400
     result = advise(data, settings())
+    saved = json.loads(json.dumps(result, allow_nan=False))
+    assert saved["evidence"]["last_generation"] == 10**400
     assert not result["evidence"]["stalled"]
     assert result["changes"] == []
+
+
+@pytest.mark.parametrize("limit", [sys.int_info.str_digits_check_threshold,
+                                   sys.int_info.default_max_str_digits])
+@pytest.mark.parametrize("field", ["generation", "window", "migration_interval"])
+def test_advice_rejects_integers_beyond_json_limit(field, limit):
+    oversized = 10**limit
+    data = observations((1,))
+    config = settings()
+    window = 5
+    if field == "generation":
+        data[0]["generation"] = oversized
+    elif field == "window":
+        window = oversized
+    else:
+        data = observations()  # A stall includes the old interval in the proposal.
+        config["migration_interval"] = oversized
+
+    previous_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(limit)
+        with pytest.raises(ValueError):
+            advise(data, config, window=window)
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
 
 
 def test_stalled_archive_proposes_and_records_changes_without_mutation():

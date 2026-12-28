@@ -133,12 +133,17 @@ def run_abstraction_bias_comparison(*, seeds, task: str, evaluator_identity: str
                 response = trial(mode, seed, access)
                 keys = ("witness", "model_calls", "evaluations")
                 present = set(response) if isinstance(response, Mapping) else set()
-                result = {key: response[key] for key in keys if key in present}
-                if (present != set(keys)
-                        or type(result["model_calls"]) is not int
-                        or type(result["evaluations"]) is not int
-                        or result["model_calls"] != access.model_calls
-                        or result["evaluations"] != access.inner_evaluations):
+                result = {"witness": response["witness"]} if "witness" in present else {}
+                try:
+                    counts = {key: response[key] for key in keys[1:] if key in present}
+                    accounting_ok = (present == set(keys)
+                                     and type(counts["model_calls"]) is int
+                                     and type(counts["evaluations"]) is int
+                                     and counts["model_calls"] == access.model_calls
+                                     and counts["evaluations"] == access.inner_evaluations)
+                except Exception:
+                    accounting_ok = False
+                if not accounting_ok:
                     local.add("accounting_mismatch")
                 if "witness" in result:
                     verification = access._evaluate(result["witness"], outer=True)

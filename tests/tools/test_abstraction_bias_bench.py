@@ -109,6 +109,31 @@ def test_invalid_witness_and_wrong_counts_are_both_reported():
         assert record["score"] is None
 
 
+@pytest.mark.parametrize("field", ["model_calls", "evaluations"])
+@pytest.mark.parametrize("error", [ValueError, LookupError])
+@pytest.mark.parametrize("witness", [7, -1])
+def test_unreadable_count_does_not_discard_witness(field, error, witness):
+    class BrokenCount(dict):
+        def __getitem__(self, key):
+            if key == field:
+                raise error("unreadable count")
+            return super().__getitem__(key)
+
+    def callback(mode, seed, access):
+        trial(mode, seed, access)
+        return BrokenCount(witness=witness, model_calls=1, evaluations=1)
+
+    report = run(callback, seeds=(1,))
+    assert report["status"] == "not_comparable"
+    assert report["comparison"] is None
+    for arm in report["arms"].values():
+        record = arm["trials"][0]
+        assert "accounting_mismatch" in record["reasons"]
+        assert ("invalid_witness" in record["reasons"]) == (witness < 0)
+        assert record["consumption"]["outer_evaluations"] == 1
+        assert record["score"] == (float(witness) if witness >= 0 else None)
+
+
 def test_changed_evaluator_identity_and_invalid_witness():
     report = run(verify=lambda w: {"evaluator": "other", "valid": True, "score": 1.0})
     assert "evaluator_identity_mismatch" in report["reasons"]

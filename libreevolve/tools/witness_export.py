@@ -5,6 +5,7 @@ import json
 from fractions import Fraction
 from pathlib import Path
 import shutil
+import sys
 from typing import Any
 
 from libreevolve.problems.benchmarks import tensor_rank_witness
@@ -43,6 +44,13 @@ def _json_value(value: Any) -> str | int:
     raise TypeError(f"not JSON serializable: {type(value).__name__}")
 
 
+def _portable_int(text: str) -> int:
+    # The isolated verifier ignores PYTHONINTMAXSTRDIGITS and uses this default.
+    if len(text.lstrip("-")) > sys.int_info.default_max_str_digits:
+        raise ValueError("integer exceeds the isolated verifier's digit limit")
+    return int(text)
+
+
 def export_witness(witness: dict[str, Any], claim: dict[str, Any],
                    destination: str | Path) -> Path:
     """Recheck a witness and claim, then write a fresh portable bundle.
@@ -60,7 +68,8 @@ def export_witness(witness: dict[str, Any], claim: dict[str, Any],
         payload = (json.dumps(record, default=_json_value, sort_keys=True,
                               ensure_ascii=True, separators=(",", ":")) + "\n").encode("utf-8")
         # Verify the actual representation that the standalone script will read.
-        witness_check.check_bundle(json.loads(payload), tensor_rank_witness.verify_witness_record)
+        witness_check.check_bundle(json.loads(payload, parse_int=_portable_int),
+                                   tensor_rank_witness.verify_witness_record)
     except (TypeError, KeyError, OverflowError, RecursionError) as exc:
         raise ValueError(f"invalid witness or claim: {exc}") from exc
 

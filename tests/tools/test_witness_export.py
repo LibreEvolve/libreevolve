@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -127,7 +128,17 @@ def test_existing_file_and_symlink_are_preserved(tmp_path):
         assert target.read_text() == 'keep'
 
 
-def test_export_includes_full_license_and_hashes_it(tmp_path):
+@pytest.mark.parametrize('crlf', [False, True])
+def test_export_includes_full_license_and_hashes_it(tmp_path, monkeypatch, crlf):
+    if crlf:
+        from libreevolve.problems.benchmarks import tensor_rank_witness
+        from libreevolve.tools import witness_check
+
+        for module in (tensor_rank_witness, witness_check):
+            source = Path(module.__file__).read_bytes().replace(b'\r\n', b'\n')
+            copy = tmp_path / (module.__name__.rsplit('.', 1)[-1] + '.py')
+            copy.write_bytes(source.replace(b'\n', b'\r\n'))
+            monkeypatch.setattr(module, '__file__', str(copy))
     out = export_witness(witness(), claim(), tmp_path / 'bundle')
     license_text = (Path(__file__).resolve().parents[2] / 'LICENSE').read_text()
     verifier = (out / 'verify.py').read_text()
@@ -135,7 +146,42 @@ def test_export_includes_full_license_and_hashes_it(tmp_path):
                      for line in license_text.splitlines(keepends=True))
     assert verifier.startswith(notice)
     sums = (out / 'SHA256SUMS').read_text()
-    assert hashlib.sha256(verifier.encode()).hexdigest() + '  verify.py' in sums
+    assert hashlib.sha256((out / 'verify.py').read_bytes()).hexdigest() + '  verify.py' in sums
+    assert run_bundle(out, tmp_path).returncode == 0
+
+
+@pytest.mark.parametrize('digits,sign', [(4300, 1), (4301, 1), (4301, -1)])
+def test_isolated_integer_digit_limit(tmp_path, digits, sign):
+    old_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(0)
+        w, c = witness(), claim()
+        w['field'] = c['field'] = 'F2'
+        w['u'] = [[sign * (10 ** (digits - 1) + 1)]]
+        w['v'] = [[1]]
+        dest = tmp_path / 'bundle'
+        if digits > sys.int_info.default_max_str_digits:
+            with pytest.raises(ValueError, match='digit limit'):
+                export_witness(w, c, dest)
+            assert not dest.exists()
+            w['u'] = [[1]]
+            export_witness(w, c, dest)
+            payload = dest / 'witness.json'
+            data = json.loads(payload.read_bytes())
+            data['witness']['u'] = [[sign * (10 ** (digits - 1) + 1)]]
+            payload.write_text(json.dumps(data))
+            result = subprocess.run(
+                [sys.executable, '-I', str(dest / 'verify.py')], cwd=tmp_path,
+                capture_output=True, text=True,
+                env={**os.environ, 'PYTHONINTMAXSTRDIGITS': '0'})
+            assert result.returncode != 0
+            assert 'limit' in result.stderr
+        else:
+            export_witness(w, c, dest)
+            result = run_bundle(dest, tmp_path)
+            assert result.returncode == 0, result.stderr
+    finally:
+        sys.set_int_max_str_digits(old_limit)
 
 
 def test_public_interfaces_are_annotated():

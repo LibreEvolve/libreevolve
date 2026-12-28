@@ -1061,6 +1061,13 @@ class MemorySystem:
         if snapshot.get("records_sha256") != _sha256(_canonical_json(raw_records)):
             raise MemoryCorruptRecordError("digest_mismatch", "records do not match records_sha256")
         records = [_record_from_dict(item, index) for index, item in enumerate(raw_records)]
+        seen: set[str] = set()
+        for index, record in enumerate(records):
+            if record.record_id in seen:
+                raise MemoryCorruptRecordError(
+                    "duplicate_record_id", f"record {index} has a repeated record_id"
+                )
+            seen.add(record.record_id)
         if config is not None:
             for name in MemoryConfig.STRUCTURAL_FIELDS:
                 if getattr(config, name) != getattr(saved_config, name):
@@ -1107,6 +1114,8 @@ def _record_from_dict(data: object, index: int) -> MemoryRecord:
     for name in ("text", "source_trajectory_id", "score_delta", "record_id"):
         if not isinstance(data[name], str):
             raise MemoryCorruptRecordError("bad_record", f"{where} {name} must be a string")
+    if not data["record_id"]:
+        raise MemoryCorruptRecordError("bad_record", f"{where} record_id must not be empty")
     text = data["text"]
     if text != sanitize_memory_text(text, MAX_RECORD_TEXT_CHARS):
         raise MemoryCorruptRecordError("unsanitized_text", f"{where} text is not sanitized")

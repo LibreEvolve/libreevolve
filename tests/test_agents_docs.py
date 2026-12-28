@@ -91,6 +91,16 @@ def test_synthetic_hint_diagnostics_are_listed_as_available_today():
         assert limit in text
 
 
+def test_plugin_roadmap_preserves_both_diagnostics_and_admission_replay():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    available = " ".join(plugins.split("- Planned:", 1)[0].split())
+    assert "`GZeroCoevolutionPlugin`" in available
+    assert "fictional duplicate-admission replay" in available
+    assert "not a plugin adapter" in available
+    assert "no registry activation" in available
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

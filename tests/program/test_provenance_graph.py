@@ -131,6 +131,11 @@ def test_malformed_source_url_is_reported(graph):
     "https:// /paper", "https://exa mple.org/paper", "https://example.\torg/paper",
     "https://example.org\n:443/paper", "https://example.org\x00/paper",
     "https://example.org\x7f/paper", "https://example.org\u0085/paper",
+    "https://%/paper", "https://exa%2.org/paper", "https://exa%GG.org/paper",
+    "https://exa\\mple.org/paper", "https://exa|mple.org/paper",
+    "https://example.org/pa\nper", "https://example.org/pa per",
+    "https://example.org/paper?q=a\tb", "https://example.org/paper#x\x00y",
+    "https://example.org/pa%per", "https://example.org:/paper",
 ])
 def test_source_url_requires_hostname_and_valid_port(graph, url):
     bad = replace(graph, sources=(replace(graph.sources[0], url=url),))
@@ -160,8 +165,12 @@ def test_duplicate_promotion_does_not_change_traversal_with_order(graph):
     assert "draft: duplicate identifier" in result.diagnostics
 
 
-def test_source_url_accepts_valid_explicit_port(graph):
-    source = replace(graph.sources[0], url="https://example.org:443/paper")
+@pytest.mark.parametrize("url", [
+    "https://example.org:443/paper", "https://[2001:db8::1]:443/paper",
+    "https://%65xample.org/a%20paper", "https://bücher.example/paper",
+])
+def test_source_url_accepts_valid_locators(graph, url):
+    source = replace(graph.sources[0], url=url)
     assert validate_graph(replace(graph, sources=(source,))).diagnostics == ()
 
 

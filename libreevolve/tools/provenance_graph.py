@@ -14,6 +14,7 @@ or that a test was run or passed. No filesystem or network access is performed.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass
 from unicodedata import category
@@ -86,22 +87,30 @@ def _text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip()) and value == value.strip()
 
 
+# RFC 3986 registered names, also allowing internationalized names.
+# Percent escapes are checked separately across the entire locator.
+_NAME_CHAR = r"[a-zA-Z0-9._~!$&'()*+,;=%\-\x80-\U0010ffff]"
+_AUTHORITY = re.compile(
+    rf"(?:(?:{_NAME_CHAR}|:)*@)?"  # optional user information
+    rf"(?:{_NAME_CHAR}+|\[(?:{_NAME_CHAR}|:)+\])"  # name or IP literal
+    r"(?::[0-9]+)?"
+)
+
+
 def _https_url(value: object) -> bool:
-    if not _text(value):
+    if not isinstance(value, str):
         return False
-    # Inspect the authority before urlparse removes tabs and newlines.
-    scheme, separator, remainder = value.partition("://")
-    if not separator or scheme.lower() != "https":
+    # urlparse silently strips some controls, but paths retain the original URL.
+    if any(char.isspace() or category(char) == "Cc" for char in value):
         return False
-    authority = remainder.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
-    if any(char.isspace() or category(char) == "Cc" for char in authority):
+    if re.search(r"%(?![0-9a-fA-F]{2})", value):
         return False
     try:
-        parsed = urlparse(value)
-        _ = parsed.port  # Accessing this validates its syntax and range.
-        return parsed.scheme == "https" and bool(parsed.hostname)
+        parsed = urlparse(value)  # Also checks bracketed IP literals.
+        _ = parsed.port  # Check the port range.
     except ValueError:
         return False
+    return parsed.scheme == "https" and _AUTHORITY.fullmatch(parsed.netloc) is not None
 
 
 def validate_graph(graph: Graph) -> Result:

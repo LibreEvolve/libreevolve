@@ -289,6 +289,25 @@ class ReproducibilityTests(unittest.TestCase):
                     self.assertNotIn(str(self.root), stderr.getvalue())
             path.write_text(original)
 
+    def test_cli_rejects_fractional_artifact_count_in_either_record(self):
+        import json
+        from contextlib import redirect_stdout
+        args = ['--root', str(self.root), '--dist', 'first', '--compare-dist', 'second',
+                '--source-date-epoch', '1700000000']
+        for target in ('first', 'second'):
+            with self.subTest(target=target):
+                for name, record in (('first', self.first), ('second', self.second)):
+                    raw = json.dumps(record)
+                    if name == target:
+                        # Keep the fractional token intact until the CLI decodes it.
+                        raw = raw.replace('"artifact_count": 2', '"artifact_count": 2.0000000000000001')
+                    (self.root / name / 'release_artifact_provenance.json').write_text(raw)
+                stdout = io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    main(args)
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), '')
+
     def test_cli_rejects_nonfinite_constants_in_either_record(self):
         import json
         from contextlib import redirect_stdout

@@ -74,7 +74,8 @@ def validate_release_artifact_provenance(record: object) -> list[str]:
     if not isinstance(artifacts, list):
         issues.append("artifacts must be a list")
         artifacts = []
-    if record.get("artifact_count") != len(artifacts):
+    count = record.get("artifact_count")
+    if type(count) is not int or count != len(artifacts):
         issues.append("artifact_count must match artifacts length")
     kinds = set()
     for artifact in artifacts:

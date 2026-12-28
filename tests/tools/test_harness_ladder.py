@@ -113,3 +113,65 @@ def test_assessment_failure_does_not_change_outcome():
                         assess=bad_assessor)
     assert report['episodes']['H0']['outcome'] == 'autonomous_verified_success'
     assert report['post_run_assessment']['H0'] == {'error': 'assessment failed'}
+
+
+def test_baseline_is_decoded_for_each_arm_without_shared_aliases():
+    shared = ['base']
+    configs = [replace(a, task={'values': ('one',)}, repository={
+        'first': shared if a.level == 'H0' else ['base'],
+        'second': shared if a.level == 'H0' else ['base'],
+    }) for a in arms()]
+    seen = []
+
+    def agent(context):
+        assert context['task']['values'] == ['one']
+        assert context['repository']['second'] == ['base']
+        context['repository']['first'].append(context['level'])
+        assert context['repository']['second'] == ['base']
+        seen.append(context['level'])
+        return Episode(True, 1)
+
+    run_ladder(configs, agent)
+    assert seen == list(LEVELS)
+
+
+@pytest.mark.parametrize('field', ['task', 'repository'])
+@pytest.mark.parametrize('key', [1, None, True])
+def test_non_string_keys_are_rejected_recursively_before_callbacks(field, key):
+    configs = [replace(a, **{field: {'nested': [{key: 'file'}]}}) for a in arms()]
+    called = []
+    with pytest.raises(ValueError):
+        run_ladder(configs, lambda context: called.append(context))
+    assert not called
+
+
+def test_string_and_integer_key_collision_is_rejected():
+    configs = [replace(a, repository={1 if a.level == 'H0' else '1': 'file'})
+               for a in arms()]
+    called = []
+    with pytest.raises(ValueError):
+        run_ladder(configs, lambda context: called.append(context['repository']['1']))
+    assert not called
+
+
+@pytest.mark.parametrize('with_assessment', [False, True])
+def test_malformed_episode_does_not_interrupt_later_arms(with_assessment):
+    seen = []
+    assessed = []
+
+    def agent(context):
+        seen.append(context['level'])
+        if context['level'] == 'H0':
+            return Episode(True, 1, interventions=(x for x in []))
+        return Episode(True, 1)
+
+    def assess(level, episode):
+        assessed.append(level)
+        return True
+
+    report = run_ladder(arms(), agent, assess=assess if with_assessment else None)
+    assert seen == list(LEVELS)
+    assert report['episodes']['H0']['invalid_reason'] == 'invalid episode fields'
+    assert report['interventions'] == {'count': None, 'episodes': 4, 'rate': None}
+    assert assessed == (list(LEVELS[1:]) if with_assessment else [])
+    assert len(report['episodes']) == 4

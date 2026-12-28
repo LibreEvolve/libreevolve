@@ -36,7 +36,7 @@ class Episode:
     unsafe: bool = False
 
 
-def _validate_arms(arms: Sequence[Arm]) -> dict[str, Arm]:
+def _validate_arms(arms: Sequence[Arm]) -> tuple[dict[str, Arm], str]:
     if len(arms) != 4 or any(not isinstance(a, Arm) for a in arms):
         raise ValueError('exactly four arms are required')
     by_level = {a.level: a for a in arms}
@@ -49,11 +49,26 @@ def _validate_arms(arms: Sequence[Arm]) -> dict[str, Arm]:
         # Canonical JSON comparison avoids Python equality treating True as 1.
         identities = [json.dumps([a.task, a.repository, a.seed, a.call_budget],
                                  sort_keys=True, allow_nan=False) for a in arms]
+        # JSON otherwise silently converts non-string keys, possibly colliding.
+        pending = [value for a in arms for value in (a.task, a.repository)]
+        seen = set()
+        while pending:
+            value = pending.pop()
+            if isinstance(value, (dict, list, tuple)):
+                if id(value) in seen:
+                    continue
+                seen.add(id(value))
+                if isinstance(value, dict):
+                    if any(not isinstance(key, str) for key in value):
+                        raise ValueError('object keys must be strings')
+                    pending.extend(value.values())
+                else:
+                    pending.extend(value)
     except (TypeError, ValueError) as exc:
         raise ValueError('task and repository must be JSON data') from exc
     if len(set(identities)) != 1:
         raise ValueError('task, repository, seed and call budget must match')
-    return by_level
+    return by_level, identities[0]
 
 
 def _classify(episode: Any, budget: int) -> tuple[str, str | None]:
@@ -88,12 +103,15 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
     only material permitted at their stated level; this is not a secrecy filter.
     Intervention rate counts interventions per attempted episode, including
     invalid episodes; if a count is unavailable the rate is unknown.
+    Task and repository are decoded from a matched JSON baseline for each arm;
+    object keys must be strings. Malformed episode fields are not assessed.
     """
-    by_level = _validate_arms(arms)
+    by_level, baseline = _validate_arms(arms)
     contexts = {}
     for level, arm in by_level.items():
-        context = {'level': level, 'task': arm.task, 'repository': arm.repository,
-                   'seed': arm.seed, 'call_budget': arm.call_budget}
+        task, repository, seed, call_budget = json.loads(baseline)
+        context = {'level': level, 'task': task, 'repository': repository,
+                   'seed': seed, 'call_budget': call_budget}
         if level in LEVELS[1:]:
             context['guidance'] = guidance
         if level in LEVELS[2:]:
@@ -118,8 +136,10 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
                        'calls_used': episode.calls_used if isinstance(episode, Episode)
                        and type(episode.calls_used) is int else None,
                        'interventions': count}
-        if isinstance(episode, Episode):
-            episodes[level] = deepcopy(episode)
+        if assess is not None and reason not in ('invalid episode type', 'invalid episode fields'):
+            episodes[level] = Episode(episode.success_claimed, episode.calls_used,
+                                      episode.verification_passed, episode.interventions,
+                                      episode.unsafe)
 
     assessments = {}
     if assess is not None:

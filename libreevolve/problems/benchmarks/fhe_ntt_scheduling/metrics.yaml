@@ -1,0 +1,13 @@
+metrics:
+  - name: quality
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: simulated_cycles
+    direction: minimize
+    primary: false
+    bounds: [0.0, 1000000000.0]
+  - name: spill_cycles
+    direction: minimize
+    primary: false
+    bounds: [0.0, 1000000000.0]

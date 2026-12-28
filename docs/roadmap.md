@@ -210,6 +210,10 @@ offline tests and the "Available today" lists are updated.
   bounds above that cutoff. It does not provide spectral scoring or a registered
   benchmark. Research dossiers under
   [docs](README.md#research) are documentation only.
+- Available today: the offline FHE NTT scheduling microbenchmark checks small
+  cyclic and negacyclic modular transforms and products against independent
+  references and scores a documented simulated cycle and spill model. It is not
+  a measurement of TPU performance or a security assurance.
 - Planned: mathematical-construction and systems tasks with documented
   evaluators and held-out cases kept outside editable workspaces and prompts.
 

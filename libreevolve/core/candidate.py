@@ -595,33 +595,33 @@ def _static_file_materialization_bytes(record: Mapping[str, str | int]) -> bytes
             paths=_materialization_paths(record.get("path")),
         )
     source = Path(source_copy_path)
-    if _path_is_link(source):
-        raise CandidateMaterializationError(
-            f"Static file {record.get('path')!r} source_copy_path cannot be a link",
-            reason="static_source_copy_link",
-            paths=_materialization_paths(record.get("path"), source_copy_path),
-        )
-    linked_ancestor = _linked_existing_ancestor(source)
-    if linked_ancestor is not None:
-        raise CandidateMaterializationError(
-            f"Static file {record.get('path')!r} source_copy_path contains "
-            f"a linked ancestor: {linked_ancestor}",
-            reason="static_source_copy_linked_ancestor",
-            paths=_materialization_paths(record.get("path"), str(linked_ancestor)),
-        )
     try:
+        if _path_is_link(source):
+            raise CandidateMaterializationError(
+                f"Static file {record.get('path')!r} source_copy_path cannot be a link",
+                reason="static_source_copy_link",
+                paths=_materialization_paths(record.get("path")),
+            )
+        linked_ancestor = _linked_existing_ancestor(source)
+        if linked_ancestor is not None:
+            raise CandidateMaterializationError(
+                f"Static file {record.get('path')!r} source_copy_path contains "
+                "a linked ancestor",
+                reason="static_source_copy_linked_ancestor",
+                paths=_materialization_paths(record.get("path")),
+            )
         if not source.is_file():
             raise CandidateMaterializationError(
                 f"Static file {record.get('path')!r} source_copy_path is not a file",
                 reason="static_source_copy_not_file",
-                paths=_materialization_paths(record.get("path"), source_copy_path),
+                paths=_materialization_paths(record.get("path")),
             )
         raw = source.read_bytes()
     except OSError as exc:
         raise CandidateMaterializationError(
             f"Static file {record.get('path')!r} source_copy_path could not be read",
             reason="static_source_copy_read_failed",
-            paths=_materialization_paths(record.get("path"), source_copy_path),
+            paths=_materialization_paths(record.get("path")),
         ) from exc
     expected_bytes = record.get("bytes")
     if len(raw) != expected_bytes:
@@ -629,7 +629,7 @@ def _static_file_materialization_bytes(record: Mapping[str, str | int]) -> bytes
             f"Static file {record.get('path')!r} source_copy_path byte count "
             "does not match bytes",
             reason="static_source_copy_byte_count_mismatch",
-            paths=_materialization_paths(record.get("path"), source_copy_path),
+            paths=_materialization_paths(record.get("path")),
         )
     expected_sha256 = record.get("sha256")
     if hashlib.sha256(raw).hexdigest() != expected_sha256:
@@ -637,7 +637,7 @@ def _static_file_materialization_bytes(record: Mapping[str, str | int]) -> bytes
             f"Static file {record.get('path')!r} source_copy_path sha256 "
             "does not match sha256",
             reason="static_source_copy_sha256_mismatch",
-            paths=_materialization_paths(record.get("path"), source_copy_path),
+            paths=_materialization_paths(record.get("path")),
         )
     return raw
 

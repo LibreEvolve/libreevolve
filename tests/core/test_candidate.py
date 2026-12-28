@@ -1478,7 +1478,8 @@ def test_workspace_rejects_source_copy_static_file_hash_mismatch(tmp_path):
     ) as excinfo:
         workspace.materialize(tmp_path / "candidate")
     assert excinfo.value.reason == "static_source_copy_sha256_mismatch"
-    assert excinfo.value.paths == ("fixtures/input.bin", str(source))
+    assert excinfo.value.paths == ("fixtures/input.bin",)
+    assert str(tmp_path) not in str(excinfo.value)
 
 
 @pytest.mark.parametrize(

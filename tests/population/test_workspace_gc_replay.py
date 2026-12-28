@@ -46,6 +46,9 @@ def lines(*records):
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize("bad", [
     b'{"schema":"x","schema":"y"}\n', b'{"x":NaN}\n', b'\xff\n', b'[]\n',
+    lines(mark(victims=[])), lines({**mark(), "policy": "all"}),
+    lines(mark(), commit()).replace(b"\n", b"\r", 1),
+    lines(mark(), commit(recovered=True, deleted=["two"])),
     lines(mark(gc_id="../escape")), lines(mark(gc_id="A" * 32)),
     lines(mark(victims=["one", "one"])), lines(mark(victims=[None])),
     lines({**mark(), "policy": "invalid"}), lines({**mark(), "roots_sha256": "bad"}),
@@ -90,3 +93,41 @@ def test_interrupted_sweep_restores_new_pin_once(tmp_path):
     assert not (store / "two").exists()
     assert wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots).recovered == ()
     assert [r["op"] for r in wr.read_workspace_gc_journal(tmp_path)] == ["mark", "commit"]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_incomplete_normal_commit_preserves_pinned_trash(tmp_path, dry_run):
+    store = setup_store(tmp_path)
+    shutil.rmtree(store / "one")
+    (store / "two").rename(store / f".trash-{GC_ID}-two")
+    (store / wr.GC_JOURNAL_NAME).write_bytes(
+        lines(mark(victims=["one", "two"]), commit(deleted=["one"]))
+    )
+    roots = wr.RetentionRoots(pinned_ids=frozenset({"two"}))
+    before = snapshot(store)
+    with pytest.raises(wr.WorkspaceRetentionError, match="line 2"):
+        wr.collect_workspace_garbage(
+            tmp_path, policy="elites_only", roots=roots, dry_run=dry_run
+        )
+    assert snapshot(store) == before
+
+
+def test_recovery_can_omit_already_deleted_victim(tmp_path):
+    store = setup_store(tmp_path)
+    shutil.rmtree(store / "one")
+    shutil.rmtree(store / "two")
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(mark(victims=["one", "two"])))
+    roots = wr.RetentionRoots(pinned_ids=frozenset({"one"}))
+    wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots)
+    assert wr.read_workspace_gc_journal(tmp_path)[-1] == commit(
+        deleted=[], restored=["one"], recovered=True
+    )
+    assert wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots).recovered == ()
+    assert (store / "one" / "data").read_bytes() == f".trash-{GC_ID}-one".encode()
+
+
+def test_crlf_journal_accepts_complete_mixed_commit(tmp_path):
+    store = setup_store(tmp_path)
+    records = [mark(victims=["one", "two"]), commit(restored=["two"])]
+    (store / wr.GC_JOURNAL_NAME).write_bytes(lines(*records).replace(b"\n", b"\r\n"))
+    assert list(wr.read_workspace_gc_journal(tmp_path)) == records

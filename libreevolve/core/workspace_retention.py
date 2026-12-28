@@ -705,7 +705,10 @@ def _read_journal(journal: Path) -> list[dict[str, Any]]:
     if not journal.exists():
         return []
     data = journal.read_bytes()
-    complete = data[: data.rfind(b"\n") + 1] if not data.endswith(b"\n") else data
+    # Only LF terminates a record, as in _repair_torn_journal_tail.
+    complete, terminator, _ = data.rpartition(b"\n")
+    if not terminator:
+        return []
     records: list[dict[str, Any]] = []
     marks: dict[str, set[str]] = {}
     active: dict[str, set[str]] = {}
@@ -713,7 +716,7 @@ def _read_journal(journal: Path) -> list[dict[str, Any]]:
     def reject_constant(value: str) -> None:
         raise ValueError(f"invalid JSON constant: {value}")
 
-    for number, raw in enumerate(complete.splitlines(), start=1):
+    for number, raw in enumerate(complete.split(b"\n"), start=1):
         try:
             record = json.loads(
                 raw.decode("utf-8"),
@@ -734,8 +737,10 @@ def _read_journal(journal: Path) -> list[dict[str, Any]]:
                 policy = record.get("policy")
                 digest = record.get("roots_sha256")
                 if (
-                    not _journal_ids(victims)
+                    not victims
+                    or not _journal_ids(victims)
                     or not isinstance(policy, str)
+                    or policy == "all"
                     or policy not in WORKSPACE_RETENTION_POLICIES
                     or not isinstance(digest, str)
                     or re.fullmatch(r"[0-9a-f]{64}", digest) is None
@@ -758,9 +763,13 @@ def _read_journal(journal: Path) -> list[dict[str, Any]]:
                 ):
                     raise ValueError("invalid commit")
                 deleted_set, restored_set = set(deleted), set(restored)
+                accounted = deleted_set | restored_set
+                marked = active[gc_id]
+                # Recovery may find victims already deleted before a crash.
                 if (
                     deleted_set & restored_set
-                    or not (deleted_set | restored_set) <= active[gc_id]
+                    or not accounted <= marked
+                    or (not record["recovered"] and accounted != marked)
                 ):
                     raise ValueError("commit does not match mark")
                 del active[gc_id]

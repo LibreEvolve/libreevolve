@@ -86,6 +86,37 @@ def test_invalid_inputs_fail_cleanly():
         sql.score_query(CTE, max_steps=0)
 
 
+@pytest.mark.parametrize('query', [
+    'EXPLAIN SELECT 1',
+    'EXPLAIN QUERY PLAN SELECT * FROM customers',
+])
+def test_explain_without_trace_is_rejected(query, monkeypatch):
+    original_fixture = sql._fixture
+
+    class NoCandidateTrace:
+        def __init__(self, db):
+            self.db = db
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+        def set_trace_callback(self, callback):
+            # Model SQLite builds that do not trace EXPLAIN statements.
+            if callback is None:
+                self.db.set_trace_callback(None)
+            else:
+                self.db.set_trace_callback(
+                    lambda statement: callback(statement)
+                    if not statement.lstrip().upper().startswith('EXPLAIN') else None
+                )
+
+    monkeypatch.setattr(sql, '_fixture', lambda seed: NoCandidateTrace(original_fixture(seed)))
+    result = sql.score_query(query)
+    assert not result.valid
+    assert result.fixtures == ()
+    assert 'trace' in result.error
+
+
 def test_unencodable_sql_is_rejected_before_building_fixtures(monkeypatch):
     def unexpected_fixture(seed):
         pytest.fail('invalid SQL must not build fixtures')

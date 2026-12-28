@@ -120,6 +120,8 @@ def _run_query(db: sqlite3.Connection, query: str, max_steps: int,
         cursor = db.execute(query)
         if cursor.description is None:
             raise QueryError('query must return rows')
+        if started is None:
+            raise QueryError('query execution was not traced')
         rows = []
         for row in cursor:
             if len(rows) >= max_rows:

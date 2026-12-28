@@ -107,6 +107,16 @@ def test_roadmap_keeps_advisor_and_cyclic_scorer_after_merge():
     assert "evox_meta.advise" in plugins.split("- Planned:", 1)[0]
 
 
+def test_roadmap_keeps_advisor_and_ttt_selector_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    available = plugins.split("- Planned:", 1)[0]
+    assert "evox_meta.advise" in available
+    assert "ttt_discover.py" in available
+    assert "entropic reward weighting" in available
+    assert "model-update-contract.md" in available
+
+
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():
     for path in ("README.md", "AGENTS.md", "docs/roadmap.md"):
         text = Path(path).read_text(encoding="utf-8")

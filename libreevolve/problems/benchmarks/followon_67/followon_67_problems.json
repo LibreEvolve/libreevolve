@@ -2054,12 +2054,18 @@
         }
       },
       "libreevolve": {
-        "status": "contract_only",
+        "status": "verifier_only",
         "problem_dir": null,
         "benchmark": null,
-        "verifiers": [],
-        "tests": [],
-        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+        "verifiers": [
+          "libreevolve/problems/benchmarks/hexagon_packing.py::verify_hexagon_packing"
+        ],
+        "tests": [
+          "tests/benchmarks/test_hexagon_packing.py::test_spacious_grid",
+          "tests/benchmarks/test_hexagon_packing.py::test_rotated_contact_and_tiny_penetration",
+          "tests/benchmarks/test_hexagon_packing.py::test_outer_boundary_and_escaping_vertex"
+        ],
+        "scope": "Checks only exact placements of 11 or 12 unit regular hexagons in a regular hexagon of the claimed side length. Other shapes and reported bounds are unchecked."
       },
       "notes": "Hexagon n=11, 12 records (3.931, 3.942) improved, then refined by Schellhorn; AlphaEvolve missed obvious symmetry."
     },

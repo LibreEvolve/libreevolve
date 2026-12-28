@@ -23,6 +23,7 @@ def test_standalone_tools_have_separate_roadmap_entries() -> None:
     assert not any(line.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for line in lines)
     for name in (
         "`problems/benchmarks/vehicle_routing.py`",
+        "the standalone DNA consensus scorer",
         "the standalone Schur partition checker",
         "opt-in offline bin-packing distribution comparisons",
         "the offline FHE NTT scheduling microbenchmark",

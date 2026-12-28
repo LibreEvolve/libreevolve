@@ -639,7 +639,11 @@ def require_completed_best_artifact_export(run_dir: Path) -> dict:
         ) from exc
     runtime = manifest.get("runtime")
     record = runtime.get("best_artifact_export") if isinstance(runtime, dict) else None
-    if not isinstance(record, dict) or record.get("status") not in {"completed", "failed"}:
+    if (
+        not isinstance(record, dict)
+        or not isinstance(record.get("status"), str)
+        or record["status"] not in {"completed", "failed"}
+    ):
         raise BestArtifactExportStatusError(
             "export_not_finalized",
             not_finalized,

@@ -70,6 +70,8 @@ def write_atomic_jsonl_records(
         if records:
             text = "\n".join(strict_json_dumps(record) for record in records) + "\n"
         payload = text.encode("utf-8")
+        if _count_committed_jsonl_records(payload) != len(records):
+            raise ValueError("serialized JSONL record count differs from expected count")
 
         operation = "write_temp"
         with tempfile.NamedTemporaryFile(
@@ -113,7 +115,7 @@ def write_atomic_jsonl_records(
 
 
 def _count_committed_jsonl_records(payload: bytes) -> int:
-    """Count the strict JSON object lines in a committed byte payload."""
+    """Count the strict JSON object lines in a serialized byte payload."""
 
     if not payload:
         return 0

@@ -141,8 +141,30 @@ def test_reader_limits_growing_lists(field):
         record[field] = GrowingList(record[field])
     else:
         record["files"][0][field] = GrowingList([digest(b"a")])
-    with pytest.raises(ValueError, match="file count|chunk count"):
+    with pytest.raises(ValueError, match="manifest exceeds limits|chunk count"):
         WorkspaceBlobManifest.from_dict(record, max_files=1, max_chunks=1)
+
+
+def test_reader_rejects_files_list_that_hides_duplicate():
+    class HiddenDuplicate(list):
+        def __iter__(self):
+            return iter(self[:1])
+
+    record = WorkspaceBlobManifest.from_files({"a": b"a"}).to_dict()
+    record["files"] = HiddenDuplicate(record["files"] * 2)
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)
+
+
+def test_reader_rejects_chunks_list_that_substitutes_digest():
+    class SubstitutedChunk(list):
+        def __iter__(self):
+            return iter([digest(b"a")])
+
+    record = WorkspaceBlobManifest.from_files({"a": b"a"}).to_dict()
+    record["files"][0]["chunks"] = SubstitutedChunk(["invalid"])
+    with pytest.raises(ValueError):
+        WorkspaceBlobManifest.from_dict(record)
 
 
 @pytest.mark.parametrize("files, replacement", [

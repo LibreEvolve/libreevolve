@@ -155,7 +155,7 @@ class WorkspaceBlobManifest:
         count = _integer(record["chunk_count"], "chunk_count")
         tree = _digest(record["tree_sha256"])
         files = record["files"]
-        if total > max_bytes or count > max_chunks or not isinstance(files, list) or len(files) > max_files:
+        if total > max_bytes or count > max_chunks or type(files) is not list or len(files) > max_files:
             raise ValueError("manifest exceeds limits")
         entries = []
         actual_bytes = actual_chunks = 0
@@ -182,7 +182,7 @@ class WorkspaceBlobManifest:
             expected = (size + chunk_size - 1) // chunk_size
             actual_bytes += size
             actual_chunks += expected
-            if actual_bytes > total or actual_chunks > count or not isinstance(refs, list) or len(refs) != expected:
+            if actual_bytes > total or actual_chunks > count or type(refs) is not list or len(refs) != expected:
                 raise ValueError("inconsistent file size or chunk count")
             if lengths.setdefault(sha, size) != size or (size == 0 and sha != _EMPTY_DIGEST):
                 raise ValueError("inconsistent file digest length")

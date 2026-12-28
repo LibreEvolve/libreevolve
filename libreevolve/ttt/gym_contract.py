@@ -3,7 +3,9 @@
 The injected callable is trusted to assess programs and protect any held-out
 material it owns. This interface does not execute code or sandbox the verifier.
 Only explicitly supplied training material is returned in prompts. Records are
-immutable; admission requires the exact result issued by this gym instance.
+immutable. Shared text, example tuples and scores must be plain built-ins
+because subclasses can carry writable state. Admission requires the exact
+result issued by this gym instance.
 """
 from __future__ import annotations
 
@@ -22,10 +24,10 @@ class Task(namedtuple("TaskBase", "identity instructions examples")):
     examples: tuple[str, ...]
 
     def __new__(cls, identity: str, instructions: str, examples: tuple[str, ...]):
-        if (not isinstance(identity, str) or not identity
-                or not isinstance(instructions, str)
-                or not isinstance(examples, tuple)
-                or any(not isinstance(item, str) for item in examples)):
+        if (type(identity) is not str or not identity
+                or type(instructions) is not str
+                or type(examples) is not tuple
+                or any(type(item) is not str for item in examples)):
             raise ValueError("task requires an identity and immutable training text")
         return super().__new__(cls, identity, instructions, examples)
 
@@ -47,8 +49,8 @@ class Evaluation(namedtuple("EvaluationBase", "valid score")):
     score: float
 
     def __new__(cls, valid: bool, score: float):
-        if (type(valid) is not bool or isinstance(score, bool)
-                or not isinstance(score, (int, float))
+        if (type(valid) is not bool
+                or (type(score) is not int and type(score) is not float)
                 or not math.isfinite(score)):
             raise ValueError("evaluation requires a boolean and a finite score")
         return super().__new__(cls, valid, score)
@@ -104,7 +106,7 @@ class Gym:
     """
 
     def __init__(self, verifier_identity: str, verifier: Verifier) -> None:
-        if not isinstance(verifier_identity, str) or not verifier_identity or not callable(verifier):
+        if type(verifier_identity) is not str or not verifier_identity or not callable(verifier):
             raise ValueError("a verifier identity and callable are required")
         self.__identity = verifier_identity
         self.__verifier = verifier
@@ -133,7 +135,8 @@ class Gym:
         return result
 
     def reset(self, task: Task, seed: int, initial_program: str) -> Program:
-        if type(task) is not Task or type(seed) is not int or not isinstance(initial_program, str) or not initial_program:
+        if (type(task) is not Task or type(seed) is not int
+                or type(initial_program) is not str or not initial_program):
             raise ValueError("invalid episode inputs")
         with self._lock:
             self._episode += 1
@@ -172,7 +175,7 @@ class Gym:
             return Prompt(self._task.instructions, self._task.examples, parent)
 
     def propose(self, parent: Program, code: str) -> Proposal:
-        if not isinstance(code, str) or not code:
+        if type(code) is not str or not code:
             raise ValueError("program must be nonempty text")
         with self._lock:
             self._parent(parent)

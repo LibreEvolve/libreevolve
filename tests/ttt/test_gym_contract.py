@@ -230,3 +230,60 @@ def test_failed_new_seed_invalidates_old_episode():
         g.insert(result)
     g.reset(task(), 3, "new")
     assert g.sample_parent().code == "new"
+
+
+class MutableText(str):
+    def __str__(self):
+        return getattr(self, "display", super().__str__())
+
+
+class MutableExamples(tuple):
+    pass
+
+
+def test_reset_rejects_mutable_code_before_verification():
+    calls = []
+
+    def record(task, code):
+        calls.append(str(code))
+        return verifier(task, code)
+
+    g = Gym("v1", record)
+    seed = g.reset(task(), 1, "seed")
+    with pytest.raises(ValueError):
+        g.reset(task(), 2, MutableText("replacement"))
+    assert calls == ["seed"]
+    assert g.archive == (seed,)
+
+
+def test_propose_rejects_mutable_code_before_allocating_index():
+    g = gym()
+    seed = g.reset(task(), 1, "seed")
+    with pytest.raises(ValueError):
+        g.propose(seed, MutableText("child"))
+    assert g.propose(seed, "child").index == 1
+
+
+@pytest.mark.parametrize("field, value", [
+    ("identity", MutableText("task")),
+    ("instructions", MutableText("instructions")),
+    ("examples", (MutableText("example"),)),
+    ("examples", MutableExamples(("example",))),
+])
+def test_task_rejects_mutable_training_fields(field, value):
+    with pytest.raises(ValueError):
+        task()._replace(**{field: value})
+
+
+def test_verifier_identity_rejects_mutable_text():
+    with pytest.raises(ValueError):
+        Gym(MutableText("v1"), verifier)
+
+
+@pytest.mark.parametrize("numeric_type", [int, float])
+def test_evaluation_rejects_mutable_scores(numeric_type):
+    class MutableScore(numeric_type):
+        pass
+
+    with pytest.raises(ValueError):
+        Evaluation(True, MutableScore(1))

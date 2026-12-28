@@ -2,6 +2,7 @@
 from itertools import permutations
 import importlib.util
 from pathlib import Path
+from typing import get_type_hints, is_typeddict
 
 import pytest
 
@@ -99,3 +100,23 @@ def test_work_limit_precedes_combinations(monkeypatch):
 
     monkeypatch.setattr(validate, "combinations", unexpected)
     assert "work limit" in validate.verify_points([(i, i * i) for i in range(MAX_POINTS)], k=6)["reason"]
+
+
+def test_verdict_contract():
+    verdict = get_type_hints(verify_points)["return"]
+    assert is_typeddict(verdict)
+    assert verdict.__required_keys__ == {"is_valid", "reason", "witness"}
+    assert get_type_hints(verdict) == {
+        "is_valid": bool,
+        "reason": str | None,
+        "witness": tuple[int, ...] | None,
+    }
+    assert verify_points(CONCAVE, k=4) == {
+        "is_valid": True, "reason": None, "witness": None,
+    }
+    assert verify_points(SQUARE, k=4) == {
+        "is_valid": False, "reason": "convex polygon", "witness": (0, 1, 2, 3),
+    }
+    assert verify_points([(0, 0)] * 2) == {
+        "is_valid": False, "reason": "duplicate points", "witness": None,
+    }

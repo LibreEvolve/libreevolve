@@ -185,6 +185,21 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
+def test_benchmark_roadmap_keeps_both_standalone_tools_and_limits():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    section = " ".join(section.split())
+    assert "symbolic regression scorer" in section
+    assert "negative RMSE and inverse node count" in section
+    assert "training and holdout splits" in section
+    assert "standalone regular graph verifier" in section
+    assert "exact independence fractions up to 24 vertices" in section
+    assert "Exact rational Hoffman certificates" in section
+    assert "distinguishing conservative spectral bounds from exact eigenvalues" in section
+    assert "This is not a registered benchmark" in section
+    assert "does not provide spectral scoring" not in section
+
+
 def test_ramsey_verifier_is_listed_in_math_benchmarks():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -466,6 +481,21 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
+def test_benchmark_roadmap_retains_merged_verifier_descriptions():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    section = " ".join(section.split())
+    assert "symbolic regression scorer" in section
+    assert "Callers supply samples, choose training and holdout splits" in section
+    assert "exact rational 2D star-discrepancy utility supports up to 64 points" in section
+    assert "a runnable low-discrepancy example is not yet bundled" in section
+    assert "standalone binary codebook verifier" in section
+    assert "optional constant weight; it is not a runnable benchmark example" in section
+    assert "standalone integer van der Waerden coloring verifier" in section
+    assert "does not provide a registered benchmark or search" in section
+    assert "problems/benchmarks/graph_layout.py" in section
+
+
 def test_math_roadmap_preserves_circle_packing_and_kuhn_after_merge():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -478,6 +508,19 @@ def test_math_roadmap_preserves_circle_packing_and_kuhn_after_merge():
     assert "detects SCIP availability" in circle
     assert "best-response values" in kuhn
     assert "exploitability" in kuhn
+
+
+def test_math_roadmap_keeps_symbolic_and_circle_packing_separate():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    entries = epic.split("- Planned:", 1)[0].split("\n- Available today:")
+    symbolic = next(entry for entry in entries if "symbolic regression scorer" in entry)
+    circle = next(entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry)
+    assert symbolic != circle
+    assert "negative RMSE and inverse node count" in symbolic
+    assert "training and holdout splits" in symbolic
+    assert "cooperative elapsed-time budget" in circle
+    assert "detects SCIP availability" in circle
 
 
 def test_math_roadmap_lists_available_benchmarks_before_planned_work():
@@ -508,6 +551,19 @@ def test_benchmark_roadmap_keeps_occupancy_matrix_and_witness_capabilities():
     assert "not registered as a" in coordination
     assert "`tools.witness_export.export_witness`" in section
     assert "`problems/benchmarks/cvar_portfolio.py`" in section
+
+def test_roadmap_keeps_symbolic_and_dna_scorers_separate():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    entries = section.split("\n- Available today:")[1:]
+    symbolic = next(entry for entry in entries if "symbolic regression scorer" in entry)
+    dna = next(entry for entry in entries if "DNA consensus scorer" in entry)
+    assert symbolic != dna
+    assert "negative RMSE and inverse node count" in " ".join(symbolic.split())
+    assert "training and holdout splits" in " ".join(symbolic.split())
+    assert "exact edit distance, bounded accuracy and a capped Phred-like score" in " ".join(dna.split())
+    assert "synthetic training and held-out fixtures" in " ".join(dna.split())
+
 
 def test_math_roadmap_retains_standalone_verifiers():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
@@ -541,11 +597,22 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     kuhn, = [entry for entry in entries if "Kuhn poker oracle" in entry]
     ramsey, = [entry for entry in entries if "standalone offline Ramsey verifier" in entry]
     job_shop, = [entry for entry in entries if "job-shop simulator" in entry]
-    assert len({packing, sqlite, consensus, schur, kuhn, ramsey, circle, job_shop, allocation}) == 9
+    scorer, = [entry for entry in entries if "symbolic_regression.py" in entry]
+    hexagons = next(entry for entry in entries if "verify_hexagon_packing" in entry)
+    assert len({
+        packing, sqlite, consensus, schur, kuhn, ramsey, circle, job_shop,
+        allocation, scorer, hexagons,
+    }) == 11
     assert "forbidden cliques" in ramsey
     assert "typed result multisets" in sqlite
     assert "CLI registration remain planned" in sqlite
     assert "bundled CLI integration remain planned" in schur
+    assert "negative RMSE and inverse node count" in " ".join(scorer.split())
+    assert "does not search for packings or prove optimality" in " ".join(hexagons.split())
+    assert "weighted spill costs" in allocation
+    assert "archive integration" in " ".join(scorer.split())
+    assert "training and holdout splits" in " ".join(scorer.split())
+    assert "A bundled job-shop task and held-out evaluation remain planned" in " ".join(job_shop.split())
     training = next(entry for entry in planned if "Kuhn poker training" in entry)
     registration = next(entry for entry in planned if "DNA consensus example" in entry)
     assert training != registration
@@ -1004,6 +1071,16 @@ def test_math_roadmap_keeps_both_certificate_and_sign_checks():
     assert "subdivision budget" in available
 
 
+def test_roadmap_keeps_symbolic_regression_and_radial_fourier_verifier():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    section = " ".join(section.split())
+    assert "symbolic regression scorer" in section
+    assert "negative RMSE and inverse node count" in section
+    assert "radial Fourier verifier" in section
+    assert "Root isolation can be inconclusive" in section
+
+
 def test_math_roadmap_keeps_routing_and_neighboring_benchmarks_separate():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
@@ -1024,7 +1101,9 @@ def test_math_roadmap_keeps_routing_and_neighboring_benchmarks_separate():
     dna = next(item for item in entries if "standalone DNA consensus scorer" in item)
     assert "Separate synthetic training and held-out fixtures" in dna
     kuhn = next(item for item in entries if "Kuhn poker oracle" in item)
-    assert len({routing, kuhn, dna, schur, packing, scheduling, knapsack}) == 7
+    scorer = next(item for item in entries if "symbolic_regression.py" in item)
+    assert "negative RMSE and inverse node count" in scorer
+    assert len({routing, kuhn, dna, schur, packing, scheduling, knapsack, scorer}) == 8
 
 
 def test_roadmap_lists_each_standalone_tool_once_in_its_epic():
@@ -1100,6 +1179,19 @@ def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():
     assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
 
 
+def test_roadmap_keeps_symbolic_scorer_and_advisor_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    benchmarks = " ".join(benchmarks.split("- Planned:", 1)[0].split())
+    plugins = " ".join(plugins.split("- Planned:", 1)[0].split())
+    assert "symbolic regression scorer" in benchmarks
+    assert "negative RMSE and inverse node count" in benchmarks
+    assert "training and holdout splits" in benchmarks
+    assert "evox_meta.advise" in plugins
+    assert "model-update contract" in plugins
+
+
 def test_roadmap_has_no_unresolved_merge_markers():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     assert not re.search(r"^(?:<<<<<<< |=======$|>>>>>>> )", roadmap, re.MULTILINE)
@@ -1152,3 +1244,15 @@ def test_roadmap_preserves_routing_and_main_tools_after_merge():
     ):
         section = roadmap.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
         assert name in section.split("- Planned:", 1)[0]
+
+
+def test_roadmap_keeps_gym_and_symbolic_regression_as_separate_entries():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    gym = [" ".join(entry.split()) for entry in available.split("\n- ") if "`ttt/gym_contract.py`" in entry]
+    symbolic = [" ".join(entry.split()) for entry in benchmarks.split("\n- Available today:") if "symbolic regression scorer" in entry]
+    assert len(gym) == len(symbolic) == 1
+    assert "injected trusted verifier" in gym[0]
+    assert "negative RMSE and inverse node count" in symbolic[0]
+    assert "training and holdout splits" in symbolic[0]

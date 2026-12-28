@@ -58,7 +58,9 @@ class TraceTests(unittest.TestCase):
         graph = json.loads((HERE / 'example.json').read_text())
         for host in ('bad host.example', 'bad\thost.example', 'bad\\host.example',
                      'bad|host.example', 'bad..example', '-bad.example',
-                     'bad%20host.example', '[2001:db8::1]extra', 'example.org:'):
+                     'bad%20host.example', '[2001:db8::1]extra', 'example.org:',
+                     'bad.example\\@good.example', 'bad@user@good.example',
+                     'bad%zz@good.example', 'xn--a.example', 'xn--.example'):
             with self.subTest(host=host):
                 graph['records'][0]['url'] = f'https://{host}/paper'
                 result = self.run_trace(graph)
@@ -71,7 +73,8 @@ class TraceTests(unittest.TestCase):
         graph = json.loads((HERE / 'example.json').read_text())
         for url in ('https://example.org/paper/v2#section-1',
                     'https://[2001:db8::1]:443/v2#section-1',
-                    'https://bücher.example/v2#section-1'):
+                    'https://bücher.example/v2#section-1',
+                    'https://user:pass%40word@xn--bcher-kva.example/v2#section-1'):
             with self.subTest(url=url):
                 graph['records'][0]['url'] = url
                 result = self.run_trace(graph)

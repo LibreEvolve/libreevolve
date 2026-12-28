@@ -10,6 +10,7 @@ KINDS = {'source', 'interpretation', 'requirement', 'work', 'validation'}
 EDGES = {'interpretation': 'source', 'requirement': 'interpretation',
          'work': 'requirement', 'validation': 'work'}
 HOST_LABEL = re.compile(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?')
+USERINFO = re.compile(r"(?:[a-zA-Z0-9._~!$&'()*+,;=:-]|%[0-9a-fA-F]{2})*")
 ID = re.compile(r'^[a-z][a-z0-9-]*$')
 
 
@@ -22,8 +23,15 @@ def valid_source_url(url):
         hostname = parsed.hostname
         if parsed.scheme != 'https' or not hostname or re.search(r'\s', parsed.netloc):
             return False
+        if '\\' in parsed.netloc:
+            return False
+        if '@' in parsed.netloc:
+            userinfo, host_port = parsed.netloc.rsplit('@', 1)
+            if not USERINFO.fullmatch(userinfo):
+                return False
+        else:
+            host_port = parsed.netloc
         parsed.port  # Access validates numeric form and range, when present.
-        host_port = parsed.netloc.rsplit('@', 1)[-1]
         if host_port.endswith(':'):
             return False
         if host_port.startswith('['):
@@ -33,6 +41,11 @@ def valid_source_url(url):
             return True
         # Check DNS labels after converting internationalized names to ASCII.
         domain = hostname.encode('idna').decode('ascii').removesuffix('.')
+        for label in domain.split('.'):
+            if label.lower().startswith('xn--'):
+                decoded = label.lower().encode('ascii').decode('idna')
+                if decoded.encode('idna').decode('ascii').lower() != label.lower():
+                    return False
     except ValueError:
         return False
     return len(domain) <= 253 and all(HOST_LABEL.fullmatch(label) for label in domain.split('.'))

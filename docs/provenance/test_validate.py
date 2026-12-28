@@ -42,7 +42,9 @@ class GraphTests(unittest.TestCase):
         graph = self.graph
         for host in ('bad host.example', 'bad\thost.example', 'bad\\host.example',
                      'bad|host.example', 'bad..example', '-bad.example',
-                     'bad%20host.example', '[2001:db8::1]extra', 'example.org:'):
+                     'bad%20host.example', '[2001:db8::1]extra', 'example.org:',
+                     'bad.example\\@good.example', 'bad@user@good.example',
+                     'bad%zz@good.example', 'xn--a.example', 'xn--.example'):
             with self.subTest(host=host):
                 graph['records'][0]['url'] = f'https://{host}/paper'
                 result = self.run_graph(graph)
@@ -53,7 +55,8 @@ class GraphTests(unittest.TestCase):
 
     def test_versioned_https_urls_with_fragments_are_valid(self):
         for url in ('https://example.org/paper/v2#section-1',
-                    'https://[2001:db8::1]:443/v2#section-1'):
+                    'https://[2001:db8::1]:443/v2#section-1',
+                    'https://user:pass%40word@xn--bcher-kva.example/v2#section-1'):
             with self.subTest(url=url):
                 self.graph['records'][0]['url'] = url
                 self.assertEqual(validate(self.graph), [])

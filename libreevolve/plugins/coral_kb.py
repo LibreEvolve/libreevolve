@@ -64,6 +64,8 @@ def _safe_text(value: str) -> str:
     value = redact_sensitive_text(value)
     value, _ = neutralize_prompt_injection_markers(value)
     value = " ".join(value.split())
+    # Joining lines can expose the rest of a quoted credential to the redactor.
+    value = redact_sensitive_text(value)
     value, _ = neutralize_prompt_injection_markers(value)
     return value
 

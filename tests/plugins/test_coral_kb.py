@@ -61,6 +61,19 @@ def test_guard_redaction_and_markers():
 
 
 @pytest.mark.parametrize("field", ["title", "insight"])
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_multiline_assignment_redacted_after_normalization(field, quote):
+    kb = CoralKB()
+    value = f"Cache password={quote}first\nsecond{quote} safely"
+    assert kb.publish(draft(**{field: value}))
+
+    snapshot = kb.snapshot()
+    assert getattr(snapshot[0], field) == f"Cache password={quote}[REDACTED]{quote} safely"
+    assert kb.retrieve("cache", island_id=2, token_limit=1000) == snapshot
+    assert kb.retrieve("second", island_id=2, token_limit=1000) == ()
+
+
+@pytest.mark.parametrize("field", ["title", "insight"])
 def test_guard_checks_normalized_fields(field):
     from dataclasses import replace
 

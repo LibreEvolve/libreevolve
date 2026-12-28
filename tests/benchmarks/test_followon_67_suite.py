@@ -44,8 +44,8 @@ def test_status_counts(audit: dict[str, Any]) -> None:
     report = suite.check_audit(audit, REPO_ROOT)
     assert report.status_counts == {
         "bundled_verified": 1,
-        "verifier_only": 5,
-        "contract_only": 55,
+        "verifier_only": 6,
+        "contract_only": 54,
         "not_attempted": 6,
     }
     assert sum(report.status_counts.values()) == 67
@@ -57,7 +57,7 @@ def test_only_tested_verifiers_back_verified_statuses(audit: dict[str, Any]) -> 
         for p in audit["problems"]
         if p["libreevolve"]["status"] in ("bundled_verified", "verifier_only")
     }
-    assert set(linked) == {"ae-math-08", "ae-math-34", "ae-math-35", "ae-math-36", "ae-math-48", "ae-math-49"}
+    assert set(linked) == {"ae-math-08", "ae-math-34", "ae-math-35", "ae-math-36", "ae-math-44", "ae-math-48", "ae-math-49"}
     assert linked["ae-math-36"]["benchmark"] == "circle_packing"
     for le in linked.values():
         assert le["verifiers"] and le["tests"]
@@ -70,6 +70,20 @@ def test_shape_packing_links_exact_hexagon_verifier(audit: dict[str, Any]) -> No
         "libreevolve/problems/benchmarks/hexagon_packing.py::verify_hexagon_packing"
     ]
     assert "tests/benchmarks/test_hexagon_packing.py::test_spacious_grid" in entry["tests"]
+
+
+def test_sum_difference_verifier_is_linked_and_smoked(audit: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from libreevolve.problems.benchmarks.sums_differences import validate
+
+    le = _problem(audit, "ae-math-44")["libreevolve"]
+    verifier = "libreevolve/problems/benchmarks/sums_differences/validate.py::verify"
+    assert le["status"] == "verifier_only"
+    assert le["problem_dir"] is None and le["benchmark"] is None
+    assert le["verifiers"] == [verifier]
+    assert "tests/benchmarks/test_sums_differences.py::test_asymmetric_hand_counted_witness" in le["tests"]
+    assert suite.run_smoke_checks(audit)[verifier]
+    monkeypatch.setattr(validate, "verify", lambda _: {"is_valid": True, "sum_count": 0, "difference_count": 13})
+    assert not suite.run_smoke_checks(audit)[verifier]
 
 
 def test_every_linked_verifier_passes_its_smoke_check(audit: dict[str, Any]) -> None:

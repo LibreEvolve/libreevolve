@@ -40,13 +40,13 @@ class EditExpectation:
     trace_sha256: str
     original_sha256: str
     edited_sha256: str
-    minimum: float
+    minimum: int | float
 
 
 @dataclass(frozen=True)
 class EditReview:
     expectation: EditExpectation
-    observation: float
+    observation: int | float
     passed: bool
 
 
@@ -109,19 +109,15 @@ def index_trace(trace: bytes) -> Trajectory:
     return Trajectory(trace_sha256, len(rows), total_failures, tuple(batches))
 
 
-def _number(value) -> float:
+def _number(value) -> int | float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("observation and minimum must be finite numbers")
-    try:
-        number = float(value)
-    except OverflowError as exc:
-        raise ValueError("observation and minimum must be finite numbers") from exc
-    if not math.isfinite(number):
+    if isinstance(value, float) and not math.isfinite(value):
         raise ValueError("observation and minimum must be finite numbers")
-    return number
+    return value
 
 
-def prepare_edit(trace: bytes, original: bytes, edited: bytes, *, minimum: float) -> EditExpectation:
+def prepare_edit(trace: bytes, original: bytes, edited: bytes, *, minimum: int | float) -> EditExpectation:
     """Commit to baseline evidence, both artifact versions and a minimum score."""
     trajectory = index_trace(trace)
     original_sha256 = _sha(original)
@@ -132,7 +128,7 @@ def prepare_edit(trace: bytes, original: bytes, edited: bytes, *, minimum: float
 
 
 def review_edit(
-    expectation: EditExpectation, trace: bytes, original: bytes, edited: bytes, *, observation: float,
+    expectation: EditExpectation, trace: bytes, original: bytes, edited: bytes, *, observation: int | float,
 ) -> EditReview:
     """Evaluate a measurement against the committed evidence and threshold."""
     if not isinstance(expectation, EditExpectation):

@@ -46,6 +46,22 @@ def test_edit_pass_and_regression_bound_to_pre_edit_evidence():
     assert plan.edited_sha256 == sha(b'edited')
 
 
+@pytest.mark.parametrize('minimum,observation,passed', [
+    (float(2**54), 2**54 - 1, False),
+    (2**54 + 1, float(2**54), False),
+    (2**54 + 1, 2**54 + 1, True),
+    (10**400, 10**400 - 1, False),
+])
+def test_integer_scores_keep_exact_value(minimum, observation, passed):
+    plan = prepare_edit(TRACE, b'original', b'edited', minimum=minimum)
+    result = review_edit(plan, TRACE, b'original', b'edited', observation=observation)
+    assert type(plan.minimum) is type(minimum)
+    assert plan.minimum == minimum
+    assert type(result.observation) is type(observation)
+    assert result.observation == observation
+    assert result.passed is passed
+
+
 @pytest.mark.parametrize('trace', [TRACE.replace(b'secret', b'changed', 1), b''.join(reversed(TRACE.splitlines(keepends=True)))])
 def test_changed_or_reordered_evidence_refused(trace):
     plan = prepare_edit(TRACE, b'original', b'edited', minimum=0.9)

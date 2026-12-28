@@ -1,0 +1,5 @@
+metrics:
+  - name: theta
+    direction: maximize
+    primary: true
+    bounds: [0.0, 2.0]

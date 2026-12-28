@@ -29,6 +29,10 @@ def _rational(value: object) -> Fraction:
     if isinstance(value, str) and (len(value) > 130 or not _RATIONAL_RE.fullmatch(value)):
         raise ValueError("invalid exact rational string")
     try:
+        if isinstance(value, Fraction):
+            return Fraction(int(value.numerator), int(value.denominator))
+        if isinstance(value, int):
+            return Fraction(int(value))
         return Fraction(value)
     except (ValueError, ZeroDivisionError) as exc:
         raise ValueError("invalid exact rational") from exc

@@ -2,6 +2,7 @@
 from fractions import Fraction as F
 
 import pytest
+import numpy as np
 
 from libreevolve.problems.benchmarks.hexagon_packing import (
     Hexagon, Quadratic, verify_hexagon_packing,
@@ -41,6 +42,24 @@ def test_outer_boundary_and_escaping_vertex():
     result = verify_hexagon_packing(items, 20)
     assert not result.valid
     assert any("outside" in issue for issue in result.issues)
+
+
+@pytest.mark.parametrize("value", [F(2**60), F(np.int64(2**60))])
+def test_large_integer_fraction_cannot_escape_container(value):
+    items = grid()
+    items[0] = Hexagon((value, 0))
+    result = verify_hexagon_packing(items, 128)
+    assert not result.valid
+    assert "hexagon 0 has a vertex outside the container" in result.issues
+
+
+def test_fraction_components_use_python_integers():
+    value = F(np.int64(3), np.int64(7))
+    coefficient = Quadratic(value, value)
+    for part in (coefficient.a, coefficient.b):
+        assert type(part.numerator) is int
+        assert type(part.denominator) is int
+        assert part == F(3, 7)
 
 
 @pytest.mark.parametrize("cosine,sine", [(1, 1), (0.8660254, 0.5), (True, 0)])

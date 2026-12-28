@@ -19,3 +19,13 @@ def test_roadmap_lists_bin_covering_and_packing_distributions_separately():
     covering = next(entry for entry in entries if "standalone online bin-covering helper" in entry)
     assert any("binpacking_distributions.py" in entry and entry != covering for entry in entries)
     assert "offline FHE NTT scheduling microbenchmark" in benchmarks
+
+
+def test_roadmap_keeps_bin_covering_and_dna_consensus_entries():
+    roadmap = (Path(__file__).resolve().parents[1] / "docs" / "roadmap.md").read_text(encoding="utf-8")
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    entries = benchmarks.split("\n- Available today:")[1:]
+    covering = next(entry for entry in entries if "standalone online bin-covering helper" in entry)
+    assert any("standalone DNA consensus scorer" in entry and entry != covering for entry in entries)
+    assert "Planned: register the DNA consensus example" in benchmarks
+    assert all(marker not in benchmarks for marker in ("<<<<<<<", "=======", ">>>>>>>"))

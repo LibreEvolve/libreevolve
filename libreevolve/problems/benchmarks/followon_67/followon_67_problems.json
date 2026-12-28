@@ -2583,12 +2583,16 @@
         }
       },
       "libreevolve": {
-        "status": "contract_only",
+        "status": "verifier_only",
         "problem_dir": null,
         "benchmark": null,
-        "verifiers": [],
-        "tests": [],
-        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+        "verifiers": [
+          "libreevolve/problems/benchmarks/sums_differences/validate.py::verify"
+        ],
+        "tests": [
+          "tests/benchmarks/test_sums_differences.py::test_asymmetric_hand_counted_witness"
+        ],
+        "scope": "Finite witnesses of 2 to 512 distinct nonnegative integers including zero; cardinalities are exact and the exponent uses floating-point logarithms. No reported record is checked."
       },
       "notes": "First found 1.1479 with 2003 integers; later improved by others to 1.173050 then 1.173077."
     },

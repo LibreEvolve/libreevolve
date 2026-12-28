@@ -199,7 +199,7 @@ def _show_runtime_status(run_dir: Path, history_rows: int) -> str:
     if not isinstance(runtime, dict):
         raise RunInspectionError("Malformed manifest.json: runtime must be an object")
     status = runtime.get("status")
-    if status not in {"completed", "aborted"}:
+    if not isinstance(status, str) or status not in {"completed", "aborted"}:
         raise RunInspectionError(
             "Malformed manifest.json: runtime.status must be 'completed' or 'aborted'"
         )
@@ -402,6 +402,10 @@ def _read_show_manifest(path: Path) -> dict:
         raise RunInspectionError(f"Malformed manifest.json: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise RunInspectionError(f"Malformed manifest.json: {exc.msg}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise RunInspectionError(
+            "Malformed manifest.json: JSON decoder limit exceeded"
+        ) from exc
     if not isinstance(manifest, dict):
         raise RunInspectionError("Malformed manifest.json: expected JSON object")
     return manifest
@@ -504,6 +508,10 @@ def _iter_history_records(path: Path, *, archive_cell_upper_bound: int | None = 
                 raise RunInspectionError(
                     f"Malformed history.jsonl at line {line_number}: {exc.msg}"
                 ) from exc
+            except (ValueError, RecursionError) as exc:
+                raise RunInspectionError(
+                    f"Malformed history.jsonl at line {line_number}: JSON decoder limit exceeded"
+                ) from exc
             if not isinstance(record, dict):
                 raise RunInspectionError(
                     f"Malformed history.jsonl at line {line_number}: expected JSON object"
@@ -539,11 +547,15 @@ def _reject_duplicate_history_json_names(pairs: list[tuple[str, object]]) -> dic
 
 def _validate_history_fitness(record: dict, line_number: int) -> None:
     fitness = record.get("fitness")
-    if (
-        isinstance(fitness, bool)
-        or not isinstance(fitness, (int, float))
-        or not math.isfinite(float(fitness))
-    ):
+    try:
+        finite = (
+            not isinstance(fitness, bool)
+            and isinstance(fitness, (int, float))
+            and math.isfinite(float(fitness))
+        )
+    except OverflowError:
+        finite = False
+    if not finite:
         raise RunInspectionError(
             f"Malformed history.jsonl at line {line_number}: fitness must be a finite number"
         )

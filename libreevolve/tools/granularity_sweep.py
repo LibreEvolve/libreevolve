@@ -13,6 +13,10 @@ is measured among parsed proposals with an explicit boolean label. Over-pruning
 is the fraction of critique decisions with explicit recoverability truth that
 reject a recoverable proposal. Missing labels are counted separately. Incomplete
 slots and unattempted calls are not treated as negative truth labels.
+
+The grid retains at most 100,000 calls and 100,000 outcomes, using
+conservative bounds before execution. These are record counts, not byte limits
+on caller-supplied fixture responses.
 """
 from __future__ import annotations
 
@@ -50,6 +54,14 @@ class SweepSpec:
                 or self.generations * max(self.proposals) > 10000
                 or len(self.proposals) * len(self.retries) * len(self.critiques) * len(self.seeds) > 10000):
             raise ValueError('sweep exceeds offline limits')
+        cells_per_proposal = len(self.retries) * len(self.critiques) * len(self.seeds)
+        cell_count = len(self.proposals) * cells_per_proposal
+        # A cell can retain one incomplete outcome after its final call.
+        outcomes = cells_per_proposal * sum(
+            min(self.generations * p, self.call_budget + 1) for p in self.proposals
+        )
+        if cell_count * self.call_budget > 100000 or outcomes > 100000:
+            raise ValueError('sweep exceeds aggregate offline limits')
 
 
 class FixtureExhausted(Exception):

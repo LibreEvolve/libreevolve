@@ -76,6 +76,18 @@ def test_invalid_specs_are_rejected(changes):
         spec(**changes)
 
 
+def test_aggregate_call_limit_rejects_large_grid_before_execution():
+    with pytest.raises(ValueError, match='aggregate offline limits'):
+        spec(proposals=(10000,), retries=tuple(range(10000)), call_budget=10000)
+
+
+def test_aggregate_outcome_limit_accounts_for_incomplete_slots():
+    grid = dict(retries=tuple(range(1000)), seeds=tuple(range(10)), call_budget=10)
+    spec(proposals=(10,), **grid)  # Exactly 100,000 calls and outcomes.
+    with pytest.raises(ValueError, match='aggregate offline limits'):
+        spec(proposals=(11,), **grid)  # One extra incomplete outcome per cell.
+
+
 def test_failed_parse_without_retry_completes_slot():
     backend = ScriptedBackend({(7, 0, 0, 0): {'parsed': False}}, {})
     cell = run_sweep(spec(), backend)['cells'][0]

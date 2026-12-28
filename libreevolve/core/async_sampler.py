@@ -81,6 +81,21 @@ STATUS_FAILED = "failed"
 STATUS_CANCELLED = "cancelled"
 SAMPLER_STATUSES = (STATUS_CANCELLED, STATUS_FAILED, STATUS_SUCCEEDED)
 
+
+@dataclass(frozen=True)
+class _BackendCancellation:
+    error: asyncio.CancelledError
+
+
+def _call_backend(fn: Callable, *args: Any, **kwargs: Any) -> Any:
+    # A cancellation raised in the backend thread is data; cancellation of the
+    # asyncio worker itself must still interrupt the await normally.
+    try:
+        return fn(*args, **kwargs)
+    except asyncio.CancelledError as exc:
+        return _BackendCancellation(exc)
+
+
 __all__ = [
     "ASYNC_LLM_SAMPLER_CONTROLLER_SCHEMA",
     "ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA",
@@ -698,8 +713,12 @@ class AsyncLLMSamplerController:
             response: str | None = None
             backend_idx: int | None = None
             try:
-                value = await asyncio.to_thread(llm.generate, request.prompt, role=request.role)
-                if (
+                value = await asyncio.to_thread(
+                    _call_backend, llm.generate, request.prompt, role=request.role
+                )
+                if isinstance(value, _BackendCancellation):
+                    attempt_error = value.error
+                elif (
                     not isinstance(value, tuple)
                     or len(value) != 2
                     or not isinstance(value[0], str)
@@ -707,7 +726,8 @@ class AsyncLLMSamplerController:
                     or not isinstance(value[1], int)
                 ):
                     raise TypeError("LLM generate must return (text, backend_index)")
-                response, backend_idx = value
+                else:
+                    response, backend_idx = value
             except asyncio.CancelledError:
                 raise
             except BaseException as exc:  # recorded; non-Exception re-raised by collect
@@ -1043,8 +1063,13 @@ class AsyncLLMSamplerController:
         try:
             if callable(recorder):
                 event = await asyncio.to_thread(
-                    recorder, item.task["backend_idx"], item.reward, item.task["call_id"]
+                    _call_backend, recorder, item.task["backend_idx"], item.reward,
+                    item.task["call_id"],
                 )
+                if isinstance(event, _BackendCancellation):
+                    if not item.future.done():
+                        item.future.set_exception(event.error)
+                    return
                 event = dict(event) if isinstance(event, Mapping) else None
             else:
                 event = None

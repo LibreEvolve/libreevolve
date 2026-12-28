@@ -60,9 +60,11 @@ class ControllerSamplerDispatcher:
         self._thread: threading.Thread | None = None
         self._start_lock = threading.Lock()
         self._batch_lock = threading.Lock()
+        self._close_lock = threading.RLock()
         self._entered = False
         self._closed = False
         self._final_report: dict[str, Any] | None = None
+        self._close_error: BaseException | None = None
 
     @staticmethod
     def _run_loop(loop: asyncio.AbstractEventLoop, ready: Future[None]) -> None:
@@ -173,7 +175,13 @@ class ControllerSamplerDispatcher:
 
     def close(self, *, cancel_pending: bool = False) -> dict[str, Any]:
         """Drain or cancel queued work, then stop and join the private loop."""
+        with self._close_lock:
+            return self._close(cancel_pending=cancel_pending)
+
+    def _close(self, *, cancel_pending: bool) -> dict[str, Any]:
         if self._closed:
+            if self._close_error is not None:
+                raise self._close_error
             return self.controller_report()
         if not self._entered:
             self.start()
@@ -182,13 +190,18 @@ class ControllerSamplerDispatcher:
             self._final_report = self._call(
                 lambda: self._controller.aclose(cancel_pending=cancel_pending)
             )
-        except BaseException:
+        except BaseException as exc:
+            self._close_error = exc
             try:
                 self._stop_loop()
             except BaseException:  # noqa: BLE001 - preserve close error
                 pass
             raise
-        self._stop_loop()
+        try:
+            self._stop_loop()
+        except BaseException as exc:
+            self._close_error = exc
+            raise
         return self.controller_report()
 
     def _stop_loop(self) -> None:
@@ -212,6 +225,10 @@ class ControllerSamplerDispatcher:
 
     def controller_report(self) -> dict[str, Any]:
         """Return controller telemetry, including terminal validation after close."""
+        with self._close_lock:
+            return self._report()
+
+    def _report(self) -> dict[str, Any]:
         if self._final_report is not None:
             return self._final_report
         if self._entered and not self._closed:

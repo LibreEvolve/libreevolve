@@ -1,4 +1,5 @@
 from concurrent.futures import Future
+import asyncio
 import threading
 
 import pytest
@@ -169,6 +170,94 @@ def test_backend_interrupt_propagates_and_stops_loop():
     assert dispatch._loop.is_closed()
     assert not dispatch._thread.is_alive()
     assert dispatch.controller_report()["validation"]["ok"]
+
+
+def test_backend_cancellation_wakes_caller_and_closes_loop():
+    cancellation = asyncio.CancelledError("backend cancelled")
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            raise cancellation
+
+    dispatch = ControllerSamplerDispatcher(Sampler, worker_count=1, queue_capacity=1)
+    with pytest.raises(asyncio.CancelledError) as caught:
+        _in_thread(lambda: dispatch.sample_all([SamplerRequest("a", "prompt")])).result(timeout=5)
+    assert caught.value is cancellation
+    assert dispatch.controller_report()["validation"]["ok"]
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+def test_backend_reward_cancellation_wakes_caller_and_closes_loop():
+    cancellation = asyncio.CancelledError("reward cancelled")
+
+    class Sampler(FakeSampler):
+        def __init__(self):
+            super().__init__(0, None, None)
+
+        def record_reward(self, backend_idx, reward, call_id):
+            raise cancellation
+
+    dispatch = ControllerSamplerDispatcher(Sampler, worker_count=1, queue_capacity=1)
+    outcome = dispatch.sample_all([SamplerRequest("a", "prompt")])[0]
+    with pytest.raises(asyncio.CancelledError) as caught:
+        _in_thread(lambda: dispatch.record_reward(outcome.task_id, 1)).result(timeout=5)
+    assert caught.value is cancellation
+    assert dispatch.controller_report()["validation"]["ok"]
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+@pytest.mark.parametrize("fail_close", [False, True])
+def test_concurrent_close_waits_for_same_shutdown(monkeypatch, fail_close):
+    entered = threading.Event()
+    release = threading.Event()
+    closing = threading.Event()
+    failure = RuntimeError("shutdown failed")
+
+    class Sampler:
+        def generate(self, prompt, *, role):
+            entered.set()
+            assert release.wait(timeout=5)
+            return prompt, 0
+
+    dispatch = ControllerSamplerDispatcher(Sampler, worker_count=1, queue_capacity=1)
+    dispatch.start()
+    dispatch._call(lambda: dispatch._controller.submit(SamplerRequest("a", "prompt")))
+    assert entered.wait(timeout=5)
+    original_close = dispatch._controller.aclose
+
+    async def close(**kwargs):
+        closing.set()
+        report = await original_close(**kwargs)
+        if fail_close:
+            raise failure
+        return report
+
+    monkeypatch.setattr(dispatch._controller, "aclose", close)
+    first = _in_thread(lambda: dispatch.close(cancel_pending=True))
+    try:
+        assert closing.wait(timeout=5)
+        second = _in_thread(dispatch.close)
+        report = _in_thread(dispatch.controller_report)
+        assert not first.done()
+        with pytest.raises(TimeoutError):
+            second.result(timeout=0.1)
+        with pytest.raises(TimeoutError):
+            report.result(timeout=0.1)
+    finally:
+        release.set()
+    if fail_close:
+        for result in (first, second):
+            with pytest.raises(RuntimeError) as caught:
+                result.result(timeout=5)
+            assert caught.value is failure
+    else:
+        assert first.result(timeout=5) == second.result(timeout=5)
+        assert first.result()["validation"]["ok"]
+    assert report.result(timeout=5)["validation"]["ok"]
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
 
 
 

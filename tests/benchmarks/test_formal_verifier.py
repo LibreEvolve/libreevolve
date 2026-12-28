@@ -66,6 +66,17 @@ def test_invalid_expressions_and_cap():
             bitvector_equivalent(x, x, ("x",), 4, work_cap=cap)
 
 
+def test_sympy_work_cap_only_limits_witness_search():
+    pytest.importorskip("sympy")
+    square = [(1, (2,))]
+    for right, expected in [(square, "equivalent"), ([], "inconclusive")]:
+        result = polynomial_equivalent(
+            square, right, ("x",), backend="symbolic", work_cap=1
+        )
+        assert result.method == "sympy"
+        assert result.status == expected
+
+
 def test_optional_symbolic_modes():
     pytest.importorskip("sympy")
     pytest.importorskip("z3")
@@ -132,12 +143,13 @@ def test_symbolic_unknown_is_inconclusive(monkeypatch):
 
     class UnknownSolver:
         def set(self, **kwargs):
-            pass
+            self.timeout = kwargs["timeout"]
 
         def add(self, *args):
             pass
 
         def check(self):
+            assert self.timeout == 1000
             return z3.unknown
 
     monkeypatch.setattr(z3, "Solver", UnknownSolver)

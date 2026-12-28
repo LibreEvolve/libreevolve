@@ -6,9 +6,13 @@ variable order. Bit-vector expressions are tuples: ("var", name),
 operation is add, sub, mul, and, or, or xor. All bit-vector values share the
 explicit width and wrap modulo 2**width. No strings are evaluated as code.
 
-The work cap bounds assignments visited by the offline search. Symbolic solvers
-have a separate timeout and can return inconclusive. Results prove only the
-supplied expressions, not benchmark admission or candidate correctness.
+The work cap limits assignments in exhaustive bit-vector searches and
+polynomial witness searches. SymPy expansion has no timeout and runs before
+the witness search. Only Z3 queries have a timeout (one second per solver
+check). A timeout yields an inconclusive result.
+
+Results apply only to the supplied expressions. They do not establish
+benchmark admission or candidate correctness.
 """
 
 from collections.abc import Sequence
@@ -72,7 +76,11 @@ def polynomial_equivalent(
     work_cap: int = MAX_WORK,
     backend: str = "auto",
 ) -> VerificationResult:
-    """Compare integer polynomial coefficients and find a bounded witness."""
+    """Compare integer polynomial coefficients and find a bounded witness.
+
+    With backend="symbolic", SymPy expands the difference without a timeout.
+    work_cap limits only the subsequent search for a counterexample.
+    """
     variables = _options(variables, work_cap, backend)
     a, b = _polynomial(left, len(variables)), _polynomial(right, len(variables))
     method = "coefficients"

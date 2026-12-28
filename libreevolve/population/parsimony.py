@@ -48,11 +48,13 @@ def measure_program_size(program: Program) -> ProgramSize | None:
     nodes = lines = 0
     try:
         for source in sources:
+            source = source.replace("\r\n", "\n").replace("\r", "\n")
             tree = ast.parse(source)
             for _ in ast.walk(tree):
                 nodes += 1
                 if nodes > MAX_AST_NODES:
                     return None
+            compile(tree, "<workspace>", "exec", dont_inherit=True)
             physical_lines = source.split("\n")
             comment_only = set()
             for token in tokenize.generate_tokens(io.StringIO(source).readline):

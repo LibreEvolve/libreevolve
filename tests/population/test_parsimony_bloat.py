@@ -50,12 +50,23 @@ def test_order_python_files_and_ignore_assets():
 @pytest.mark.parametrize("files,primary", [
     ({"main.py": "def broken(:\n"}, "main.py"),
     ({"main.py": "x = 1\n", "bad.py": "x = (\n"}, "main.py"),
+    ({"main.py": "x = 1\n", "bad.py": "return 1\n"}, "main.py"),
     ({"main.py": "# only a comment\n"}, "main.py"),
     ({"main.txt": "x = 1\n"}, "main.txt"),
     ({"main.py": "x = '\x00'\n"}, "main.py"),
 ])
 def test_unavailable_for_missing_or_invalid_python(files, primary):
     assert measure_program_size(Program(files=files, primary_file=primary)) is None
+
+
+def test_equivalent_physical_line_endings():
+    results = [
+        measure_program_size(Program(code=ending.join(["x=1", "# comment", "y=2", ""])))
+        for ending in ("\n", "\r\n", "\r")
+    ]
+    assert results[0] is not None
+    assert results[0].effective_lines == 2
+    assert results[0] == results[1] == results[2]
 
 
 def test_bounded_failure_and_no_partial_result(monkeypatch):

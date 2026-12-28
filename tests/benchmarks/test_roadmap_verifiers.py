@@ -24,6 +24,7 @@ def test_standalone_tools_have_separate_roadmap_entries() -> None:
     for name in (
         "the standalone Schur partition checker",
         "the offline register-allocation scoring kernel",
+        "the standalone DNA consensus scorer",
         "opt-in offline bin-packing distribution comparisons",
         "the offline FHE NTT scheduling microbenchmark",
     ):

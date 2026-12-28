@@ -106,6 +106,29 @@ def test_numpy_values_and_scalar_arrays():
             solve_metric_tsp(2, edges)
 
 
+def test_fraction_with_numpy_integer_components():
+    weight = Fraction(np.int64(1), np.int64(2))
+    result = solve_metric_tsp(2, [(0, 1, weight)])
+    assert result.cost == 1
+    assert type(result.edges[0][2].numerator) is int
+    assert type(result.edges[0][2].denominator) is int
+
+
+@pytest.mark.parametrize('value', [np.datetime64(1, 'ns'), np.timedelta64(1, 'ns')])
+@pytest.mark.parametrize('position', [0, 1, 2])
+def test_numpy_temporal_scalars_rejected(value, position):
+    edge = [0, 1, 1]
+    edge[position] = value
+    with pytest.raises(MetricTSPInputError):
+        solve_metric_tsp(2, [edge])
+
+
+@pytest.mark.parametrize('value', [np.datetime64(2, 'ns'), np.timedelta64(2, 'ns')])
+def test_numpy_temporal_vertex_count_rejected(value):
+    with pytest.raises(MetricTSPInputError):
+        solve_metric_tsp(value, [(0, 1)])
+
+
 @pytest.mark.parametrize('weight', [
     '1e301', '1e-301', '1E+10000000000', '1e-10000000000',
     ' ' * 257 + '1', '1' * 257,

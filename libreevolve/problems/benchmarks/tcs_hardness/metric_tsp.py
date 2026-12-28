@@ -53,6 +53,8 @@ def _bounded_items(value: object, limit: int, where: str) -> Iterator[object]:
     for index, item in enumerate(islice(value, limit + 1)):
         if index == limit:
             raise MetricTSPInputError(f"{where} exceeds the limit of {limit}")
+        if isinstance(item, (np.datetime64, np.timedelta64)):
+            raise MetricTSPInputError(f"{where}[{index}] must not be a date or duration")
         yield item.item() if isinstance(item, np.generic) else item
 
 
@@ -73,6 +75,7 @@ def _bounded_weight(value: object, where: str) -> Fraction:
     if isinstance(value, numbers.Integral) and int(value).bit_length() > MAX_WEIGHT_BITS:
         raise MetricTSPInputError(f"{where}: weight numerator is too large")
     weight = _parse_rational(value, where)
+    weight = Fraction(int(weight.numerator), int(weight.denominator))
     if (weight.numerator.bit_length() > MAX_WEIGHT_BITS
             or weight.denominator.bit_length() > MAX_WEIGHT_BITS):
         raise MetricTSPInputError(f"{where}: weight numerator or denominator is too large")
@@ -87,6 +90,8 @@ def solve_metric_tsp(n: object, edges: object) -> MetricTour:
     rejected. The dynamic program takes O(n^2 2^n) states/transitions.
     """
     try:
+        if isinstance(n, (np.datetime64, np.timedelta64)):
+            raise MetricTSPInputError("n must be an integer")
         count = _as_int(n, "n")
         if not 2 <= count <= MAX_VERTICES:
             raise MetricTSPInputError(f"n must be between 2 and {MAX_VERTICES}")

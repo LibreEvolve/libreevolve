@@ -149,6 +149,13 @@ def test_entropy_counts_all_cells_and_extreme_finite_counts():
     assert 0 <= result["evidence"]["entropy"] <= 1
 
 
+def test_uniform_occupancy_entropy_stays_within_bounds():
+    result = advise(observations((1, 1), [1, 1, 1, 1, 1]), settings())
+    entropy = result["evidence"]["entropy"]
+    assert 0 <= entropy <= 1
+    assert entropy == pytest.approx(1)
+
+
 def test_large_archive_at_collapse_threshold_is_order_independent():
     # Half the mass is in one cell, giving entropy log(400000) / 2.
     counts = [100_000] + [1] * 100_000 + [0] * 299_999

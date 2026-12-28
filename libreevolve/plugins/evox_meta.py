@@ -119,6 +119,7 @@ def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 
         entropy = (0.0 if len(counts) == 1 else
                    -math.fsum((n / total) * math.log(n / total) for n in scaled if n > 0)
                    / math.log(len(counts)))
+        entropy = min(1.0, max(0.0, entropy))
     collapsed = (entropy is not None and entropy < 0.5
                  and not math.isclose(entropy, 0.5, rel_tol=0.0, abs_tol=1e-12))
     evidence = {"window": window, "observations": len(recent),

@@ -420,6 +420,7 @@ class BoundedEvaluationCoordinator:
         if (
             isinstance(receipt.sequence, bool)
             or not isinstance(receipt.sequence, int)
+            or not isinstance(receipt.status, str)
             or receipt.status not in _RECEIPT_STATUSES
             or not isinstance(receipt.worker_id, str)
             or not receipt.worker_id

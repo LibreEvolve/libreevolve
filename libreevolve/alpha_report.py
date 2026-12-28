@@ -172,7 +172,7 @@ def _verify(code: bytes, validator: bytes, entrypoint: str) -> dict:
                 containment = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
                                if os.name == "nt" else {"start_new_session": True})
                 process = subprocess.Popen(
-                    [sys.executable, "-I", str(Path(__file__).with_name("alpha_verify_worker.py"))],
+                    [sys.executable, "-I", "-B", str(Path(__file__).with_name("alpha_verify_worker.py"))],
                     stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     cwd=temp, shell=False, env=env, **containment,
                 )

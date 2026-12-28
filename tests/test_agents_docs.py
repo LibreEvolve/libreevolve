@@ -79,9 +79,10 @@ def test_every_shipped_backend_and_example_is_listed_as_available_today():
         assert f"`{name}`" in available, name
 
 
-def test_roadmap_overview_lists_hint_diagnostics_and_cyclic_scorer():
+def test_roadmap_overview_lists_hint_diagnostics_steering_and_cyclic_scorer():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     assert "[synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)" in available
+    assert "`core/human_steering.py`" in available
     assert "`cyclic_difference_set`" in available
 
 
@@ -97,11 +98,13 @@ def test_synthetic_hint_diagnostics_are_listed_as_available_today():
         assert limit in text
 
 
-def test_plugin_roadmap_preserves_both_diagnostics_and_admission_replay():
+def test_plugin_roadmap_preserves_diagnostics_and_standalone_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
     available = " ".join(plugins.split("- Planned:", 1)[0].split())
     assert "`GZeroCoevolutionPlugin`" in available
+    assert "libreevolve/plugins/ttt_discover.py" in available
+    assert "libreevolve/plugins/coral_kb.py" in available
     assert "fictional duplicate-admission replay" in available
     assert "not a plugin adapter" in available
     assert "no registry activation" in available

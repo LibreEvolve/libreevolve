@@ -461,3 +461,25 @@ def test_cli_inventory_walk_recursion_error(run, tmp_path, monkeypatch, capsys, 
     assert captured.out == ''
     assert captured.err == 'Unable to inventory run files\n'
     assert not receipt.exists()
+
+
+def test_run_commands_and_release_comparison_share_cli(run, tmp_path, monkeypatch, capsys):
+    receipt = tmp_path / 'receipt.json'
+    for action in ('run-inventory', 'run-verify'):
+        monkeypatch.setattr(sys, 'argv', ['provenance', action, str(run), str(receipt)])
+        assert provenance.main() == 0
+
+    calls = []
+    def load(root, dist, epoch):
+        calls.append((root, dist, epoch))
+        return dist
+
+    monkeypatch.setattr(provenance, '_load_and_verify_directory', load)
+    monkeypatch.setattr(provenance, 'compare_release_artifact_provenance',
+                        lambda first, second, epoch: {'match': first == second})
+    monkeypatch.setattr(sys, 'argv', ['provenance', '--root', str(tmp_path),
+                                    '--dist', 'first', '--compare-dist', 'second',
+                                    '--source-date-epoch', '123'])
+    assert provenance.main() == 1
+    assert calls == [(tmp_path, 'first', 123), (tmp_path, 'second', 123)]
+    assert '"match": false' in capsys.readouterr().out

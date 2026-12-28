@@ -1,4 +1,6 @@
 """Offline tests for the synthetic portfolio scoring layer."""
+from itertools import permutations
+
 import numpy as np
 import pytest
 
@@ -35,6 +37,13 @@ def test_fractional_tail_with_ties_and_small_samples():
     assert empirical_cvar([0.1]) == pytest.approx(-0.1)
 
 
+def test_fractional_tail_cancels_exactly():
+    # The worst loss cancels one tenth of the next loss.
+    returns = np.array([-1e16] + [1e17] * 21)
+    assert empirical_cvar(returns) == 0.0
+    assert score_allocation([1], [0], returns[:, None], [1], 0) == 0.0
+
+
 def test_inverse_volatility_fixture_beats_equal_weights():
     scenarios = np.array([[-0.20, -0.02], [0.20, 0.02]] * 20)
     expected = [0.01, 0.01]
@@ -44,6 +53,18 @@ def test_inverse_volatility_fixture_beats_equal_weights():
         equal, expected, scenarios, equal, 1
     )
     assert score_allocation(equal, expected, scenarios, equal, 0) == pytest.approx(-0.10)
+
+
+def test_turnover_cap_is_inclusive_in_every_asset_order():
+    current = np.array([0.75, 0.03, 0.03, 0.03, 0.16])
+    previous = np.array([1, 0, 0, 0, 0])
+    below = np.nextafter(0.5, 0.0)
+    for order in permutations(range(5)):
+        weights = current[list(order)]
+        prior = previous[list(order)]
+        validate_allocation(weights, 5, prior, 0.5)
+        with pytest.raises(ValueError, match="turnover"):
+            validate_allocation(weights, 5, prior, below)
 
 
 def test_turnover_and_simplex_boundaries():

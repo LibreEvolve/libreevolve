@@ -86,7 +86,7 @@ def validate_allocation(
 
     current = allocation(weights, "weights")
     previous = allocation(prev_weights, "prev_weights")
-    if float(np.sum(np.abs(current - previous))) > turnover_limit:
+    if math.fsum(np.abs(current - previous)) > turnover_limit:
         raise ValueError("turnover limit exceeded")
     return current
 
@@ -103,17 +103,16 @@ def empirical_cvar(portfolio_returns: object) -> float:
     if returns.ndim != 1 or returns.size == 0:
         raise ValueError("portfolio_returns must be a nonempty vector")
     losses = np.sort(-returns)[::-1]
-    tail_size = returns.size / 20.0
-    whole = int(tail_size)
-    fraction = tail_size - whole
-    tail = losses[:whole + bool(fraction)]
+    # Count the 5% tail in twentieths to keep the fractional weight exact.
+    whole, remainder = divmod(returns.size, 20)
+    tail = losses[:whole + bool(remainder)]
     scale = float(np.max(np.abs(tail)))
     if scale == 0:
         return 0.0
-    terms = [float(loss) / scale for loss in losses[:whole]]
-    if fraction:
-        terms.append(fraction * (float(losses[whole]) / scale))
-    mean = math.fsum(terms) / tail_size
+    terms = [20 * (float(loss) / scale) for loss in losses[:whole]]
+    if remainder:
+        terms.append(remainder * (float(losses[whole]) / scale))
+    mean = math.fsum(terms) / returns.size
     # Rounding can put the normalized mean just outside its mathematical range.
     return max(-1.0, min(1.0, mean)) * scale
 

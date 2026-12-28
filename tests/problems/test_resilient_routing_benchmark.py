@@ -1,4 +1,6 @@
+import math
 import random
+from fractions import Fraction
 
 import pytest
 
@@ -125,3 +127,38 @@ def test_no_failures_and_repeated_or_wrong_way_paths():
     assert result.worst_throughput == 0
     with pytest.raises(ValueError):
         evaluate_state(diamond(), (Allocation('d', ('sa', 'sa', 'sa', 'at'), 8),))
+
+
+@pytest.mark.parametrize('units', [1, 3])
+def test_equal_cost_conserves_subnormal_demand_after_either_failure(units):
+    unit = math.ulp(0.0)
+    amount = units * unit
+    net = Network((Link('a', 's', 't', 1), Link('b', 's', 't', 1)),
+                  (Demand('d', 's', 't', amount),))
+    result = evaluate(net, equal_cost)
+    assert result.normal.delivered_throughput == amount
+    assert {failed: state.delivered_throughput for failed, state in result.scenarios} == {
+        frozenset({'a'}): amount, frozenset({'b'}): amount,
+    }
+    expected = (Allocation('d', ('a',), ((units + 1) // 2) * unit),)
+    if units == 3:
+        expected += (Allocation('d', ('b',), unit),)
+    assert equal_cost(net, frozenset()) == expected
+
+
+def test_equal_cost_distributes_rounding_remainder_for_normal_demand():
+    net = Network(tuple(Link(name, 's', 't', 1) for name in 'abc'),
+                  (Demand('d', 's', 't', 1.0),))
+    shares = [a.amount for a in equal_cost(net, frozenset())]
+    assert sum(map(Fraction, shares)) == 1
+    assert max(shares) - min(shares) == math.ulp(1 / 3)
+
+
+def test_zero_shares_still_count_toward_path_limit(monkeypatch):
+    from libreevolve.problems.benchmarks import resilient_routing
+
+    monkeypatch.setattr(resilient_routing, 'MAX_PATHS', 3)
+    net = Network((Link('a', 's', 't', 1), Link('b', 's', 't', 1)),
+                  tuple(Demand(name, 's', 't', math.ulp(0.0)) for name in 'xy'))
+    with pytest.raises(ValueError, match='too many shortest paths'):
+        equal_cost(net, frozenset())

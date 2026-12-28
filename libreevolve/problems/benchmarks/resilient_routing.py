@@ -127,6 +127,7 @@ def equal_cost(network: Network, failed: frozenset[str]) -> tuple[Allocation, ..
     """Split demand equally among all shortest live paths (at most MAX_PATHS)."""
     graph = _graph(network, failed)
     result: list[Allocation] = []
+    path_count = 0
     for demand in network.demands:
         distance = _distances(graph, demand.target)
         if demand.source not in distance:
@@ -136,7 +137,7 @@ def equal_cost(network: Network, failed: frozenset[str]) -> tuple[Allocation, ..
         def visit(node: str, path: tuple[str, ...]) -> None:
             if node == demand.target:
                 paths.append(path)
-                if len(paths) + len(result) > MAX_PATHS:
+                if len(paths) + path_count > MAX_PATHS:
                     raise ValueError('too many shortest paths')
                 return
             for neighbor, name in graph.get(node, []):
@@ -144,7 +145,16 @@ def equal_cost(network: Network, failed: frozenset[str]) -> tuple[Allocation, ..
                     visit(neighbor, path + (name,))
 
         visit(demand.source, ())
-        result.extend(Allocation(demand.name, path, demand.amount / len(paths)) for path in paths)
+        path_count += len(paths)
+        # The demand is an exact multiple of the float spacing at the
+        # share size. Split those units, giving earlier paths the extras.
+        amount = float(demand.amount)
+        unit = math.ulp(amount / len(paths))
+        share, extra = divmod(int(amount / unit), len(paths))
+        for index, path in enumerate(paths):
+            units = share + (index < extra)
+            if units:
+                result.append(Allocation(demand.name, path, units * unit))
     return tuple(result)
 
 

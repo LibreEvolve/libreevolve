@@ -408,6 +408,10 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  The Erdős overlap task includes a half-height seed and an exact verifier for
+  bounded equal-width rational steps; load it by path at
+  `libreevolve/problems/benchmarks/erdos_overlap`. It does not reproduce a
+  reported bound.
   A bounded standalone Hadamard verifier checks integer signs, exact
   orthogonality, off-diagonal penalty, and the skew condition.
   An offline three-tier storage simulator scores caller-supplied synthetic traces;

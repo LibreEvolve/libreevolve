@@ -44,11 +44,21 @@ def test_status_counts(audit: dict[str, Any]) -> None:
     report = suite.check_audit(audit, REPO_ROOT)
     assert report.status_counts == {
         "bundled_verified": 1,
-        "verifier_only": 7,
-        "contract_only": 53,
+        "verifier_only": 8,
+        "contract_only": 52,
         "not_attempted": 6,
     }
     assert sum(report.status_counts.values()) == 67
+
+
+def test_readme_counts_match_audit(audit: dict[str, Any]) -> None:
+    readme = (suite.AUDIT_DIR / "README.md").read_text(encoding="utf-8")
+    counts = {
+        line.split("|")[1].strip(" `"): int(line.split("|")[-2])
+        for line in readme.splitlines()
+        if line.startswith("| `")
+    }
+    assert counts == suite.check_audit(audit, REPO_ROOT).status_counts
 
 
 def test_only_tested_verifiers_back_verified_statuses(audit: dict[str, Any]) -> None:
@@ -58,7 +68,7 @@ def test_only_tested_verifiers_back_verified_statuses(audit: dict[str, Any]) -> 
         if p["libreevolve"]["status"] in ("bundled_verified", "verifier_only")
     }
     assert set(linked) == {
-        "ae-math-08", "ae-math-13", "ae-math-34", "ae-math-35",
+        "ae-math-05", "ae-math-08", "ae-math-13", "ae-math-34", "ae-math-35",
         "ae-math-36", "ae-math-44", "ae-math-48", "ae-math-49",
     }
     assert linked["ae-math-13"]["benchmark"] is None
@@ -114,6 +124,34 @@ def test_every_linked_verifier_passes_its_smoke_check(audit: dict[str, Any]) -> 
     assert results and all(results.values()), results
     named = {v for p in audit["problems"] for v in p["libreevolve"]["verifiers"]}
     assert named == set(results) <= set(suite.SMOKE_CHECKS)
+
+
+def test_overlap_is_loadable_by_path_without_cli_registration(audit: dict[str, Any]) -> None:
+    from libreevolve.cli_benchmarks import benchmark_names
+    from libreevolve.problems.loader import load_problem
+
+    entry = _problem(audit, "ae-math-05")["libreevolve"]
+    path = "libreevolve/problems/benchmarks/erdos_overlap"
+    assert entry["status"] == "verifier_only"
+    assert entry["problem_dir"] is None and entry["benchmark"] is None
+    assert "erdos_overlap" not in benchmark_names()
+    assert path in entry["scope"]
+    assert load_problem(REPO_ROOT / path).initial_workspaces
+
+
+@pytest.mark.parametrize("field", ["problem_dir", "benchmark"])
+def test_verifier_only_requires_null_registration_fields(audit: dict[str, Any], field: str) -> None:
+    data = copy.deepcopy(audit)
+    _problem(data, "ae-math-05")["libreevolve"][field] = "erdos_overlap"
+    report = suite.check_audit(data, REPO_ROOT)
+    assert any("problem_dir and benchmark must be null" in issue for issue in report.issues)
+
+
+def test_overlap_smoke_check_uses_the_seed(monkeypatch) -> None:
+    from libreevolve.problems.benchmarks.erdos_overlap.initial_programs import seed
+
+    monkeypatch.setattr(seed, "construct", lambda: [(1, 1), (0, 1)])
+    assert not suite._smoke_erdos_overlap()
 
 
 def test_smoke_checks_are_deterministic() -> None:

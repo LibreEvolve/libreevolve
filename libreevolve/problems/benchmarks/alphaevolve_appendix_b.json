@@ -106,12 +106,12 @@
     },
     {
       "family_id": "erdos_minimum_overlap",
-      "local_status": "planned",
+      "local_status": "verifier_only",
       "rows": [
         {
           "direction": "minimize",
           "local_benchmark": null,
-          "local_verifier": null,
+          "local_verifier": "libreevolve.problems.benchmarks.erdos_overlap.validate:maximum_overlap",
           "parameters": {},
           "prior": {
             "precision": 6,

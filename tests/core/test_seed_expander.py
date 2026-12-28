@@ -1,0 +1,178 @@
+import asyncio
+import hashlib
+
+import pytest
+
+from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, CandidateWorkspace
+from libreevolve.core.database import _normalize_seed_idea_metadata
+from libreevolve.core.evaluation_operation import canonical_workspace_sha256
+from libreevolve.core.seed_policy import validate_seed_idea_origins
+from libreevolve.core.seed_expander import Proposal, expand_initial_seeds
+
+
+def test_order_rejections_and_seed_preserved():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    before = seed.to_dict()
+    digest = canonical_workspace_sha256(seed)
+    script = iter([
+        Proposal("x = 2\n", "full"),
+        Proposal("x = 2\n", "full"),
+        Proposal("x = 1\n", "full"),
+        Proposal("not a diff", "diff"),
+        Proposal("x = 3\n", "full"),
+    ])
+    calls = []
+
+    def propose(workspace, attempt):
+        calls.append((workspace.code, attempt))
+        workspace.files["main.py"] = "callback changed its copy\n"
+        return next(script)
+
+    result = expand_initial_seeds(seed, 2, 9, propose)
+    assert [item.workspace.code for item in result.variants] == ["x = 2\n", "x = 3\n"]
+    origins = [item.seed_idea_origin for item in result.variants]
+    assert origins == ["simple_baseline", "simple_baseline"]
+    assert validate_seed_idea_origins(origins) == origins
+    for item in result.variants:
+        source = {"seed_idea_origin": item.seed_idea_origin,
+                  "seed_contribution_roles": item.seed_contribution_roles}
+        normalized = {}
+        _normalize_seed_idea_metadata("seed", source, normalized)
+        assert normalized == source
+        assert item.seed_contribution_roles == ["automated_baseline_generator"]
+    assert result.rejections == {"invalid": 1, "unchanged": 1, "duplicate": 1}
+    assert result.attempts == 5
+    assert result.stop_reason == "batch_full"
+    assert calls == [("x = 1\n", i) for i in range(1, 6)]
+    assert seed.to_dict() == before
+    assert canonical_workspace_sha256(seed) == digest == result.seed_digest
+
+
+def test_attempt_limit_and_budget_produce_deterministic_partial_results():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+
+    def run(limit, budget):
+        proposals = iter([Proposal("x = 2\n", "full"), Proposal("x = 2\n", "full"), None])
+        return expand_initial_seeds(seed, 3, limit, lambda _seed, _attempt: next(proposals))
+
+    partial = run(2, None)
+    assert partial == run(2, None)
+    assert partial.stop_reason == "attempt_limit"
+    assert partial.attempts == 2
+    assert partial.rejections == {"invalid": 0, "unchanged": 0, "duplicate": 1}
+    exhausted = run(5, None)
+    assert exhausted.stop_reason == "budget_exhausted"
+    assert exhausted.attempts == 3
+    assert [item.workspace.code for item in exhausted.variants] == ["x = 2\n"]
+
+
+def test_edit_validation_and_unchanged_seed_identity():
+    seed = CandidateWorkspace.from_code("outside = 1\n# EVOLVE-BLOCK-START\nx = 1\n# EVOLVE-BLOCK-END\n")
+    script = iter([
+        Proposal("<<<<<<< SEARCH\noutside = 1\n=======\noutside = 2\n>>>>>>> REPLACE", "diff"),
+        Proposal("x = 2", "full"),
+    ])
+    result = expand_initial_seeds(seed, 1, 2, lambda *_: next(script))
+    assert result.rejections["invalid"] == 1
+    assert result.variants[0].workspace.code.startswith("outside = 1\n")
+
+
+def test_zero_bounds_and_bad_arguments():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    def forbidden(*_):
+        pytest.fail("callback should not be called")
+    assert expand_initial_seeds(seed, 0, 3, forbidden).stop_reason == "batch_full"
+    assert expand_initial_seeds(seed, 2, 0, forbidden).stop_reason == "attempt_limit"
+    for requested, limit in [(-1, 1), (1, -1), (True, 1), (1, 1.5)]:
+        with pytest.raises(ValueError):
+            expand_initial_seeds(seed, requested, limit, forbidden)
+
+
+def test_cancellation_and_callback_errors_propagate_without_mutating_seed():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    for error in (asyncio.CancelledError(), RuntimeError("failure")):
+        def fail(workspace, _attempt):
+            workspace.files.clear()
+            raise error
+        with pytest.raises(type(error)):
+            expand_initial_seeds(seed, 1, 1, fail)
+        assert seed.code == "x = 1\n"
+
+
+def test_editable_paths_and_malformed_proposals_are_rejected():
+    seed = CandidateWorkspace({"main.py": "x = 1\n", "helper.py": "y = 1\n"})
+    proposals = iter([
+        object(),
+        Proposal("<<<FILE helper.py\ny = 2\n>>>FILE\n", "full"),
+        Proposal("x = 2\n", "full"),
+    ])
+    result = expand_initial_seeds(
+        seed, 1, 3, lambda *_: next(proposals), editable_paths={"main.py"}
+    )
+    assert result.rejections == {"invalid": 2, "unchanged": 0, "duplicate": 0}
+    assert result.variants[0].workspace.files == {"main.py": "x = 2\n", "helper.py": "y = 1\n"}
+    assert seed.files == {"main.py": "x = 1\n", "helper.py": "y = 1\n"}
+
+
+def test_oversized_primary_replacement_is_rejected_and_batch_continues():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    proposals = iter([
+        Proposal("x" * (DEFAULT_MAX_CANDIDATE_FILE_CHARS + 1), "full"),
+        Proposal("x = 2\n", "full"),
+    ])
+    result = expand_initial_seeds(seed, 1, 2, lambda *_: next(proposals))
+    assert result.rejections == {"invalid": 1, "unchanged": 0, "duplicate": 0}
+    assert result.variants[0].workspace.code == "x = 2\n"
+    assert seed.code == "x = 1\n"
+
+
+@pytest.mark.parametrize("mode", ["typo", None, []])
+def test_topology_proposals_with_invalid_modes_are_rejected(mode):
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    proposal = Proposal("<<<FILE CREATE extra.py\ny = 2\n>>>FILE", mode)
+    result = expand_initial_seeds(seed, 1, 1, lambda *_: proposal)
+    assert result.rejections == {"invalid": 1, "unchanged": 0, "duplicate": 0}
+    assert not result.variants
+    assert seed.files == {"main.py": "x = 1\n"}
+
+
+def test_unchanged_file_section_is_counted_as_unchanged():
+    seed = CandidateWorkspace({"main.py": "x = 1\n", "empty.py": ""})
+    proposal = Proposal("<<<FILE empty.py\n>>>FILE", "full")
+    result = expand_initial_seeds(seed, 1, 1, lambda *_: proposal)
+    assert result.rejections == {"invalid": 0, "unchanged": 1, "duplicate": 0}
+    assert not result.variants
+
+
+@pytest.mark.parametrize("rejection", ["unchanged", "duplicate"])
+def test_identical_binary_replacement_does_not_fill_batch(rejection):
+    seed = CandidateWorkspace(
+        files={"main.py": "x = 1\n"},
+        static_files=[{
+            "path": "fixture.bin",
+            "kind": "binary",
+            "sha256": hashlib.sha256(b"old").hexdigest(),
+            "bytes": 3,
+            "source_kind": "direct_workspace_record",
+            "mutation_policy": "llm_editable",
+            "content_b64": "b2xk",
+        }],
+    )
+    digest = canonical_workspace_sha256(seed)
+    text_edit = "<<<FILE main.py\nx = 2\n>>>FILE\n"
+    same_binary = "<<<FILE STATIC fixture.bin\nb2xk\n>>>FILE"
+    new_binary = "<<<FILE STATIC fixture.bin\nbmV3\n>>>FILE"
+    if rejection == "duplicate":
+        edits = [text_edit, text_edit + same_binary, new_binary]
+    else:
+        edits = [same_binary, new_binary]
+
+    result = expand_initial_seeds(
+        seed, len(edits) - 1, len(edits), lambda _, i: Proposal(edits[i - 1], "full")
+    )
+
+    assert result.rejections[rejection] == 1
+    assert result.stop_reason == "batch_full"
+    assert result.attempts == len(edits)
+    assert result.variants[-1].workspace.static_files[0]["content_b64"] == "bmV3"
+    assert result.seed_digest == canonical_workspace_sha256(seed) == digest

@@ -5,12 +5,24 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 
 import numpy as np
 import pytest
+from packaging.requirements import Requirement
 
 from libreevolve.problems.examples.kernel_tiling import validate
 from libreevolve.problems.loader import load_problem
+
+
+def test_dev_setuptools_supports_offline_sdist_builds():
+    root = Path(__file__).resolve().parents[2]
+    metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    dev = metadata["project"]["optional-dependencies"]["dev"]
+    # The archive tests build without isolation, using the installed dev tools.
+    setuptools = next(Requirement(item) for item in dev if item.startswith("setuptools>="))
+    assert str(setuptools) in metadata["build-system"]["requires"]
+    assert "77.0.2" not in setuptools.specifier  # SPDX license metadata needs 77.0.3
 
 
 def test_sdist_contains_both_benchmark_assets(tmp_path):

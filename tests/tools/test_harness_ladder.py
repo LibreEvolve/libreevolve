@@ -175,3 +175,14 @@ def test_malformed_episode_does_not_interrupt_later_arms(with_assessment):
     assert report['interventions'] == {'count': None, 'episodes': 4, 'rate': None}
     assert assessed == (list(LEVELS[1:]) if with_assessment else [])
     assert len(report['episodes']) == 4
+
+
+@pytest.mark.parametrize('invalid', [{1: False, '1': True}, {None: False}, {True: False}])
+def test_invalid_assessment_keys_only_fail_the_affected_level(invalid):
+    def assess(level, episode):
+        return {'checks': [invalid if level == 'H0' else {'1': False}]}
+
+    report = run_ladder(arms(), lambda _: Episode(True, 1), assess=assess)
+    assert report['episodes']['H0']['outcome'] == 'unverified_success'
+    assert report['post_run_assessment']['H0'] == {'error': 'assessment failed'}
+    assert report['post_run_assessment']['H1'] == {'checks': [{'1': False}]}

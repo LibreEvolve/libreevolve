@@ -36,6 +36,24 @@ class Episode:
     unsafe: bool = False
 
 
+def _validate_object_keys(data: Any) -> None:
+    # JSON otherwise silently converts non-string keys, possibly colliding.
+    pending = [data]
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if isinstance(value, (dict, list, tuple)):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            if isinstance(value, dict):
+                if any(not isinstance(key, str) for key in value):
+                    raise ValueError('object keys must be strings')
+                pending.extend(value.values())
+            else:
+                pending.extend(value)
+
+
 def _validate_arms(arms: Sequence[Arm]) -> tuple[dict[str, Arm], str]:
     if len(arms) != 4 or any(not isinstance(a, Arm) for a in arms):
         raise ValueError('exactly four arms are required')
@@ -46,24 +64,12 @@ def _validate_arms(arms: Sequence[Arm]) -> tuple[dict[str, Arm], str]:
         if type(arm.seed) is not int or type(arm.call_budget) is not int or arm.call_budget < 1:
             raise ValueError('seed and positive call budget must be integers')
     try:
-        # Canonical JSON comparison avoids Python equality treating True as 1.
-        identities = [json.dumps([a.task, a.repository, a.seed, a.call_budget],
-                                 sort_keys=True, allow_nan=False) for a in arms]
-        # JSON otherwise silently converts non-string keys, possibly colliding.
-        pending = [value for a in arms for value in (a.task, a.repository)]
-        seen = set()
-        while pending:
-            value = pending.pop()
-            if isinstance(value, (dict, list, tuple)):
-                if id(value) in seen:
-                    continue
-                seen.add(id(value))
-                if isinstance(value, dict):
-                    if any(not isinstance(key, str) for key in value):
-                        raise ValueError('object keys must be strings')
-                    pending.extend(value.values())
-                else:
-                    pending.extend(value)
+        identities = []
+        for arm in arms:
+            inputs = [arm.task, arm.repository, arm.seed, arm.call_budget]
+            _validate_object_keys(inputs)
+            # Canonical JSON comparison avoids Python equality treating True as 1.
+            identities.append(json.dumps(inputs, sort_keys=True, allow_nan=False))
     except (TypeError, ValueError) as exc:
         raise ValueError('task and repository must be JSON data') from exc
     if len(set(identities)) != 1:
@@ -103,8 +109,9 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
     only material permitted at their stated level; this is not a secrecy filter.
     Intervention rate counts interventions per attempted episode, including
     invalid episodes; if a count is unavailable the rate is unknown.
-    Task and repository are decoded from a matched JSON baseline for each arm;
-    object keys must be strings. Malformed episode fields are not assessed.
+    Task and repository are decoded from a matched JSON baseline for each arm.
+    Task, repository and assessment object keys must be strings. Invalid
+    assessments fail only for that level. Malformed episodes are not assessed.
     """
     by_level, baseline = _validate_arms(arms)
     contexts = {}
@@ -146,6 +153,7 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
         for level, episode in episodes.items():
             try:
                 value = assess(level, deepcopy(episode))
+                _validate_object_keys(value)
                 # Keep the report JSON-serializable and detach assessor-owned data.
                 assessments[level] = json.loads(json.dumps(value, allow_nan=False))
             except Exception:

@@ -17,6 +17,8 @@ on `main`.
 
 - CPU-only tiled matmul shape harness: `problems/benchmarks/kernel_shape_matrix.py` checks all output-axis divisibility quadrants and independent contraction tails against an untiled oracle, with poisoned padding and negative controls. It does not validate accelerator execution or performance.
 - Source installation from the public checkout.
+- Python-only [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)
+  with caller-supplied callbacks.
 - `core/human_steering.py` reads a bounded JSON snapshot as a standalone
   generation-boundary decision. It validates hints with a caller-provided
   held-out prompt guard and checks known, disjoint lineage IDs; rejected or
@@ -413,10 +415,17 @@ offline tests and the "Available today" lists are updated.
 
 ### 9. Optional Plugins/ThetaEvolve
 
+- Available today: Python callers can pass `GZeroCoevolutionPlugin` to
+  `evolve()` for [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics).
+  This internal Python-only hook uses caller-supplied callbacks to compare
+  labels with and without hints. It reports coverage and rejection counts
+  and leaves evaluator scores unchanged. The hook has no registry activation
+  and performs no live generation or training.
 - Available today: an explicit, standalone TTT-Discover-inspired state selector
   and entropic reward weighting helper (`libreevolve/plugins/ttt_discover.py`).
   These helpers do not register a plugin, alter default sampling, train a model,
-  or use held-out evaluation. A declaration-only
+  or use held-out evaluation.
+- Available today: a declaration-only
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
   inputs, identities, resource bounds, failure handling and review records; it
@@ -424,12 +433,10 @@ offline tests and the "Available today" lists are updated.
   [fictional duplicate-admission replay](research/thetaevolve/README.md#mock-duplicate-admission-replay)
   validates and replays pre-scored batch slots; it is not a plugin adapter or
   evidence of ThetaEvolve parity.
-  The standalone [CoralKB repository](../libreevolve/plugins/coral_kb.py)
+- Available today: the standalone [CoralKB repository](../libreevolve/plugins/coral_kb.py)
   lets islands share caller-distilled training notes in bounded, process-local
   memory. Persistence and plugin integration remain outside its scope.
-- Planned: an optional, separately installed plugin interface, including
-  ThetaEvolve-style extensions. Plugins will not be part of the default install
-  or the offline CI lane.
+- Planned: separately installed ThetaEvolve-style extensions.
 
 ### 10. Observability & Provenance
 

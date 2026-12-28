@@ -2,7 +2,10 @@
 
 Vertices are integers 0..n-1. Edges are [u, v] or [u, v, weight],
 with a default weight of one. Weight inputs use the neighboring MAX-k-CUT
-verifier's exact rational conventions (including exact binary floats).
+verifier's exact rational conventions (including exact binary floats), subject
+to the bounds below. Weight strings are at most 256 characters including
+whitespace, and scientific exponents have magnitude at most 300. Each parsed
+weight's reduced numerator and denominator have at most 2048 bits.
 The position of each edge in the returned tuple is its identity; parallel
 edges are retained even when they do not affect shortest paths.
 
@@ -14,6 +17,7 @@ This is an unconstrained metric tour oracle, not a gadget reduction verifier.
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import islice
+import numbers
 from typing import Iterable, Mapping
 
 import numpy as np
@@ -22,6 +26,9 @@ from .gadget_verifier import GadgetInputError, _as_int, _parse_rational
 
 MAX_VERTICES = 10
 MAX_EDGES = 512
+MAX_WEIGHT_STRING_LENGTH = 256
+MAX_WEIGHT_EXPONENT = 300
+MAX_WEIGHT_BITS = 2048
 
 
 class MetricTSPInputError(ValueError):
@@ -49,6 +56,29 @@ def _bounded_list(value: object, limit: int, where: str) -> list:
     return [item.item() if isinstance(item, np.generic) else item for item in items]
 
 
+def _bounded_weight(value: object, where: str) -> Fraction:
+    if isinstance(value, str):
+        if len(value) > MAX_WEIGHT_STRING_LENGTH:
+            raise MetricTSPInputError(f"{where}: weight string is too long")
+        # Check the exponent before Fraction can expand it into a power of ten.
+        exponent = value.strip().lower().rpartition('e')
+        if exponent[1]:
+            try:
+                magnitude = abs(int(exponent[2]))
+            except ValueError:
+                pass  # The rational parser reports malformed input.
+            else:
+                if magnitude > MAX_WEIGHT_EXPONENT:
+                    raise MetricTSPInputError(f"{where}: weight exponent is too large")
+    if isinstance(value, numbers.Integral) and int(value).bit_length() > MAX_WEIGHT_BITS:
+        raise MetricTSPInputError(f"{where}: weight numerator is too large")
+    weight = _parse_rational(value, where)
+    if (weight.numerator.bit_length() > MAX_WEIGHT_BITS
+            or weight.denominator.bit_length() > MAX_WEIGHT_BITS):
+        raise MetricTSPInputError(f"{where}: weight numerator or denominator is too large")
+    return weight
+
+
 def solve_metric_tsp(n: object, edges: object) -> MetricTour:
     """Validate a bounded multigraph and solve its metric-closure tour exactly.
 
@@ -72,7 +102,7 @@ def solve_metric_tsp(n: object, edges: object) -> MetricTour:
             v = _as_int(items[1], f"edges[{i}][1]")
             if not (0 <= u < count and 0 <= v < count) or u == v:
                 raise MetricTSPInputError(f"edges[{i}] has invalid endpoints")
-            weight = _parse_rational(items[2], f"edges[{i}][2]") if len(items) == 3 else Fraction(1)
+            weight = _bounded_weight(items[2], f"edges[{i}][2]") if len(items) == 3 else Fraction(1)
             if weight <= 0:
                 raise MetricTSPInputError(f"edges[{i}] weight must be positive")
             parsed.append((u, v, weight))

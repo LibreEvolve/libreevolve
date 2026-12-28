@@ -104,3 +104,22 @@ def test_numpy_values_and_scalar_arrays():
     for edges in (np.array(1), [np.array(1)]):
         with pytest.raises(MetricTSPInputError, match='must be a sequence'):
             solve_metric_tsp(2, edges)
+
+
+@pytest.mark.parametrize('weight', [
+    '1e301', '1e-301', '1E+10000000000', '1e-10000000000',
+    ' ' * 257 + '1', '1' * 257,
+    1 << 2048, Fraction(1, 1 << 2048),
+    str(1 << 2048),  # long strings are rejected before parsing
+])
+def test_weight_bounds_reject_oversized_inputs(weight):
+    with pytest.raises(MetricTSPInputError):
+        solve_metric_tsp(2, [(0, 1, weight)])
+
+
+def test_weight_bounds_accept_boundary_and_exact_values():
+    for weight in ('1e300', '1e-300', 1 << 2047,
+                   Fraction(1, 1 << 2047), 5e-324, '1_0e+2'):
+        result = solve_metric_tsp(2, [(0, 1, weight)])
+        assert result.edges[0][2] == Fraction(weight)
+        assert result.cost == 2 * Fraction(weight)

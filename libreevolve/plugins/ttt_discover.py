@@ -9,15 +9,19 @@ the paper's training or evaluation results.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from fractions import Fraction
 import math
 import sys
 from typing import Literal
 
 
-def _finite(value: object, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+_Reward = int | float | Fraction
+
+
+def _finite(value: object, name: str, *, allow_fraction: bool = False) -> _Reward:
+    allowed = _Reward if allow_fraction else (int, float)
+    if isinstance(value, bool) or not isinstance(value, allowed):
         raise ValueError(f"{name} must be a finite number")
     try:
         result = float(value)
@@ -33,14 +37,15 @@ class StateStats:
     """Immutable public reward statistics for a state, with a prior in [0, 1].
 
     Unvisited states have no reward statistics and use zero as their value.
-    Records are replaced explicitly with the result of :meth:`record`.
+    After multiple visits, the new record stores the exact mean as an integer
+    or Fraction. Pass mean_reward directly to entropic_weights() to preserve
+    differences that would be lost in a float.
     """
 
     prior: float
     visits: int = 0
-    max_reward: float | None = None
-    mean_reward: float | None = None
-    _reward_sum: Fraction = field(init=False, repr=False)
+    max_reward: _Reward | None = None
+    mean_reward: _Reward | None = None
 
     def __post_init__(self) -> None:
         prior = _finite(self.prior, "prior")
@@ -53,37 +58,29 @@ class StateStats:
         if self.visits == 0:
             if self.max_reward is not None or self.mean_reward is not None:
                 raise ValueError("unvisited states have no reward statistics")
-            object.__setattr__(self, "_reward_sum", Fraction(0))
         else:
-            maximum = _finite(self.max_reward, "max_reward")
-            mean = _finite(self.mean_reward, "mean_reward")
+            maximum = _finite(self.max_reward, "max_reward", allow_fraction=True)
+            mean = _finite(self.mean_reward, "mean_reward", allow_fraction=True)
             if mean > maximum:
                 raise ValueError("mean reward cannot exceed maximum reward")
             if self.visits == 1 and mean != maximum:
                 raise ValueError("a single reward must equal its mean and maximum")
             object.__setattr__(self, "max_reward", maximum)
             object.__setattr__(self, "mean_reward", mean)
-            object.__setattr__(self, "_reward_sum", Fraction(mean) * self.visits)
 
-    def record(self, public_reward: float) -> StateStats:
+    def record(self, public_reward: _Reward) -> StateStats:
         """Return a new record after one finite public reward observation."""
-        reward = _finite(public_reward, "public_reward")
+        reward = _finite(public_reward, "public_reward", allow_fraction=True)
         if self.visits == sys.maxsize:
             raise ValueError("visit count is at its limit")
         if not self.visits:
             return StateStats(self.prior, 1, reward, reward)
         assert self.max_reward is not None and self.mean_reward is not None
         count = self.visits + 1
-        # Preserve the exact sum across updates; round only the exposed mean.
-        total = self._reward_sum + Fraction(reward)
-        maximum = max(self.max_reward, reward)
-        # Float rounding can cross either endpoint for large integer rewards.
-        lower, upper = sorted((self.mean_reward, reward))
+        total = Fraction(self.mean_reward) * self.visits + Fraction(reward)
         exact_mean = total / count
-        mean = maximum if exact_mean == maximum else min(upper, max(lower, float(exact_mean)))
-        updated = StateStats(self.prior, count, maximum, mean)
-        object.__setattr__(updated, "_reward_sum", total)
-        return updated
+        mean = exact_mean.numerator if exact_mean.denominator == 1 else exact_mean
+        return StateStats(self.prior, count, max(self.max_reward, reward), mean)
 
 
 def _positive(a: Fraction, b: Fraction, n: int) -> bool:
@@ -123,8 +120,8 @@ def select_state(
         if not state.visits:
             q = Fraction(0)
         elif value == "mean":
-            # Distinct exact means can round to the same public float.
-            q = state._reward_sum / state.visits
+            assert state.mean_reward is not None
+            q = Fraction(state.mean_reward)
         else:
             assert state.max_reward is not None
             q = Fraction(state.max_reward)
@@ -135,7 +132,7 @@ def select_state(
     return best_id
 
 
-def entropic_weights(rewards: Sequence[float], *, temperature: float = 1.0) -> list[float]:
+def entropic_weights(rewards: Sequence[_Reward], *, temperature: float = 1.0) -> list[float]:
     """Return normalized exp((reward - max_reward)/temperature) weights.
 
     Temperature is positive and finite. Empty input yields an empty list;
@@ -145,7 +142,7 @@ def entropic_weights(rewards: Sequence[float], *, temperature: float = 1.0) -> l
     temp = Fraction(_finite(temperature, "temperature"))
     if temp <= 0:
         raise ValueError("temperature must be positive")
-    values = [_finite(reward, "reward") for reward in rewards]
+    values = [_finite(reward, "reward", allow_fraction=True) for reward in rewards]
     if not values:
         return []
     maximum = Fraction(max(values))

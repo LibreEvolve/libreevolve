@@ -1,3 +1,4 @@
+from fractions import Fraction
 import math
 import sys
 
@@ -147,7 +148,7 @@ def test_mean_keeps_small_reward_across_updates():
     state = StateStats(0.5)
     for reward in (2**54, 1, -(2**54)):
         state = state.record(reward)
-    assert state.mean_reward == 1 / 3
+    assert state.mean_reward == Fraction(1, 3)
     states = {"a": state, "b": StateStats(0.5).record(0.25)}
     assert select_state(states, c_puct=0, value="mean") == "a"
 
@@ -168,11 +169,11 @@ def test_small_exploration_bonus_at_large_reward(reverse):
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_mean_selection_distinguishes_equal_rounded_means(reverse):
+def test_mean_selection_distinguishes_means_that_round_to_the_same_float(reverse):
     first = StateStats(0.5).record(2**54)
     a = first.record(2**54)
     z = first.record(2**54 + 4)
-    assert a.mean_reward == z.mean_reward == 2**54
+    assert float(a.mean_reward) == float(z.mean_reward) == 2**54
     states = {"z": z, "a": a} if reverse else {"a": a, "z": z}
     assert select_state(states, c_puct=0, value="mean") == "z"
 
@@ -224,19 +225,29 @@ def test_repeated_integer_preserves_mean_and_uniform_weights(reward):
     assert entropic_weights([first.mean_reward, second.mean_reward]) == [0.5, 0.5]
 
 
+@pytest.mark.parametrize("midpoint", [2**54 + 2, -(2**54 + 2)])
+def test_integer_midpoint_preserves_exact_mean_and_uniform_weights(midpoint):
+    mixed = StateStats(1).record(midpoint - 1).record(midpoint + 1)
+    repeated = StateStats(1).record(midpoint).record(midpoint)
+    assert mixed.mean_reward == repeated.mean_reward == midpoint
+    assert entropic_weights([mixed.mean_reward, repeated.mean_reward]) == [0.5, 0.5]
+
+
 @pytest.mark.parametrize("first, second", [(1, 2), (2, 1)])
 def test_mixed_integer_mean_and_weights_stay_between_observations(first, second):
     base = 2**54
     state = StateStats(1).record(base + first).record(base + second)
-    assert base + 1 <= state.mean_reward <= base + 2
-    low, mixed, high = entropic_weights([base + 1, state.mean_reward, base + 2])
-    assert low <= mixed <= high
+    assert state.mean_reward == base + Fraction(3, 2)
+    weights = entropic_weights([base + 1, state.mean_reward, base + 2])
+    expected = [math.exp(-0.5), 1, math.exp(0.5)]
+    assert weights == pytest.approx([w / sum(expected) for w in expected])
+    assert StateStats(1).record(state.mean_reward).mean_reward == state.mean_reward
     assert state.record(-2 * base).mean_reward == 1
 
 
 @pytest.mark.parametrize("previous, reward", [(2, 3), (3, 2)])
-def test_rounded_mean_is_bounded_even_with_a_larger_past_maximum(previous, reward):
+def test_exact_mean_with_a_larger_past_maximum(previous, reward):
     base = 2**54
     state = StateStats(1, 2, base + 8, base + previous).record(base + reward)
-    assert base + 2 <= state.mean_reward <= base + 3
+    assert state.mean_reward == base + Fraction(2 * previous + reward, 3)
     assert state.max_reward == base + 8

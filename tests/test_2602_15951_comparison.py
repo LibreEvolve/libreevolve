@@ -3,6 +3,10 @@
 import copy
 import json
 import re
+import shutil
+import subprocess
+import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -19,6 +23,25 @@ TOPICS = {
     "parallel evaluation",
     "ablation evidence",
 }
+
+
+def test_sdist_contains_comparison_data(tmp_path):
+    source = tmp_path / "source"
+    shutil.copytree(
+        ROOT, source,
+        ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", "*.egg-info", "build", "dist"),
+    )
+    dist = tmp_path / "dist"
+    subprocess.run(
+        [sys.executable, "-m", "build", "--sdist", "--no-isolation", "--outdir", str(dist)],
+        cwd=source, check=True, capture_output=True, text=True,
+    )
+    with tarfile.open(next(dist.glob("*.tar.gz")), "r:gz") as archive:
+        names = {"/".join(name.split("/")[1:]) for name in archive.getnames()}
+    assert {
+        "docs/research/2602.15951/comparison.json",
+        "docs/research/2506.13131/SHA256SUMS",
+    } <= names
 
 
 def validate(record):

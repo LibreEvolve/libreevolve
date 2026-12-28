@@ -1,0 +1,127 @@
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
+
+import pytest
+
+from libreevolve.tools.witness_export import export_witness
+
+
+def witness():
+    return {"schema": "libreevolve.tensor_rank_witness", "version": 1,
+            "field": "Q", "n": 1, "m": 1, "p": 1, "rank": 1,
+            "u": [[Fraction(1, 2)]], "v": [[2]], "w": [[1]]}
+
+
+def claim():
+    return {"field": "Q", "expected_shape": [1, 1, 1], "claimed_rank": 1}
+
+
+def run_bundle(path, cwd):
+    return subprocess.run([sys.executable, "-I", str(path / "verify.py")],
+                          cwd=cwd, capture_output=True, text=True)
+
+
+def test_export_independent_and_deterministic(tmp_path):
+    a, b = tmp_path / 'a', tmp_path / 'b'
+    export_witness(witness(), claim(), a)
+    export_witness(witness(), claim(), b)
+    for name in ('witness.json', 'verify.py', 'SHA256SUMS'):
+        assert (a / name).read_bytes() == (b / name).read_bytes()
+    lines = (a / 'SHA256SUMS').read_text().splitlines()
+    for line in lines:
+        digest, name = line.split('  ')
+        assert hashlib.sha256((a / name).read_bytes()).hexdigest() == digest
+    assert json.loads((a / 'witness.json').read_text())['witness']['u'] == [['1/2']]
+    result = run_bundle(a, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert 'upper bound' in result.stdout and '1' in result.stdout
+
+
+@pytest.mark.parametrize('change', ['coefficient', 'rank', 'field', 'shape'])
+def test_standalone_rejects_tampering(tmp_path, change):
+    out = tmp_path / 'bundle'
+    export_witness(witness(), claim(), out)
+    path = out / 'witness.json'
+    data = json.loads(path.read_text())
+    if change == 'coefficient':
+        data['witness']['u'][0][0] = '3/4'
+    elif change == 'rank':
+        data['claim']['claimed_rank'] = 2
+    elif change == 'field':
+        data['claim']['field'] = 'F2'
+    else:
+        data['claim']['expected_shape'] = [1, 2, 1]
+    path.write_text(json.dumps(data))
+    assert run_bundle(out, tmp_path).returncode != 0
+
+
+@pytest.mark.parametrize('mutation', ['rank', 'invalid', 'field', 'shape', 'float', 'claim'])
+def test_refusal_has_no_output(tmp_path, mutation):
+    w, c = witness(), claim()
+    if mutation == 'rank': w['rank'] = 2
+    if mutation == 'invalid': w['w'] = [[0]]
+    if mutation == 'field': c['field'] = 'Z'
+    if mutation == 'shape': c['expected_shape'] = [1, 2, 1]
+    if mutation == 'float': w['u'] = [[0.5]]
+    if mutation == 'claim': c['claimed_rank'] = True
+    dest = tmp_path / 'bundle'
+    with pytest.raises(ValueError):
+        export_witness(w, c, dest)
+    assert not dest.exists()
+
+
+def test_collision_and_concurrent_export(tmp_path):
+    dest = tmp_path / 'bundle'
+    def go():
+        try:
+            export_witness(witness(), claim(), dest)
+            return 'ok'
+        except FileExistsError:
+            return 'exists'
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(lambda _: go(), range(2))) == ['exists', 'ok']
+    before = {p.name: p.read_bytes() for p in dest.iterdir()}
+    with pytest.raises(FileExistsError): export_witness(witness(), claim(), dest)
+    assert before == {p.name: p.read_bytes() for p in dest.iterdir()}
+    assert run_bundle(dest, tmp_path).returncode == 0
+
+
+@pytest.mark.parametrize('field,coefficient', [
+    ('Z', 1), ('R', '1/2'), ('C', ['1/2', 0]), ('F2', 1),
+])
+def test_fields(tmp_path, field, coefficient):
+    w, c = witness(), claim()
+    w['field'] = c['field'] = field
+    w['u'] = [[coefficient]]
+    w['v'] = [[2 if field in ('R', 'C') else 1]]
+    export_witness(w, c, tmp_path / 'bundle')
+    assert run_bundle(tmp_path / 'bundle', tmp_path).returncode == 0
+
+
+def test_write_failure_removes_partial_bundle(tmp_path, monkeypatch):
+    destination = tmp_path / 'bundle'
+    original = Path.write_bytes
+    def fail(path, data):
+        if path.name == 'witness.json':
+            raise OSError('simulated write error')
+        return original(path, data)
+    monkeypatch.setattr(Path, 'write_bytes', fail)
+    with pytest.raises(OSError):
+        export_witness(witness(), claim(), destination)
+    assert not destination.exists()
+
+
+def test_existing_file_and_symlink_are_preserved(tmp_path):
+    target = tmp_path / 'target'
+    target.write_text('keep')
+    link = tmp_path / 'link'
+    link.symlink_to(target)
+    for dest in (target, link):
+        with pytest.raises(FileExistsError):
+            export_witness(witness(), claim(), dest)
+        assert target.read_text() == 'keep'

@@ -1,6 +1,7 @@
 """Lifecycle regressions for the synchronous evaluation dispatcher."""
 
 import asyncio
+import concurrent.futures
 import threading
 
 import pytest
@@ -113,3 +114,53 @@ def test_dispatcher_normal_lifecycle_accounts_for_collected_work():
     assert ledger["started"] == 1
     assert ledger["dispositions"]["released:evaluated"] == 1
     assert validate_dispatch_ledger(ledger)["ok"]
+
+
+def test_interrupted_entry_closes_started_workers(monkeypatch):
+    dispatcher = ControllerEvaluationDispatcher(_evaluate, worker_count=2, queue_capacity=2)
+    initial_ledger = dispatcher.ledger()
+    controller = dispatcher._controller
+    original_enter = controller.__class__.__aenter__
+    original_result = concurrent.futures.Future.result
+    workers_started = threading.Event()
+    entry_finished = threading.Event()
+    failure = KeyboardInterrupt("interrupted while entering")
+    interrupted = False
+
+    async def delayed_enter(self):
+        result = await original_enter(self)
+        workers_started.set()
+        await asyncio.sleep(0.1)
+        entry_finished.set()
+        return result
+
+    def interrupt_wait(future, timeout=None):
+        nonlocal interrupted
+        if threading.current_thread() is threading.main_thread() and not interrupted:
+            assert workers_started.wait(_WAIT)
+            interrupted = True
+            raise failure
+        return original_result(future, timeout=timeout)
+
+    monkeypatch.setattr(controller.__class__, "__aenter__", delayed_enter)
+    monkeypatch.setattr(concurrent.futures.Future, "result", interrupt_wait)
+    try:
+        with pytest.raises(KeyboardInterrupt) as exc_info:
+            dispatcher.submit(_job())
+        assert exc_info.value is failure
+        assert entry_finished.is_set()
+        assert all(not thread.is_alive() for thread in controller._coordinator._threads)
+        assert len(controller._coordinator._threads) == 2
+        assert not dispatcher._thread.is_alive()
+        assert dispatcher._loop.is_closed()
+        assert dispatcher.ledger() == initial_ledger
+        assert dispatcher.outstanding_count == 0
+        assert dispatcher.collect() == []
+        snapshot = dispatcher.close()
+        assert snapshot["closed"]
+        assert snapshot["submitted_count"] == 0
+        assert dispatcher.close() == snapshot
+    finally:
+        # Also release workers when run against the unfixed implementation.
+        controller._coordinator.close(cancel_pending=True)
+        dispatcher.close()

@@ -318,6 +318,7 @@ class ControllerEvaluationDispatcher:
         self._entered = False
         self._closed = False
         self._final_report: dict[str, Any] | None = None
+        self._entry_task: asyncio.Task[Any] | None = None
 
     # ----------------------------------------------------------------- loop
 
@@ -352,6 +353,20 @@ class ControllerEvaluationDispatcher:
             raise RuntimeError("controller evaluation dispatcher is closed")
         if self._entered:
             return
+        entry_attempted = False
+
+        async def enter() -> None:
+            self._entry_task = asyncio.current_task()
+            await self._controller.__aenter__()
+
+        async def finish_entry_and_close() -> None:
+            # Entry may still be suspended when the calling thread is interrupted.
+            # Its task also boxes any entry exception in _call's guard.
+            if self._entry_task is not None:
+                with suppress(BaseException):
+                    await self._entry_task
+            await self._controller.aclose(cancel_pending=True)
+
         try:
             self._loop = asyncio.new_event_loop()
             ready = threading.Event()
@@ -363,15 +378,19 @@ class ControllerEvaluationDispatcher:
             )
             self._thread.start()
             ready.wait()
-            self._call(self._controller.__aenter__)
+            entry_attempted = True
+            self._call(enter)
+            self._entered = True
         except BaseException:
             self._closed = True
-            # The coordinator cleans up its workers if controller entry fails.
-            # Preserve the startup exception if shutting down the loop also fails.
+            self._entered = False
+            # Preserve the startup exception even if cleanup fails.
+            if entry_attempted:
+                with suppress(BaseException):
+                    self._call(finish_entry_and_close)
             with suppress(BaseException):
                 self._stop_loop()
             raise
-        self._entered = True
 
     # --------------------------------------------------------------- worker
 

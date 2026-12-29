@@ -12,10 +12,16 @@ This policy is not wired into the evolution loop or its saved artifacts.
 
 from dataclasses import dataclass
 from math import cos, isfinite, pi
-from typing import Literal
+from typing import Literal, Sequence, TypedDict
 
 
 ExplorationMode = Literal["constant", "linear_decay", "cosine_anneal", "plateau_boost"]
+
+
+class _ExplorationHistoryRow(TypedDict):
+    generation: int
+    generations_since_improvement: int
+    effective_explore_ratio: float
 
 
 def _ratio(value: float, name: str) -> None:
@@ -73,3 +79,42 @@ class ExplorationScheduler:
             progress = (1.0 - cos(pi * progress)) / 2.0
         value = self.maximum + (self.minimum - self.maximum) * progress
         return max(self.minimum, min(self.maximum, value))
+
+
+def _exploration_history(
+    scheduler: ExplorationScheduler,
+    horizon: int,
+    best_training_fitness: Sequence[float],
+) -> list[_ExplorationHistoryRow]:
+    """Derive schedule rows from ordered end-of-generation best fitnesses."""
+    _count(horizon, "horizon", 1)
+    if len(best_training_fitness) > horizon:
+        raise ValueError("history must not be longer than horizon")
+
+    rows: list[_ExplorationHistoryRow] = []
+    best_so_far: float | None = None
+    generations_since_improvement = 0
+    for generation, fitness in enumerate(best_training_fitness):
+        if isinstance(fitness, bool) or not isinstance(fitness, (int, float)):
+            raise ValueError("best training fitness values must be finite numbers")
+        if isinstance(fitness, float) and not isfinite(fitness):
+            raise ValueError("best training fitness values must be finite numbers")
+        if best_so_far is not None and fitness < best_so_far:
+            raise ValueError("best training fitness values must be cumulative")
+
+        rows.append(
+            {
+                "generation": generation,
+                "generations_since_improvement": generations_since_improvement,
+                "effective_explore_ratio": scheduler.ratio_at(
+                    generation, horizon, generations_since_improvement
+                ),
+            }
+        )
+
+        if best_so_far is None or fitness > best_so_far:
+            best_so_far = fitness
+            generations_since_improvement = 0
+        else:
+            generations_since_improvement += 1
+    return rows

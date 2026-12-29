@@ -142,14 +142,25 @@ class CirclePackingVerification:
 
     @property
     def score(self) -> float | None:
-        """Sum of radii as a float for valid packings, else ``None``."""
+        """Return the sum of radii as a finite float for display.
+
+        Return ``None`` if the packing is invalid, the total is unavailable,
+        or the conversion to float overflows.
+        """
 
         if not self.valid or self.sum_of_radii is None:
             return None
-        return float(self.sum_of_radii)
+        try:
+            return float(self.sum_of_radii)
+        except OverflowError:
+            return None
 
     def to_record(self) -> dict[str, Any]:
-        """Return a JSON-safe summary; exact values become ``"p/q"`` strings."""
+        """Return a JSON-safe summary with exact values as rational strings.
+
+        The exact total is included when available, even if the display
+        score is ``None`` because the conversion to float overflows.
+        """
 
         return {
             "schema": CIRCLE_PACKING_SCHEMA + ".verification",

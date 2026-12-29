@@ -21,7 +21,7 @@ import heapq
 import math
 from random import Random
 from time import perf_counter_ns
-from typing import Callable
+from typing import Callable, cast
 
 Vector = tuple[int, int, int]
 
@@ -99,14 +99,15 @@ def check_case(case: Case) -> None:
         task_ids.add(task.id)
 
 
-def simulate(case: Case, score: Callable[[Task, Placement], float], *,
+def simulate(case: Case, score: Callable[[Task, Placement], int | float], *,
              clock: Callable[[], int] = perf_counter_ns) -> SimResult:
-    """Place tasks on feasible machines using the largest finite numeric score.
+    """Place tasks on feasible machines using the largest integer or finite float score.
 
-    Every feasible machine is scored once; non-finite, boolean or non-numeric
-    scores raise ValueError. Callback exceptions propagate. Unplaceable tasks
-    do not invoke the callback. The immutable views contain pre-placement free
-    resources and immutable machine metadata.
+    Every feasible machine is scored once. Subclasses are compared using their
+    underlying integer or float values. Boolean, nonnumeric and nonfinite scores
+    raise ValueError. Callback exceptions propagate. Unplaceable tasks do not
+    invoke the callback. The immutable views contain pre-placement free resources
+    and immutable machine metadata.
     """
     check_case(case)
     machines = sorted(case.machines, key=lambda machine: machine.id)
@@ -123,22 +124,24 @@ def simulate(case: Case, score: Callable[[Task, Placement], float], *,
                 free[index][dimension] += demand[dimension]
         started = clock()
         best_index = None
-        best_score = None
+        best_score: int | float | None = None
         for index, machine in enumerate(machines):
             if not task.affinity <= machine.labels or any(
                 demand > available for demand, available in zip(task.demand, free[index])
             ):
                 continue
             value = score(task, Placement(machine, tuple(free[index])))
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            score_type = type(value)
+            # Use the base conversions to bypass subclass conversion and comparison hooks.
+            if score_type is not bool and issubclass(score_type, int):
+                value = int.__int__(cast(int, value))
+            elif issubclass(score_type, float):
+                value = float.__float__(cast(float, value))
+                if not math.isfinite(value):
+                    raise ValueError("score must be a finite number")
+            else:
                 raise ValueError("score must be a finite number")
-            try:
-                finite = math.isfinite(value)
-            except OverflowError:
-                finite = False
-            if not finite:
-                raise ValueError("score must be a finite number")
-            if best_index is None or value > best_score:
+            if best_score is None or value > best_score:
                 best_index, best_score = index, value
         elapsed = clock() - started
         if elapsed < 0:

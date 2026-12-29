@@ -31,6 +31,64 @@ def test_diamond_provenance_and_selected_path_updates():
     assert graph.stats("right").mean_reward == pytest.approx(0.2)
 
 
+def test_bare_string_path_is_rejected_without_crediting_substrings():
+    graph = MCGSGraph()
+    for node in ("a", "b", "ab"):
+        graph.add_node(node)
+    graph.add_expansion("a", "b")
+    before = {node: graph.stats(node) for node in ("a", "b", "ab")}
+
+    with pytest.raises(ValueError):
+        graph.backpropagate("ab", 0.7)
+
+    assert {node: graph.stats(node) for node in before} == before
+    graph.backpropagate(["ab"], 0.7)
+    assert graph.stats("ab").visits == 1
+    assert graph.stats("ab").total_reward == pytest.approx(0.7)
+    assert graph.stats("a") == before["a"]
+    assert graph.stats("b") == before["b"]
+
+
+def test_backpropagate_uses_one_path_snapshot():
+    class ChangingPath:
+        traversals = 0
+
+        def __len__(self):
+            return 3
+
+        def __iter__(self):
+            self.traversals += 1
+            path = ("root", "left", "shared") if self.traversals == 1 else ("root", "right", "shared")
+            return iter(path)
+
+    graph = diamond()
+    path = ChangingPath()
+
+    graph.backpropagate(path, 0.6)
+
+    assert path.traversals == 1
+    assert graph.stats("root").visits == 1
+    assert graph.stats("left").visits == 1
+    assert graph.stats("right").visits == 0
+    assert graph.stats("shared").visits == 1
+
+
+def test_reference_only_middle_hop_rejection_preserves_graph_state():
+    graph = diamond()
+    before_edges = graph.edges
+    before_incoming = {node: graph.incoming(node) for node in ("root", "left", "right", "shared")}
+    before_stats = {node: graph.stats(node) for node in before_incoming}
+    before_selection = graph.select_child("root", 0, 10)
+
+    with pytest.raises(ValueError):
+        graph.backpropagate(["root", "left", "right", "shared"], 0.9)
+
+    assert graph.edges == before_edges
+    assert {node: graph.incoming(node) for node in before_incoming} == before_incoming
+    assert {node: graph.stats(node) for node in before_stats} == before_stats
+    assert graph.select_child("root", 0, 10) == before_selection
+
+
 @pytest.mark.parametrize("source,target,kind", [
     ("shared", "root", "reference"), ("shared", "root", "expansion"),
     ("left", "left", "reference"), ("missing", "left", "reference"),

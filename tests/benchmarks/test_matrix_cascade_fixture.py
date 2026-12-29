@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import random
@@ -87,6 +88,41 @@ def test_run_does_not_touch_process_random_state():
 
 def test_committed_fixture_matches_a_fresh_run():
     assert validate_matrix_cascade_fixture() == []
+
+
+def test_case_pins_match_cases_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    fixture_dir = mcf.MATRIX_EXAMPLE_FIXTURES
+    case_names = ("smoke_cases", "main_cases")
+    original_digests = {}
+    for name in case_names:
+        path = tmp_path / f"{name}.json"
+        shutil.copyfile(fixture_dir / path.name, path)
+        normalized = path.read_text(encoding="utf-8")
+        original_digests[name] = "sha256:" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+    smoke_file = tmp_path / "smoke_cases.json"
+    replacement = json.loads(smoke_file.read_text(encoding="utf-8"))
+    replacement["cases"].pop()
+    case_reads = []
+    read_text = Path.read_text
+
+    def read_case_text(path: Path, *args, **kwargs) -> str:
+        if path.parent != fixture_dir or path.stem not in case_names:
+            return read_text(path, *args, **kwargs)
+        case_file = tmp_path / path.name
+        contents = read_text(case_file, *args, **kwargs)
+        if case_file == smoke_file and path.stem not in case_reads:
+            smoke_file.write_text(json.dumps(replacement), encoding="utf-8")
+        case_reads.append(path.stem)
+        return contents
+
+    monkeypatch.setattr(Path, "read_text", read_case_text)
+    report, traces = mcf.run_matrix_cascade_fixture(seeds=(0,))
+    stages = {stage["name"]: stage for stage in traces[0]["candidates"]["strassen_rank7"]["stages"]}
+    assert stages["smoke_cases"]["cases_checked"] == 4
+    assert stages["main_cases"]["cases_checked"] == 12
+    assert report["case_set_sha256"] == original_digests
+    assert sorted(case_reads) == sorted(case_names)
 
 
 def test_drift_and_missing_artifacts_are_detected(tmp_path: Path):

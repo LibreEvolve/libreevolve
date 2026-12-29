@@ -6,6 +6,17 @@ parity claim, not evidence that such a claim has been established. Follow
 [contributing](contributing.md), the [release checklist](release-checklist.md),
 and the [public sharing ADR](adr/0001-public-share-boundary.md) separately.
 
+For a parity claim, cite the [matrix](program/alphaevolve-recreation/parity-matrix.md)
+ID and use the [source record](research/2506.13131/source.md) to locate the
+relevant paper section or figure. Identify supporting infrastructure separately
+when the paper makes no corresponding claim. Distinguish what the software
+can execute from what a measured comparison shows.
+
+For example, the matrix cites [AE-V05](program/alphaevolve-recreation/verifier-records/ae-v05-pr-623-installed-wheel-preflight.json)
+for the evolutionary loop (AE-C01). The installed wheel completed an offline
+workflow with a recorded answer. That check supplies no evidence of fresh
+model proposals over multiple generations or improvement over a baseline.
+
 ## Route and examine
 
 1. The author specifies the exact claim, limitations and intended comparison,
@@ -19,6 +30,9 @@ and the [public sharing ADR](adr/0001-public-share-boundary.md) separately.
    and they must be distinct from each other. Disclose conflicts; a conflicted
    or unavailable reviewer must be replaced by an independent person. An
    author cannot self-review or substitute a second role for independence.
+   Exclude anyone who produced the submitted results. A reviewer who writes
+   a fix must hand off the review. A shared login alone cannot establish
+   independence.
 3. The scientific reviewer examines the claim's scope, source and comparison,
    assumptions, experimental design, baselines, metrics, uncertainty,
    held-out separation, interpretation and whether evidence supports the
@@ -32,6 +46,50 @@ and the [public sharing ADR](adr/0001-public-share-boundary.md) separately.
    only; it does not authenticate a person, establish provenance or prove a
    scientific conclusion. Verify identities and evidence through appropriate
    independent channels; these JSON declarations are not authentication.
+
+## Checks for each role
+
+**Scientific review.** For performance claims, rerun or rescore the candidate,
+seed program and baseline on identical cases. Check the stopping rule,
+random seeds, failed attempts and resource budgets. Verify that selection
+and stopping decisions were fixed before anyone examined held-out scores.
+
+**Engineering review.** Build the pinned revision in a clean checkout and
+reproduce the behavior from the installed package. Confirm that the named
+tests collected and exercised the claimed path. Try a relevant negative
+control. For example, change `workspace/seed.py` in a copy of an export
+and check that `verify-export` reports `artifact_digest_mismatch`, as in
+[`test_verify_export_fails_on_a_tampered_export`](../tests/test_cli.py).
+Record any observation that could not be reproduced.
+
+## Bind a PR review to the integration tree
+
+Identify the PR by URL. Read its current base and head from the forge and
+fetch both into an isolated checkout. Set `base` and `head` to the full
+40-hex commit IDs. With the PR head checked out, compute the expected
+integration tree. Stop on a mismatch or merge conflict.
+
+```bash
+test "$(git rev-parse HEAD)" = "$head" || exit 1
+tree=$(git merge-tree --write-tree "$base" "$head") || exit 1
+printf '%s\n' "$tree"
+```
+
+Check the test run's source revision against the head for a head build.
+For a synthetic merge build, fetch the exact tested commit, set `ci_sha`
+to its full ID and verify both parents in order and the tree.
+
+```bash
+test "$(git show -s --format=%P "$ci_sha")" = "$base $head" || exit 1
+test "$(git rev-parse "$ci_sha^{tree}")" = "$tree" || exit 1
+```
+
+Each reviewer records a separate decision per claim in the PR discussion,
+outside the reviewed tree. Include the PR URL, base, head, integration tree,
+reviewer identity, role, independence declaration and UTC timestamp. Attach
+the commands, test IDs, runtime and dependency versions, execution mode,
+expected and observed outcomes, failures, skips and limitations. Keep the
+evidence and both decisions available for inspection.
 
 ## Decision and invalidation
 
@@ -51,6 +109,19 @@ immaterial. Freeze a new inventory and revision, recompute digests, and obtain
 fresh decisions from both roles. Recheck exact head and artifact bytes at the
 point of use; if either changes concurrently, block and restart review. Keep
 historical decisions labeled stale rather than rewriting them.
+
+Immediately before merging, refresh the base, head, checks and review
+threads. A changed base also invalidates both decisions. Rerun affected
+checks and obtain fresh decisions. After integration, record the actual
+commit and compare its tree with the reviewed tree, including for a squash.
+If the trees differ, hold the claim for fresh review.
+
+Recheck the installed artifact on the merged revision before citing its
+results. Follow the [matrix rules](program/alphaevolve-recreation/README.md)
+for a separate verifier record only when someone other than the author
+has checked the merged PR. Preserve the reported outcome and limitations.
+The matrix pins the record's LF-normalized bytes. The review inventory
+uses the exact artifact bytes.
 
 A complete record is a review outcome only. It authorizes no merge, release,
 deployment, public sharing or marketing. The release checklist requires its

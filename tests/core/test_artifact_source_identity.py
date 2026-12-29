@@ -465,3 +465,25 @@ def test_capabilities_disclose_content_digest() -> None:
     capabilities = source_identity.platform_capabilities()
     assert capabilities["content_digest"] == "sha256"
     assert capabilities["max_read_bytes"] == source_identity.MAX_READ_BYTES
+
+
+@pytest.mark.parametrize(
+    ("path", "pattern", "expected"),
+    [
+        ("a/b/c.txt", "**/a/**/c.*", True),
+        ("a/c.txt", "**/a/**/c.*", True),
+        ("a/b/c.txt", "a/**/**/d.*", False),
+        ("a", "**/**", True),
+        ("a/b", "a/*", True),
+        ("a/b/c", "a/*", False),
+    ],
+)
+def test_glob_segment_matching(path: str, pattern: str, expected: bool) -> None:
+    assert source_identity._glob_matches(path, pattern) is expected
+
+
+def test_glob_matching_deep_paths_and_patterns_without_recursion() -> None:
+    segments = ["a"] * 1200
+    assert source_identity._glob_matches("/".join(segments), "**/a")
+    assert source_identity._glob_matches("/".join(segments), "/".join(segments))
+    assert not source_identity._glob_matches("/".join(segments), "**/b")

@@ -133,3 +133,40 @@ def test_inventory_reports_byte_budget_without_hashing_partial_file(
     inventory = provenance.plugin_artifact_hashes(tmp_path)
     assert inventory["files"] == [_record(f"{prefix}/first", b"123")]
     assert inventory["skipped"] == {"budget_exceeded": 1}
+
+
+@pytest.mark.parametrize("abort", [False, True])
+def test_deep_plugin_tree_preserves_finalization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, abort: bool,
+) -> None:
+    directories: list[Path] = []
+    stopped = RuntimeError("synthetic stop")
+
+    class Writer(PluginBase):
+        def on_run_start(self, run_dir: Path | None) -> None:
+            assert run_dir is not None
+            _write(run_dir, _ARTIFACT, _PAYLOAD)
+            path = run_dir / "plugin_artifacts"
+            for _ in range(1050):
+                path = path / "a"
+                path.mkdir()
+                directories.append(path)
+            if abort:
+                raise stopped
+
+    config = _config(tmp_path, "deep-plugin-hashes", max_generations=0)
+    run_dir = Path(config.log_dir) / config.problem_name
+    monkeypatch.setattr(loop, "build_llm", lambda _: _FakeLLM())
+    try:
+        if abort:
+            with pytest.raises(RuntimeError) as raised:
+                loop.evolve(_problem(tmp_path), config, plugins=[Writer()])
+            assert raised.value is stopped
+        else:
+            loop.evolve(_problem(tmp_path), config, plugins=[Writer()])
+        runtime = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))["runtime"]
+        assert runtime["status"] == ("aborted" if abort else "completed")
+        assert runtime["plugins"]["artifact_hashes"]["files"] == [_record(_ARTIFACT, _PAYLOAD)]
+    finally:
+        for path in reversed(directories):
+            path.rmdir()

@@ -544,21 +544,29 @@ def _glob_matches(relative_path: str, pattern: str) -> bool:
 
 
 def _glob_match_segments(pattern_parts: list[str], relative_parts: list[str]) -> bool:
-    if not pattern_parts:
-        return not relative_parts
-    head = pattern_parts[0]
-    tail = pattern_parts[1:]
-    if head == "**":
-        return _glob_match_segments(tail, relative_parts) or (
-            bool(relative_parts)
-            and _glob_match_segments(pattern_parts, relative_parts[1:])
-        )
-    if not relative_parts:
-        return False
-    return fnmatch.fnmatchcase(relative_parts[0], head) and _glob_match_segments(
-        tail,
-        relative_parts[1:],
-    )
+    # Track reachable pattern positions without recursion or backtracking.
+    # A ** can match zero segments (advance) or consume one (stay put).
+    reachable = {0}
+    for segment in relative_parts:
+        for index in range(len(pattern_parts)):
+            if index in reachable and pattern_parts[index] == "**":
+                reachable.add(index + 1)
+        next_positions = set()
+        for index in reachable:
+            if index == len(pattern_parts):
+                continue
+            pattern = pattern_parts[index]
+            if pattern == "**":
+                next_positions.add(index)
+            elif fnmatch.fnmatchcase(segment, pattern):
+                next_positions.add(index + 1)
+        reachable = next_positions
+        if not reachable:
+            return False
+    for index in range(len(pattern_parts)):
+        if index in reachable and pattern_parts[index] == "**":
+            reachable.add(index + 1)
+    return len(pattern_parts) in reachable
 
 
 def _skip_record(

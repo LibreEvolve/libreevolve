@@ -1,8 +1,12 @@
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from libreevolve.core.context_pruner import ContextBlock, select_context, redundancy
+from libreevolve.core.prompt import DEFAULT_TEMPLATE, PromptSampler
+from libreevolve.population.program import Program
+from libreevolve.problems.loader import Problem
 
 
 def block(identifier, text, kind="history", generation=0, **kwargs):
@@ -66,6 +70,88 @@ def test_long_horizon_bounded_with_breakthroughs():
         if generation % 13 == 0:
             assert f"breakthrough-{generation}" in result.kept_ids
         assert sum(result.reason_counts.values()) == len(history) - len(selected)
+
+
+def test_long_horizon_rendered_prompts_keep_required_and_fresh_context():
+    instruction = block("required-instruction", "REQ_INSTRUCTION\n", "instruction")
+    invariant = block("required-invariant", "REQ_INVARIANT\n", "invariant")
+    history = [instruction, invariant]
+    detail_id = "superseded-detail"
+    detail_marker = "DETAIL_0042"
+    improvement_generation = 20
+    sampler = PromptSampler()
+    parent = Program(id="synthetic-parent", code="def solve():\n    return 1\n", fitness=0.5)
+    problem = Problem(
+        name="context-pruner-horizon",
+        task_description="Improve the synthetic solve function.",
+        metrics=[{"name": "score", "primary": True, "bounds": [0.0, 1.0]}],
+        primary_metric="score",
+        primary_bounds=(0.0, 1.0),
+        validate_path=Path("validate.py"),
+        initial_programs=["def solve():\n    return 1\n"],
+        problem_dir=Path("."),
+    )
+
+    def render(blocks, generation):
+        selection = select_context(
+            parent.code,
+            blocks,
+            generation=generation,
+            stale_after=5,
+            optional_budget=100,
+        )
+        extra_context = "".join(
+            item.text for item in blocks if item.identifier in selection.kept_ids
+        )
+        prompt = sampler.build(
+            parent, [], problem, extra_context=extra_context, template=DEFAULT_TEMPLATE
+        )
+        return prompt, selection, extra_context
+
+    required_context = instruction.text + invariant.text
+    required_prompt, _, _ = render([instruction, invariant], generation=0)
+    observed_detail_ages = []
+    for generation in range(65):
+        history.append(
+            block(f"feedback-{generation:02d}", "FEEDBACK\n", "feedback", generation)
+        )
+        if generation == improvement_generation:
+            history.append(
+                block(
+                    detail_id,
+                    f"{detail_marker}\n",
+                    "history",
+                    generation,
+                    superseded=True,
+                    improved_generation=improvement_generation,
+                )
+            )
+
+        prompt, selection, extra_context = render(history, generation)
+        growth = len(prompt) - len(required_prompt)
+        optional_chars = sum(
+            len(item.text)
+            for item in history
+            if item.identifier in selection.kept_ids
+            and item.kind not in {"instruction", "invariant"}
+        )
+        assert 0 <= growth <= 100
+        assert growth == optional_chars
+        assert prompt.replace(extra_context, required_context, 1) == required_prompt
+        assert prompt.count("REQ_INSTRUCTION") == 1
+        assert prompt.count("REQ_INVARIANT") == 1
+        assert "FEEDBACK" in prompt
+        assert optional_chars <= 100
+
+        if improvement_generation <= generation <= improvement_generation + 5:
+            detail_visible = detail_id in selection.kept_ids
+            observed_detail_ages.append(detail_visible)
+            if generation < improvement_generation + 5:
+                assert detail_marker in prompt
+            else:
+                assert detail_marker not in prompt
+        if generation == improvement_generation + 5:
+            assert observed_detail_ages == [True] * 5 + [False]
 
 
 def test_input_validation():

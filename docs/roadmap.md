@@ -46,7 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
-  and the `candidate_runner` examples
+  `hadamard_matrix`, and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
@@ -429,6 +429,8 @@ offline tests and the "Available today" lists are updated.
   exact integer verification, partial scoring, and a separate held-out evaluator.
   A bounded standalone Hadamard verifier checks integer signs, exact
   orthogonality, off-diagonal penalty, and the skew condition.
+  The bundled `hadamard_matrix` task uses those checks to score orders 8
+  and 12, then 20 and 28, reporting exact and skew-Hadamard results per order.
   An offline three-tier storage simulator scores caller-supplied synthetic traces;
   it is not a registered example or a measurement of real devices.
   Exact graph crossing utilities count adjacent-layer inversions and proper

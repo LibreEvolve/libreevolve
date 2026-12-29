@@ -1,0 +1,9 @@
+metrics:
+  - name: pair_coverage
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: exact_mols
+    direction: maximize
+    primary: false
+    bounds: [0.0, 1.0]

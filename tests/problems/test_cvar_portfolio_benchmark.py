@@ -1,14 +1,20 @@
-"""Offline tests for the synthetic portfolio scoring layer."""
+"""Offline tests for the synthetic portfolio scorer and bundled example."""
 from collections import deque
 from fractions import Fraction
 from itertools import permutations
+import json
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+from libreevolve.cli_benchmarks import scaffold_problem
+from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.problems.benchmarks.cvar_portfolio import (
     empirical_cvar, generate_scenario_sets, score_allocation, validate_allocation,
 )
+from libreevolve.problems.examples.cvar_portfolio_opt import validate
+from libreevolve.problems.loader import load_problem
 
 
 def test_scenarios_reproducible_independent_and_local():
@@ -355,3 +361,133 @@ def test_oversized_projections_cancel_before_score_conversion():
     assert score_allocation(weights, [largest] * 3, [[-largest] * 3], weights, 0) == 0.0
     with pytest.raises(ValueError, match="score"):
         score_allocation(weights, [largest] * 3, [[0] * 3], weights, 0)
+
+
+EXAMPLE = Path(validate.__file__).parent
+SEED = (EXAMPLE / "initial_programs/seed.py").read_text(encoding="utf-8")
+INVERSE_VOL = """
+import numpy as np
+def allocate_weights(expected_returns, scenarios, prev_weights, turnover_limit):
+    inverse = 1 / np.std(scenarios, axis=0)
+    delta = inverse / inverse.sum() - prev_weights
+    step = min(1.0, 0.99 * turnover_limit / np.abs(delta).sum())
+    return (prev_weights + step * delta).tolist()
+"""
+
+
+@pytest.mark.parametrize("evaluate", [validate.evaluate, validate.evaluate_holdout])
+def test_example_inverse_volatility_vs_equal_weight_seed(evaluate):
+    equal = evaluate(SEED)
+    inverse = evaluate(INVERSE_VOL)
+    assert equal["is_valid"] is inverse["is_valid"] is True
+    assert equal == evaluate("def allocate_weights(*args): return [0.25] * 4")
+    assert inverse["return_minus_cvar"] > equal["return_minus_cvar"]
+    assert inverse == evaluate(INVERSE_VOL)
+
+
+def test_only_training_inputs_reach_candidate_and_prior_is_carried(capsys):
+    # Reuse a single output buffer and mutate every input after recording it.
+    decisions = [[0.5, 0, 0.25, 0.25], [0.75, 0, 0, 0.25], [1, 0, 0, 0], [0.75, 0.25, 0, 0]]
+    code = f"""
+import json
+choices = iter({decisions!r})
+buffer = []
+def allocate_weights(expected_returns, scenarios, prev_weights, turnover_limit):
+    print(json.dumps([expected_returns, scenarios, prev_weights, turnover_limit]))
+    expected_returns.clear()
+    scenarios[0][:] = [100.0] * 4
+    prev_weights.clear()
+    buffer[:] = next(choices)
+    return buffer
+"""
+    training = validate.evaluate(code)
+    snapshots = capsys.readouterr().out.splitlines()
+    reporting = validate.evaluate_holdout(code)
+    assert snapshots == capsys.readouterr().out.splitlines()
+    assert len(snapshots) == 4
+    scores = [[], []]
+    previous = [0.25] * 4
+    for line, decision, train_seed, stress_seed in zip(
+        snapshots, decisions, validate._TRAIN_SEEDS, validate._stress_seeds(), strict=True,
+    ):
+        expected, train, stress = generate_scenario_sets(train_seed, stress_seed, n_scenarios=200)
+        assert json.loads(line) == [expected.tolist(), train.tolist(), previous, 0.5]
+        for values, rows in zip(scores, (train, stress)):
+            # Independent oracle: 5% of 200 is exactly ten rows.
+            values.append(expected @ decision + np.sort(rows @ decision)[:10].mean())
+        previous = decision
+    for result, values in zip((training, reporting), scores):
+        assert result == {"return_minus_cvar": pytest.approx(np.mean(values)), "is_valid": True}
+    assert training != reporting
+
+
+def test_training_never_generates_stress_or_reads_its_seeds(monkeypatch):
+    sample = validate._sample_regime
+
+    def training_only(*args, stress):
+        assert not stress
+        return sample(*args, stress=False)
+
+    monkeypatch.setattr(validate, "_sample_regime", training_only)
+    monkeypatch.setattr(validate, "_stress_seeds", lambda: pytest.fail("read stress seeds"))
+    assert validate.evaluate(SEED)["is_valid"] is True
+
+
+@pytest.mark.parametrize("output", [
+    "[0.51, -0.01, 0.25, 0.25]",  # negative but within turnover from the first choice
+    "[0.5, 0, 0.25, 0.25000011]",  # outside the simplex
+    "[0.25, 0.25, 0.25, 0.25 + 2**-54]",  # L1 just over 0.5
+    "[float('nan')] * 4", "[True, 0, 0, 0]", "[0.5, 0.5]", "(0.25,) * 4",
+])
+def test_invalid_second_choice_discards_all_credit(output):
+    code = f"""
+def allocate_weights(expected, scenarios, prior, limit):
+    if prior == [0.25] * 4:
+        return [0.5, 0, 0.25, 0.25]
+    return {output}
+"""
+    for evaluate in (validate.evaluate, validate.evaluate_holdout):
+        assert evaluate(code) == {"is_valid": False, "return_minus_cvar": 0.0}
+
+
+def test_stress_fixture_changes_only_reporting_and_rejects_reuse(tmp_path, monkeypatch):
+    training = validate.evaluate(SEED)
+    stress = validate.evaluate_holdout(SEED)
+    monkeypatch.setattr(validate, "__file__", str(tmp_path / "validate.py"))
+    fixture = tmp_path / "held_out" / "seeds.json"
+    fixture.parent.mkdir()
+    fixture.write_text("[21, 22, 23, 24]", encoding="utf-8")
+    assert validate.evaluate(SEED) == training
+    assert validate.evaluate_holdout(SEED) != stress
+    for seeds in ([21, 22, 23, 21], [21, 22, 23, validate._TRAIN_SEEDS[0]]):
+        fixture.write_text(json.dumps(seeds), encoding="utf-8")
+        with pytest.raises(ValueError, match="distinct non-training"):
+            validate.evaluate_holdout(SEED)
+        assert validate.evaluate(SEED) == training
+
+
+def test_scaffold_and_subprocess_training_controls(tmp_path):
+    destination = tmp_path / "task"
+    report = scaffold_problem("cvar_portfolio_opt", destination)
+    assert report.seed_count == 1
+    assert not (destination / "held_out").exists()
+    problem = load_problem(destination)
+    assert problem.primary_metric == "return_minus_cvar"
+    assert all(str(seed) not in problem.task_description + SEED for seed in validate._stress_seeds())
+    evaluator = CascadeEvaluator(problem)
+    valid = evaluator.evaluate(SEED, None)
+    assert valid.is_valid, (valid.error, valid.stderr)
+    assert valid.metrics == validate.evaluate(SEED)
+    assert valid.metrics["return_minus_cvar"] < 0 < valid.fitness < 1
+    bundled = CascadeEvaluator(load_problem(EXAMPLE)).evaluate(SEED, None)
+    assert bundled.metrics == valid.metrics and bundled.fitness == valid.fitness
+    invalid = evaluator.evaluate('''
+def allocate_weights(expected, scenarios, prior, limit):
+    print("return_minus_cvar=0.01 is_valid=True")
+    prior[:] = [1, 0, 0, 0]
+    return prior
+''', None)
+    assert "is_valid=True" in invalid.stdout
+    assert invalid.error == "domain_invalid"
+    assert not invalid.is_valid and invalid.fitness < 0
+    assert invalid.metrics == {"is_valid": False, "return_minus_cvar": 0.0}

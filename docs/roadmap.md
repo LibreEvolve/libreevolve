@@ -42,6 +42,7 @@ on `main`.
   accepts alone or in an ensemble and which are tested offline only, with fake
   SDKs.
   Bundled example tasks: `bin_packing`, `scheduling_vector_bp`, `circle_packing`,
+  `cvar_portfolio_opt` (synthetic allocation with separate stress reporting),
   `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`),
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
@@ -530,9 +531,10 @@ offline tests and the "Available today" lists are updated.
   synthetic routing evaluator with failure sampling and an equal-cost baseline.
   It does not include a training task or held-out topology corpus.
 - Available today: `problems/benchmarks/cvar_portfolio.py` provides synthetic
-  correlated training and stress returns using distinct seeds, allocation
-  validation and empirical CVaR scoring offline. The executable problem
-  and candidate seed are still planned.
+  correlated returns and exact allocation checks. The bundled `cvar_portfolio_opt`
+  example scores expected return minus empirical 95% loss CVaR over four training
+  periods, with an equal-weight seed and a turnover cap. `evaluate_holdout` scores
+  frozen decisions on separately seeded stress scenarios for reporting only.
 - Planned: Kuhn poker training and task registration.
 - Planned: register the DNA consensus example and integrate it with search.
 - Planned: mathematical-construction and systems tasks with documented

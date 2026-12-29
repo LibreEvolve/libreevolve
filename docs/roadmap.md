@@ -460,6 +460,12 @@ offline tests and the "Available today" lists are updated.
   packings of eleven or twelve unit regular hexagons using exact
   quadratic-field rotations. It does not search for packings or prove
   optimality.
+  For B.8, `verify_distance_ratio` checks the exact ratio of maximum to
+  minimum squared pairwise distance. `appendix_b_validators.verify_witness`
+  binds `DistanceRatioWitness` to 16 points in 2D or 14 in 3D. For B.9–B.10,
+  `verify_heilbronn` normalizes the minimum triangle area by the containing
+  triangle's area (11 points) or the points' convex hull area (13 or 14 points).
+  These checks do not supply an NLP optimizer or reproduce the reported bounds.
   A standalone radial Fourier verifier checks strict positivity at the origin
   and half-line signs for bounded rational Laguerre coefficients in dimensions
   4, 8 and 24. Root isolation can be inconclusive when it reaches the

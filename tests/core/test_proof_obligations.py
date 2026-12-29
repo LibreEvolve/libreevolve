@@ -4,14 +4,29 @@ from collections import UserList
 import itertools
 import json
 import sys
+import builtins
 
 import pytest
 
-from libreevolve.core.proof_obligations import ProofObligation, verify_obligations
+from libreevolve.core.proof_obligations import (
+    ProofObligation,
+    _verify_obligations_z3,
+    verify_obligations,
+)
 
 
 def obligation(name, coefficients, op, bound=0, constant=0):
     return ProofObligation(name, coefficients, op, bound, constant)
+
+
+_OPERATORS_FOR_TEST = {
+    "<=": lambda value, bound: value <= bound,
+    "<": lambda value, bound: value < bound,
+    ">=": lambda value, bound: value >= bound,
+    ">": lambda value, bound: value > bound,
+    "==": lambda value, bound: value == bound,
+    "!=": lambda value, bound: value != bound,
+}
 
 
 def test_conservation_and_named_counterexamples():
@@ -128,3 +143,111 @@ def test_lower_json_conversion_limit(monkeypatch):
     monkeypatch.setattr(sys, "get_int_max_str_digits", lambda: 640)
     with pytest.raises(ValueError, match="640 decimal digits"):
         verify_obligations({"x": (0, 10**640)}, [])
+
+
+def test_z3_absence_returns_exact_stdlib_report(monkeypatch):
+    domain = {"x": (-2, 2)}
+    items = [obligation("counterexample", {"x": 1}, "==", 3)]
+    expected = verify_obligations(domain, items, max_assignments=20)
+    original_import = builtins.__import__
+
+    def import_without_z3(name, *args, **kwargs):
+        if name == "z3":
+            raise ImportError("simulated missing optional dependency")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_z3)
+    assert _verify_obligations_z3(domain, items, max_assignments=20) == expected
+
+
+def test_z3_matches_enumeration_for_all_operators():
+    z3 = pytest.importorskip("z3")
+    del z3
+    domain = {"x": (-2, 2), "y": (-1, 2)}
+    predicates = {
+        "<=": lambda value, bound: value <= bound,
+        "<": lambda value, bound: value < bound,
+        ">=": lambda value, bound: value >= bound,
+        ">": lambda value, bound: value > bound,
+        "==": lambda value, bound: value == bound,
+        "!=": lambda value, bound: value != bound,
+    }
+    items = [
+        obligation(f"op_{op}", {"x": 2, "y": -1}, op, 1, 2)
+        for op in predicates
+    ]
+    report = _verify_obligations_z3(domain, items)
+    assignments = [
+        {"x": x, "y": y}
+        for x in range(-2, 3)
+        for y in range(-1, 3)
+    ]
+    assert report["backend"] == "z3"
+    assert [result["name"] for result in report["obligations"]] == [
+        item.name for item in items
+    ]
+    for item, result in zip(items, report["obligations"]):
+        holds = [
+            predicates[item.op](
+                item.constant + sum(c * point[name] for name, c in item.coefficients.items()),
+                item.bound,
+            )
+            for point in assignments
+        ]
+        assert result["status"] == ("proved" if all(holds) else "disproved")
+        if not all(holds):
+            witness = result["counterexample"]
+            assert witness in assignments
+            value = item.constant + sum(
+                c * witness[name] for name, c in item.coefficients.items()
+            )
+            assert not predicates[item.op](value, item.bound)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        obligation("budget_overshoot", {"used": 1, "remaining": 1}, "<=", 2),
+        obligation("threshold_inversion", {"used": 1, "remaining": -1}, "<=", 0),
+        obligation("non_monotone_penalty", {"used": -1, "remaining": 1}, ">=", 0),
+    ],
+)
+def test_z3_named_counterexamples_match_complete_enumeration(item):
+    pytest.importorskip("z3")
+    domain = {"used": (0, 2), "remaining": (0, 2)}
+    report = _verify_obligations_z3(domain, [item])
+    result = report["obligations"][0]
+    all_points = [
+        {"used": used, "remaining": remaining}
+        for used in range(3)
+        for remaining in range(3)
+    ]
+    predicate = _OPERATORS_FOR_TEST[item.op]
+    holds = [
+        predicate(item.constant + item.coefficients.get("used", 0) * point["used"]
+                  + item.coefficients.get("remaining", 0) * point["remaining"], item.bound)
+        for point in all_points
+    ]
+    assert result["status"] == ("proved" if all(holds) else "disproved")
+    assert result["status"] == "disproved"
+    assert result["counterexample"] in all_points
+    witness = result["counterexample"]
+    assert not predicate(
+        item.constant + item.coefficients.get("used", 0) * witness["used"]
+        + item.coefficients.get("remaining", 0) * witness["remaining"],
+        item.bound,
+    )
+
+
+def test_z3_even_inequality_and_complete_witness():
+    pytest.importorskip("z3")
+    proved = _verify_obligations_z3(
+        {"x": (0, 4)}, [obligation("odd_gap", {"x": 2}, "!=", 3)]
+    )["obligations"][0]
+    disproved = _verify_obligations_z3(
+        {"x": (0, 4)}, [obligation("hit", {"x": 2}, "!=", 6)]
+    )["obligations"][0]
+    assert proved["status"] == "proved"
+    assert (disproved["status"], disproved["counterexample"]) == (
+        "disproved", {"x": 3}
+    )

@@ -8,12 +8,12 @@ empty assignment. No expressions or user code are evaluated.
 
 ``max_assignments`` limits enumeration separately for each obligation; interval
 proofs and empty domains consume no assignments. Results are JSON-compatible and
-counterexamples contain a complete assignment. This is a standalone offline
-checker, not a runtime hook or an SMT solver.
+counterexamples contain a complete assignment. The stdlib checker is standalone
+and remains the default; a private helper can optionally cross-check with Z3.
 """
 
-from dataclasses import dataclass
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 import operator
 import sys
 
@@ -29,6 +29,7 @@ class ProofObligation:
 
 _JSON_DIGITS = 4300
 _JSON_LIMIT = 10**_JSON_DIGITS
+_Z3_RESOURCE_LIMIT = 100_000
 
 _OPERATORS = {
     "<=": operator.le, "<": operator.lt, ">=": operator.ge,
@@ -55,22 +56,13 @@ def _assignments(domain: dict[str, tuple[int, int]]):
             return
 
 
-def verify_obligations(
+def _snapshot_inputs(
     domain: Mapping[str, tuple[int, int]],
     obligations: Sequence[ProofObligation],
     *,
-    max_assignments: int = 10000,
-) -> dict:
-    """Return a versioned report with proved, disproved or inconclusive results.
-
-    Obligations are copied once from a non-text, non-binary sequence.
-    Domain endpoints may have up to 4,300 decimal digits or Python's
-    active integer conversion limit if lower, so witnesses encode as JSON.
-
-    All inputs are validated before checking. A counterexample is independently
-    checkable against the original domain and predicate. The work limit counts
-    individual assignments, including a failing assignment, per obligation.
-    """
+    max_assignments: int,
+) -> tuple[dict[str, tuple[int, int]], tuple[ProofObligation, ...], int]:
+    """Validate inputs once and copy the parts both checkers must share."""
     if not _integer(max_assignments) or max_assignments < 0:
         raise ValueError("max_assignments must be a nonnegative integer")
     if not isinstance(domain, Mapping):
@@ -93,8 +85,8 @@ def verify_obligations(
         obligations, (str, bytes, bytearray, memoryview)
     ):
         raise ValueError("obligations must be a non-text, non-binary sequence")
-    obligations = tuple(obligations)
-    for item in obligations:
+    items = tuple(obligations)
+    for item in items:
         if (not isinstance(item, ProofObligation) or
                 not isinstance(item.name, str) or not item.name or
                 not isinstance(item.op, str) or
@@ -104,9 +96,17 @@ def verify_obligations(
         if any(not isinstance(name, str) or name not in bounds or not _integer(coef)
                for name, coef in item.coefficients.items()):
             raise ValueError("invalid coefficient or unknown variable")
-    if len({item.name for item in obligations}) != len(obligations):
+    if len({item.name for item in items}) != len(items):
         raise ValueError("obligation names must be unique")
+    return bounds, items, max_assignments
 
+
+def _verify_snapshot_stdlib(
+    bounds: dict[str, tuple[int, int]],
+    obligations: tuple[ProofObligation, ...],
+    max_assignments: int,
+) -> dict:
+    """Run the established interval and bounded enumeration checker."""
     empty = any(lo > hi for lo, hi in bounds.values())
     results = []
     for item in obligations:
@@ -149,4 +149,92 @@ def verify_obligations(
         else:
             result.update(status="proved", method="enumeration")
     return {"schema": "libreevolve.proof_obligation_report.v1", "backend": "stdlib",
+            "obligations": results}
+
+
+def verify_obligations(
+    domain: Mapping[str, tuple[int, int]],
+    obligations: Sequence[ProofObligation],
+    *,
+    max_assignments: int = 10000,
+) -> dict:
+    """Return a versioned report with proved, disproved or inconclusive results.
+
+    Obligations are copied once from a non-text, non-binary sequence. Domain
+    endpoints may have up to 4,300 decimal digits or Python's active integer
+    conversion limit if lower, so witnesses encode as JSON.
+
+    All inputs are validated before checking. A counterexample is independently
+    checkable against the original domain and predicate. The work limit counts
+    individual assignments, including a failing assignment, per obligation.
+    """
+    bounds, items, limit = _snapshot_inputs(
+        domain, obligations, max_assignments=max_assignments
+    )
+    return _verify_snapshot_stdlib(bounds, items, limit)
+
+
+def _verify_obligations_z3(
+    domain: Mapping[str, tuple[int, int]],
+    obligations: Sequence[ProofObligation],
+    *,
+    max_assignments: int = 10000,
+) -> dict:
+    """Optionally cross-check obligations with bounded integer Z3 queries.
+
+    This private helper imports Z3 only when called. If unavailable, it returns
+    the exact stdlib report. Queries receive a finite Z3 resource limit.
+    """
+    bounds, items, limit = _snapshot_inputs(
+        domain, obligations, max_assignments=max_assignments
+    )
+    try:
+        import z3
+    except ImportError:
+        return _verify_snapshot_stdlib(bounds, items, limit)
+
+    empty = any(lo > hi for lo, hi in bounds.values())
+    results = []
+    for index, item in enumerate(items):
+        result = {"name": item.name, "status": "inconclusive", "method": None,
+                  "assignments_checked": 0, "counterexample": None, "reason": None}
+        results.append(result)
+        if item.op not in _OPERATORS:
+            result["reason"] = "unsupported_predicate"
+            continue
+        if empty:
+            result.update(status="proved", method="empty_domain")
+            continue
+        symbols = {
+            name: z3.Int(f"proof_obligation_{index}_{name}")
+            for name in sorted(bounds)
+        }
+        solver = z3.Solver()
+        solver.set(rlimit=_Z3_RESOURCE_LIMIT)
+        for name, symbol in symbols.items():
+            lo, hi = bounds[name]
+            solver.add(symbol >= lo, symbol <= hi)
+        expression = item.constant + sum(
+            coef * symbols[name] for name, coef in item.coefficients.items()
+        )
+        solver.add(z3.Not(_OPERATORS[item.op](expression, item.bound)))
+        outcome = solver.check()
+        if outcome == z3.unsat:
+            result.update(status="proved", method="z3")
+            continue
+        if outcome != z3.sat:
+            result.update(method="z3", reason="solver_unknown")
+            continue
+        model = solver.model()
+        witness = {name: model.eval(symbol, model_completion=True).as_long()
+                   for name, symbol in symbols.items()}
+        value = item.constant + sum(
+            coef * witness[name] for name, coef in item.coefficients.items()
+        )
+        if (all(bounds[name][0] <= witness[name] <= bounds[name][1] for name in bounds)
+                and not _OPERATORS[item.op](value, item.bound)):
+            result.update(status="disproved", method="z3", counterexample=witness)
+        else:
+            result.update(method="z3", reason="invalid_witness")
+    return {"schema": "libreevolve.proof_obligation_report.v1", "backend": "z3",
             "obligations": results}

@@ -83,6 +83,19 @@ def test_verifier_scores_the_values_it_validated():
     assert result.is_costas is True
 
 
+@pytest.mark.parametrize("first", [-1, 3, True, 1.0])
+def test_verifier_stops_at_first_invalid_value(first):
+    class LazyList(list):
+        def __iter__(self):
+            yield first
+            pytest.fail("the verifier read past an invalid value")
+
+    result = verify_costas(LazyList([first, 0, 2]), 3)
+    assert result.valid is False
+    assert result.collision_penalty is None
+    assert result.is_costas is False
+
+
 def test_verifier_rejects_an_overlong_iterator_without_draining_it():
     class OverlongList(list):
         def __iter__(self):

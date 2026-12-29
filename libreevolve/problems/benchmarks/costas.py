@@ -41,13 +41,15 @@ def verify_costas(permutation: object, order: int) -> CostasVerification:
         if len(permutation) != order:
             return invalid
         items = iter(permutation)
-        values = tuple(islice(items, order))
+        values: list[int] = []
+        for value in islice(items, order):
+            if type(value) is not int or not 0 <= value < order:
+                return invalid
+            values.append(value)
         end = object()
         if len(values) != order or next(items, end) is not end:
             return invalid
     except (TypeError, ValueError, OverflowError, NotImplementedError):
-        return invalid
-    if any(type(value) is not int or not 0 <= value < order for value in values):
         return invalid
     if len(set(values)) != order:
         return invalid

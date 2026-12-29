@@ -238,7 +238,7 @@ def extract_parameters(workspace: CandidateWorkspace) -> tuple[Parameter, ...]:
     for path, source in workspace.files.items():
         if comment_grammar_for_path(path) is not PYTHON_GRAMMAR:
             continue
-        parameters.extend(_scan_file(path, source))
+        parameters.extend(_scan_file(path, str.__str__(source)))
     names = [parameter.name for parameter in parameters]
     if len(names) != len(set(names)):
         raise ValueError("duplicate EVOLVE-PARAM name")
@@ -266,6 +266,9 @@ def rewrite_parameters(
         allowed_reserved_paths=workspace.allowed_reserved_paths,
         static_files=workspace.static_files,
     )
+    # Workspace validation retains str subclasses. Use plain text so overridden
+    # slicing cannot change comments invisible to the AST check.
+    snapshot.files = {path: str.__str__(source) for path, source in snapshot.files.items()}
     parameters = extract_parameters(snapshot)
     if not isinstance(values, Mapping):
         raise TypeError("values must be a mapping")
@@ -273,7 +276,7 @@ def rewrite_parameters(
     replacements: dict[str, list[tuple[int, int, str]]] = {}
     requested: dict[str, int | float] = {}
     for key, raw in values.items():
-        parameter = by_name.get(key)
+        parameter = by_name.get(str.__str__(key)) if isinstance(key, str) else None
         if parameter is None:
             raise ValueError("unknown parameter name")
         name = parameter.name

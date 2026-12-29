@@ -373,3 +373,46 @@ def test_rewrite_uses_workspace_snapshot_before_iterating_updates():
     assert child.files["main.py"] == source.replace("1000", "2")
     assert child.files["notes.txt"] == "original"
     assert child.primary_file == "main.py"
+
+
+def test_rewrite_preserves_comments_with_overridden_source_slicing():
+    class MisleadingSource(str):
+        def __getitem__(self, index):
+            return super().__getitem__(index).replace("# keep", "# lost")
+
+        def __str__(self):
+            return self.replace("# keep", "# lost")
+
+    source = (
+        "# EVOLVE-BLOCK-START\r\n"
+        "# EVOLVE-PARAM x=1 bounds=(0, 2)\r\n"
+        "x=1  # keep\r\n"
+        "# EVOLVE-BLOCK-END\r\n"
+    )
+    candidate = workspace(MisleadingSource(source))
+    child = rewrite_parameters(candidate, {"x": 2})
+
+    assert child.code == source.replace("x=1", "x=2")
+    assert candidate.code == source
+
+
+def test_extraction_uses_plain_source_for_block_slices():
+    class UnsliceableSource(str):
+        def __getitem__(self, index):
+            raise AssertionError("called source subclass while scanning blocks")
+
+    source = "# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 2)\nx=1\n# EVOLVE-BLOCK-END\n"
+    assert extract_parameters(workspace(UnsliceableSource(source))) == extract_parameters(workspace(source))
+
+
+def test_update_name_cannot_impersonate_a_declared_parameter():
+    class MisleadingName(str):
+        def __hash__(self):
+            return hash("x")
+
+        def __eq__(self, other):
+            return other == "x"
+
+    source = "# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 2)\nx=1\n# EVOLVE-BLOCK-END\n"
+    with pytest.raises(ValueError, match="unknown parameter"):
+        rewrite_parameters(workspace(source), {MisleadingName("missing"): 2})

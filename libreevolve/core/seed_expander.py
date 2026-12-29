@@ -52,6 +52,7 @@ class ExpandedSeed:
 class SeedExpansionResult:
     variants: tuple[ExpandedSeed, ...]
     seed_digest: str
+    seed_allowed_reserved_paths: frozenset[str]
     attempts: int
     rejections: dict[str, int]
     stop_reason: Literal["batch_full", "attempt_limit", "budget_exhausted"]
@@ -98,6 +99,9 @@ def _prepare_expanded_seed_initialization(
     """Align an unchanged original and accepted variants with a modulo island plan."""
     if canonical_workspace_sha256(original) != expansion.seed_digest:
         raise ValueError("original workspace does not match expansion result seed digest")
+
+    if original.allowed_reserved_paths != expansion.seed_allowed_reserved_paths:
+        raise ValueError("original workspace does not match expansion result allowed_reserved_paths")
 
     workspaces = [CandidateWorkspace.from_dict(original.to_dict())]
     workspaces.extend(
@@ -202,4 +206,11 @@ def expand_initial_seeds(
             variants.append(ExpandedSeed(child))
     if len(variants) == requested:
         stop_reason = "batch_full"
-    return SeedExpansionResult(tuple(variants), seed_digest, attempts, rejections, stop_reason)
+    return SeedExpansionResult(
+        variants=tuple(variants),
+        seed_digest=seed_digest,
+        seed_allowed_reserved_paths=original.allowed_reserved_paths,
+        attempts=attempts,
+        rejections=rejections,
+        stop_reason=stop_reason,
+    )

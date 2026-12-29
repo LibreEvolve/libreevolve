@@ -321,6 +321,21 @@ def test_expansion_preserves_source_only_origins(origin, variant_count):
     assert validate_seed_sources(applied)
 
 
+@pytest.mark.parametrize("permissions", [frozenset(), frozenset({".config.py", ".extra.py"})])
+def test_expansion_initialization_rejects_changed_reserved_paths(permissions):
+    seed = CandidateWorkspace(
+        {"main.py": "x = 1\n"}, allowed_reserved_paths=frozenset({".config.py"})
+    )
+    proposal = Proposal("<<<FILE CREATE .config.py\ny = 2\n>>>FILE", "full")
+    expansion = expand_initial_seeds(seed, 1, 1, lambda *_: proposal)
+    assert ".config.py" in expansion.variants[0].workspace.files
+
+    changed = CandidateWorkspace(dict(seed.files), allowed_reserved_paths=permissions)
+    assert canonical_workspace_sha256(changed) == expansion.seed_digest
+    with pytest.raises(ValueError, match="allowed_reserved_paths"):
+        _prepare_expanded_seed_initialization(changed, {}, expansion, 2, "ring")
+
+
 def test_expansion_initialization_copies_source_metadata_and_checks_original():
     seed = CandidateWorkspace.from_code("x = 1\n")
     source = {"nested": {"labels": ["input"]}}

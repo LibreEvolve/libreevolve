@@ -1,9 +1,8 @@
-"""Internal, offline portfolio scoreboard over supplied completed trial records.
+"""Engineering-preview portfolio runner and offline scoreboard builders.
 
-This module does not run evolution or verify candidates. A caller supplies the
-results of separate training and held-out checks; saved fitness is provenance,
-not evidence for a threshold success. Thresholds apply to verified training
-scores. Missing trials remain in the success-rate denominator.
+Only the runner executes searches and verifies exports. The standalone builders
+trust supplied trial records. Thresholds apply to verified training scores, not
+saved fitness or holdout scores. Missing trials stay in the denominator.
 """
 from __future__ import annotations
 
@@ -13,15 +12,29 @@ import html
 import hashlib
 import json
 import math
+from pathlib import Path
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
+from weakref import WeakSet
 
+from libreevolve import alpha_report
 from libreevolve.core.config import Config
+from libreevolve.core.evaluator import (
+    _split_evaluator_result, _validate_metrics, check_constraints, scalarize_fitness,
+)
+from libreevolve.core.export_validator_boundary import VALIDATOR_BOUNDARY_BINDING_FIELD
+from libreevolve.core.jsonl import load_strict_json_object
+from libreevolve.core.loop import evolve
+from libreevolve.llm.ensemble import LLMEnsemble
+from libreevolve.population.program import Program
+from libreevolve.problems.benchmarks.example_scope import examples_root
+from libreevolve.problems.loader import Problem, load_problem
 
 # Only explicitly selected numeric budget settings are safe to publish.
 _PUBLIC_CONFIG_KEYS = frozenset({
     'max_generations', 'max_evaluations', 'max_runtime_seconds',
-    'max_evaluator_seconds', 'proposals_per_generation',
+    'max_evaluator_seconds', 'proposals_per_generation', 'max_llm_calls',
+    'max_llm_provider_attempts', 'max_llm_tokens',
 })
 
 
@@ -96,6 +109,132 @@ def _validate_spec(spec: PortfolioSpec) -> None:
     for value in spec.targets.values():
         _number(value, 'target')
     _config_json(spec.config_overrides)
+
+
+def _portfolio_problem(identity: str) -> Problem:
+    path = Path(identity)
+    if identity == path.name and (examples_root() / identity).is_dir():
+        path = examples_root() / identity
+    problem = load_problem(path)
+    if (not problem.validate_path.is_file() or problem.candidate_language_runners
+            or any(len(w.files) != 1 or w.static_files or not w.primary_file.endswith('.py')
+                   for w in problem.initial_workspaces)):
+        raise ValueError('portfolio verification requires single-file Python and validate.py')
+    return problem
+
+
+def _verify_split(problem: Problem, code: bytes, validator: bytes, entrypoint: str) -> Verification:
+    evidence = alpha_report._verify(code, validator, entrypoint, metric=problem.primary_metric)
+    if entrypoint == 'evaluate_holdout' and evidence['status'] == 'missing_entrypoint':
+        return Verification('unavailable')
+    if evidence['status'] == 'completed' and evidence['correctness'] is True:
+        try:
+            raw, _ = _split_evaluator_result(evidence['metrics'])
+            metrics = _validate_metrics(raw, problem)
+            if check_constraints(problem, metrics).feasible:
+                return Verification('passed', scalarize_fitness(problem, metrics).fitness)
+        except ValueError:
+            # Invalid metrics cannot turn a saved best into a threshold success.
+            pass
+    return Verification('failed')
+
+
+def _verify_export(problem: Problem, run_dir: Path, best: Program | None,
+                   runtime: dict[str, Any]) -> tuple[Verification, Verification]:
+    failed = Verification('failed')
+    export = runtime.get('best_artifact_export', {})
+    binding = export.get(VALIDATOR_BOUNDARY_BINDING_FIELD, {})
+    if (best is None or runtime['status'] != 'completed' or export.get('status') != 'completed'
+            or binding.get('best_program_id') != best.id
+            or binding.get('validator_boundary_verified') is not True):
+        return failed, failed
+    workspace = best.workspace()
+    if len(workspace.files) != 1 or workspace.static_files:
+        return failed, failed
+    try:
+        code = alpha_report.read_exported_primary(run_dir, best.primary_file)
+        validator = alpha_report._bytes(problem.validate_path)
+    except (OSError, ValueError):
+        return failed, failed
+    pin = binding.get('validator')
+    if (code != best.code.encode('utf-8') or not isinstance(pin, dict)
+            or hashlib.sha256(validator).hexdigest() != pin.get('sha256')):
+        return failed, failed
+    return (_verify_split(problem, code, validator, 'evaluate'),
+            _verify_split(problem, code, validator, 'evaluate_holdout'))
+
+
+def run_benchmark_portfolio(
+    spec: PortfolioSpec, backend_factory: Callable[[Config], LLMEnsemble], output_dir: str | Path,
+) -> dict[str, Any]:
+    """Run each problem × seed, then verify exports and write both scoreboards.
+
+    Problems are bundled names or directory strings (also used as report labels).
+    Validators must be self-contained Python with evaluate(code) and optionally
+    evaluate_holdout(code). Verification requires exactly one positional parameter
+    (no optional workspace or stage) and strict JSON results for each split.
+    Local workers are not a sandbox. A callable must
+    supply a fresh ensemble per active trial; there is no provider fallback.
+    The output directory must be new or empty. Runs are stored under
+    runs/<sorted problem index>/seed-<seed>/<problem name>. Search exceptions
+    propagate; unsuccessful exports and verification failures count as failed checks.
+    """
+    _validate_spec(spec)
+    if not callable(backend_factory):
+        raise TypeError('backend_factory must be callable')
+    owned = {'log_dir', 'problem_name', 'run_id', 'run_collision_policy'}
+    if owned.intersection(spec.config_overrides):
+        raise ValueError('portfolio controls the trial output and run identity')
+    spec = PortfolioSpec(tuple(spec.problems), tuple(spec.seeds),
+                         deepcopy(dict(spec.config_overrides)), dict(spec.targets))
+    root = Path(output_dir).absolute()
+    if root.exists() and any(root.iterdir()):
+        raise ValueError('portfolio output directory must be empty')
+    plan: list[tuple[str, Problem, Config]] = []
+    for index, identity in enumerate(sorted(spec.problems)):
+        problem = _portfolio_problem(identity)
+        if root.resolve().is_relative_to(problem.problem_dir.resolve()):
+            raise ValueError('portfolio output must be outside problem directories')
+        for seed in sorted(spec.seeds):
+            config = Config(**deepcopy(dict(spec.config_overrides)), seed=seed,
+                            problem_name=problem.name,
+                            log_dir=str(root / 'runs' / str(index) / f'seed-{seed}'))
+            # Fresh workers run only the standalone validator, with no extra
+            # stages, files, environment, stdin or network isolation policy.
+            if (config.eval_stages or config.validator_network_policy != 'host'
+                    or config.validator_env_allowlist or config.evaluator_data_include
+                    or config.evaluator_stdin_text is not None or config.evaluator_stdin_file):
+                raise ValueError('portfolio verification requires a self-contained validate.py stage')
+            plan.append((identity, problem, config))
+
+    # Reject shared schedulers without retaining every completed trial's history.
+    used: WeakSet[LLMEnsemble] = WeakSet()
+
+    def make_llm(config: Config) -> LLMEnsemble:
+        ensemble = backend_factory(deepcopy(config))
+        if not isinstance(ensemble, LLMEnsemble) or ensemble in used:
+            raise ValueError('backend_factory must return a fresh LLMEnsemble')
+        used.add(ensemble)
+        return ensemble
+
+    # No holdout is evaluated until even the last seed has stopped searching.
+    root.mkdir(parents=True, exist_ok=True)
+    bests = [evolve(problem, config, llm_factory=make_llm) for _, problem, config in plan]
+    records = []
+    for (identity, problem, config), best in zip(plan, bests, strict=True):
+        run_dir = Path(config.log_dir) / config.problem_name
+        manifest = load_strict_json_object(run_dir / 'manifest.json', source='manifest.json')
+        runtime = manifest['runtime']
+        training, holdout = _verify_export(problem, run_dir, best, runtime)
+        consumed = runtime['consumed']
+        # Budget accounting charges zero for unknown usage; report it as unknown.
+        tokens = alpha_report._usage(run_dir, manifest, [])['total_tokens'] if consumed['llm_calls'] else 0
+        records.append(TrialRecord(identity, config.seed, spec.config_overrides, training, holdout,
+                                   consumed['runtime_seconds'], tokens, best.fitness if best else None))
+    report = build_scoreboard(spec, records)
+    (root / 'portfolio_scoreboard.json').write_text(scoreboard_json(report), encoding='utf-8')
+    (root / 'portfolio_scoreboard.md').write_text(scoreboard_markdown(report), encoding='utf-8')
+    return report
 
 
 def _verification(value: Verification, *, training: bool) -> dict[str, Any]:
@@ -191,12 +330,12 @@ def scoreboard_markdown(scoreboard: Mapping[str, Any]) -> str:
     """Render a summary table; unknown token totals remain explicit."""
     lines = ['# Portfolio scoreboard', '',
              'Threshold successes use verified training scores; rates include missing trials.', '',
-             '| Problem | Target | Successes / expected | Missing | Training failures | Holdout failures | Holdout unavailable | Observed elapsed seconds | Tokens |',
-             '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
+             '| Problem | Target | Successes / expected | Missing | Training passes | Training failures | Holdout passes | Holdout failures | Holdout unavailable | Observed elapsed seconds | Tokens |',
+             '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
     for row in scoreboard['problems']:
         values = [row['problem'], row['target'], f"{row['threshold_successes']} / {row['expected_trials']}",
-                  row['missing_trials'], row['training_verification_failures'],
-                  row['holdout_verification_failures'], row['holdout_unavailable'],
+                  row['missing_trials'], row['training_verification_passes'], row['training_verification_failures'],
+                  row['holdout_verification_passes'], row['holdout_verification_failures'], row['holdout_unavailable'],
                   row['elapsed_seconds'], row['total_tokens'] if row['total_tokens'] is not None else 'unknown']
         lines.append('| ' + ' | '.join(_markdown_cell(value) for value in values) + ' |')
     return '\n'.join(lines) + '\n'

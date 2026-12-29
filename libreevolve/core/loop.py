@@ -196,11 +196,13 @@ _RNG_REPLAY_EXTERNAL_SURFACES = [
 ]
 
 
-def _preflight_llm_backends_for_evolve(problem: Problem, config: Config):
+def _preflight_llm_backends_for_evolve(
+    problem: Problem, config: Config, make_llm: Callable[[Config], LLMEnsemble],
+) -> LLMEnsemble | None:
     if not _mutation_llm_can_run(problem, config):
         return None
     try:
-        return build_llm(config)
+        return make_llm(config)
     except Exception as exc:
         raise ValueError(f"LLM backend preflight failed: {exc}") from exc
 
@@ -548,8 +550,12 @@ def evolve(
     controller_checkpoint: bool = False,
     resume_from: EvolveResumeBundle | None = None,
     runtime_restore: RuntimeRestorePlan | None = None,
+    llm_factory: Callable[[Config], LLMEnsemble] | None = None,
 ) -> "Program | None":
     """Run one optimization.
+
+    ``llm_factory`` replaces backend construction for this run only, including
+    lazy construction. It should return a fresh ensemble for the given config.
 
     ``duplicate_cache`` opts in to the durable cross-run duplicate-work cache:
     stored deterministic results replay instead of re-evaluating, and repeated
@@ -630,7 +636,8 @@ def evolve(
         evaluator_data_include=config.evaluator_data_include,
         evaluator_data_exclude=config.evaluator_data_exclude,
     )
-    preflighted_llm = _preflight_llm_backends_for_evolve(problem, config)
+    make_llm = build_llm if llm_factory is None else llm_factory
+    preflighted_llm = _preflight_llm_backends_for_evolve(problem, config, make_llm)
     llm_scheduler_resume_status = _LLM_SCHEDULER_RESUME_STATUS_LEGACY_NOT_WIRED
     resume_fingerprint: str | None = None
     if controller_checkpoint or resume_from is not None:
@@ -652,7 +659,7 @@ def evolve(
                 code="fingerprint_mismatch",
             )
         if preflighted_llm is None and resume_from.checkpoint.scheduler_state is not None:
-            preflighted_llm = build_llm(config)
+            preflighted_llm = make_llm(config)
         run_rng, rng_resume_status, budget, llm_scheduler_resume_status = (
             restore_run_state_from_controller_checkpoint(
                 config, resume_from.checkpoint, llm=preflighted_llm
@@ -1444,7 +1451,7 @@ def evolve(
                 if meta_prompt_controller is not None and meta_prompt_controller.due(gen):
                     phase = f"generation:{gen}:llm_meta_prompt"
                     if llm is None:
-                        llm = build_llm(config)
+                        llm = make_llm(config)
                         _attach_llm_call_logger(llm, db)
                     meta_llm = llm
                     try:
@@ -1644,7 +1651,7 @@ def evolve(
 
             if llm is None:
                 phase = f"generation:{gen}:llm_build"
-                llm = build_llm(config)
+                llm = make_llm(config)
                 _attach_llm_call_logger(llm, db)
             candidate_llm_call_start = _llm_call_count(llm)
             phase = f"generation:{gen}:llm_mutation"

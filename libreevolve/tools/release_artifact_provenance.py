@@ -39,6 +39,7 @@ def collect_release_artifact_provenance(
     ]
     source_files = [
         Path("pyproject.toml"),
+        Path("setup.py"),
         Path("MANIFEST.in"),
         Path(".github/workflows/tests.yml"),
     ]

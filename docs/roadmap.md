@@ -593,6 +593,9 @@ offline tests and the "Available today" lists are updated.
   does not ingest run directories or publish bundles. In its CSV files, text
   beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe gets
   one leading apostrophe; remove that first apostrophe to recover the text.
+- Available today: with the same inputs and toolchain, a fixed `SOURCE_DATE_EPOCH`
+  makes wheel and sdist builds repeatable. [Release provenance](development.md)
+  compares SHA-256 digests of the actual archives.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.

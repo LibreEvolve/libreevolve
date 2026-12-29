@@ -80,6 +80,11 @@ from libreevolve.population.sampling import (
     validate_sample_count,
 )
 from libreevolve.population import objective_history as _objective_history
+from libreevolve.population.hypervolume_history import (
+    HYPERVOLUME_FIELDS,
+    HYPERVOLUME_LIMIT_CODE,
+    hypervolume_snapshot,
+)
 from libreevolve.core.proposal_lineage import attach_proposal_lineage
 from libreevolve.population import resurfacing as _resurfacing
 from libreevolve.core import archive_queries as _archive_queries
@@ -1392,7 +1397,16 @@ class ProgramDatabase:
         return events
 
     def archive_state_snapshot(self) -> dict:
-        return self._islands.state_snapshot()
+        """Island state plus read-only progress over this run's logged history."""
+        state = self._islands.state_snapshot()
+        state.update(
+            hypervolume_snapshot(
+                self._all,
+                self._objective_metric_order,
+                failed_program_ids=self._failed_program_ids,
+            )
+        )
+        return state
 
     def admission_stream_commitment(self) -> dict:
         """Producer commitment over every admission row this database wrote.
@@ -1437,6 +1451,7 @@ class ProgramDatabase:
             self._archive_events,
             self._jsonl,
             expected_state=self.archive_state_snapshot(),
+            failed_program_ids=self._failed_program_ids,
             admission_stream_commitment=self.admission_stream_commitment(),
         )
 
@@ -2007,6 +2022,7 @@ def validate_archive_state_snapshot(snapshot: object) -> dict:
         "frontier_sample_index",
         "lineage_sample_index",
         "offspring_count_by_program_id",
+        *HYPERVOLUME_FIELDS,
     }
     unsupported = set(snapshot) - required - optional
     if unsupported:
@@ -2087,7 +2103,44 @@ def validate_archive_state_snapshot(snapshot: object) -> dict:
             snapshot["archive_contents"],
             n_islands,
         )
+    diagnostics = {key: snapshot[key] for key in HYPERVOLUME_FIELDS if key in snapshot}
+    if diagnostics:
+        _validate_hypervolume_diagnostics(diagnostics)
+        restored.update(copy.deepcopy(diagnostics))
     return restored
+
+
+def _validate_hypervolume_diagnostics(fields: dict) -> None:
+    """Check internal consistency; archive replay verifies against logged programs."""
+    error = "archive state snapshot has inconsistent pareto_hypervolume diagnostics"
+    if "pareto_hypervolume_error" in fields:
+        if fields["pareto_hypervolume_error"] != HYPERVOLUME_LIMIT_CODE or any(
+            key not in fields or fields[key] is not None
+            for key in HYPERVOLUME_FIELDS - {"pareto_hypervolume_error"}
+        ):
+            raise ArchiveStateRestoreError(error)
+        return
+    rows = fields.get("pareto_hypervolume_history")
+    if not isinstance(rows, list):
+        raise ArchiveStateRestoreError(error)
+    previous_generation = -1
+    previous = delta = 0.0
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"generation", "hypervolume", "delta"}:
+            raise ArchiveStateRestoreError(error)
+        generation = _validate_snapshot_non_negative_int(row["generation"], "generation")
+        volume = row["hypervolume"]
+        if (
+            generation <= previous_generation
+            or type(volume) is not float or not 0.0 <= volume <= 1.0 + 1e-12
+            or volume < previous - 1e-12
+            or type(row["delta"]) is not float or row["delta"] != volume - previous
+        ):
+            raise ArchiveStateRestoreError(error)
+        previous_generation, previous, delta = generation, volume, row["delta"]
+    for key, expected in (("pareto_hypervolume", previous), ("pareto_hypervolume_delta", delta)):
+        if type(fields.get(key)) is not float or fields[key] != expected:
+            raise ArchiveStateRestoreError(error)
 
 
 def _validate_snapshot_positive_int(value: object, field: str) -> int:

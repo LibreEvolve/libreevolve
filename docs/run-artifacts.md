@@ -44,6 +44,21 @@ containers raise `ArchiveEventReplayError` with code `manifest_unreadable`.
 Descriptor drift, a changed outcome, a missing migration round or a
 truncated or edited admission stream raises `ArchiveEventReplayMismatchError`.
 
+With two or more declared objectives, `runtime.history.archive_state` includes
+`pareto_hypervolume`, `pareto_hypervolume_delta` and `pareto_hypervolume_history`
+(rows of `generation`, `hypervolume`, `delta`). These measure the cumulative
+union of boxes from the origin to complete, direction-adjusted normalized
+vectors in this run's eligible history, not just the retained cells. Failed
+programs are excluded and same-run duplicate work is collapsed. Generations
+without a complete eligible vector are omitted. The first delta is from zero;
+the two scalar fields repeat the last row or are zero for an empty history.
+For three or more objectives, the exact calculation allows at most eight axes,
+256 input vectors and 100,000 estimated slices (`N ** (axes - 2)`). Beyond
+those limits all three fields are null and `pareto_hypervolume_error` is
+`exact_calculation_limit_exceeded`. Replay recomputes these fields when present,
+using the declared metrics and `failure_history.jsonl` if present. Restoring
+island state alone does not import a previous run's history or change fitness.
+
 Migration rounds follow `config.migration_topology`: `ring` (the default,
 island `i` sends to `(i + 1) % n`), `star` (island 0 is the hub), `hypercube`
 (one-bit neighbours; with a non-power-of-two island count, neighbours whose id

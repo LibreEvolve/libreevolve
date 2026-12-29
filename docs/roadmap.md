@@ -54,6 +54,8 @@ on `main`.
 - `consistent_hashing_lb` is a standalone synthetic simulator for weighted shard
   routing. It measures p99 load imbalance and key remapping as nodes join or
   leave. CLI registration and held-out evaluation remain planned.
+- The offline `sums_differences` example (C6) includes an editable Python seed
+  and an independent verifier for finite sets of nonnegative integers.
 - `erdos_szekeres_points`: standalone bounded exact lattice polygon verifier, not a registered benchmark or search task.
 - The `unit_distance_graph` standalone verifier checks approximate finite
   unit-distance graphs with bounded coloring search. Its benchmark registration remains planned.
@@ -442,6 +444,12 @@ offline tests and the "Available today" lists are updated.
   tensor witness records and claims and exports a standalone exact verifier
   bundle. Saved-run witness discovery and CLI integration remain planned.
 
+- Available today: the [finite sums and differences example (C6)](../libreevolve/problems/benchmarks/sums_differences/README.md)
+  checks lists or tuples of 2–512 distinct nonnegative built-in integers including
+  zero. `verify` computes `|U+U|`, `|U-U|` and `max(U)` exactly. The objective is
+  to maximize the floating-point approximation of `theta`. `evaluate` runs
+  candidate source and encodes maxima longer than 640 decimal digits losslessly
+  in Base64 for JSON. This example does not cover the asymptotic sequence problem.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   A bounded standalone Hadamard verifier checks integer signs, exact

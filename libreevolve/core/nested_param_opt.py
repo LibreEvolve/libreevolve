@@ -164,12 +164,7 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
             start = _absolute(view, offsets, node.value.lineno, node.value.col_offset)
             end = _absolute(view, offsets, node.value.end_lineno, node.value.end_col_offset)
             if containing.content_start <= start < end <= containing.end_marker_start:
-                # An annotation is paired only with the assignment on its line or
-                # the first following nonblank source line.
-                row_delta = node.lineno - token.end[0]
-                if row_delta == 0:
-                    candidates.append((node, value, start, end))
-                elif row_delta == 1:
+                if node.lineno in (token.end[0], token.end[0] + 1):
                     candidates.append((node, value, start, end))
         if len(candidates) != 1:
             raise ValueError(f"EVOLVE-PARAM {name} has no unambiguous assignment")
@@ -177,14 +172,15 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
         matching_in_block = [
             binding
             for bound_name, binding in _bindings(tree)
-            if bound_name == name
+            if bound_name in (name, "*")
             and containing.content_start
             <= _absolute(view, offsets, binding.lineno, binding.col_offset)
             < containing.end_marker_start
         ]
         if len(matching_in_block) != 1:
             raise ValueError(f"EVOLVE-PARAM {name} has no unambiguous assignment")
-        if node.lineno == token.end[0] and node.col_offset < token.end[1]:
+        # A comment consumes the rest of its line.
+        if node.lineno == token.end[0]:
             raise ValueError(f"EVOLVE-PARAM {name} assignment precedes its comment")
         if actual != declared:
             raise ValueError(f"EVOLVE-PARAM {name} declaration and assignment mismatch")
@@ -268,6 +264,10 @@ def rewrite_parameters(
         changed = original
         for start, end, replacement in sorted(edits, reverse=True):
             changed = changed[:start] + replacement + changed[end:]
+        try:
+            compile(changed, path, "exec", dont_inherit=True)
+        except SyntaxError as exc:
+            raise ValueError(f"cannot compile {path}: {exc}") from exc
         rewritten_parameters = _scan_file(path, changed)
         rescanned = {parameter.name: parameter.value for parameter in rewritten_parameters}
         if any(rescanned.get(p.name) != requested[p.name] for p in file_parameters if p.name in requested):

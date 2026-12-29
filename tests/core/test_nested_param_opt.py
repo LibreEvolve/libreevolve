@@ -208,3 +208,40 @@ def test_rewrite_checks_rescanned_value_against_request(monkeypatch):
     monkeypatch.setattr(nested_param_opt, "_scan_file", wrong_rescan)
     with pytest.raises(ValueError, match="value mismatch"):
         rewrite_parameters(workspace(source), {"x": 2})
+
+
+def test_wildcard_import_can_rebind_pi_in_parameter_block():
+    source = (
+        "# EVOLVE-BLOCK-START\n"
+        "# EVOLVE-PARAM pi=1 bounds=(0, 2)\n"
+        "pi = 1\n"
+        "from math import *\n"
+        "# EVOLVE-BLOCK-END\n"
+    )
+    with pytest.raises(ValueError, match="unambiguous"):
+        rewrite_parameters(workspace(source), {"pi": 2})
+
+
+@pytest.mark.parametrize("prefix", ["a" * 40, "界" * 40])
+def test_assignment_cannot_precede_trailing_declaration(prefix):
+    source = (
+        "# EVOLVE-BLOCK-START\n"
+        f"'{prefix}'; x=1  # EVOLVE-PARAM x=1 bounds=(0, 2)\n"
+        "# EVOLVE-BLOCK-END\n"
+    )
+    with pytest.raises(ValueError, match="precedes"):
+        extract_parameters(workspace(source))
+
+
+def test_rewrite_compiles_changed_module_without_executing_it():
+    source = (
+        "# EVOLVE-BLOCK-START\n"
+        "# EVOLVE-PARAM x=1 bounds=(0, 2)\n"
+        "x=1\n"
+        "# EVOLVE-BLOCK-END\n"
+        "raise RuntimeError('must not execute')\n"
+    )
+    assert rewrite_parameters(workspace(source), {"x": 2}).code == source.replace("x=1", "x=2")
+    with pytest.raises(ValueError, match="cannot compile") as error:
+        rewrite_parameters(workspace(source + "return 1\n"), {"x": 2})
+    assert isinstance(error.value.__cause__, SyntaxError)

@@ -188,3 +188,40 @@ def test_legitimate_seed_reuse_across_targets_and_variants_is_allowed():
     assert any(row["seed"] == 1 and row["target_id"] == "matrix" for row in record["records"])
     assert any(row["seed"] == 1 and row["target_id"] == "kissing" for row in record["records"])
     assert len({row["variant_id"] for row in record["records"] if row["seed"] == 1}) > 1
+
+
+def test_near_duplicate_fraction_is_rejected_even_with_rebuilt_summaries():
+    record = _record()
+    row = next(row for row in record["records"] if row["budget_fraction"] == 0.25)
+    record["records"].append({**row, "budget_fraction": 0.2500000001})
+    record["curve_summaries"] = res.curve_summaries(record["records"])
+    assert "invalid_budget_fraction" in _codes(record)
+
+
+def test_fraction_identity_is_exact_in_summaries_and_declarations():
+    record = _record()
+    record["curve_summaries"][0]["budget_fraction"] += 1e-10
+    record["budget_fractions"][-1] = True
+    assert {"curve_summary_identity_mismatch", "invalid_budget_fractions"} <= _codes(record)
+
+
+def test_failed_attempt_keeps_evidence_alongside_duplicate_completions():
+    report = fx.runner_report(offline=False)
+    first = report["runs"][0]
+    report["runs"].extend([dict(first), dict(first, status=ar.STATUS_FAILED)])
+    record = _record(report)
+    matches = [run for run in record["runs"] if run["runner_arm"] == first["arm"]
+               and run["seed"] == first["seed"]]
+    assert [run["status"] for run in matches] == [ar.STATUS_INVALID, ar.STATUS_INVALID, ar.STATUS_FAILED]
+    assert [run["genuine_model_run"] for run in matches] == [False, False, True]
+    assert all(run["best_public_score"] is None for run in matches)
+    assert not any(row["variant_id"] == matches[0]["variant_id"] and row["seed"] == first["seed"]
+                   for row in record["records"])
+    assert res.validate_ablation_results(record).ok
+
+
+@pytest.mark.parametrize("section, code", [("runs", "invalid_run_identity"), ("records", "invalid_record_identity")])
+def test_unhashable_saved_target_returns_validation_issue(section, code):
+    record = _record()
+    record[section][0]["target_id"] = []
+    assert code in _codes(record)

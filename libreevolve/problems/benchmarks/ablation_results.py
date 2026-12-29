@@ -293,7 +293,8 @@ def _run_receipt(raw: Mapping[str, Any], target_id: str, registry: AblationRegis
         seed = raw.get("seed")
         if variant is None or arm not in executed or type(seed) is not int or seed not in seeds:
             status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_UNEXPECTED
-        elif (variant.variant_id, target_id, seed) in (duplicate_identities or set()):
+        elif (status == _runner.STATUS_COMPLETED and duplicate_identities
+              and (variant.variant_id, target_id, seed) in duplicate_identities):
             status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_UNEXPECTED
         elif any(type(v) is not int or v < 0 for v in counts.values()):
             status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_INVALID_COUNT
@@ -422,7 +423,8 @@ def validate_ablation_results(record: object, *,
         issue("invalid_schema", f"schema must be {RESULTS_SCHEMA}")
     if record.get("budget_axis") != BUDGET_AXIS or record.get("budget_unit") != BUDGET_UNIT:
         issue("invalid_budget_axis", f"budget axis must be {BUDGET_AXIS} in {BUDGET_UNIT}")
-    if record.get("budget_fractions") != list(BUDGET_FRACTIONS):
+    fractions = record.get("budget_fractions")
+    if fractions != list(BUDGET_FRACTIONS) or not all(_is_budget_fraction(f) for f in fractions):
         issue("invalid_budget_fractions", f"budget_fractions must be {list(BUDGET_FRACTIONS)}")
     if record.get("source_parity_verified") is not False:
         issue("parity_claimed", "source_parity_verified must be false")
@@ -471,7 +473,8 @@ def validate_ablation_results(record: object, *,
             if not isinstance(variant_id, str) or variant_id not in variant_ids or not isinstance(target_id, str) \
                     or target_id not in target_ids:
                 issue("invalid_run_identity", "completed run needs a registered variant and declared target")
-            if type(seed) is not int or seed not in declared_seeds.get(target_id, set()):
+            target_seeds = declared_seeds.get(target_id, set()) if isinstance(target_id, str) else set()
+            if type(seed) is not int or seed not in target_seeds:
                 issue("invalid_run_seed", "completed run seed must be a declared integer seed for its target")
             if isinstance(variant_id, str) and isinstance(target_id, str) and type(seed) is int:
                 identity = (variant_id, target_id, seed)
@@ -490,12 +493,12 @@ def validate_ablation_results(record: object, *,
             issue("invalid_record_identity", "fraction row needs string variant/target ids and an integer seed")
         if key is None or key not in completed:
             issue("record_without_completed_run", "every record must come from a completed run")
-        if type(seed) is int and seed not in declared_seeds.get(target_id, set()):
+        if key is not None and seed not in declared_seeds.get(target_id, set()):
             issue("invalid_record_seed", "fraction row seed must be declared for its target")
         fraction = row.get("budget_fraction")
-        if not any(_close(fraction, f) for f in BUDGET_FRACTIONS):
+        if not _is_budget_fraction(fraction):
             issue("invalid_budget_fraction", "budget_fraction must be a declared fraction")
-        if key is not None and _finite(fraction):
+        elif key is not None:
             full_key = (*key, float(fraction))
             if full_key in seen:
                 issue("duplicate_record", "duplicate variant/target/seed/fraction record")
@@ -510,9 +513,9 @@ def validate_ablation_results(record: object, *,
         consumed, limit = budget.get("consumed"), budget.get("limit")
         if type(consumed) is not int or type(limit) is not int or consumed < 0 or limit < 1:
             issue("invalid_consumed_budget", "consumed and limit must be ints")
-        elif consumed > limit or limit != limits.get(row.get("target_id")):
+        elif consumed > limit or (isinstance(target_id, str) and limit != limits.get(target_id)):
             issue("budget_exceeds_limit", "consumed must not exceed the source's max_evaluations")
-        elif _finite(fraction) and consumed > max(1, math.ceil(float(fraction) * limit - 1e-12)):
+        elif _is_budget_fraction(fraction) and consumed > max(1, math.ceil(float(fraction) * limit - 1e-12)):
             issue("budget_fraction_exceeded", "consumed exceeds the budget fraction")
     _validate_summaries(record.get("curve_summaries"), records, issue)
     for gap in record.get("gaps", []) if isinstance(record.get("gaps"), list) else []:
@@ -574,7 +577,7 @@ def _validate_summaries(value: object, records: Sequence[Any], issue) -> None:
         issue("invalid_curve_summaries", "curve_summaries must be a list")
         return
     clean = [r for r in records if isinstance(r, Mapping) and isinstance(r.get("variant_id"), str)
-             and isinstance(r.get("target_id"), str) and _finite(r.get("budget_fraction"))]
+             and isinstance(r.get("target_id"), str) and _is_budget_fraction(r.get("budget_fraction"))]
     try:
         expected = curve_summaries(clean)
     except (KeyError, TypeError, ValueError):
@@ -584,8 +587,9 @@ def _validate_summaries(value: object, records: Sequence[Any], issue) -> None:
         issue("curve_summary_count_mismatch", "one curve summary per variant/target/fraction")
         return
     for want, got in zip(expected, value):
-        if not isinstance(got, Mapping) or any(got.get(k) != want[k] for k in ("variant_id", "target_id", "n")) \
-                or not _close(got.get("budget_fraction"), want["budget_fraction"]):
+        if (not isinstance(got, Mapping)
+                or not _is_budget_fraction(got.get("budget_fraction"))
+                or any(got.get(k) != want[k] for k in ("variant_id", "target_id", "budget_fraction", "n"))):
             issue("curve_summary_identity_mismatch", "curve summaries must match the records")
             return
         for name in ("mean_score", "std_score", "ci95_low", "ci95_high"):
@@ -614,6 +618,11 @@ def load_ablation_results(path: str | Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise AblationResultsError("results file must hold a JSON object")
     return copy.deepcopy(data)
+
+
+def _is_budget_fraction(value: object) -> bool:
+    # These quarters are exactly representable and serve as grouping keys.
+    return type(value) in (int, float) and value in BUDGET_FRACTIONS
 
 
 def _finite(value: object) -> bool:

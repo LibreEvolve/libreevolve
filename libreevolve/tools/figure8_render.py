@@ -131,8 +131,8 @@ def render_figure8_svg(report: Mapping[str, Any],
         out.append(f'<text x="{_fmt(right_x0 - 8)}" y="{_fmt(y + 4)}" text-anchor="end" font-size="10">{_fmt(val)}</text>')
     out.extend([f'<line x1="{_fmt(left_x0)}" y1="{_fmt(panel_bottom)}" x2="{_fmt(left_x1)}" y2="{_fmt(panel_bottom)}" stroke="#333"/>',
                 f'<line x1="{_fmt(right_x0)}" y1="{_fmt(panel_bottom)}" x2="{_fmt(right_x1)}" y2="{_fmt(panel_bottom)}" stroke="#333"/>',
-                f'<text x="{_fmt(left_x0)}" y="{_fmt(panel_bottom + 15)}" text-anchor="middle" font-size="10">{_fmt(data_x_min)}</text>',
-                f'<text x="{_fmt(left_x1)}" y="{_fmt(panel_bottom + 15)}" text-anchor="middle" font-size="10">{_fmt(data_x_max)}</text>',
+                f'<text x="{_fmt(left_x0)}" y="{_fmt(panel_bottom + 15)}" text-anchor="middle" font-size="10">{_fmt(x_min)}</text>',
+                f'<text x="{_fmt(left_x1)}" y="{_fmt(panel_bottom + 15)}" text-anchor="middle" font-size="10">{_fmt(x_max)}</text>',
                 f'<text x="269" y="438" text-anchor="middle" font-size="12">Evaluation budget</text>',
                 '<text x="731" y="420" text-anchor="middle" font-size="12">Ablation arm</text>'])
     for index, (arm_name, label, points) in enumerate(series):

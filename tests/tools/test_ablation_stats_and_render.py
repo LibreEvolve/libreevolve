@@ -63,6 +63,22 @@ def test_constant_curves_and_missing_observations_are_rendered_safely():
     assert root.tag == SVG + 'svg'
 
 
+def test_single_budget_uses_expanded_axis_labels_at_plot_endpoints():
+    report = _synthetic_report()
+    for arm in report['arms'].values():
+        arm['sample_efficiency_curve'] = [
+            {'evaluation': 1, 'mean': 2, 'ci95_low': None, 'ci95_high': None}
+        ]
+    svg, _ = render_figure8_svg(report, analyze_report(report, n_resamples=100))
+    root = ET.fromstring(svg)
+    ticks = {node.get('x'): node.text for node in root.iter(SVG + 'text')
+             if node.get('y') == '405'}
+    assert ticks == {'72': '0.5', '466': '1.5'}
+    markers = [node for node in root.iter(SVG + 'circle') if node.get('cx') == '269']
+    assert len(markers) == 2
+    assert root.get('data-x-min') == root.get('data-x-max') == '1'
+
+
 def test_hostile_labels_are_escaped_and_uncertainty_method_is_named():
     report = _synthetic_report(hostile=True)
     svg, _ = render_figure8_svg(report, analyze_report(report, n_resamples=100))

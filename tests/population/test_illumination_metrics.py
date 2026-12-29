@@ -7,7 +7,12 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from libreevolve.population.illumination import illumination_report, report_json, render_svg
+from libreevolve.population.illumination import (
+    _island_illumination_html,
+    illumination_report,
+    report_json,
+    render_svg,
+)
 from libreevolve.population.map_elites import MAPElites
 from libreevolve.population.program import Program
 
@@ -263,3 +268,67 @@ def test_duplicate_program_id_across_slices(generate):
 def test_invalid_slice(index):
     with pytest.raises(ValueError):
         render_svg(snapshot(), slice_index=index)
+
+
+def _island_snapshot(islands):
+    return {
+        "archive_contents": {
+            "schema": "libreevolve.island_archive_contents.v1",
+            "restore_status": "restored",
+            "islands": islands,
+        }
+    }
+
+
+def _island(island_id, cells=()):
+    return {"island_id": island_id, "archive": snapshot(cells)}
+
+
+def test_island_html_uses_whole_archive_metrics_and_selected_slice():
+    cells = [((0, 0, 0), 0), ((1, 1, 1), 5)]
+    first = _island_snapshot([
+        _island(0),
+        _island(1, cells),
+    ])
+    second = _island_snapshot(list(reversed(first["archive_contents"]["islands"])))
+
+    html = _island_illumination_html(first, island_id=1, slice_index=0)
+    assert html == _island_illumination_html(second, island_id=1, slice_index=0)
+    assert "Island 1" in html and "Slice 0" in html
+    assert "Whole-grid coverage" in html and "25%" in html
+    assert "Whole-grid QD-score" in html and "0.5" in html
+    assert "Maximum selection score" in html and ">5<" in html
+    assert "Whole-grid entropy" in html and ">0<" in html
+    root = ET.fromstring(html[html.index("<svg"):html.index("</svg>") + 6])
+    rects = root.findall("{http://www.w3.org/2000/svg}rect")
+    assert sum(rect.attrib["data-occupied"] == "true" for rect in rects) == 1
+
+    for slice_index in (0, 1):
+        fragment = _island_illumination_html(first, 1, slice_index)
+        svg = ET.fromstring(fragment[fragment.index("<svg"):fragment.index("</svg>") + 6])
+        assert sum(
+            rect.attrib["data-occupied"] == "true"
+            for rect in svg.findall("{http://www.w3.org/2000/svg}rect")
+        ) == 1
+
+
+def test_island_html_empty_grid_has_unavailable_maximum():
+    fragment = _island_illumination_html(_island_snapshot([_island(4)]), 4, 0)
+    assert "Maximum selection score" in fragment
+    assert "Unavailable" in fragment
+    assert "Whole-grid coverage" in fragment and "0%" in fragment
+
+
+@pytest.mark.parametrize("islands", [
+    [{"island_id": True, "archive": snapshot()}],
+    [{"island_id": 0, "archive": snapshot()}, {"island_id": 0, "archive": snapshot()}],
+    [{"island_id": 0}],
+])
+def test_island_html_rejects_malformed_duplicate_or_missing_archive(islands):
+    with pytest.raises(ValueError):
+        _island_illumination_html(_island_snapshot(islands), 0, 0)
+
+
+def test_island_html_rejects_missing_island():
+    with pytest.raises(ValueError, match="island_id"):
+        _island_illumination_html(_island_snapshot([_island(1)]), 0, 0)

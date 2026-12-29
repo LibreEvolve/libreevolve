@@ -184,3 +184,62 @@ def render_svg(snapshot: object, *, slice_index: int = 0) -> str:
     out.append(f'<text x="{left}" y="22" ' + label(f'{axes[2]} = {slice_index}', width - left - 10))
     out.append('</svg>')
     return "\n".join(out) + "\n"
+
+
+def _island_illumination_html(
+    snapshot: object, island_id: int, slice_index: int
+) -> str:
+    """Render one island's whole-grid metrics and a selected SVG slice."""
+    if type(island_id) is not int or island_id < 0:
+        raise ValueError("island_id must be a non-negative integer")
+    if not isinstance(snapshot, dict):
+        raise ValueError("archive state snapshot must be an object")
+    contents = snapshot.get("archive_contents")
+    if not isinstance(contents, dict):
+        raise ValueError("archive_contents must be an object")
+    islands = contents.get("islands")
+    if not isinstance(islands, list):
+        raise ValueError("archive_contents.islands must be a list")
+
+    selected_archive: object | None = None
+    seen: set[int] = set()
+    for entry in islands:
+        if not isinstance(entry, dict):
+            raise ValueError("island entry must be an object")
+        candidate_id = entry.get("island_id")
+        if type(candidate_id) is not int or candidate_id < 0:
+            raise ValueError("island_id must be a non-negative integer")
+        if candidate_id in seen:
+            raise ValueError("duplicate island_id")
+        seen.add(candidate_id)
+        if candidate_id == island_id:
+            if "archive" not in entry:
+                raise ValueError("selected island is missing its archive")
+            selected_archive = entry["archive"]
+    if selected_archive is None:
+        raise ValueError(f"island_id {island_id} was not found")
+
+    report = illumination_report(selected_archive)
+    svg = render_svg(selected_archive, slice_index=slice_index)
+    maximum = report["max_selection_score"]
+    maximum_text = "Unavailable" if maximum is None else format(maximum, ".17g")
+    metrics = (
+        ("Whole-grid coverage", f'{format(report["coverage_percent"], ".12g")}%'),
+        ("Whole-grid QD-score", format(report["qd_score"], ".17g")),
+        ("Maximum selection score", maximum_text),
+        ("Whole-grid entropy", format(report["entropy"], ".17g")),
+    )
+    metric_html = "\n".join(
+        f'<li><span>{html.escape(label)}</span>: '
+        f'<span>{html.escape(value)}</span></li>'
+        for label, value in metrics
+    )
+    return (
+        f'<section class="island-illumination" data-island-id="{island_id}" '
+        f'data-slice-index="{slice_index}">\n'
+        f'<h2>Island {island_id} — Slice {slice_index}</h2>\n'
+        f'<ul class="whole-grid-metrics">\n{metric_html}\n</ul>\n'
+        f'<div class="displayed-slice"><h3>Displayed slice {slice_index}</h3>\n'
+        f'{svg}</div>\n'
+        '</section>\n'
+    )

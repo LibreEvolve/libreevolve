@@ -91,6 +91,19 @@ on `main`.
   --reference-entrypoint NAME [--expected-reference-sha256 HEX]` also writes
   `export_manifest.json` and a fail-closed `export_verification_receipt.v1` from
   the hash-pinned reference verifier (completed runs only; not a sandbox).
+- Offline `libreevolve show RUN` drill-downs (#416), combinable with `--json`:
+  `--metric-archive NAME` lists saved MAP-Elites cells by island with normalized
+  values checked against admitted, valid history rows. Cell placement is unverified,
+  including after migration; the snapshot is not replayed. `--failures` counts
+  fixed admission-reason categories and error presence without printing saved error
+  text, distinguishing a missing stream
+  from zero failures. If the archive retained no valid program, `--failures`
+  still reports counts without showing rejected source (`best` is `null` in JSON).
+  After a strict seed stop, `--failures` can show a retained valid seed for
+  inspection only. Rejected seeds are never selected, even with `--full-source`.
+  `--lineage ID` follows primary parents from root to the requested program
+  and reports missing parents or cycles. These views inspect
+  recorded evidence; they do not replay the archive or re-evaluate candidates.
 - Portable verified run evidence bundles: `alpha bundle export RUN DEST` writes a relative-path, LF-normalized, redacted bundle with a content-addressed sha256 file list, and `alpha bundle check` fails closed on tampered, added or missing files and re-scores training and held-out in fresh workers (#335).
 - Best-artifact export and verified export are bound to the run's validator
   boundary. Invalid, non-admitted or unpinned-validator best programs and

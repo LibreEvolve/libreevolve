@@ -21,6 +21,11 @@ from libreevolve.core.artifact_schema import validate_non_jsonl_artifact_policy_
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.proposal_lineage import lineage_from_history_record, lineage_summary_parts
 from libreevolve.core.redaction import redact_sensitive_text
+from libreevolve.core.seed_policy import (
+    ALPHAEVOLVE_STRICT,
+    STRICT_SEED_REJECTION_REASON,
+    strict_seed_rejection_event,
+)
 from libreevolve.core.validator_policy import (
     validate_run_artifact_validator_boundary_consistency,
 )
@@ -40,12 +45,28 @@ class RunInspectionError(ValueError):
 
 
 @dataclass(frozen=True)
+class MetricElite:
+    island_id: int
+    cell: tuple[int, int, int]
+    program_id: str
+    normalized_value: float
+
+
+@dataclass(frozen=True)
+class FailureCounts:
+    total: int
+    repeated_records: int
+    admission_reasons: dict[str, int]
+    errors: dict[str, int]
+
+
+@dataclass(frozen=True)
 class InspectionResult:
     total: int
     runtime_status: str
-    selection: str
-    best_line_number: int
-    best: dict
+    selection: str | None
+    best_line_number: int | None
+    best: dict | None
     archive_summary: str | None
     lineage_summary: str | None
     prompt_summary: str | None
@@ -59,10 +80,16 @@ class InspectionResult:
     metrics: dict | None
     workspace: tuple[str, dict[str, str]] | None
     observability_summary: str | None = None
+    metric_elites: tuple[MetricElite, ...] | None = None
+    ancestor_chain: tuple[str, ...] | None = None
+    failure_counts: FailureCounts | None = None
 
 
-def inspect_run(run_dir: str | Path) -> InspectionResult:
-    """Validate and select the best record from a persisted run."""
+def inspect_run(
+    run_dir: str | Path, *, metric_archive: str | None = None, lineage: str | None = None,
+    allow_no_best: bool = False,
+) -> InspectionResult:
+    """Inspect a saved run, requiring a winner unless failure diagnostics opt out."""
     run_path = Path(run_dir)
     history_path = run_path / "history.jsonl"
     if not history_path.exists():
@@ -70,18 +97,22 @@ def inspect_run(run_dir: str | Path) -> InspectionResult:
 
     total = 0
     has_archive_metadata = False
+    strict_stop = False
     first_modern_line = None
     first_legacy_line = None
-    best_modern = None
-    best_legacy = None
+    winner: tuple[int, dict] | None = None
     archive_cell_upper_bound = _show_archive_cell_upper_bound(run_path)
+    parents: dict[str, str | None] = {}
+    metric_values: dict[str, float] = {}
     for line_number, record in _iter_history_records(
         history_path,
         archive_cell_upper_bound=archive_cell_upper_bound,
     ):
         total += 1
-        is_modern = _has_archive_metadata(record)
-        if is_modern:
+        if lineage is not None:
+            parents[record["id"]] = record.get("parent_id")
+        strict_rejection = _is_strict_seed_rejection(record, line_number)
+        if strict_rejection or _has_archive_metadata(record):
             if first_modern_line is None:
                 first_modern_line = line_number
             if first_legacy_line is not None:
@@ -89,9 +120,17 @@ def inspect_run(run_dir: str | Path) -> InspectionResult:
                     line_number, first_legacy_line, first_modern_line
                 )
             has_archive_metadata = True
+            if strict_rejection:
+                strict_stop = True
+                continue
             if _is_archive_admitted_valid(record):
-                best_modern = _select_better_record(
-                    best_modern,
+                if metric_archive is not None:
+                    vector = record["metadata"].get("normalized_metrics")
+                    value = vector.get(metric_archive) if isinstance(vector, dict) else None
+                    if type(value) in (int, float) and 0 <= value <= 1:
+                        metric_values[record["id"]] = value
+                winner = _select_better_record(
+                    winner,
                     (line_number, record),
                     lambda item: _record_selection_key(item[1]),
                 )
@@ -102,31 +141,41 @@ def inspect_run(run_dir: str | Path) -> InspectionResult:
                 _raise_mixed_history_schema(
                     line_number, first_legacy_line, first_modern_line
                 )
-        best_legacy = _select_better_record(
-            best_legacy,
-            (line_number, record),
-            lambda item: float(item[1].get("fitness", float("-inf"))),
-        )
+            winner = _select_better_record(
+                winner,
+                (line_number, record),
+                lambda item: float(item[1].get("fitness", float("-inf"))),
+            )
 
     if total == 0:
         raise RunInspectionError("history.jsonl is empty")
-    if has_archive_metadata:
-        if best_modern is None:
-            raise RunInspectionError("No archive-retained valid programs found")
-        best_line_number, best = best_modern
-        selection = "archive-retained valid"
-    else:
-        best_line_number, best = best_legacy
-        selection = "legacy highest-fitness"
+    if winner is None and not allow_no_best:
+        raise RunInspectionError("No archive-retained valid programs found")
+    # A retained sibling is diagnostic evidence, not a recoverable run winner
+    # for callers such as alpha export after a strict stop.
+    if strict_stop and not allow_no_best:
+        raise RunInspectionError("Strict seed rejection stopped the run without a best program")
 
     runtime_status = _show_runtime_status(run_path, total)
-    _validate_display_record(best, best_line_number)
-    archive_summary = _archive_summary(
-        best,
-        best_line_number,
-        archive_cell_upper_bound=archive_cell_upper_bound,
-    )
-    workspace = _history_record_workspace(best, best_line_number)
+    if winner is None:
+        selection = best_line_number = best = None
+        archive_summary = lineage_summary = prompt_summary = None
+        evaluation_summary = feedback_summary = workspace = None
+    else:
+        best_line_number, best = winner
+        selection = "archive-retained valid" if has_archive_metadata else "legacy highest-fitness"
+        _validate_display_record(best, best_line_number)
+        archive_summary = _archive_summary(
+            best,
+            best_line_number,
+            archive_cell_upper_bound=archive_cell_upper_bound,
+        )
+        workspace = _history_record_workspace(best, best_line_number)
+        lineage_summary = _lineage_summary(best)
+        prompt_summary = _prompt_summary(best, best_line_number)
+        evaluation_summary = _evaluation_diagnostics_summary(best, best_line_number)
+        feedback_summary = _feedback_summary(best, best_line_number)
+    counts = _failure_counts(run_path)
     return InspectionResult(
         total=total,
         runtime_status=runtime_status,
@@ -134,21 +183,104 @@ def inspect_run(run_dir: str | Path) -> InspectionResult:
         best_line_number=best_line_number,
         best=best,
         archive_summary=archive_summary,
-        lineage_summary=_lineage_summary(best),
-        prompt_summary=_prompt_summary(best, best_line_number),
-        evaluation_summary=_evaluation_diagnostics_summary(best, best_line_number),
-        feedback_summary=_feedback_summary(best, best_line_number),
-        failure_summary=_failure_statistics_summary(run_path),
+        lineage_summary=lineage_summary,
+        prompt_summary=prompt_summary,
+        evaluation_summary=evaluation_summary,
+        feedback_summary=feedback_summary,
+        failure_summary=_failure_statistics_summary(counts) if counts is not None else None,
+        failure_counts=counts,
+        ancestor_chain=_ancestor_chain(parents, lineage) if lineage is not None else None,
+        metric_elites=(
+            _metric_elites(run_path, metric_archive, metric_values)
+            if metric_archive is not None else None
+        ),
         validator_boundary_summary=_validator_boundary_artifact_summary(run_path),
         run_artifact_bundle_summary=_run_artifact_bundle_summary(run_path),
         quarantine_summary=_quarantine_stream_summary(run_path),
         non_jsonl_artifact_summary=_non_jsonl_artifact_policy_summary(run_path),
-        metrics=best.get("metrics"),
+        metrics=best.get("metrics") if best is not None else None,
         workspace=workspace,
         observability_summary=render_observability_summary(
             build_run_observability_metrics(run_path)
         ),
     )
+
+
+def _ancestor_chain(parents: dict[str, str | None], candidate: str) -> tuple[str, ...]:
+    """Follow primary parents only, even when stored lineage tails are truncated."""
+    if candidate not in parents:
+        raise RunInspectionError("No such lineage candidate in history.jsonl")
+    chain: list[str] = []
+    seen: set[str] = set()
+    current: str | None = candidate
+    while current is not None:
+        if current in seen:
+            raise RunInspectionError("Cycle in history.jsonl parent chain")
+        if current not in parents:
+            raise RunInspectionError("Incomplete lineage: parent missing from history.jsonl")
+        chain.append(current)
+        seen.add(current)
+        current = parents[current]
+    return tuple(reversed(chain))
+
+
+def _metric_elites(
+    run_path: Path, metric: str, metric_values: dict[str, float]
+) -> tuple[MetricElite, ...]:
+    """Read the saved cell overlays, not a ranking of historical attempts."""
+    from libreevolve.core.database import validate_archive_state_snapshot
+    from libreevolve.population.map_elites import _validate_metric_cell_archive_cells
+
+    path = run_path / "manifest.json"
+    manifest = _read_show_manifest(path) if path.exists() else {}
+    runtime = manifest.get("runtime")
+    history = runtime.get("history") if isinstance(runtime, dict) else None
+    if not isinstance(history, dict) or "archive_state" not in history:
+        raise RunInspectionError("No saved metric archive in manifest.json")
+    try:
+        validate_program_metrics({metric: 0.0})
+    except ValueError as exc:
+        raise RunInspectionError("Invalid metric name for --metric-archive") from exc
+    elites: list[MetricElite] = []
+    try:
+        state = validate_archive_state_snapshot(history["archive_state"])
+        if "archive_contents" not in state:
+            raise RunInspectionError("No saved metric archive in manifest.json")
+        for island in state["archive_contents"]["islands"]:
+            archive = island["archive"]
+            bins = archive["bins"]
+            axes = archive["descriptor_axes"]
+            overlays = archive.get("metric_cell_archives", [])
+            if (
+                type(island["island_id"]) is not int
+                or archive["schema"] != "libreevolve.map_elites_state.v1"
+                or type(bins) is not int
+                or bins < 1
+                or not isinstance(axes, list)
+                or len(axes) != 3
+                or not all(isinstance(axis, str) for axis in axes)
+                or not isinstance(overlays, list)
+            ):
+                raise ValueError("invalid archive shape")
+            matches = [row for row in overlays if row["metric"] == metric]
+            if not matches:
+                raise RunInspectionError("Requested metric archive not recorded in manifest.json")
+            if len(matches) != 1:
+                raise ValueError("duplicate metric archive")
+            cells = _validate_metric_cell_archive_cells(
+                matches[0]["cells"], bins, "metric_cell_archives", tuple(axes)
+            )
+            for cell in cells:
+                if metric_values.get(cell["program_id"]) != cell["metric_value"]:
+                    raise RunInspectionError("Metric archive does not match history.jsonl")
+                elites.append(MetricElite(
+                    island["island_id"], tuple(cell["cell"]), cell["program_id"], cell["metric_value"]
+                ))
+    except RunInspectionError:
+        raise
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as exc:
+        raise RunInspectionError("Malformed metric archive in manifest.json") from exc
+    return tuple(sorted(elites, key=lambda row: (row.island_id, row.cell)))
 
 
 def read_manifest(path: Path) -> dict:
@@ -461,6 +593,42 @@ def _validate_manifest_run_artifact_bundle_report(
         f"{error_prefix}: run artifact bundle report validation failed: "
         f"{issue['code']}: {issue['message']}"
     )
+
+
+def _is_strict_seed_rejection(record: dict, line_number: int) -> bool:
+    """Strict rejections bypass admit(); only the seed failure carries the event."""
+    metadata = record.get("metadata")
+    if not isinstance(metadata, dict):
+        return False
+    validation = metadata.get("seed_validation")
+    failure = metadata.get("failure_record")
+    event = failure.get("archive_admission") if isinstance(failure, dict) else None
+    strict_invalid = (
+        isinstance(validation, dict)
+        and validation.get("policy") == ALPHAEVOLVE_STRICT
+        and validation.get("ok") is False
+    )
+    failure_reason = failure.get("admission_reason") if isinstance(failure, dict) else None
+    event_reason = event.get("reason") if isinstance(event, dict) else None
+    if not strict_invalid and STRICT_SEED_REJECTION_REASON not in (failure_reason, event_reason):
+        return False
+
+    # Inconsistent rejection evidence must not fall back to legacy fitness selection.
+    code = validation.get("code") if isinstance(validation, dict) else None
+    if not (
+        strict_invalid and isinstance(code, str) and code
+        and metadata.get("candidate_type") == "seed"
+        and "archive_admission" not in metadata
+        and isinstance(failure, dict) and failure.get("record_type") == "seed"
+        and failure.get("program_id") == record["id"]
+        and failure_reason == STRICT_SEED_REJECTION_REASON
+        and isinstance(event, dict) and event.get("admitted") is False
+        and event == strict_seed_rejection_event(record["id"], code)
+    ):
+        raise RunInspectionError(
+            f"Malformed history.jsonl at line {line_number}: inconsistent strict seed rejection"
+        )
+    return True
 
 
 def _has_archive_metadata(record: dict) -> bool:
@@ -1264,7 +1432,7 @@ def _feedback_summary(record: dict, line_number: int) -> str | None:
     return f"Feedback:      {'; '.join(parts)}"
 
 
-def _failure_statistics_summary(run_dir: Path) -> str | None:
+def _failure_counts(run_dir: Path) -> FailureCounts | None:
     failure_path = run_dir / "failure_history.jsonl"
     if not failure_path.exists():
         return None
@@ -1281,8 +1449,19 @@ def _failure_statistics_summary(run_dir: Path) -> str | None:
     errors: dict[str, int] = {}
     repeated_records = 0
     for record in records:
-        _increment_bucket(admission_reasons, record.get("admission_reason"))
-        _increment_bucket(errors, record.get("error"))
+        reason = record.get("admission_reason")
+        safe_reasons = {
+            "invalid_evaluation", "below_threshold", "non_finite_fitness",
+            "missing_fixed_descriptor", "not_improving_cell",
+            STRICT_SEED_REJECTION_REASON,
+        }
+        reason_label = reason if isinstance(reason, str) and reason in safe_reasons else (
+            "<none>" if not reason else "other"
+        )
+        error = record.get("error")
+        error_label = "error" if isinstance(error, str) and error else "<none>"
+        _increment_bucket(admission_reasons, reason_label)
+        _increment_bucket(errors, error_label)
         repetition_count = record.get("repetition_count")
         if (
             isinstance(repetition_count, int)
@@ -1290,15 +1469,19 @@ def _failure_statistics_summary(run_dir: Path) -> str | None:
             and repetition_count > 1
         ):
             repeated_records += 1
-    parts = [f"total={len(records)}"]
-    rendered_admission = _render_count_buckets(admission_reasons)
+    return FailureCounts(len(records), repeated_records, admission_reasons, errors)
+
+
+def _failure_statistics_summary(counts: FailureCounts) -> str:
+    parts = [f"total={counts.total}"]
+    rendered_admission = _render_count_buckets(counts.admission_reasons)
     if rendered_admission:
         parts.append(f"admission_reasons={rendered_admission}")
-    rendered_errors = _render_count_buckets(errors)
+    rendered_errors = _render_count_buckets(counts.errors)
     if rendered_errors:
         parts.append(f"errors={rendered_errors}")
-    if repeated_records:
-        parts.append(f"repeated_records={repeated_records}")
+    if counts.repeated_records:
+        parts.append(f"repeated_records={counts.repeated_records}")
     return f"Failures:      {'; '.join(parts)}"
 
 

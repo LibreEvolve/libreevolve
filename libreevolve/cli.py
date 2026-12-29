@@ -637,31 +637,54 @@ def run(problem_dir, run_name=None, overwrite=False, controller_checkpoint=False
     is_flag=True,
     help="Print a machine-readable summary; source bodies only with --full-source.",
 )
-def show(run_dir, source_display_chars, full_source, redact_source, as_json=False):
+@click.option("--metric-archive", metavar="NAME", help="List saved cell elites and normalized values for one metric.")
+@click.option("--failures", is_flag=True, help="Show all failure history count buckets, not just the top five.")
+@click.option("--lineage", metavar="ID", help="Follow saved primary parents from the root to this program.")
+def show(
+    run_dir: str, source_display_chars: int, full_source: bool, redact_source: bool,
+    as_json: bool = False, metric_archive: str | None = None, failures: bool = False,
+    lineage: str | None = None,
+) -> None:
     """Inspect a previous run."""
     run_path = Path(run_dir)
     try:
-        inspection = _run_inspection.inspect_run(run_path)
+        inspection = _run_inspection.inspect_run(
+            run_path, metric_archive=metric_archive, lineage=lineage, allow_no_best=failures
+        )
     except RunInspectionError as exc:
         raise click.ClickException(str(exc)) from exc
     if as_json:
         summary = _show_json_summary(
             run_path, inspection, full_source=full_source, redact=redact_source
         )
+        if inspection.metric_elites is not None:
+            summary["metric_archive"] = {
+                "metric": metric_archive,
+                "placement_verified": False,
+                "elites": [dataclasses.asdict(row) for row in inspection.metric_elites],
+            }
+        if inspection.ancestor_chain is not None:
+            summary["lineage"] = inspection.ancestor_chain
+        if failures:
+            counts = inspection.failure_counts
+            summary["failures"] = dataclasses.asdict(counts) if counts is not None else None
         click.echo(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
         return
     best = inspection.best
     click.echo(f"Total programs: {inspection.total}")
     click.echo(f"Run status:     {inspection.runtime_status}")
-    click.echo(f"Selection:      {inspection.selection}")
-    click.echo(f"Best fitness:   {best['fitness']:.6f} (generation {best['generation']})")
+    if best is None:
+        click.echo("Selection:      none (no archive-retained valid programs)")
+    else:
+        click.echo(f"Selection:      {inspection.selection}")
+        click.echo(f"Best fitness:   {best['fitness']:.6f} (generation {best['generation']})")
     for summary in (
         inspection.archive_summary,
         inspection.lineage_summary,
         inspection.prompt_summary,
         inspection.evaluation_summary,
         inspection.feedback_summary,
-        inspection.failure_summary,
+        None if failures else inspection.failure_summary,
         inspection.validator_boundary_summary,
         inspection.run_artifact_bundle_summary,
         inspection.quarantine_summary,
@@ -674,6 +697,26 @@ def show(run_dir, source_display_chars, full_source, redact_source, as_json=Fals
             "Metrics:        "
             f"{json.dumps(inspection.metrics, sort_keys=True, allow_nan=False)}"
         )
+    if inspection.metric_elites is not None:
+        click.echo(f"Metric archive: {metric_archive} ({len(inspection.metric_elites)} cells; placement unverified)")
+        for elite in inspection.metric_elites:
+            click.echo(
+                f"  island={elite.island_id} cell={elite.cell} program={elite.program_id} "
+                f"normalized={elite.normalized_value}"
+            )
+    if inspection.ancestor_chain is not None:
+        click.echo("Parent chain:   " + " -> ".join(inspection.ancestor_chain))
+    if failures:
+        counts = inspection.failure_counts
+        if counts is None:
+            click.echo("Failures:      unavailable (failure_history.jsonl missing)")
+        else:
+            click.echo(f"Failures:      total={counts.total}; repeated_records={counts.repeated_records}")
+            for name, buckets in (("reason", counts.admission_reasons), ("error", counts.errors)):
+                for label, count in sorted(buckets.items(), key=lambda item: (-item[1], item[0])):
+                    click.echo(f"  {name}={json.dumps(label)} count={count}")
+    if best is None:
+        return
     if inspection.workspace is None:
         click.echo("\n--- Best program ---\n")
         click.echo(
@@ -708,12 +751,14 @@ def show(run_dir, source_display_chars, full_source, redact_source, as_json=Fals
 SHOW_JSON_SCHEMA = "libreevolve.cli_show.v1"
 
 
-def _show_json_summary(run_path: Path, inspection, *, full_source: bool, redact: bool) -> dict:
+def _show_json_summary(
+    run_path: Path, inspection: _run_inspection.InspectionResult, *, full_source: bool, redact: bool
+) -> dict:
     best = inspection.best
     workspace = None
     sources: dict[str, str] | None = None
     if inspection.workspace is None:
-        if full_source:
+        if full_source and best is not None:
             sources = {"program": best["code"]}
     else:
         primary_file, files = inspection.workspace
@@ -731,7 +776,10 @@ def _show_json_summary(run_path: Path, inspection, *, full_source: bool, redact:
         "total_programs": inspection.total,
         "run_status": inspection.runtime_status,
         "selection": inspection.selection,
-        "best": {key: best.get(key) for key in ("id", "fitness", "generation", "parent_id")},
+        "best": (
+            {key: best.get(key) for key in ("id", "fitness", "generation", "parent_id")}
+            if best is not None else None
+        ),
         "metrics": inspection.metrics or {},
         "workspace": workspace,
         "best_artifact_export": {"status": export.get("status")} if export else None,

@@ -2,12 +2,14 @@
 
 :class:`ProgramDatabase` writes one ``libreevolve.archive_event.v1`` row per
 admission decision and per migration placement. This module rebuilds archive
-state from those rows alone:
+state from those rows and the corresponding history snapshots:
 
 * rows are validated against the frozen row shapes before any model exists;
 * each admission row that reached the archive is re-admitted from its checked
   ``history.jsonl`` Program snapshot, and the replayed outcome (island, cell,
   descriptors, retention flags) must equal the persisted outcome;
+* each admission decision, including a rejection, counts one offspring when its
+  history snapshot names a parent;
 * each migration round is re-run with the configured-topology migration and its
   placements must equal the persisted rows;
 * an optional producer commitment (see
@@ -61,7 +63,7 @@ from libreevolve.population.program import Program, validate_program_identity
 ARCHIVE_EVENT_REPLAY_SCHEMA = "libreevolve.archive_event_replay.v1"
 
 # Admission rows rejected before the archive is consulted. They carry no
-# island, cell or archive sequence and do not change archive state.
+# island, cell or archive sequence and do not change archive contents.
 PRE_ARCHIVE_REJECTION_REASONS = frozenset(
     {
         "invalid_evaluation",
@@ -670,6 +672,7 @@ def _replay_admission(
                     "persisted": row["reason"],
                 },
             )
+        model.record_offspring(source.parent_id)
         return True
     if source is None:
         raise ArchiveEventReplayError(
@@ -717,6 +720,7 @@ def _replay_admission(
                     "persisted": _bounded_value(row.get(field)),
                 },
             )
+    model.record_offspring(source.parent_id)
     return True
 
 

@@ -286,6 +286,11 @@ offline tests and the "Available today" lists are updated.
 - Available today (offline only): `core/exemplar_selector.py` selects successful
   training lineage edits and supplies copy-guard examples. Prompt assembly and
   loop integration remain pending (#463).
+- Available today (standalone): `core/feedback.py` builds critique prompts and
+  grades evaluated candidates under `feedback:<grader>` roles. Offline tests
+  verify that a grade blocked by an ensemble call limit does not inherit a
+  previous grade or critique call. Config-driven grading and pre-mutation
+  critique/revision in the run loop remain planned (#647).
 - Planned: model-written meta-prompt and instruction evolution, logged with the
   same provenance as program candidates.
 

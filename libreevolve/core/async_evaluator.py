@@ -254,6 +254,9 @@ class AsyncCandidateEvaluationController:
         self._job_by_candidate: dict[str, EvaluationJob] = {}
         self._workspaces: dict[str, CandidateWorkspace] = {}
         self._reserved = 0
+        self._batch_owner: object | None = None
+        self._collecting = False
+        self._carry: list[AsyncEvaluationOutcome] = []
         self._submitted = 0
         self._released = 0
         self._next_release = 0
@@ -327,6 +330,11 @@ class AsyncCandidateEvaluationController:
         trace in the controller.
         """
 
+        return await self._submit(job, backpressure=backpressure, owner=None)
+
+    async def _submit(
+        self, job: EvaluationJob, *, backpressure: str, owner: object | None
+    ) -> EvaluationTicket:
         if not isinstance(job, EvaluationJob):
             raise ValueError("job must be an EvaluationJob")
         if backpressure not in BACKPRESSURE_MODES:
@@ -338,6 +346,8 @@ class AsyncCandidateEvaluationController:
             while True:
                 if self._closed:
                     raise RuntimeError("async evaluation controller is closed")
+                if self._batch_owner is not None and self._batch_owner is not owner:
+                    raise RuntimeError("evaluation batch owns the controller")
                 if job.candidate_id in self._job_by_candidate:
                     raise ValueError(
                         f"duplicate candidate_id {job.candidate_id!r} in evaluation controller"
@@ -425,37 +435,83 @@ class AsyncCandidateEvaluationController:
         least one evaluation is released or nothing is outstanding.
         """
 
+        return await self._collect(wait=wait, timeout=timeout, owner=None)
+
+    async def _collect(
+        self, *, wait: bool, timeout: float | None, owner: object | None
+    ) -> list[AsyncEvaluationOutcome]:
         condition = self._ensure_condition()
-        try:
+        async with condition:
+            if self._batch_owner is not None and self._batch_owner is not owner:
+                raise RuntimeError("evaluation batch owns the controller")
+            if self._collecting:
+                raise RuntimeError("evaluation collection is already in progress")
+            if self._carry:
+                outcomes, self._carry = self._carry, []
+                return outcomes
+            self._collecting = True
+
+        async def collect_once() -> list[AsyncEvaluationOutcome]:
             released = await asyncio.to_thread(
                 self._coordinator.collect, wait=wait, timeout=timeout
             )
             return [self._validated_outcome(completed) for completed in released]
-        finally:
-            # The coordinator backlog may have shrunk: wake waiting submitters.
-            async with condition:
-                condition.notify_all()
+
+        task = asyncio.create_task(collect_once())
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # A thread cannot be cancelled. Keep its eventual results available
+            # and retain collection ownership until they have been saved.
+            def preserve(done: asyncio.Task[list[AsyncEvaluationOutcome]]) -> None:
+                if not done.cancelled() and done.exception() is None:
+                    self._carry.extend(done.result())
+                self._collecting = False
+                self._wake_submitters()
+
+            task.add_done_callback(preserve)
+            raise
+        except BaseException:
+            self._collecting = False
+            self._wake_submitters()
+            raise
+        self._collecting = False
+        self._wake_submitters()
+        return result
 
     async def evaluate_all(
         self, jobs: Iterable[EvaluationJob]
     ) -> list[AsyncEvaluationOutcome]:
-        """Submit ``jobs`` with backpressure and return outcomes in submission order.
+        """Exclusively submit and collect a batch in submission order.
 
-        If a submission fails, its exception propagates; evaluations not yet
-        released stay collectable with :meth:`collect`.
+        Existing submissions, reservations, collections, and other batches are
+        refused before any batch work is submitted or admitted. On failure or
+        cancellation, already released results remain available to collect.
         """
-
         job_list = list(jobs)
         condition = self._ensure_condition()
+        owner = object()
+        async with condition:
+            if (
+                self._batch_owner is not None
+                or self._reserved
+                or self._collecting
+                or self._submitted != self._next_release
+                or self._carry
+            ):
+                raise RuntimeError("evaluation batch requires an idle controller")
+            if self._closed:
+                raise RuntimeError("async evaluation controller is closed")
+            self._batch_owner = owner
+            first = self._next_release
+
         outcomes: list[AsyncEvaluationOutcome] = []
-        first = self._next_release
 
         async def produce() -> None:
             try:
                 for job in job_list:
-                    await self.submit(job)
+                    await self._submit(job, backpressure=BACKPRESSURE_WAIT, owner=owner)
             finally:
-                # Wake the collecting side even when a submission fails.
                 async with condition:
                     condition.notify_all()
 
@@ -463,25 +519,40 @@ class AsyncCandidateEvaluationController:
         try:
             while len(outcomes) < len(job_list):
                 async with condition:
-                    while (
-                        self._next_release >= self._submitted
-                        and not producer.done()
-                    ):
+                    while self._next_release >= self._submitted and not producer.done():
                         await condition.wait()
                 if producer.done() and producer.exception() is not None:
                     break
                 if self._next_release >= self._submitted:
                     break
-                outcomes.extend(await self.collect(wait=True))
+                # A finite wait lets cancellation settle the collection thread
+                # without leaving it to consume a later caller's admission.
+                collector = asyncio.create_task(
+                    self._collect(wait=True, timeout=0.05, owner=owner)
+                )
+                try:
+                    outcomes.extend(await asyncio.shield(collector))
+                except asyncio.CancelledError:
+                    outcomes.extend(await collector)
+                    raise
             await producer
+            if len(outcomes) != len(job_list) or (
+                outcomes and outcomes[0].sequence != first
+            ):
+                raise AsyncOutcomeOrderError("evaluate_all did not release every submitted job")
+            return outcomes
         except BaseException:
             producer.cancel()
+            try:
+                await producer
+            except BaseException:
+                pass
+            self._carry.extend(outcomes)
             raise
-        if len(outcomes) != len(job_list) or (
-            outcomes and outcomes[0].sequence != first
-        ):
-            raise AsyncOutcomeOrderError("evaluate_all did not release every submitted job")
-        return outcomes
+        finally:
+            async with condition:
+                self._batch_owner = None
+                condition.notify_all()
 
     def _pending_admissions(self) -> int:
         return int(self._coordinator.snapshot()["pending_admission_count"])

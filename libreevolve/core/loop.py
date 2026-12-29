@@ -1375,7 +1375,7 @@ def evolve(
         # the controller all the way to final export before cancellation.
         seeds_complete = len(seed_validations) == len(seed_entries)
 
-        def settle_cancelled_work(cancelled: RunCancelledError) -> bool:
+        def settle_cancelled_work(cancelled: BaseException) -> bool:
             """Settle ordered work despite individual failures, without looping on a stuck head."""
             clean = True
             if lookahead is not None:
@@ -2072,14 +2072,26 @@ def evolve(
         return best
     except BaseException as failure:
         exc = failure
-        signum = pending_signal()
-        if signum is not None and not isinstance(failure, RunCancelledError):
-            # A failure can skip the next cancellation poll. Settle the rest
-            # without checkpointing the interrupted barrier.
-            exc = RunCancelledError(signum)
-            _note_abort_finalization_failure(exc, failure)
-            if settle_cancelled_work is not None:
-                settle_cancelled_work(exc)
+
+        def observe_cancellation() -> bool:
+            nonlocal exc
+            signum = pending_signal()
+            if signum is None or isinstance(exc, RunCancelledError):
+                return False
+            cancelled = RunCancelledError(signum)
+            _note_abort_finalization_failure(cancelled, exc)
+            for note in getattr(exc, "__notes__", ()):
+                cancelled.add_note(note)
+            exc = cancelled
+            return True
+
+        observe_cancellation()
+        # A signal may arrive while a worker is still running. Keep submitted
+        # results collectable until they have been settled, even if the first
+        # failure preceded the signal. Never checkpoint this failed barrier.
+        if settle_cancelled_work is not None:
+            settle_cancelled_work(exc)
+        observe_cancellation()
         if evaluation_window is not None:
             try:
                 evaluation_window.close(cancel_pending=True)
@@ -2103,24 +2115,30 @@ def evolve(
                 controller_telemetry = lookahead.telemetry()
             except BaseException as telemetry_exc:
                 _note_abort_finalization_failure(exc, telemetry_exc)
-        try:
-            _write_aborted_runtime(
-                db,
-                config,
-                budget,
-                run_dir,
-                phase,
-                exc,
-                validator_boundary_validation=validator_boundary_validation,
-                llm=llm,
-                run_rng=run_rng,
-                rng_resume_status=rng_resume_status,
-                llm_scheduler_resume_status=llm_scheduler_resume_status,
-                controller_telemetry=controller_telemetry,
-                orchestration=orchestration,
-            )
-        except BaseException as finalize_exc:
-            _note_abort_finalization_failure(exc, finalize_exc)
+        observe_cancellation()
+        while True:
+            try:
+                _write_aborted_runtime(
+                    db,
+                    config,
+                    budget,
+                    run_dir,
+                    phase,
+                    exc,
+                    validator_boundary_validation=validator_boundary_validation,
+                    llm=llm,
+                    run_rng=run_rng,
+                    rng_resume_status=rng_resume_status,
+                    llm_scheduler_resume_status=llm_scheduler_resume_status,
+                    controller_telemetry=controller_telemetry,
+                    orchestration=orchestration,
+                )
+            except BaseException as finalize_exc:
+                _note_abort_finalization_failure(exc, finalize_exc)
+            # A signal during export or manifest persistence supersedes the
+            # failure record already written. Rewrite once with its reason.
+            if not observe_cancellation():
+                break
         if exc is not failure:
             raise exc from None
         raise

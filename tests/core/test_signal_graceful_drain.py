@@ -410,3 +410,96 @@ def test_failed_worker_does_not_discard_later_success(tmp_path, pipeline, signal
     assert [row["fitness"] for row in _rows(run_dir, "history.jsonl")] == [0.25, 1.0]
     assert (run_dir / "best_workspace" / "main.py").read_text() == "x=2\n"
     assert _runtime(run_dir)["status"] == "aborted"
+
+
+@pytest.mark.parametrize("pipeline", ["window", "lookahead"])
+def test_signal_during_failure_cleanup_settles_pending_work(tmp_path, pipeline):
+    options = _async()
+    if pipeline == "lookahead":
+        options["async_generation_window"] = 2
+    config = _config(tmp_path, "late-cleanup", **options)
+    started = threading.Event()
+    release_worker = threading.Event()
+    failure = RuntimeError("first worker failed")
+
+    def worker(code):
+        if code == "x=3\n":
+            raise failure
+        started.set()
+        assert release_worker.wait(WAIT)
+
+    cls = loop.AsyncEvaluationWindow if pipeline == "window" else loop.CrossGenerationLookahead
+    name = "release_next" if pipeline == "window" else "_release_head"
+    release = getattr(cls, name)
+    calls = 0
+
+    def on_release(obj):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            assert started.wait(WAIT)
+            _request(signal.SIGTERM)
+            release_worker.set()
+        return release(obj)
+
+    with (
+        patch.object(loop, "build_llm", return_value=_FakeLLM([TO_3, TO_2])),
+        patch.object(loop.CascadeEvaluator, "evaluate", autospec=True, side_effect=_GatedEvaluate(before=worker)),
+        patch.object(cls, name, on_release),
+        cli._run_signals(),
+        pytest.raises(loop.RunCancelledError) as caught,
+    ):
+        loop.evolve(_problem(tmp_path), config)
+
+    assert caught.value.signum == signal.SIGTERM
+    assert any("first worker failed" in note for note in caught.value.__notes__)
+    run_dir = tmp_path / "runs" / "late-cleanup"
+    assert [row["fitness"] for row in _rows(run_dir, "history.jsonl")] == [0.25, 1.0]
+    assert (run_dir / "best_workspace" / "main.py").read_text() == "x=2\n"
+    abort = _runtime(run_dir)["abort"]
+    assert abort["exception_type"] == "RunCancelledError"
+    assert "SIGTERM" in abort["message"]
+
+
+@pytest.mark.parametrize("site", ["export", "manifest"])
+def test_signal_during_failure_artifact_writes_updates_abort(tmp_path, site):
+    config = _config(tmp_path, "late-write", proposals_per_generation=1)
+    failure = RuntimeError("worker failed")
+    export = loop.export_best_artifacts
+    persist = loop.ProgramDatabase.update_manifest_runtime
+    requested = False
+
+    def request_once():
+        nonlocal requested
+        if not requested:
+            requested = True
+            _request(signal.SIGTERM)
+
+    def on_export(*args, **kwargs):
+        if site == "export":
+            request_once()
+        return export(*args, **kwargs)
+
+    def on_manifest(db, runtime):
+        persist(db, runtime)
+        if site == "manifest" and runtime["status"] == "aborted":
+            request_once()
+
+    def worker(code):
+        raise failure
+
+    with (
+        patch.object(loop, "build_llm", return_value=_FakeLLM([TO_2])),
+        patch.object(loop.CascadeEvaluator, "evaluate", autospec=True, side_effect=_GatedEvaluate(before=worker)),
+        patch.object(loop, "export_best_artifacts", on_export),
+        patch.object(loop.ProgramDatabase, "update_manifest_runtime", on_manifest),
+        cli._run_signals(),
+        pytest.raises(loop.RunCancelledError) as caught,
+    ):
+        loop.evolve(_problem(tmp_path), config)
+
+    assert requested
+    assert caught.value.signum == signal.SIGTERM
+    abort = _runtime(tmp_path / "runs" / "late-write")["abort"]
+    assert abort["exception_type"] == "RunCancelledError"
+    assert "SIGTERM" in abort["message"]

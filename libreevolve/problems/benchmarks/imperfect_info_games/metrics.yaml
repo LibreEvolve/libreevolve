@@ -1,0 +1,9 @@
+metrics:
+  - name: exploitability
+    direction: minimize
+    primary: true
+    bounds: [0, 1]
+  - name: nash_conv
+    direction: minimize
+    primary: false
+    bounds: [0, 2]

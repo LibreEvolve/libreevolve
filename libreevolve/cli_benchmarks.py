@@ -163,6 +163,12 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         quality_rule="every public graph must have an exact graceful labeling",
     ),
     BenchmarkSpec(
+        "no_three_in_line", "no_three_in_line", "solve",
+        "Place lattice points on 8x8, 12x12 and 16x16 grids without collinear triples.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="all three placements must be valid and the total point count positive",
+    ),
+    BenchmarkSpec(
         "workspace_math", "workspace_math", "solve",
         "Multi-file workspace; every reference case must return its answer.",
         min_score=1.0, min_score_inclusive=True,

@@ -1,0 +1,5 @@
+metrics:
+  - name: point_count
+    direction: maximize
+    primary: true
+    bounds: [0, 72]

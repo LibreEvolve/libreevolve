@@ -262,6 +262,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit per-seed rank hit-rate reports.",
     ),
     _scope(
+        "no_three_in_line",
+        "benchmark",
+        "exact_lattice_placement_benchmark_candidate",
+        "A greedy seed leaves room to improve point counts on three public grids with "
+        "exact integer collinearity checks, but there is no held-out evidence.",
+        "Record repeated-seed, equal-budget runs and independently verify saved placements.",
+    ),
+    _scope(
         "scheduling_vector_bp",
         "benchmark",
         "synthetic_scheduling_benchmark_candidate",

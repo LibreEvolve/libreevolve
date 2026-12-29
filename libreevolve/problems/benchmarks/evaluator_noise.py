@@ -166,7 +166,12 @@ def calibrate_noise(
                 position = (len(means) - 1) * p
                 lo = math.floor(position)
                 hi = math.ceil(position)
-                return means[lo] * (1 - (position - lo)) + means[hi] * (position - lo)
+                lower_mean = means[lo]
+                upper_mean = means[hi]
+                if lower_mean == upper_mean:
+                    return lower_mean
+                fraction = position - lo
+                return lower_mean * (1 - fraction) + upper_mean * fraction
 
             alpha = (1 - confidence) / 2
             lower, upper = quantile(alpha), quantile(1 - alpha)

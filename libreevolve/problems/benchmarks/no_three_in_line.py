@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from math import gcd
 
 
+_TEXT_AND_BINARY_TYPES = (str, bytes, bytearray, memoryview)
+
+
 @dataclass(frozen=True)
 class NoThreeInLineVerification:
     """A verified cardinality or the indices of a collinear triple.
@@ -36,14 +39,17 @@ def verify_no_three_in_line(points: object, n: object) -> NoThreeInLineVerificat
 
     if type(n) is not int or n not in (8, 12, 16):
         return invalid("grid size must be 8, 12 or 16")
-    if not isinstance(points, Sequence) or isinstance(points, (str, bytes)):
+    if not isinstance(points, Sequence) or isinstance(points, _TEXT_AND_BINARY_TYPES):
         return invalid("points must be a sequence of coordinate pairs")
 
     parsed: list[tuple[int, int]] = []
     seen: set[tuple[int, int]] = set()
     for index, point in enumerate(points):
-        if (not isinstance(point, Sequence) or isinstance(point, (str, bytes))
-                or len(point) != 2):
+        if (
+            not isinstance(point, Sequence)
+            or isinstance(point, _TEXT_AND_BINARY_TYPES)
+            or len(point) != 2
+        ):
             return invalid(f"point {index} must be a coordinate pair")
         x, y = point
         if type(x) is not int or type(y) is not int:

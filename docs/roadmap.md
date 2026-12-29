@@ -46,6 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
+  `golomb_labs` (two-stage discrete construction toy),
   and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
@@ -424,6 +425,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: `tools.witness_export.export_witness` rechecks supplied
   tensor witness records and claims and exports a standalone exact verifier
   bundle. Saved-run witness discovery and CLI integration remain planned.
+
+- Available today: `golomb_labs` checks Golomb rulers and low-autocorrelation
+  binary sequences with integer differences, integer correlations and rational
+  merit factors. The bundled task gates orders 8–10 and length 13 on small
+  smoke cases. These are public examples, not evidence of optimality.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.

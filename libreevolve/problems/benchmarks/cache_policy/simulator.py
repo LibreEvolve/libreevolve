@@ -67,9 +67,8 @@ Policy = Callable[[Access, tuple[Way, ...]], Decision]
 
 
 def simulate(trace: Iterable[int], config: CacheConfig, policy: Policy) -> Result:
-    """Simulate one trace; work per access is linear in the fixed way count."""
-    sets = [[Way(False, None, 0) for _ in range(config.ways)]
-            for _ in range(config.sets)]
+    """Store only touched sets, with work per access linear in the way count."""
+    sets: dict[int, tuple[Way, ...]] = {}
     hits = misses = evictions = 0
     for address in trace:
         if type(address) is not int or address < 0:
@@ -77,7 +76,9 @@ def simulate(trace: Iterable[int], config: CacheConfig, policy: Policy) -> Resul
         line = address // config.line_size
         set_index = line % config.sets
         tag = line // config.sets
-        ways = tuple(sets[set_index])
+        ways = sets.get(set_index)
+        if ways is None:
+            ways = tuple(Way(False, None, 0) for _ in range(config.ways))
         hit = next((i for i, way in enumerate(ways)
                     if way.valid and way.tag == tag), None)
         free = next((i for i, way in enumerate(ways) if not way.valid), None)
@@ -94,9 +95,11 @@ def simulate(trace: Iterable[int], config: CacheConfig, policy: Policy) -> Resul
                        or state.bit_length() > config.state_bits for state in states)):
             raise ValueError("invalid policy states or state bit budget exceeded")
         selected = decision.way
-        sets[set_index] = [Way(True, tag, states[i]) if i == selected
-                           else Way(way.valid, way.tag, states[i])
-                           for i, way in enumerate(ways)]
+        sets[set_index] = tuple(
+            Way(True, tag, states[i]) if i == selected
+            else Way(way.valid, way.tag, states[i])
+            for i, way in enumerate(ways)
+        )
         if hit is not None:
             hits += 1
         else:

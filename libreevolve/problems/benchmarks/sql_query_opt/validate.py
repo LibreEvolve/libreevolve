@@ -58,6 +58,7 @@ def _fixture(seed: int) -> sqlite3.Connection:
         customers.append((customer_id, rng.choice(['east', 'west', None])))
         for _ in range(rng.randrange(4)):
             orders.append((customer_id, rng.choice([None, -3, 0, 5, 12])))
+    orders.extend([(None, 101 + seed), (1000 + seed, 211 + seed)])
     db.executemany("INSERT INTO customers VALUES (?, ?)", customers)
     db.executemany("INSERT INTO orders VALUES (?, ?)", orders)
     db.commit()

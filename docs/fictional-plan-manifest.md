@@ -9,6 +9,11 @@ strings), `views` (objects with a unique `name` and a `fields` array), and
 references, and edges are rejected. See `tests/fixtures/plan_manifest/valid.json`
 for a fictional example.
 
+A `parent` edge points from a child (`source`) to its parent (`target`). Parent
+edges must be acyclic so every parent chain ends at a root, a node with no
+parent. The manifest can have shared ancestors and multiple roots. Only `parent`
+edges are included in the cycle check.
+
 This is an offline consistency check, not a Projects integration, a deployment
 plan, or proof of acceptance by any external service. It performs no network
 requests or changes to projects, fields, views, or settings. It does not establish

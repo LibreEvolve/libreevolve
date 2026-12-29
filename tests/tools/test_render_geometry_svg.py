@@ -69,6 +69,20 @@ def test_circle_viewbox_encloses_extents_at_large_offsets(x, y, radius):
     assert top <= y - radius and top + height >= y + radius
 
 
+@pytest.mark.parametrize('circle', [(0, 0, 8.5e307), (-1.69e308, 0, 1e307)])
+def test_circle_viewbox_falls_back_when_padding_overflows(circle):
+    root = ET.fromstring(render_circle_packing_svg([circle]).svg)
+    left, top, width, height = map(Fraction, root.attrib['viewBox'].split())
+    assert all(math.isfinite(value) for value in (left, top, width, height))
+    assert width > 0 and height > 0
+    shape = root.find('s:circle', NS)
+    assert shape is not None
+    x, y, radius = (Fraction(shape.attrib[key]) for key in ('cx', 'cy', 'r'))
+    assert tuple(map(float, (x, y, radius))) == circle
+    assert left <= x - radius and x + radius <= left + width
+    assert top <= y - radius and y + radius <= top + height
+
+
 def test_point_markers_retain_centers_and_have_positive_radii():
     points = fixtures()[1][1]
     root = ET.fromstring(render_point_set_svg(points).svg)
@@ -191,6 +205,7 @@ def test_steps_and_hexagons_retain_explicit_coordinates():
 @pytest.mark.parametrize('render,data', [
     (render_circle_packing_svg, [(0, 0, -1)]),
     (render_circle_packing_svg, [(float('nan'), 0, 1)]),
+    (render_circle_packing_svg, [(0, 0, 9.1e307)]),
     (render_point_set_svg, [(0, float('inf'))]),
     (render_step_function_svg, [(1, 0, 2)]),
     (render_step_function_svg, [(0, 1, 1), (2, 3, 2)]),

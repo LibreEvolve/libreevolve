@@ -1,11 +1,15 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
+from click.testing import CliRunner
 import pytest
 
+from libreevolve import alpha
+from libreevolve.cli import cli
 from libreevolve.core.candidate import validate_skeleton_preserved
 from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.problems.loader import load_problem
@@ -41,9 +45,12 @@ def test_generated_pytest_collection_is_isolated(tmp_path, monkeypatch):
     assert kwargs["env"].get("PATH") == os.environ.get("PATH")
 
 
-@pytest.mark.parametrize("multi", [False, True])
-def test_generated_problem_offline(tmp_path, multi):
-    root = tmp_path / "problem"
+@pytest.mark.parametrize(
+    ("multi", "dirname"),
+    [(False, "single objective problem with spaces"), (True, "multi-objective problem")],
+)
+def test_generated_problem_offline(tmp_path, monkeypatch, multi, dirname):
+    root = tmp_path / dirname
     assert problem_scaffold.create_problem(root, multi_objective=multi) == root
     problem = load_problem(root)
     assert [m["direction"] for m in problem.metrics] == (
@@ -60,6 +67,55 @@ def test_generated_problem_offline(tmp_path, multi):
     assert not evaluator.evaluate(broken, None).is_valid
     assert validate_skeleton_preserved(seed, seed.replace('"""Seed', '"""Changed'), path="seed.py").startswith("skeleton_violation:")
     assert "1 passed" in _run_generated_tests(root).stdout
+
+    def fail_if_provider_setup(_backends):
+        pytest.fail("offline doctor must not perform local provider setup")
+
+    monkeypatch.setattr(alpha, "_local_provider_setup", fail_if_provider_setup)
+    generated_files = (
+        "task_description.txt", "metrics.yaml", "validate.py",
+        "initial_programs/seed.py", "config.yaml", "test_template.py",
+    )
+    original_bytes = {
+        name: (root / name).read_bytes() for name in generated_files
+    }
+    runner = CliRunner()
+
+    def invoke_doctor(path):
+        return runner.invoke(cli, ["doctor", str(path), "--offline"])
+
+    success_lines = (
+        "Task and evaluator contract: passed (local subprocess).",
+        "Credential checks: skipped (offline)",
+    )
+
+    def assert_success(path):
+        result = invoke_doctor(path)
+        assert result.exit_code == 0, result.output
+        for line in success_lines:
+            assert line in result.output
+        return result
+
+    assert_success(root)
+
+    unknown_config = tmp_path / "unknown config key"
+    shutil.copytree(root, unknown_config)
+    (unknown_config / "config.yaml").write_text("unknown_scaffold_option: true\n", encoding="utf-8")
+    result = invoke_doctor(unknown_config)
+    assert result.exit_code != 0
+    assert success_lines[0] not in result.output
+
+    missing_evaluator = tmp_path / "missing evaluator entry point"
+    shutil.copytree(root, missing_evaluator)
+    (missing_evaluator / "validate.py").write_text(
+        '"""No evaluate entry point."""\n', encoding="utf-8"
+    )
+    result = invoke_doctor(missing_evaluator)
+    assert result.exit_code != 0
+    assert success_lines[0] not in result.output
+
+    assert {name: (root / name).read_bytes() for name in generated_files} == original_bytes
+    assert_success(root)
 
 
 @pytest.mark.parametrize("multi", [False, True])

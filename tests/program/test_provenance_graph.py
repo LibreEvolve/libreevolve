@@ -197,3 +197,42 @@ def test_invalid_graph_does_not_construct_paths(graph, bad_edge):
         result = validate_graph(bad)
     assert result.paths == ()
     assert result.diagnostics
+
+
+@pytest.mark.parametrize("field", ["sources", "findings", "components", "issues", "tests", "edges"])
+@pytest.mark.parametrize("malformed", [None, {}, "records", b"records", iter(())])
+def test_inventory_containers_must_be_lists_or_tuples(graph, field, malformed):
+    result = validate_graph(replace(graph, **{field: malformed}))
+    assert result.paths == ()
+    assert result.diagnostics == (f"{field}: expected a list or tuple",)
+
+
+def test_one_shot_promoted_findings_are_rejected_repeatably_without_paths():
+    graph = Graph((), iter((Finding("f", True),)), (), (), (), ())
+    expected = ("findings: expected a list or tuple",)
+    first = validate_graph(graph)
+    second = validate_graph(graph)
+    assert first.diagnostics == expected
+    assert first.paths == ()
+    assert second == first
+
+
+def test_multiple_malformed_inventory_containers_are_reported_together(graph):
+    bad = replace(graph, sources=None, findings={}, tests="tests")
+    result = validate_graph(bad)
+    assert result.paths == ()
+    assert result.diagnostics == (
+        "findings: expected a list or tuple",
+        "sources: expected a list or tuple",
+        "tests: expected a list or tuple",
+    )
+
+
+def test_list_and_tuple_inventories_resolve_same_paths(graph):
+    lists = replace(
+        graph,
+        sources=list(graph.sources), findings=list(graph.findings),
+        components=list(graph.components), issues=list(graph.issues),
+        tests=list(graph.tests), edges=list(graph.edges),
+    )
+    assert validate_graph(lists) == validate_graph(graph)

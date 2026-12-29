@@ -46,6 +46,29 @@ def test_invalid_input_is_rejected_before_scanning(points, fragment):
     assert fragment in result.issues[0]
 
 
+def test_binary_buffers_are_invalid_point_sequences():
+    multidimensional = memoryview(b"\x00\x01\x02\x03").cast("B", shape=(2, 2))
+    invalid_points = (
+        (b"", "points must be a sequence"),
+        (bytearray(), "points must be a sequence"),
+        (memoryview(b""), "points must be a sequence"),
+        (multidimensional, "points must be a sequence"),
+        ([b"\x00\x01"], "point 0 must be a coordinate pair"),
+        ([bytearray(b"\x00\x01")], "point 0 must be a coordinate pair"),
+        ([memoryview(b"\x00\x01")], "point 0 must be a coordinate pair"),
+        ([multidimensional], "point 0 must be a coordinate pair"),
+    )
+    for points, fragment in invalid_points:
+        result = verify_no_three_in_line(points, 8)
+        assert not result.valid, (points, result)
+        assert result.count is None and result.first_conflict is None
+        assert result.issues and fragment in result.issues[0]
+
+    result = verify_no_three_in_line(([0, 0], (2, 0), range(2)), 8)
+    assert result.valid and result.count == 3
+    assert result.first_conflict is None and not result.issues
+
+
 @pytest.mark.parametrize("n", [0, 7, 9, 8.0, True, None])
 def test_unsupported_grid_sizes(n):
     result = verify_no_three_in_line([], n)

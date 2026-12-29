@@ -101,8 +101,24 @@ fills the prompt's extra-context slot and is recorded per candidate as
 (`metadata.plugin_scores`). Archive admission always uses the evaluator's
 fitness, and a hook that changes the fitness, metrics or evaluation aborts the
 run. `runtime.plugins` records plugin provenance and the plugins'
-`run_artifacts_metadata()`. Runs without these options write none of these
-fields.
+`run_artifacts_metadata()`. Runs without plugins write none of these fields.
+
+`runtime.plugins.artifact_hashes` snapshots regular files under
+`plugin_artifacts/` and the two default TTT-RL export files under `ttt_rl/`
+when a run is finalized, including when an aborted run saves plugin metadata.
+It records the SHA-256 of each file's exact bytes, its byte count, and a
+`path_sha256` to match it to a known path. Compute that digest from the
+run-relative path with `/` separators and UTF-8 encoding (`surrogatepass`
+for filenames with surrogate code points). The inventory does not store
+filenames, absolute paths, or file contents. Compare the recorded digests
+with a fresh read to detect changes; archive replay does not check them
+implicitly.
+
+The inventory does not follow links or read shared hard-linked files. It
+reports skip counts and bounds enumeration to 100,000 run-tree entries,
+selection to 1,000 files and hashing to a 64 MiB read budget. It does not
+cover custom export locations outside the listed paths, prove which plugin
+wrote a file, or change the metadata returned by individual plugins.
 
 ## Controller checkpoints and resume
 

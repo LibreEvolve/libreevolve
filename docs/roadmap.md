@@ -574,6 +574,9 @@ offline tests and the "Available today" lists are updated.
   observations before promoting a rule. It rolls back on a later loss of
   validity or strict primary ordering. It does not execute rules, train
   models or change archive fitness.
+- Available today: final manifests include a bounded [plugin output digest
+  inventory](run-artifacts.md) for in-run plugin artifact locations, without
+  retaining filenames or payloads in the inventory.
 - Planned: separately installed ThetaEvolve-style extensions.
 
 ### 10. Observability & Provenance

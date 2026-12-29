@@ -4048,6 +4048,18 @@ def _startup_manifest_payload(
         },
         "provenance": run_provenance,
     }
+    if (
+        config.explicit_context_roles
+        or config.explicit_context_role_max_chars
+        or config.explicit_context_role_max_estimated_tokens
+    ):
+        manifest["config"].update(
+            explicit_context_roles=list(config.explicit_context_roles),
+            explicit_context_role_max_chars=dict(config.explicit_context_role_max_chars),
+            explicit_context_role_max_estimated_tokens=dict(
+                config.explicit_context_role_max_estimated_tokens
+            ),
+        )
     if config.prompt_context_mode != "default":
         # Recorded only off the default so default manifests stay byte-identical.
         manifest["config"]["prompt_context_mode"] = config.prompt_context_mode

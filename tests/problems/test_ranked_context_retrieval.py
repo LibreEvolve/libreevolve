@@ -643,6 +643,29 @@ def test_loaded_source_roles_reach_retrieval_prompt(tmp_path, budget):
     assert sampler.last_metadata["context_retrieval"]["ranked"] == (budget == 100)
 
 
+def test_whole_fit_checks_source_budget_across_pages_without_source_spans() -> None:
+    docs = [document_from_text("a.pdf", "one\ftwo"), document_from_text("b.md", "six")]
+    result = retrieve_context(
+        docs, task="two", policy=ContextRetrievalPolicy(budget_chars=100), source_max_chars=3,
+    )
+    assert result.manifest["ranked"]
+    assert [chunk.text for chunk in result.selected] == ["two", "six"]
+
+
+def test_whole_fit_checks_shared_role_budget_even_without_source_spans():
+    docs = [
+        document_from_text("a.md", "one", source_role="equations"),
+        document_from_text("b.md", "two", source_role="equations"),
+        document_from_text("c.md", "three", source_role="human_instructions"),
+    ]
+    result = retrieve_context(
+        docs, task="two", policy=ContextRetrievalPolicy(budget_chars=100),
+        role_max_chars={"equations": 3},
+    )
+    assert result.manifest["ranked"]
+    assert [chunk.path for chunk in result.selected] == ["b.md", "c.md"]
+
+
 def test_retrieval_ignores_invalid_roles_and_keeps_roles_without_hash():
     docs = documents_from_context_files(
         {"a.md": "alpha", "b.md": "beta"}, ["a.md", "b.md"],

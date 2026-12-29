@@ -202,6 +202,9 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `prompt_artifact_content_max_chars` | `1000` |
 | `mutation_prompt_retention_mode` | `'redacted'` |
 | `explicit_context_retention_mode` | `'redacted'` |
+| `explicit_context_roles` | `[]` |
+| `explicit_context_role_max_chars` | `{}` |
+| `explicit_context_role_max_estimated_tokens` | `{}` |
 | `quarantine_snapshot_retention_mode` | `'redacted'` |
 | `prompt_reward_mode` | `'absolute'` |
 | `prompt_reward_bounds` | `[0.0, 1.0]` |

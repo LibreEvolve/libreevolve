@@ -47,6 +47,7 @@ from libreevolve.population.pareto import (
     validate_pareto_epsilon,
 )
 from libreevolve.population.program import validate_program_metrics
+from libreevolve.problems.context_roles import context_role_limits
 
 MAX_LLM_RETRIES = 10
 MAX_LLM_CALL_ATTEMPTS = 32
@@ -265,6 +266,10 @@ class Config:
     # Optional compute-budget declaration (compute_budget_config.py); None
     # keeps the legacy synchronous budget path.
     compute_budget:         dict | None = None
+    # Per-prompt budgets shared by all loaded sources with the same role.
+    explicit_context_roles: list[str] = field(default_factory=list)
+    explicit_context_role_max_chars: dict[str, int] = field(default_factory=dict)
+    explicit_context_role_max_estimated_tokens: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.validate()
@@ -577,6 +582,14 @@ class Config:
             self.prompt_format_options,
             semantic_policy=self.prompt_variant_semantic_policy,
         )
+        try:
+            context_role_limits(
+                self.explicit_context_roles,
+                self.explicit_context_role_max_chars,
+                self.explicit_context_role_max_estimated_tokens,
+            )
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
         _require_optional_int("prompt_max_chars", self.prompt_max_chars, minimum=1)
         _require_optional_int(
             "prompt_max_estimated_tokens",

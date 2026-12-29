@@ -53,11 +53,13 @@ from libreevolve.population.metric_diverse import (
 )
 from libreevolve.population.program import Program, validate_program_metrics
 from libreevolve.problems.context_retrieval import (
+    PDF_PAGE_SEPARATOR,
     ContextRetrievalPolicy,
     documents_from_context_files,
     program_error_trace,
     retrieve_context,
 )
+from libreevolve.problems.context_roles import CONTEXT_SOURCE_ROLES, context_role_limits
 from libreevolve.problems.loader import Problem
 from libreevolve.core.prompt_context_policy import *  # noqa: F401,F403
 from libreevolve.core.prompt_context_policy import (
@@ -542,6 +544,9 @@ class PromptSampler:
     # Opt-in chunked BM25/TF-IDF context retrieval (#295). ``None`` keeps the
     # default per-source rendering byte-identical.
     context_retrieval: ContextRetrievalPolicy | None = None
+    explicit_context_roles: list[str] = field(default_factory=list)
+    explicit_context_role_max_chars: dict[str, int] = field(default_factory=dict)
+    explicit_context_role_max_estimated_tokens: dict[str, int] = field(default_factory=dict)
     last_metadata: dict = field(default_factory=dict, init=False)
     last_context_text: str = field(default="", init=False)
 
@@ -593,6 +598,18 @@ class PromptSampler:
             "artifact_content_max_chars",
             self.artifact_content_max_chars,
         )
+
+        self._context_role_limits()
+
+    def _context_role_limits(self) -> dict[str, int]:
+        try:
+            return context_role_limits(
+                self.explicit_context_roles,
+                self.explicit_context_role_max_chars,
+                self.explicit_context_role_max_estimated_tokens,
+            )
+        except ValueError as exc:
+            raise PromptTemplateError(str(exc)) from exc
 
     def _validate_semantic_delta_settings(self) -> None:
         try:
@@ -743,8 +760,15 @@ class PromptSampler:
         validate_prompt_template(variant)
         mutation_mode = validate_prompt_mutation_mode(mutation_mode)
         task = validate_direct_task_description(problem.task_description)
-        context, context_metadata = _render_context_with_metadata(
+        role_limits = self._context_role_limits()
+        context_copies = prompt_template_field_occurrences(variant).get("context", 0)
+        if context_copies > 1:
+            role_limits = {role: cap // context_copies for role, cap in role_limits.items()}
+        selection = _render_context_with_metadata(
             problem,
+            allowed_roles=self.explicit_context_roles,
+            role_limits=role_limits,
+            retrieval=self.context_retrieval is not None,
             selected_paths=prompt_context_policy["context_source_paths"],
             required_terms=prompt_context_policy["context_source_required_terms"],
             excluded_terms=prompt_context_policy["context_source_excluded_terms"],
@@ -754,20 +778,29 @@ class PromptSampler:
             truncation=prompt_context_policy["context_source_truncation"],
             order_policy=prompt_context_policy["context_source_order_policy"],
         )
+        context, context_metadata = selection.text, selection.metadata
+        selected_spans = selection.selected_spans
         if self.context_retrieval is not None and problem.context_files:
+            # Cite the original documents; only capped paths have restricted spans.
             retrieval = retrieve_context(
                 documents_from_context_files(
                     problem.context_files,
                     context_metadata["context_order"],
-                    getattr(problem, "context_sources", None),
+                    selection.canonical_sources,
                 ),
                 task=task,
                 error_trace=program_error_trace(parent.evaluation, parent.metadata),
                 policy=self.context_retrieval,
                 holdout_guard=self.holdout_guard,
+                source_spans=selection.retrieval_spans,
+                source_max_chars=prompt_context_policy["context_source_max_chars"],
+                role_max_chars=role_limits,
             )
             context = retrieval.text
             context_metadata["context_retrieval"] = retrieval.manifest
+            selected_spans = [
+                (chunk.path, chunk.start_char, chunk.end_char) for chunk in retrieval.selected
+            ]
         extra_context, extra_context_policy_metadata = _apply_extra_context_policy(
             extra_context,
             prompt_context_policy["extra_context_max_chars"],
@@ -1315,6 +1348,12 @@ class PromptSampler:
             )
             metadata["provider_token_counter"] = self.prompt_token_counter_name
         metadata.update(context_metadata)
+        if selection.roles or self.explicit_context_roles or role_limits:
+            prefix = _formatted_context_prefix(variant, render_values, context)
+            metadata["explicit_context_source_role_report"] = _context_role_report(
+                selection.roles, selection.source_chars,
+                _visible_context_chars(context, selected_spans, prefix),
+            )
         metadata["prompt_context_policy"] = context_policy_metadata
         if failure_memory_metadata is not None:
             metadata["failure_memory_retrieval"] = failure_memory_metadata
@@ -3468,9 +3507,118 @@ def validate_direct_context_files(value: object) -> dict[str, str]:
     return normalized
 
 
+def _context_role(source: dict) -> str:
+    metadata = source.get("source_role")
+    role = metadata.get("role") if isinstance(metadata, Mapping) else None
+    return role if isinstance(role, str) and role in CONTEXT_SOURCE_ROLES else "unassigned"
+
+
+@dataclass(frozen=True)
+class _ContextSelection:
+    text: str
+    metadata: dict
+    roles: dict[str, str]
+    source_chars: dict[str, int]
+    selected_spans: list[tuple[str, int, int]]
+    retrieval_spans: dict[str, list[tuple[int, int]]]
+    canonical_sources: list[dict]
+
+
+def _formatted_context_prefix(template: str, values: Mapping[str, object], context: str) -> int:
+    """The union of repeated string fields is their longest unpadded prefix."""
+    if values["context"] != context:  # disabled or dropped during packing
+        return 0
+    formatter = string.Formatter()
+    longest = 0
+    for _, name, spec, conversion in formatter.parse(template):
+        if name != "context":
+            continue
+        # Only precision can shorten a validated string format; width adds padding.
+        precision = re.search(r"\.(\d+)s?\Z", formatter.vformat(spec, (), values))
+        if precision is None:
+            return len(context)
+        limit = int(precision[1])
+        length = limit
+        if conversion in ("r", "a"):
+            # Precision applies after repr/ascii. Exclude the opening quote and
+            # count an escaped character only when the entire escape is visible.
+            quoted = formatter.convert_field(context, conversion)
+            length = 0
+            for char in re.finditer(r"\\(?:x..|u....|U........|.)|[^\\]", quoted[1:-1]):
+                if char.end() >= limit:
+                    break
+                length += 1
+        longest = max(longest, length)
+    return min(longest, len(context))
+
+
+def _visible_context_chars(
+    context: str, spans: list[tuple[str, int, int]], prefix: int,
+) -> dict[str, int]:
+    """Intersect the formatted prefix with source payloads, merging chunk overlap."""
+    if not prefix:
+        return {}
+    # Both renderers end each block with one JSON string, in selection order.
+    # Only a precision cut requires locating the payload inside its block.
+    blocks = iter(context.split("\n\n")) if prefix < len(context) else None
+    counts: dict[str, int] = {}
+    ends: dict[str, int] = {}
+    for path, start, end in spans:
+        if blocks is not None:
+            block = next(blocks)
+            if prefix < len(block):
+                encoded = block.rsplit("\n", 1)[-1]
+                remaining = prefix - (len(block) - len(encoded) + 1)
+                if remaining <= 0:
+                    break
+                # A cut inside a JSON escape does not emit that source character.
+                visible = 0
+                for char in json.loads(encoded):
+                    remaining -= len(json.dumps(char)) - 2
+                    if remaining < 0:
+                        break
+                    visible += 1
+                if not visible:
+                    break
+                end = min(end, start + visible)
+            prefix -= len(block) + 2
+        previous = ends.get(path, 0)
+        counts[path] = counts.get(path, 0) + max(0, end - max(start, previous))
+        ends[path] = max(previous, end)
+        if prefix <= 0:
+            break
+    return counts
+
+
+def _context_role_report(
+    roles: dict[str, str], source_chars: dict[str, int], selected: dict[str, int]
+) -> dict[str, dict[str, int]]:
+    """Count distinct source spans after section packing, before the final prompt cap."""
+    report: dict[str, dict[str, int]] = {}
+    for name, role in roles.items():
+        counts = report.setdefault(role, {
+            "included": 0, "omitted": 0, "truncated": 0,
+            "selected_chars": 0, "omitted_chars": 0,
+        })
+        chars = selected.get(name, 0)
+        counts["selected_chars"] += chars
+        counts["omitted_chars"] += source_chars[name] - chars
+        if name in selected:
+            counts["included"] += 1
+            counts["truncated"] += int(chars < source_chars[name])
+        else:
+            counts["omitted"] += 1
+    for counts in report.values():
+        counts["estimated_tokens"] = _estimate_prompt_tokens(counts["selected_chars"])
+    return report
+
+
 def _render_context_with_metadata(
     problem: Problem,
     *,
+    allowed_roles: list[str],
+    role_limits: dict[str, int],
+    retrieval: bool,
     selected_paths: object = None,
     required_terms: object = None,
     excluded_terms: object = None,
@@ -3479,7 +3627,7 @@ def _render_context_with_metadata(
     source_max_chars: object = None,
     truncation: object = "head",
     order_policy: object = "path_order",
-) -> tuple[str, dict]:
+) -> _ContextSelection:
     context_files = validate_direct_context_files(problem.context_files)
     policy_paths = _validate_prompt_context_source_paths(selected_paths)
     source_required_terms = _validate_prompt_context_source_terms(
@@ -3514,6 +3662,9 @@ def _render_context_with_metadata(
         omitted = []
         missing_policy_paths = []
         order_policy = "path_sort"
+    roles = {name: _context_role(sources.get(name, {})) for name in full_order}
+    if allowed_roles:
+        candidate_order = [name for name in candidate_order if roles[name] in allowed_roles]
     candidate_order, term_filter_metadata = _filter_context_source_paths_by_terms(
         context_files,
         candidate_order,
@@ -3539,6 +3690,34 @@ def _render_context_with_metadata(
             if policy_paths
             else "task_term_ranked"
         )
+    # Spend each role's budget in ranked order. Exhausted sources consume no
+    # source-limit slots, and a tighter per-file cap leaves room for siblings.
+    source_chars = {name: len(text) for name, text in context_files.items()}
+    if retrieval:
+        # Page breaks determine citations but are not rendered as chunk text.
+        for name, text in context_files.items():
+            if Path(name).suffix.lower() == ".pdf":
+                source_chars[name] -= text.count(PDF_PAGE_SEPARATOR)
+    remaining = dict(role_limits)
+    source_caps: dict[str, int] = {}
+    exhausted: set[str] = set()
+    for name in order:
+        role = roles[name]
+        if role not in remaining:
+            continue
+        if remaining[role] == 0:
+            exhausted.add(name)
+            continue
+        cap = remaining[role] if max_chars is None else min(remaining[role], max_chars)
+        source_caps[name] = cap
+        remaining[role] -= min(source_chars[name], cap)
+    if exhausted:
+        order = [name for name in order if name not in exhausted]
+        ranking_metadata["selected_sources"] = [
+            row for row in ranking_metadata["selected_sources"] if row["path"] not in exhausted
+        ]
+        ranking_metadata["selected_count"] = len(order)
+        ranking_metadata["role_budget_omitted_count"] = len(exhausted)
     pre_limit_order = list(order)
     if limit is None:
         limit_omitted_paths: list[str] = []
@@ -3589,18 +3768,20 @@ def _render_context_with_metadata(
         metadata["context_policy_pre_limit_order_sha256"] = _stable_json_sha256(
             pre_limit_order
         )
-    if not context_files:
-        metadata["context_source_content_policy"]["sources"] = []
-        return "(none)", metadata
     rendered = []
     rendered_sources = []
+    selected_spans: list[tuple[str, int, int]] = []
+    retrieval_spans: dict[str, list[tuple[int, int]]] = {}
     for name in order:
         content = context_files[name]
-        rendered_content, truncated = _rendered_context_source_content(
-            content,
-            max_chars=max_chars,
-            truncation=truncation_policy,
+        spans = _context_source_spans(
+            content, source_chars[name], source_caps.get(name, max_chars), truncation_policy,
         )
+        rendered_content = "".join(content[start:end] for start, end in spans)
+        truncated = len(rendered_content) < len(content)
+        if truncated:
+            retrieval_spans[name] = spans
+        selected_spans.append((name, 0, len(rendered_content)))
         rendered_sources.append(
             {
                 "path": redact_sensitive_text(name),
@@ -3622,25 +3803,42 @@ def _render_context_with_metadata(
             )
         )
     metadata["context_source_content_policy"]["sources"] = rendered_sources
-    return "\n\n".join(rendered), metadata
-
-
-def _rendered_context_source_content(
-    content: str,
-    *,
-    max_chars: int | None,
-    truncation: str,
-) -> tuple[str, bool]:
-    if max_chars is None:
-        return content, False
-    return (
-        _truncate_context_source_content(
-            content,
-            max_chars=max_chars,
-            truncation=truncation,
-        ),
-        len(content) > max_chars,
+    if allowed_roles or role_limits:
+        metadata["context_source_content_policy"].update(
+            selection_policy="role_filter_then_ranked_shared_role_budgets_v1",
+            allowed_roles=list(allowed_roles),
+            role_max_chars=role_limits,
+        )
+    elif all(role == "unassigned" for role in roles.values()):
+        roles = {}  # Leave legacy untagged diagnostics unchanged.
+    text = "\n\n".join(rendered)
+    if not context_files or (not order and (allowed_roles or role_limits)):
+        text = "(none)"
+    return _ContextSelection(
+        text, metadata, roles, source_chars, selected_spans, retrieval_spans, list(sources.values())
     )
+
+
+def _context_source_spans(
+    content: str, source_chars: int, max_chars: int | None, truncation: str,
+) -> list[tuple[int, int]]:
+    """Keep disjoint head/tail excerpts in the original document's coordinates."""
+    if max_chars is None or source_chars <= max_chars:
+        return [(0, len(content))]
+    if not max_chars:
+        return []
+    tail = max_chars // 2 if truncation == "head_tail" else 0
+    head = max_chars - tail
+    if source_chars != len(content):
+        # Extracted PDF: translate page-text allowances to original offsets.
+        positions = [i for i, char in enumerate(content) if char != PDF_PAGE_SEPARATOR]
+        head = positions[head - 1] + 1
+        if tail:
+            tail = len(content) - positions[-tail]
+    spans = [(0, head)]
+    if tail:
+        spans.append((len(content) - tail, len(content)))
+    return spans
 
 
 def _filter_context_source_paths_by_terms(
@@ -3783,11 +3981,9 @@ def _rank_context_source_paths_by_task_terms(
     query_hash = hashlib.sha256(" ".join(query_terms).encode("utf-8")).hexdigest()
     candidates = []
     for original_index, path in enumerate(order):
-        rendered_content, _ = _rendered_context_source_content(
-            context_files[path],
-            max_chars=max_chars,
-            truncation=truncation,
-        )
+        content = context_files[path]
+        spans = _context_source_spans(content, len(content), max_chars, truncation)
+        rendered_content = "".join(content[start:end] for start, end in spans)
         candidates.append(
             {
                 "path": path,
@@ -3847,25 +4043,6 @@ def _context_source_terms(text: str) -> set[str]:
 def _context_source_order_score(text: str, query_terms: list[str]) -> int:
     source_terms = _context_source_terms(text)
     return sum(1 for term in query_terms if term in source_terms)
-
-
-def _truncate_context_source_content(
-    content: str,
-    *,
-    max_chars: int,
-    truncation: str,
-) -> str:
-    if len(content) <= max_chars:
-        return content
-    if max_chars <= 0:
-        return ""
-    if truncation == "head_tail":
-        head_chars = (max_chars + 1) // 2
-        tail_chars = max_chars - head_chars
-        if tail_chars <= 0:
-            return content[:head_chars]
-        return content[:head_chars] + content[-tail_chars:]
-    return content[:max_chars]
 
 
 def _context_sources_by_path(value: object) -> tuple[dict[str, dict], dict]:

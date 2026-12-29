@@ -1,6 +1,6 @@
-"""Exact verifiers for Heilbronn, spherical-code and polygon-separation points.
+"""Exact verifiers for Heilbronn, spherical-code, polygon-separation and distance-ratio points.
 
-Three point-configuration benchmarks share one exact checking core:
+Point-configuration benchmarks share one exact checking core:
 
 Heilbronn minimum triangle area (``problem="heilbronn"``)
     ``n`` points lie in a planar domain and the objective is the smallest
@@ -29,6 +29,11 @@ Polygon separation (``problem="polygon_separation"``)
     ``n`` points in a closed convex polygon with rational vertices; the
     objective is the minimum pairwise Euclidean distance.
 
+Distance ratio (``problem="distance_ratio"``)
+    Points in dimension 2 or 3; the objective is the maximum squared
+    pairwise distance divided by the minimum squared pairwise distance.
+    A claimed bound is an upper bound on this ratio.
+
 Exactness
     Coordinates are converted to :class:`fractions.Fraction` without
     rounding: ``int``, ``Fraction``, decimal or ``"p/q"`` strings, and finite
@@ -51,8 +56,8 @@ Rejection
 Honesty boundary
     This module only *checks* supplied points and builds simple valid
     baselines. It imports no search, sampling or LLM code. A valid
-    verification proves a lower bound for the stated instance (an upper
-    bound on the max cosine for spherical codes) and nothing else. The
+    verification proves the objective of the supplied configuration, not
+    global optimality. The
     literature values in :data:`REFERENCE_VALUES` are quoted for context and
     are not reproduced by anything in this repository.
 """
@@ -60,16 +65,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import combinations
+from itertools import combinations, islice
 import math
 import numbers
 import re
 from typing import Any, Iterable, Literal, Mapping, Sequence
 
-Problem = Literal["heilbronn", "spherical_code", "polygon_separation"]
+Problem = Literal["heilbronn", "spherical_code", "polygon_separation", "distance_ratio"]
 HeilbronnDomain = Literal["square", "triangle", "convex_hull"]
 
-PROBLEMS: tuple[Problem, ...] = ("heilbronn", "spherical_code", "polygon_separation")
+PROBLEMS: tuple[Problem, ...] = ("heilbronn", "spherical_code", "polygon_separation", "distance_ratio")
 HEILBRONN_DOMAINS: tuple[HeilbronnDomain, ...] = ("square", "triangle", "convex_hull")
 
 CONSTRUCTION_SCHEMA = "libreevolve.combinatorial_geometry.construction"
@@ -162,10 +167,15 @@ class GeometryVerification:
     * ``heilbronn``: minimum triangle area divided by domain area;
     * ``spherical_code``: the largest signed squared cosine
       ``sign(c) * c^2`` over pairs (smaller is better);
-    * ``polygon_separation``: the minimum squared pairwise distance.
+    * ``polygon_separation``: the minimum squared pairwise distance;
+    * ``distance_ratio``: maximum squared distance divided by minimum squared distance.
+
+    For distance ratios, ``witness`` is the minimum pair and ``max_witness``
+    is the maximum pair. Ties use the lexicographically first pair.
 
     ``approx_value`` is a float for display: the normalized minimum area,
-    the minimum angle in degrees, or the minimum distance respectively.
+    the minimum angle in degrees, the minimum distance, or the squared
+    distance ratio respectively.
     ``witness`` lists the indices of a critical triple or pair.
     """
 
@@ -180,11 +190,12 @@ class GeometryVerification:
     witness: tuple[int, ...]
     claimed_bound: Fraction | None
     issues: tuple[str, ...]
+    max_witness: tuple[int, ...] = ()
 
     def to_record(self) -> dict[str, Any]:
         """Return a JSON-safe summary; fractions become ``"p/q"`` strings."""
 
-        return {
+        record = {
             "schema": VERIFICATION_SCHEMA,
             "version": SCHEMA_VERSION,
             "valid": self.valid,
@@ -199,6 +210,9 @@ class GeometryVerification:
             "claimed_bound": _fraction_to_json(self.claimed_bound),
             "issues": list(self.issues),
         }
+        if self.problem == "distance_ratio":
+            record["max_witness"] = list(self.max_witness)
+        return record
 
 
 def _fraction_to_json(value: Fraction | None) -> int | str | None:
@@ -233,25 +247,35 @@ def _parse_number(value: object, where: str) -> Fraction:
     raise _GeometryError(f"{where}: unsupported coordinate type {type(value).__name__}")
 
 
-def _as_list(value: object, where: str) -> list[Any]:
+def _as_list(
+    value: object, where: str, limit: int, row_width: int | None = None
+) -> list[Any]:
+    # Only use eager array conversion when every axis is bounded. A 1-D
+    # object array can itself contain rows, checked separately below.
     tolist = getattr(value, "tolist", None)
-    if callable(tolist):
+    shape = getattr(value, "shape", None)
+    if callable(tolist) and shape is not None:
+        if not (
+            (len(shape) == 1 or (len(shape) == 2 and row_width is not None and shape[1] == row_width))
+            and 0 <= shape[0] <= limit
+        ):
+            raise _GeometryError(f"{where}: invalid array shape")
         value = tolist()
     if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Iterable):
         raise _GeometryError(f"{where} must be a sequence")
-    return list(value)
+    return list(islice(value, limit + 1))
 
 
 def _parse_points(
-    points: object, dimension: int | None, max_points: int, label: str = "points"
+    points: object, dimension: int, max_points: int, label: str = "points"
 ) -> list[Point]:
-    rows = _as_list(points, label)
+    rows = _as_list(points, label, max_points, dimension)
     if len(rows) > max_points:
         raise _GeometryError(f"{label}: at most {max_points} points are supported")
     parsed: list[Point] = []
     for i, row in enumerate(rows):
-        coords = _as_list(row, f"{label}[{i}]")
-        if dimension is not None and len(coords) != dimension:
+        coords = _as_list(row, f"{label}[{i}]", dimension)
+        if len(coords) != dimension:
             raise _GeometryError(
                 f"{label}[{i}] has {len(coords)} coordinates, expected {dimension}"
             )
@@ -430,7 +454,10 @@ def verify_heilbronn(
         claim = _parse_claim(claimed_bound)
         state["claim"] = claim
         tolerance = _parse_tolerance(containment_tolerance, "containment_tolerance")
-        parsed = _parse_points(points, 2, MAX_HEILBRONN_POINTS)
+        limit = MAX_HEILBRONN_POINTS
+        if type(n) is int and 0 <= n < limit:
+            limit = n
+        parsed = _parse_points(points, 2, limit)
     except _GeometryError as exc:
         return result([str(exc)])
 
@@ -657,6 +684,80 @@ def verify_polygon_separation(
     return result(issues, exact, witness)
 
 
+# --- distance ratios --------------------------------------------------------
+
+
+def verify_distance_ratio(
+    points: object,
+    dimension: int,
+    *,
+    n: int | None = None,
+    claimed_bound: object = None,
+) -> GeometryVerification:
+    """Check the exact squared max/min distance ratio in dimension 2 or 3.
+
+    ``n`` optionally enforces an instance size (B.8 uses 16 in 2D and 14
+    in 3D). ``claimed_bound`` is an upper bound on the squared ratio.
+    Tied extrema select the lexicographically first pair of indices.
+    """
+    count: int | None = None
+    claim: Fraction | None = None
+
+    def result(
+        issues: Sequence[str], exact: Fraction | None = None,
+        minimum: tuple[int, ...] = (), maximum: tuple[int, ...] = (),
+    ) -> GeometryVerification:
+        try:
+            approx = float(exact) if exact is not None else None
+        except OverflowError:
+            approx = None
+        return GeometryVerification(
+            valid=not issues, problem="distance_ratio", n=count,
+            dimension=dimension if type(dimension) is int else None, domain=None,
+            value_name="squared_distance_ratio", exact_value=exact,
+            approx_value=approx, witness=minimum, max_witness=maximum,
+            claimed_bound=claim, issues=tuple(issues),
+        )
+
+    try:
+        if type(dimension) is not int or dimension not in (2, 3):
+            raise _GeometryError("dimension must be 2 or 3")
+        if n is not None and (type(n) is not int or n < 2):
+            raise _GeometryError("n must be an integer of at least 2")
+        claim = _parse_claim(claimed_bound)
+        parsed = _parse_points(points, dimension, MAX_POLYGON_POINTS)
+    except _GeometryError as exc:
+        return result([str(exc)])
+
+    count = len(parsed)
+    issues: list[str] = []
+    if n is not None and count != n:
+        issues.append(f"expected {n} points, got {count}")
+    if count < 2:
+        issues.append("at least 2 points are needed for a distance ratio")
+        return result(issues)
+
+    scaled = _scale(parsed, _common_denominator(c for p in parsed for c in p))
+    least: int | None = None
+    greatest = -1
+    min_pair: tuple[int, ...] = ()
+    max_pair: tuple[int, ...] = ()
+    for i, j in combinations(range(count), 2):
+        distance = sum((a - b) ** 2 for a, b in zip(scaled[i], scaled[j]))
+        if least is None or distance < least:
+            least, min_pair = distance, (i, j)
+        if distance > greatest:
+            greatest, max_pair = distance, (i, j)
+    assert least is not None
+    if least == 0:
+        issues.append("degenerate: points[{}] and points[{}] coincide".format(*min_pair))
+        return result(issues, minimum=min_pair, maximum=max_pair)
+    exact = Fraction(greatest, least)
+    if claim is not None and exact > claim:
+        issues.append(f"exact value {exact} exceeds claimed_bound {claim}")
+    return result(issues, exact, min_pair, max_pair)
+
+
 # --- JSON records -----------------------------------------------------------
 
 
@@ -665,7 +766,8 @@ def verify_construction_record(record: Mapping[str, Any]) -> GeometryVerificatio
 
     Fields: ``schema``, ``version``, ``problem``, ``points``, optional ``n``
     and ``claimed_bound``, plus ``domain`` (Heilbronn), ``dimension`` and
-    optional ``norm_tolerance`` (spherical code), or ``polygon`` and optional
+    optional ``norm_tolerance`` (spherical code), ``dimension`` (distance
+    ratio), or ``polygon`` and optional
     ``containment_tolerance`` (polygon separation and Heilbronn).
     """
 
@@ -712,6 +814,11 @@ def verify_construction_record(record: Mapping[str, Any]) -> GeometryVerificatio
             n=n,
             claimed_bound=claim,
             norm_tolerance=record.get("norm_tolerance", DEFAULT_SPHERE_NORM_TOLERANCE),
+        )
+    if problem == "distance_ratio":
+        return verify_distance_ratio(
+            record.get("points"), record.get("dimension"),  # type: ignore[arg-type]
+            n=n, claimed_bound=claim,
         )
     if problem == "polygon_separation":
         return verify_polygon_separation(
@@ -866,6 +973,7 @@ __all__ = [
     "convex_hull",
     "polygon_area",
     "verify_construction_record",
+    "verify_distance_ratio",
     "verify_heilbronn",
     "verify_polygon_separation",
     "verify_spherical_code",

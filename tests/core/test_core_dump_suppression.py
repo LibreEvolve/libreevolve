@@ -194,16 +194,20 @@ def test_cpu_limited_validator_sees_zero_core_limit_and_not_dumpable(tmp_path):
         assert report["dumpable"] == 0
 
 
-def test_uncapped_validator_keeps_host_core_limit_and_dumpable(tmp_path):
+def test_validator_without_budget_inherits_host_limits(tmp_path):
     import resource
 
+    host_cpu = resource.getrlimit(resource.RLIMIT_CPU)
     report_path = tmp_path / "probe.json"
     result = _evaluate(_probe_validator(report_path), cpu_sec=None)
     assert result.is_valid, result.error
     report = json.loads(report_path.read_text())
+    assert report["cpu"] == list(host_cpu)
     assert report["core"] == list(resource.getrlimit(resource.RLIMIT_CORE))
     if _LINUX:
-        assert report["dumpable"] == 1
+        # A launcher can impose a finite CPU limit even without an evaluator
+        # budget. The Linux runner suppresses dumps for that limit too.
+        assert report["dumpable"] == (1 if host_cpu[0] == resource.RLIM_INFINITY else 0)
 
 
 def test_cpu_limited_validator_leaves_no_core_and_keeps_cpu_failure(tmp_path):

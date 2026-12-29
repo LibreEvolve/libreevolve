@@ -15,13 +15,18 @@ recursive-include examples *.md *.py *.jsonl
 recursive-include libreevolve/problems/examples/matrix_multiplication *.md *.txt *.yaml *.json
 recursive-include libreevolve/problems/examples/matrix_4x4_complex *.md *.txt *.yaml
 recursive-include libreevolve/problems/benchmarks/tcs_hardness *.md
+recursive-include libreevolve/problems/benchmarks/ramsey_numbers *.md *.yaml
 recursive-include libreevolve/problems/benchmarks/artifacts *.json
 include libreevolve/problems/benchmarks/alphaevolve_ablations.json
 include libreevolve/problems/benchmarks/alphaevolve_appendix_b.json
 recursive-include libreevolve/problems/benchmarks/appendix_a *.md *.json
 recursive-include docs *.md
+include docs/research/2602.15951/comparison.json
+include docs/research/2506.13131/SHA256SUMS
 recursive-include brand *.md *.json *.py
+recursive-include containers Containerfile.*
 recursive-include tests *.py
+include tools/ci_matrix.py
 recursive-include .github/ISSUE_TEMPLATE *.yml
 include .github/PULL_REQUEST_TEMPLATE.md
 recursive-include .github/workflows *.yml
@@ -30,4 +35,9 @@ recursive-include assets/branding *.md *.html
 include AGENTS.md
 include docs/research/2506.13131/edit-budget/fictional.json
 include docs/research/2506.13131/budget-comparability/fictional.json
+include docs/research/2511.02864/findings.json
+include docs/research/thetaevolve/verifier-cases.json
 recursive-include libreevolve/problems/benchmarks/followon_67 *.md *.json
+recursive-include libreevolve/problems/benchmarks/fhe_ntt_scheduling *.md *.txt *.yaml *.py
+recursive-include libreevolve/problems/examples/kernel_tiling *.txt *.yaml *.py
+recursive-include libreevolve/problems/benchmarks/sums_differences *.md *.txt *.yaml *.py

@@ -27,6 +27,14 @@ _CODEX_JSON_MAX_EVENTS = 512
 _CODEX_JSON_MAX_EVENT_CHARS = 100_000
 
 
+class CodexCancelledError(RuntimeError):
+    """The caller cancelled a local Codex request."""
+
+
+# The reviewer pool and plugin boundary must catch the same cancellation.
+CodexCallCancelledError = CodexCancelledError
+
+
 class CodexCLIBackend:
     """Custom backend that delegates text generation to the local Codex CLI."""
 
@@ -101,7 +109,7 @@ class CodexCLIBackend:
             raise ValueError("prompt must be non-empty text")
         self._provider_response_metadata = {}
         if cancel_event is not None and cancel_event.is_set():
-            raise RuntimeError("Codex local call cancelled before process launch")
+            raise CodexCancelledError("Codex local call cancelled before process launch")
 
         if self._output_json_field:
             prompt = (
@@ -345,7 +353,7 @@ def _communicate_cancellable(
     while True:
         if cancel_event.is_set():
             # The caller's finally block owns process-tree termination.
-            raise RuntimeError("Codex local call cancelled")
+            raise CodexCancelledError("Codex local call cancelled")
         try:
             return proc.communicate(
                 pending_input, timeout=max(0.0, min(0.1, deadline - time.monotonic())),

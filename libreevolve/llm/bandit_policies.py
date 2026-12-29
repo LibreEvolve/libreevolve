@@ -144,6 +144,96 @@ class CounterRng:
         return {"policy": COUNTER_RNG_POLICY, "seed": self.seed, "draws": self.draws}
 
 
+def _bounded_observations(rewards: Sequence[float]) -> list[float]:
+    checked = []
+    for reward in rewards:
+        if isinstance(reward, bool) or not isinstance(reward, (int, float)):
+            raise ValueError("rewards must be finite numbers in [0, 1]")
+        value = float(reward)
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError("rewards must be finite numbers in [0, 1]")
+        checked.append(value)
+    return checked
+
+
+def ucb1_tuned_score(rewards: Sequence[float], total: int) -> float:
+    """Score one arm using bounded observations and UCB1-Tuned Eq. 9.
+
+    ``total`` is the total number of observed pulls across all arms. An unseen
+    arm scores infinity; observed arms require total >= their observation count.
+    """
+    values = _bounded_observations(rewards)
+    _require_nonnegative_int(total, "total")
+    count = len(values)
+    if total < count:
+        raise ValueError("total must be at least the arm observation count")
+    if not count:
+        return math.inf
+    mean = math.fsum(values) / count
+    second_moment = math.fsum(value * value for value in values) / count
+    log_total = math.log(total)
+    variance_bound = max(0.0, second_moment - mean * mean) + math.sqrt(
+        2.0 * log_total / count
+    )
+    return mean + math.sqrt(log_total / count * min(0.25, variance_bound))
+
+
+def _selection_inputs(
+    observations: Sequence[Sequence[float]], eligible: Sequence[int]
+) -> tuple[list[list[float]], list[int]]:
+    values = [_bounded_observations(rewards) for rewards in observations]
+    candidates = list(eligible)
+    if (
+        not candidates
+        or any(not _is_index(index, len(values)) for index in candidates)
+        or len(set(candidates)) != len(candidates)
+    ):
+        raise ValueError("eligible must contain distinct valid indices")
+    return values, sorted(candidates)
+
+
+def ucb1_tuned_select(
+    observations: Sequence[Sequence[float]], eligible: Sequence[int]
+) -> int:
+    """Select an eligible arm; unseen arms and exact ties favor the lowest index.
+
+    The horizon counts observations from all arms, including unavailable arms.
+    """
+    values, candidates = _selection_inputs(observations, eligible)
+    total = sum(len(rewards) for rewards in values)
+    return max(candidates, key=lambda index: ucb1_tuned_score(values[index], total))
+
+
+def epsilon_greedy_select(
+    observations: Sequence[Sequence[float]],
+    eligible: Sequence[int],
+    epsilon: float,
+    rng: CounterRng,
+) -> int:
+    """Choose an eligible arm using a replayable epsilon-greedy draw.
+
+    Exploitation uses the empirical mean, treating an unseen arm as zero, and
+    breaks ties by lowest index. Exploration samples uniformly from sorted
+    eligible indices. Epsilon zero consumes no draws; epsilon one consumes one.
+    Intermediate epsilon consumes one decision draw and, on exploration, one
+    index draw. Validation happens before any draw.
+    """
+    values, candidates = _selection_inputs(observations, eligible)
+    if isinstance(epsilon, bool) or not isinstance(epsilon, (int, float)):
+        raise ValueError("epsilon must be a finite number in [0, 1]")
+    if not math.isfinite(epsilon) or not 0.0 <= epsilon <= 1.0:
+        raise ValueError("epsilon must be a finite number in [0, 1]")
+    explore = epsilon == 1.0 or (epsilon > 0.0 and rng.uniform() < epsilon)
+    if explore:
+        return candidates[int(rng.uniform() * len(candidates))]
+    return max(
+        candidates,
+        key=lambda index: (
+            math.fsum(values[index]) / len(values[index]) if values[index] else 0.0
+        ),
+    )
+
+
 class LaneTelemetry:
     """Per-lane throughput, token cost and admission counters (reporting only)."""
 
@@ -616,6 +706,7 @@ def _validate_owner_state(owner: object, raw: object, backend_count: int) -> dic
     if not isinstance(pending_raw, dict) or len(pending_raw) > MAX_PENDING_DISCOUNTED_REWARDS:
         raise ValueError("scheduler bandit_policy_state pending is invalid")
     pending = {}
+    pending_pull_indices = set()
     for call_id, item in pending_raw.items():
         if (
             not isinstance(item, list)
@@ -628,7 +719,12 @@ def _validate_owner_state(owner: object, raw: object, backend_count: int) -> dic
             raise ValueError("scheduler bandit_policy_state pending entry is invalid")
         if not isinstance(call_id, str) or not call_id:
             raise ValueError("scheduler bandit_policy_state pending call id is invalid")
+        if item[1] in pending_pull_indices:
+            raise ValueError("scheduler bandit_policy_state pending pull index is duplicated")
+        pending_pull_indices.add(item[1])
         pending[call_id] = [item[0], item[1]]
+    # JSON object key ordering is not the order in which pulls were recorded.
+    pending = dict(sorted(pending.items(), key=lambda entry: entry[1][1]))
     lanes_raw = raw["lane_selections"]
     if not isinstance(lanes_raw, dict) or set(lanes_raw) - set(LANES):
         raise ValueError("scheduler bandit_policy_state lane_selections is invalid")

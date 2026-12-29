@@ -21,7 +21,8 @@ each problem it records:
       ``libreevolve benchmark`` and is exercised by named tests.
   ``verifier_only``
       An offline benchmark verifier module covers (some instance of) the
-      problem and is exercised by named tests, but no problem is bundled.
+      problem and is exercised by named tests, but no problem is registered as
+      a ``libreevolve benchmark``.
   ``contract_only``
       The evaluation contract is recorded here from the source; no LibreEvolve
       code checks candidates.
@@ -151,6 +152,13 @@ def _smoke_circle_packing() -> bool:
     return gv.verify_circle_packing_benchmark("circle_packing_square_n26", circles).valid
 
 
+def _smoke_hexagon_packing() -> bool:
+    from libreevolve.problems.benchmarks.hexagon_packing import Hexagon, verify_hexagon_packing
+
+    grid = [Hexagon((x, y)) for x in (-6, -2, 2, 6) for y in (-4, 0, 4)]
+    return verify_hexagon_packing(grid, 20).valid
+
+
 def _smoke_heilbronn() -> bool:
     from libreevolve.problems.benchmarks import combinatorial_geometry as cg
 
@@ -166,10 +174,34 @@ def _smoke_spherical_code() -> bool:
     return cg.verify_spherical_code(cg.baseline_spherical_code(12, 3), dimension=3, n=12).valid
 
 
+def _smoke_cohn_elkies() -> bool:
+    from libreevolve.problems.benchmarks.cohn_elkies import verify_signs
+
+    return verify_signs([5, 1], 8, 9).status == "valid"
+
+
+def _smoke_sums_differences() -> bool:
+    import math
+
+    from libreevolve.problems.benchmarks.sums_differences import validate
+
+    result = validate.verify([0, 1, 3, 7])
+    return (
+        result["is_valid"]
+        and result["sum_count"] == 10
+        and result["difference_count"] == 13
+        and result["maximum"] == 7
+        and math.isclose(result["theta"], 1 + math.log(13 / 10) / math.log(15))
+    )
+
+
 #: One deterministic valid-baseline run per verifier reference the audit may name.
 SMOKE_CHECKS: Mapping[str, Callable[[], bool]] = {
+    "libreevolve/problems/benchmarks/cohn_elkies.py::verify_signs": _smoke_cohn_elkies,
+    "libreevolve/problems/benchmarks/sums_differences/validate.py::verify": _smoke_sums_differences,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_kissing_benchmark": _smoke_kissing,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_circle_packing_benchmark": _smoke_circle_packing,
+    "libreevolve/problems/benchmarks/hexagon_packing.py::verify_hexagon_packing": _smoke_hexagon_packing,
     "libreevolve/problems/benchmarks/combinatorial_geometry.py::verify_heilbronn": _smoke_heilbronn,
     "libreevolve/problems/benchmarks/combinatorial_geometry.py::verify_spherical_code": _smoke_spherical_code,
 }

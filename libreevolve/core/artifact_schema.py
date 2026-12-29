@@ -250,39 +250,76 @@ def validate_run_artifact_bundle_report(report: object) -> dict:
         }
     if report.get("schema") != "libreevolve.run_artifact_bundle_report.v1":
         issues.append({"code": "invalid_schema", "message": "invalid report schema"})
-    if not isinstance(report.get("accepted_stream_count"), int) or isinstance(
-        report.get("accepted_stream_count"), bool
+    schema_families = run_artifact_schema()
+    for family, schema_key in (
+        ("accepted", "jsonl_records"),
+        ("quarantine", "quarantine_jsonl_records"),
     ):
-        issues.append(
-            {
-                "code": "invalid_accepted_stream_count",
-                "message": "accepted stream count must be an integer",
-            }
-        )
-    streams = report.get("accepted_streams")
-    if not isinstance(streams, list) or not all(
-        isinstance(item, str) and item for item in streams
-    ):
-        issues.append(
-            {
-                "code": "invalid_accepted_streams",
-                "message": "accepted streams must be a list of names",
-            }
-        )
-        streams = []
+        count = report.get(f"{family}_stream_count")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            issues.append(
+                {
+                    "code": f"invalid_{family}_stream_count",
+                    "message": f"{family} stream count must be a non-negative integer",
+                }
+            )
+        streams = report.get(f"{family}_streams")
+        if not isinstance(streams, list):
+            issues.append(
+                {
+                    "code": f"invalid_{family}_streams",
+                    "message": f"{family} streams must be a list of names",
+                }
+            )
+            continue
+        if isinstance(count, int) and not isinstance(count, bool) and count != len(streams):
+            issues.append(
+                {
+                    "code": f"{family}_stream_count_mismatch",
+                    "message": f"{family} stream count must match {family} streams",
+                }
+            )
+        seen: set[str] = set()
+        for index, name in enumerate(streams):
+            if not isinstance(name, str) or not name:
+                issues.append(
+                    {
+                        "code": f"invalid_{family}_streams",
+                        "message": f"{family} stream at index {index} must be a non-empty name",
+                    }
+                )
+                continue
+            if name not in schema_families[schema_key]:
+                issues.append(
+                    {
+                        "code": f"unknown_{family}_stream",
+                        "message": f"{family} stream at index {index} is not in its schema family",
+                    }
+                )
+            if name in seen:
+                issues.append(
+                    {
+                        "code": f"duplicate_{family}_stream",
+                        "message": f"{family} stream at index {index} is listed more than once",
+                    }
+                )
+            seen.add(name)
+    quarantine_streams = report.get("quarantine_streams")
+    quarantine_records = report.get("quarantine_record_count")
     if (
-        isinstance(report.get("accepted_stream_count"), int)
-        and not isinstance(report.get("accepted_stream_count"), bool)
-        and report["accepted_stream_count"] != len(streams)
+        isinstance(quarantine_streams, list)
+        and not quarantine_streams
+        and isinstance(quarantine_records, int)
+        and not isinstance(quarantine_records, bool)
+        and quarantine_records > 0
     ):
         issues.append(
             {
-                "code": "accepted_stream_count_mismatch",
-                "message": "accepted stream count must match accepted streams",
+                "code": "quarantine_record_count_without_streams",
+                "message": "quarantine records require a quarantine stream",
             }
         )
     for field in (
-        "quarantine_stream_count",
         "quarantine_record_count",
         "non_jsonl_checked_artifact_count",
     ):
@@ -392,7 +429,7 @@ def validate_run_artifact_bundle_report(report: object) -> dict:
                     }
                 )
             status = promotion_gate.get("status")
-            if status not in {"passed", "failed"}:
+            if not isinstance(status, str) or status not in {"passed", "failed"}:
                 issues.append(
                     {
                         "code": "invalid_promotion_gate_status",
@@ -556,7 +593,8 @@ def _runtime_restore_certification_issues(certification: object) -> list[dict[st
             }
         )
     else:
-        if report.get("status") not in {"validated", "absent"}:
+        status = report.get("status")
+        if not isinstance(status, str) or status not in {"validated", "absent"}:
             issues.append(
                 {
                     "code": "invalid_restore_certification_bundle_report_status",
@@ -678,7 +716,10 @@ def _validate_non_jsonl_pointer_policy(
                     "message": f"runtime pointer for {name} must include file sha256",
                 }
             )
-        if pointer.get("hash_scope") not in {None, "file_bytes"}:
+        hash_scope = pointer.get("hash_scope")
+        if hash_scope is not None and (
+            not isinstance(hash_scope, str) or hash_scope not in {"file_bytes"}
+        ):
             issues.append(
                 {
                     "code": "invalid_non_jsonl_file_hash_scope",
@@ -708,7 +749,8 @@ def _validate_non_jsonl_pointer_policy(
                     "message": f"runtime pointer for {name} must include tree hash",
                 }
             )
-        if pointer.get("tree_hash_scope") not in {
+        tree_hash_scope = pointer.get("tree_hash_scope")
+        if not isinstance(tree_hash_scope, str) or tree_hash_scope not in {
             "relative_file_paths_and_sha256",
             "best_workspace_file_paths_and_sha256",
         }:

@@ -1,4 +1,4 @@
-"""Independent per-role LLM routing for mutation, critique, feedback and meta-prompt.
+"""Independent per-role LLM routing for planner, mutation, critique, feedback and meta-prompt.
 
 Each routable role family can own a route: the backend indices it may reach,
 optional seeded sampling weights, its own fallback switch and its own logical
@@ -29,7 +29,7 @@ import hashlib
 import json
 import math
 
-ROUTABLE_ROLES: tuple[str, ...] = ("critique", "feedback", "meta_prompt", "mutation")
+ROUTABLE_ROLES: tuple[str, ...] = ("critique", "feedback", "meta_prompt", "mutation", "planner")
 ROLE_ROUTE_RECORD_SCHEMA = "libreevolve.llm_role_route.v1"
 ROLE_ROUTING_STATE_SCHEMA = "libreevolve.llm_role_routing_state.v1"
 ROLE_ROUTING_DRAW_POLICY = "sha256_role_counter_weighted_draw_v1"
@@ -286,6 +286,12 @@ class RoleRouter:
         }
 
     def restore(self, raw: object) -> None:
+        draws, selections = self.validate_state(raw)
+        self._draws = draws
+        self._selections = selections
+
+    def validate_state(self, raw: object) -> tuple[dict[str, int], dict[str, list[int]]]:
+        """Validate a snapshot against this router without changing its counters."""
         draws, selections = validate_role_routing_state(
             raw,
             backend_count=self.backend_count,
@@ -293,8 +299,19 @@ class RoleRouter:
             expected_seed=self.seed,
             roles=tuple(self.routes),
         )
-        self._draws = draws
-        self._selections = selections
+        for role, route in self.routes.items():
+            if route.weights is None and draws[role]:
+                raise RoleRoutingStateError(
+                    f"role_routing_state draws_by_role[{role!r}] must be zero for an unweighted route"
+                )
+            if any(
+                count and index not in route.backend_indices
+                for index, count in enumerate(selections[role])
+            ):
+                raise RoleRoutingStateError(
+                    f"role_routing_state selections_by_role[{role!r}] includes a backend outside its route"
+                )
+        return draws, selections
 
 
 def validate_role_routing_state(
@@ -324,7 +341,11 @@ def validate_role_routing_state(
     if expected_seed is not None and seed != expected_seed:
         raise RoleRoutingStateError("role_routing_state seed does not match this ensemble")
     digest = raw["routes_sha256"]
-    if not isinstance(digest, str) or len(digest) != 64:
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or any(char not in "0123456789abcdef" for char in digest)
+    ):
         raise RoleRoutingStateError("role_routing_state routes_sha256 must be a sha256 hex digest")
     if expected_routes_sha256 is not None and digest != expected_routes_sha256:
         raise RoleRoutingStateError(

@@ -30,6 +30,7 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
+from libreevolve.core.evidence_partition import HeldOutIsolationError, require_public_paths
 from libreevolve.core.prompt_context_policy import PromptTemplateError
 
 PROMPT_ALTERNATIVE_SELECTION_SCHEMA = "libreevolve.prompt_alternative_selection.v1"
@@ -52,7 +53,10 @@ def validate_alternative_weight(label: str, value: object) -> float:
     """Return ``value`` as a float, rejecting bools, non-numbers, NaN, inf and negatives."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise PromptVariantError(f"{label} must be a finite non-negative number")
-    weight = float(value)
+    try:
+        weight = float(value)
+    except OverflowError as exc:
+        raise PromptVariantError(f"{label} must be a finite non-negative number") from exc
     if not math.isfinite(weight) or weight < 0.0:
         raise PromptVariantError(f"{label} must be a finite non-negative number")
     return weight
@@ -138,6 +142,12 @@ def load_prompt_alternative_file(
     resolved = candidate.resolve()
     if root != resolved and root not in resolved.parents:
         raise PromptVariantError(f"{label}.path escapes the problem directory")
+    try:
+        require_public_paths(root, [resolved], label="prompt alternative")
+    except HeldOutIsolationError:
+        raise PromptVariantError(
+            "prompt alternative path must not resolve into the held-out partition"
+        ) from None
     if not resolved.is_file():
         raise PromptVariantError(f"{label}.path {rel.as_posix()!r} is not a file")
     if resolved.stat().st_size > PROMPT_ALTERNATIVE_MAX_FILE_BYTES:
@@ -256,8 +266,9 @@ def verify_selection_record(
 ) -> None:
     """Check a stored selection record against the declared distribution.
 
-    Rejects an unknown marker, an out-of-range or zero-weight choice, and a
-    hash, weight or probability that no longer matches the declaration.
+    Rejects invalid counts, an unknown marker, an out-of-range or zero-weight
+    choice, and a hash, weight or probability that no longer matches the
+    declaration. Occurrences cannot be checked against a template here.
     """
     if not isinstance(record, Mapping):
         raise PromptVariantError("prompt alternative selection must be a mapping")
@@ -265,6 +276,12 @@ def verify_selection_record(
     if not isinstance(name, str) or name not in options:
         raise PromptVariantError(f"unknown prompt alternative marker {name!r}")
     alternatives = options[name]
+    count = record.get("alternative_count")
+    if isinstance(count, bool) or not isinstance(count, int) or count != len(alternatives):
+        raise PromptVariantError(f"prompt alternative {name!r} alternative_count is invalid")
+    occurrences = record.get("occurrences")
+    if isinstance(occurrences, bool) or not isinstance(occurrences, int) or occurrences <= 0:
+        raise PromptVariantError(f"prompt alternative {name!r} occurrences is invalid")
     index = record.get("choice_index")
     if isinstance(index, bool) or not isinstance(index, int) or not (
         0 <= index < len(alternatives)
@@ -275,13 +292,18 @@ def verify_selection_record(
         raise PromptVariantError(
             f"prompt alternative {name!r} uses policy weights; verify against that policy"
         )
-    expected = selection_record(
-        name,
-        alternatives,
-        index,
-        weight_source="prompt_format_options",
-        occurrences=0,
-    )
+    try:
+        expected = selection_record(
+            name,
+            alternatives,
+            index,
+            weight_source="prompt_format_options",
+            occurrences=0,
+        )
+    except OverflowError as exc:
+        raise PromptVariantError(f"prompt alternative {name!r} weight is out of range") from exc
+    for key in ("weight", "probability"):
+        validate_alternative_weight(f"prompt alternative {name!r} {key}", record.get(key))
     if float(alternatives[index]["weight"]) <= 0.0:
         raise PromptVariantError(f"prompt alternative {name!r} chose a zero-weight entry")
     for key in ("text_sha256", "weight", "probability", "source_path", "source_sha256"):

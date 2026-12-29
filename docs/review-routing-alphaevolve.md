@@ -1,92 +1,226 @@
-# Independent review of AlphaEvolve claims
+# Proposed AlphaEvolve scientific claim review routing
 
-LibreEvolve is an **engineering preview**. Before publishing a new or stronger
-claim about a capability or result, identify the precise statement in the
-[parity matrix](program/alphaevolve-recreation/parity-matrix.md) and the
-corresponding passage in the [source record](research/2506.13131/source.md).
-Separate what the software can execute from what a measured comparison shows.
-Review each claim on its own evidence.
+This proposal is for the engineering preview; it does not change repository
+governance or assign reviewers. It describes review of a scoped scientific or
+parity claim, not evidence that such a claim has been established. Follow
+[contributing](contributing.md), the [release checklist](release-checklist.md),
+and the [public sharing ADR](adr/0001-public-share-boundary.md) separately.
 
-## Who reviews what
+For a parity claim, cite the [matrix](program/alphaevolve-recreation/parity-matrix.md)
+ID and use the [source record](research/2506.13131/source.md) to locate the
+relevant paper section or figure. Identify supporting infrastructure separately
+when the paper makes no corresponding claim. Distinguish what the software
+can execute from what a measured comparison shows.
 
-The author supplies a reproducible procedure and the proposed wording. A
-maintainer routes the same candidate to **two distinct reviewers**. Neither
-may have authored the change, produced the submitted results or stand in for
-the other. Each reviewer records a separate decision and cites the checks
-they ran. A shared login alone cannot establish independence. A reviewer
-who writes a fix must hand off that review.
+For example, the matrix cites [AE-V05](program/alphaevolve-recreation/verifier-records/ae-v05-pr-623-installed-wheel-preflight.json)
+for the evolutionary loop (AE-C01). The installed wheel completed an offline
+workflow with a recorded answer. That check supplies no evidence of fresh
+model proposals over multiple generations or improvement over a baseline.
 
-| Reviewer | Required check |
-| --- | --- |
-| Engineering | Build the pinned revision in a clean checkout. Reproduce the relevant behavior from the installed package. Run the named tests, check that they collected and exercised the claimed path, and try a negative control such as a modified export. Record the actual outcomes and the limits of the environment. |
-| Scientific | Trace the proposed wording to the source and independently check the metric, data split, evaluator and stopping rule. For performance claims, rerun or rescore the candidate, seed and baseline on identical cases. Account for seeds, failed attempts, resource budgets, uncertainty and selection before seeing held-out scores. Narrow the conclusion to what those observations support. |
+## Route and examine
 
-A reviewer who cannot reproduce a necessary observation records a gap. A
-replay can establish that a saved proposal traversed the loop. It cannot
-establish that a live ensemble generated new proposals or beat a baseline.
-For example, the [installed workflow check](program/alphaevolve-recreation/verifier-records/ae-v05-pr-623-installed-wheel-preflight.json)
-could support a statement about offline execution of AE-C01. A live
-multi-generation claim needs separate evidence.
+1. The author specifies the exact claim, limitations and intended comparison,
+   identifies the full candidate commit and assembles the evidence inventory:
+   methods, inputs, evaluation, results and reproducibility information. Label
+   offline, live and other evidence accurately; keep held-out data protected.
+   Cite accessible, appropriately sanitized references and SHA-256 digests of
+   the exact artifact bytes. Identify missing evidence instead of inventing it.
+2. Route the same frozen claim and inventory to two independent people, one
+   scientific reviewer and one engineering reviewer. Neither may be an author
+   and they must be distinct from each other. Disclose conflicts; a conflicted
+   or unavailable reviewer must be replaced by an independent person. An
+   author cannot self-review or substitute a second role for independence.
+   Exclude anyone who produced the submitted results. A reviewer who writes
+   a fix must hand off the review. A shared login alone cannot establish
+   independence.
+3. The scientific reviewer examines the claim's scope, source and comparison,
+   assumptions, experimental design, baselines, metrics, uncertainty,
+   held-out separation, interpretation and whether evidence supports the
+   stated conclusions. The engineering reviewer examines the exact source,
+   artifact provenance, commands, configuration, reproducibility, evaluation
+   implementation, boundaries and whether recorded results match the bytes.
+   Each records limitations and a decision on the same revision and inventory.
+4. Both independently verify the intended repository and full candidate head,
+   retrieve the referenced evidence, recompute its digests and compare the
+   results with the inventory and their own decision. A digest identifies bytes
+   only; it does not authenticate a person, establish provenance or prove a
+   scientific conclusion. Verify identities and evidence through appropriate
+   independent channels; these JSON declarations are not authentication.
 
-## Bind the decision to the code
+## Checks for each role
 
-1. Read the PR's current base and head commit IDs from the forge. Fetch both
-   into an isolated checkout. Compare the full head ID with the checked-out
-   commit and the test run's source revision. In a clean **PR head**
-   checkout, set `base` and `head` to those full IDs and compute the
-   expected integration tree. Stop on a mismatch or merge conflict.
+**Scientific review.** For performance claims, rerun or rescore the candidate,
+seed program and baseline on identical cases. Check the stopping rule,
+random seeds, failed attempts and resource budgets. Verify that selection
+and stopping decisions were fixed before anyone examined held-out scores.
 
-   ```bash
-   test "$(git rev-parse HEAD)" = "$head" || exit 1
-   tree=$(git merge-tree --write-tree "$base" "$head") || exit 1
-   printf '%s\n' "$tree"
-   ```
+**Engineering review.** Build the pinned revision in a clean checkout and
+reproduce the behavior from the installed package. Confirm that the named
+tests collected and exercised the claimed path. Try a relevant negative
+control. For example, change `workspace/seed.py` in a copy of an export
+and check that `verify-export` reports `artifact_digest_mismatch`, as in
+[`test_verify_export_fails_on_a_tampered_export`](../tests/test_cli.py).
+Record any observation that could not be reproduced.
 
-   If CI tested a synthetic merge, fetch that exact commit as `ci_sha`.
-   Instead of comparing its ID to the head, check both parents and its tree.
+## Bind a PR review to the integration tree
 
-   ```bash
-   test "$(git show -s --format=%P "$ci_sha")" = "$base $head" || exit 1
-   test "$(git rev-parse "$ci_sha^{tree}")" = "$tree" || exit 1
-   ```
+Identify the PR by URL. Read its current base and head from the forge and
+fetch both into an isolated checkout. Set `base` and `head` to the full
+40-hex commit IDs. With the PR head checked out, compute the expected
+integration tree. Stop on a mismatch or merge conflict.
 
-2. Give both reviewers the same statement, source, inputs and candidate.
-   Attach each decision to the exact head in the PR discussion, outside the
-   tree being reviewed. Keep the two records and the referenced evidence
-   available for inspection.
-3. Immediately before merging, refresh the base, head, checks and open review
-   threads. A new head, changed base or changed evidence invalidates the
-   decision pair. Rerun the affected checks and obtain both decisions for
-   the new candidate. Preserve all normal repository gates.
-4. After integration, record the actual merge commit and compare its tree
-   with the reviewed integration tree. A squash can change the commit ID.
-   If the tree differs, hold the claim for a new review. Recheck the
-   installed artifact on the merged revision before citing its results.
+```bash
+test "$(git rev-parse HEAD)" = "$head" || exit 1
+tree=$(git merge-tree --write-tree "$base" "$head") || exit 1
+printf '%s\n' "$tree"
+```
 
-## Evidence for each decision
+Check the test run's source revision against the head for a head build.
+For a synthetic merge build, fetch the exact tested commit, set `ci_sha`
+to its full ID and verify both parents in order and the tree.
 
-Use one record per role and claim in the review discussion. The table defines
-the required fields for this manual policy. It does not extend the existing
-verifier JSON format or imply automated enforcement.
+```bash
+test "$(git show -s --format=%P "$ci_sha")" = "$base $head" || exit 1
+test "$(git rev-parse "$ci_sha^{tree}")" = "$tree" || exit 1
+```
 
-| Field | Required value |
-| --- | --- |
-| `claim_id`, `statement`, `source` | Matrix ID, exact proposed wording and source section or figure. |
-| `pr`, `base`, `head`, `integration_tree` | Public PR URL and three full 40-character hexadecimal Git object IDs. |
-| `role`, `reviewer`, `independent`, `reviewed_at` | `engineering` or `scientific`, auditable public reviewer identity, explicit independence declaration and UTC timestamp. |
-| `procedure`, `environment`, `mode` | Reproduction commands, selected test IDs, runtime and dependency versions, and the actual mode such as offline replay, simulation or authorized live execution. |
-| `evidence` | Public evidence references with `sha256:` pins, input and artifact identities, expected and observed outcomes, negative controls, failed or skipped cases, and comparison budgets where relevant. Explain any inapplicable item. |
-| `decision`, `limitations` | `accept`, `revise` or `blocked`, with a reason, unsupported conclusions and any remaining work. |
+Each reviewer records a separate decision per claim in the PR discussion,
+outside the reviewed tree. Include the PR URL, base, head, integration tree,
+reviewer identity, role, independence declaration and UTC timestamp. Attach
+the commands, test IDs, runtime and dependency versions, execution mode,
+expected and observed outcomes, failures, skips and limitations. Keep the
+evidence and both decisions available for inspection.
 
-Accept only the precise statement that both reviewers accept on the same
-candidate. A missing record, disagreement, failed control or unverifiable
-identity leaves the claim pending. Return the finding to the author and
-retain prior decisions when reviewing a correction.
+## Decision and invalidation
 
-For an accepted claim, link the two decisions and the merged result. Follow
-the [matrix rules](program/alphaevolve-recreation/README.md) when adding a
-fresh verifier record for an independently checked merged PR. Preserve the
-reported outcome, limitations and LF-normalized record digest. Exclude
-credentials, personal data, raw prompts and private research from the public
-evidence. Keep the [release checks](release-checklist.md) separate. Review
-provides no authorization to spend, contact a provider or publish a release.
+Each decision is `approved`, `changes_requested`, or `pending`, with reviewer,
+full revision and the complete reference-to-digest mapping. A record is
+complete only when both distinct independent reviewers approve the exact
+current revision and identical nonempty inventory, after the substantive
+checks above. A missing artifact, unresolved conflict, self-review, absent
+review, digest mismatch, stale revision or disagreement blocks the claim.
+Record the reason and outstanding work; do not treat silence as approval.
+Resolve disagreement through further evidence or revision and independent
+review, retaining the prior decisions for audit. Never average opposing votes.
+
+Any source, claim, evidence inventory or artifact change invalidates both
+previous approvals for the new candidate, even if one reviewer thinks it is
+immaterial. Freeze a new inventory and revision, recompute digests, and obtain
+fresh decisions from both roles. Recheck exact head and artifact bytes at the
+point of use; if either changes concurrently, block and restart review. Keep
+historical decisions labeled stale rather than rewriting them.
+
+Immediately before merging, refresh the base, head, checks and review
+threads. A changed base also invalidates both decisions. Rerun affected
+checks and obtain fresh decisions. After integration, record the actual
+commit and compare its tree with the reviewed tree, including for a squash.
+If the trees differ, hold the claim for fresh review.
+
+Recheck the installed artifact on the merged revision before citing its
+results. Follow the [matrix rules](program/alphaevolve-recreation/README.md)
+for a separate verifier record only when someone other than the author
+has checked the merged PR. Preserve the reported outcome and limitations.
+The matrix pins the record's LF-normalized bytes. The review inventory
+uses the exact artifact bytes.
+
+A complete record is a review outcome only. It authorizes no merge, release,
+deployment, public sharing or marketing. The release checklist requires its
+own exact-head hosted checks and approvals. The public sharing ADR separately
+requires an operator's affirmative action bound to the canonical full payload,
+a separate choice for any source link, a private receipt and its allowlist;
+review records do not replace those steps. Offline checks do not establish live
+model results or hosted CI, and no private paths, prompts or credentials belong
+in shared evidence.
+
+## Fictional records
+
+These JSON examples use invented identities and digests; no actual review or
+artifact is represented. `revision` is a full 40-character commit ID. Evidence
+references are unique labels and each digest is `sha256:` followed by 64 lower
+case hexadecimal characters. Both decisions repeat the entire reference to
+digest map. `state` is an informative summary, not an authorization; actual
+completeness additionally requires independent substantive verification.
+
+Complete structural example:
+
+```json
+{
+  "state": "complete",
+  "claim": "Fictional scoped comparison",
+  "author": "author-example",
+  "revision": "1111111111111111111111111111111111111111",
+  "evidence": [
+    {
+      "ref": "claim-and-method",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "ref": "evaluation-artifact",
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "decisions": {
+    "scientific": {
+      "reviewer": "scientist-example",
+      "status": "approved",
+      "revision": "1111111111111111111111111111111111111111",
+      "evidence": {
+        "claim-and-method": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "evaluation-artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "engineering": {
+      "reviewer": "engineer-example",
+      "status": "approved",
+      "revision": "1111111111111111111111111111111111111111",
+      "evidence": {
+        "claim-and-method": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "evaluation-artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  }
+}
+```
+
+Blocked example: the scientific approval is stale after a source change and
+engineering requests changes. Both decisions must be renewed for the current
+revision after the evidence and disagreement are addressed.
+
+```json
+{
+  "state": "blocked",
+  "claim": "Fictional scoped comparison",
+  "author": "author-example",
+  "revision": "2222222222222222222222222222222222222222",
+  "evidence": [
+    {
+      "ref": "claim-and-method",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "ref": "evaluation-artifact",
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "decisions": {
+    "scientific": {
+      "reviewer": "scientist-example",
+      "status": "approved",
+      "revision": "1111111111111111111111111111111111111111",
+      "evidence": {
+        "claim-and-method": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "evaluation-artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "engineering": {
+      "reviewer": "engineer-example",
+      "status": "changes_requested",
+      "revision": "2222222222222222222222222222222222222222",
+      "evidence": {
+        "claim-and-method": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "evaluation-artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  }
+}
+```

@@ -1,0 +1,19 @@
+from pathlib import Path
+
+
+def test_math_benchmark_roadmap_keeps_standalone_utilities():
+    roadmap = (Path(__file__).resolve().parents[2] / "docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    section = " ".join(section.split())
+    assert "<<<<<<<" not in section
+    assert "exact rational 2D star-discrepancy utility supports up to 64 points" in section
+    assert "a runnable low-discrepancy example is not yet bundled" in section
+    assert "standalone cache-policy simulator supports set-associative traces" in section
+    assert "A runnable cache benchmark is still planned" in section
+    assert "standalone binary codebook verifier checks exact Hamming distances" in section
+    assert "optional constant weight; it is not a runnable benchmark example" in section
+    assert "standalone integer van der Waerden coloring verifier" in section
+    assert "it does not provide a registered benchmark or search" in section
+    assert "problems/benchmarks/vehicle_routing.py" in section
+    assert "problems/benchmarks/binpacking_distributions.py" in section
+    assert "offline FHE NTT scheduling microbenchmark" in section

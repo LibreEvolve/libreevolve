@@ -26,8 +26,8 @@ from libreevolve.problems.loader import load_problem
 EXAMPLES = Path(__file__).resolve().parents[2] / "libreevolve" / "problems" / "examples"
 
 
-def _example(language: str):
-    root = EXAMPLES / f"candidate_runner_{language}"
+def _example(language: str, examples: Path = EXAMPLES):
+    root = examples / f"candidate_runner_{language}"
     config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
     problem = load_problem(root)
     stage = config["eval_stages"][0]
@@ -133,6 +133,8 @@ def test_compiled_example_config_pipeline_scores_injected_success_and_rejects_bu
     assert len(calls) == 3  # probe, build, and execution all use the filtered environment
 
     contradictions = [
+        ("runner", {**record["runner"], "spawn_error": "failed"}),
+        ("failure_reason", "candidate_runner_run_failed"),
         ("build", {**record["build"], "returncode": 2}),
         ("build", {**record["build"], "timed_out": True}),
         ("build", {**record["build"], "spawn_error": "failed"}),
@@ -163,9 +165,20 @@ def test_compiled_example_host_toolchain_builds_seed_when_available(tmp_path, la
 
 
 @pytest.mark.parametrize("language", ["cpp", "rust"])
-def test_public_lock_pin_matches_seed_and_secret_scan_pragma(language):
-    root, _, config, _, validator = _example(language)
-    digest = hashlib.sha256((root / "initial_programs/seed_1/toolchain.lock").read_bytes()).hexdigest()
+@pytest.mark.parametrize("crlf", [False, True], ids=["checkout", "crlf"])
+def test_public_lock_pin_matches_seed_and_secret_scan_pragma(language, crlf, tmp_path):
+    examples = EXAMPLES
+    if crlf:
+        examples = tmp_path
+        name = f"candidate_runner_{language}"
+        shutil.copytree(EXAMPLES / name, examples / name)
+        lock = examples / name / "initial_programs/seed_1/toolchain.lock"
+        lock.write_text(lock.read_text(encoding="utf-8"), encoding="utf-8", newline="\r\n")
+
+    root, problem, config, _, validator = _example(language, examples)
+    lock_text = problem.initial_workspaces[0].files["toolchain.lock"]
+    assert isinstance(lock_text, str)
+    digest = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()
     assert config["candidate_build_systems"][0]["dependency_lock_sha256"]["toolchain.lock"] == digest
     assert validator._LOCK_SHA256 == digest
     assert any(digest in line and "# pragma: allowlist secret" in line

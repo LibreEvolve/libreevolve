@@ -78,6 +78,7 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
     selected = toolchain.get("selected")
     if (
         execution.get("status") != "completed"
+        or execution.get("failure_reason") is not None
         or execution.get("language_runner") != "cpp"
         or execution.get("build_system") != "cpp_compiler"
         or environment.get("type") != "host_subprocess_v1"
@@ -95,6 +96,7 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
         or runner.get("returncode") != 0
         or not isinstance(runner.get("stdout"), str)
         or runner.get("timed_out") is not False
+        or runner.get("spawn_error") is not None
         or runner.get("stdout_truncated") is not False
     ):
         return {"score": 0.0, "is_valid": False}

@@ -429,8 +429,11 @@ def test_original_v1_results_render_figure8(tmp_path):
 @pytest.mark.parametrize("start, finals", [
     (100000000.0, [100000000.1] * 3),
     (0.1, [100000000.1, 100000000.2, 100000001.4]),
+    (0.0, [100000000.0, 100000000.00000001]),
 ])
-def test_original_v1_large_scores_render_figure8(tmp_path, start, finals):
+def test_original_v1_large_scores_render_figure8(tmp_path, monkeypatch, start, finals):
+    monkeypatch.setattr(fx, "SEEDS", tuple(range(1, len(finals) + 1)))
+
     def large_scores(run):
         run.best_public_score = finals[run.seed - 1]
         run.best_so_far = [start] * (fx.MAX_EVALS - 1) + [run.best_public_score]
@@ -440,7 +443,39 @@ def test_original_v1_large_scores_render_figure8(tmp_path, start, finals):
     assert summary == ar.summarize([score - start for score in finals])
     manifest = exhibits.write_figure8_exhibits(original, tmp_path)
     assert exhibits.verify_exhibit_artifacts(manifest, tmp_path)["ok"]
-    summary["mean"] += 0.001
+    for field in ("mean", "std", "ci95_low", "ci95_high"):
+        saved = summary[field]
+        summary[field] += 0.001
+        assert "unsupported_comparison" in _codes(original), field
+        summary[field] = saved
+
+    # Even a narrow interval must agree with the saved standard deviation.
+    if summary["std"] > 0:
+        summary["ci95_low"] = summary["ci95_high"] = summary["mean"]
+        assert "unsupported_comparison" in _codes(original)
+
+
+def test_original_v1_common_baseline_with_nearly_cancelling_gains(monkeypatch):
+    monkeypatch.setattr(fx, "SEEDS", (1, 2))
+    baseline = 50000000.0
+
+    def mixed_scores(run):
+        run.best_public_score = [100000000.1, 0.1][run.seed - 1] if run.arm == "full" else baseline
+        run.best_so_far = [0.0] * (fx.MAX_EVALS - 1) + [run.best_public_score]
+
+    report = fx.runner_report(mutate=mixed_scores)
+    report["seed_public_score_source"] = "supplied"
+    report["seed_public_score"] = baseline
+    for arm in report["comparisons"]["vs_seed"]:
+        report["comparisons"]["vs_seed"][arm] = ar.summarize([
+            run["best_public_score"] - baseline for run in report["runs"] if run["arm"] == arm
+        ])
+    original = _original_v1(report)
+    table = original["comparisons"]["target"]["vs_seed"]
+    assert table["full_system"]["mean"] == pytest.approx(0.1)
+    assert table["no_evolution"]["mean"] == 0.0
+    assert res.validate_ablation_results(original).ok
+    table["no_evolution"] = ar.summarize([0.001, 0.001])
     assert "unsupported_comparison" in _codes(original)
 
 

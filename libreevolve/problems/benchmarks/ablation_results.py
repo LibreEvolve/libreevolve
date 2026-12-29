@@ -290,8 +290,8 @@ def _index_score(scored: dict[str, dict[int, _runner.RunRecord]], run: Mapping[s
 class _OriginalV1Comparisons:
     """Cross-check values that the original writer omitted, within one target."""
 
-    seed_score: float | None = None
-    seed_tolerance: float = _ABS_TOL
+    seed_low: float = -math.inf
+    seed_high: float = math.inf
     attempts: dict[tuple[str, int], int] = field(default_factory=dict)
 
     def seed_matches(self, summary: Mapping[str, Any], scores: list[float]) -> bool:
@@ -299,20 +299,41 @@ class _OriginalV1Comparisons:
             return summary == _runner.summarize([])
         if not _finite(summary.get("mean")):
             return False
-        if self.seed_score is None:
-            # Average offsets so a large common score cannot swamp a small gain.
-            anchor = scores[0]
-            offset = math.fsum(score - anchor for score in scores) / len(scores)
-            self.seed_score = math.fsum((anchor, offset, -summary["mean"]))
-            # The runner rounds the mean to 12 places. For large gains, allow
-            # a few floating-point steps for averaging and reversing the shift.
-            self.seed_tolerance = max(_ABS_TOL, 4 * math.ulp(summary["mean"]))
-        differences = [score - self.seed_score for score in scores]
+        # Average offsets so a large common score cannot swamp a small gain.
+        n = len(scores)
+        anchor = scores[0]
+        offset = math.fsum(score - anchor for score in scores) / n
+        seed = math.fsum((anchor, offset, -summary["mean"]))
+        differences = [score - seed for score in scores]
         expected = _runner.summarize(differences)
-        tolerance = max(self.seed_tolerance, 4 * max(map(math.ulp, differences)))
-        return (summary.keys() == expected.keys() and summary["n"] == expected["n"]
-                and all(summary[k] is None if v is None else _close(summary[k], v, tolerance)
-                        for k, v in expected.items() if k != "n"))
+
+        # Each variant implies a range of possible baselines. Large gains
+        # can cancel in the rounded mean, so use their individual precision.
+        # Require one common baseline regardless of comparison order.
+        tolerance = max(_ABS_TOL, 4 * max(map(math.ulp, differences)))
+        self.seed_low = max(self.seed_low, seed - tolerance)
+        self.seed_high = min(self.seed_high, seed + tolerance)
+        if self.seed_low > self.seed_high:
+            return False
+        if summary.keys() != expected.keys() or summary["n"] != n:
+            return False
+        mean, std = summary["mean"], summary["std"]
+        if not _close(mean, expected["mean"], tolerance):
+            return False
+        if n == 1:
+            return std is None and summary["ci95_low"] is None and summary["ci95_high"] is None
+        if not _close(std, expected["std"], tolerance) or std < 0:
+            return False
+
+        # Subtracting the inferred baseline can round adjacent gains to the
+        # same float. The t multiplier amplifies that error for small samples.
+        # Use the saved mean and standard deviation checked above.
+        half = _runner.t_critical_95(n - 1) * std / math.sqrt(n)
+        low, high = mean - half, mean + half
+        # The runner rounds to 12 decimal places. Rounding std before scaling
+        # can also move a large endpoint by one floating-point step.
+        return (_close(summary["ci95_low"], low, max(_ABS_TOL, math.ulp(low)))
+                and _close(summary["ci95_high"], high, max(_ABS_TOL, math.ulp(high))))
 
     def restore_attempts(self, expected: dict[str, Any], summary: Mapping[str, Any],
                          variant: str, baseline: str) -> bool:

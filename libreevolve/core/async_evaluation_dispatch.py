@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, replace
 import threading
 import time
@@ -351,19 +352,25 @@ class ControllerEvaluationDispatcher:
             raise RuntimeError("controller evaluation dispatcher is closed")
         if self._entered:
             return
-        loop = asyncio.new_event_loop()
-        ready = threading.Event()
-        thread = threading.Thread(
-            target=self._run_loop,
-            args=(loop, ready),
-            name="libreevolve-async-evaluation-dispatch",
-            daemon=True,
-        )
-        thread.start()
-        ready.wait()
-        self._loop = loop
-        self._thread = thread
-        self._call(self._controller.__aenter__)
+        try:
+            self._loop = asyncio.new_event_loop()
+            ready = threading.Event()
+            self._thread = threading.Thread(
+                target=self._run_loop,
+                args=(self._loop, ready),
+                name="libreevolve-async-evaluation-dispatch",
+                daemon=True,
+            )
+            self._thread.start()
+            ready.wait()
+            self._call(self._controller.__aenter__)
+        except BaseException:
+            self._closed = True
+            # The coordinator cleans up its workers if controller entry fails.
+            # Preserve the startup exception if shutting down the loop also fails.
+            with suppress(BaseException):
+                self._stop_loop()
+            raise
         self._entered = True
 
     # --------------------------------------------------------------- worker
@@ -490,7 +497,10 @@ class ControllerEvaluationDispatcher:
 
     def _stop_loop(self) -> None:
         loop, thread = self._loop, self._thread
-        if loop is None or thread is None:
+        if loop is None:
+            return
+        if thread is None or thread.ident is None:
+            loop.close()
             return
         try:
             asyncio.run_coroutine_threadsafe(loop.shutdown_default_executor(), loop).result(

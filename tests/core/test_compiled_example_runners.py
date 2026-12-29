@@ -74,20 +74,23 @@ def injected_run(request, tmp_path, monkeypatch):
     monkeypatch.setenv("RUSTUP_HOME", str(tmp_path / "rustup"))
     monkeypatch.setenv("RUSTUP_TOOLCHAIN", "stable")
 
+    compiler = "g++" if language == "cpp" else "rustc"
+    compiler_path = tmp_path / compiler
+    compiler_path.write_bytes(b"fake compiler")
+
     def fake_process(argv, cwd, timeout_sec, env):
         calls.append((tuple(argv), env.copy()))
         if argv[-1] == "--version":
             return ProcessOutcome(0, "local fake compiler 1\n", "")
-        if argv[0] == sys.executable:
+        if argv[0] == str(compiler_path):
             if "-o" in argv:
                 (cwd / argv[argv.index("-o") + 1]).write_bytes(b"fake executable")
             return ProcessOutcome(0, "", "")
         return ProcessOutcome(0, "42\n", "")
 
-    compiler = "g++" if language == "cpp" else "rustc"
     executor = _executor(
         config, fake_process,
-        lambda name, **kwargs: sys.executable if name == compiler else None,
+        lambda name, **kwargs: str(compiler_path) if name == compiler else None,
     )
     success = _run(executor, problem, stage, tmp_path / f"{language}-success")
     return language, validator, success.to_dict(), calls
@@ -241,10 +244,12 @@ def test_rustup_uses_nonstandard_home_when_rustup_home_unset(tmp_path, monkeypat
     monkeypatch.delenv("RUSTUP_HOME", raising=False)
     monkeypatch.delenv("RUSTUP_TOOLCHAIN", raising=False)
     calls = []
+    compiler_path = tmp_path / "rustc"
+    compiler_path.write_bytes(b"fake compiler")
 
     def rustup_proxy(argv, cwd, timeout_sec, env):
         calls.append((argv, env.copy()))
-        if argv[0] == sys.executable:
+        if argv[0] == str(compiler_path):
             home = env.get("HOME", "")
             if not home or not (Path(home) / ".rustup" / "toolchains" / "stable").is_dir():
                 return ProcessOutcome(1, "", "rustup toolchain not found")
@@ -255,7 +260,7 @@ def test_rustup_uses_nonstandard_home_when_rustup_home_unset(tmp_path, monkeypat
         return ProcessOutcome(0, "42\n", "")
 
     executor = _executor(config, rustup_proxy,
-                         lambda name, **kwargs: sys.executable if name == "rustc" else None)
+                         lambda name, **kwargs: str(compiler_path) if name == "rustc" else None)
     record = _run(executor, problem, stage, tmp_path / "run").to_dict()
     assert validator.evaluate("", "", {"candidate_runner": record})["is_valid"]
     assert len(calls) == 3
@@ -284,6 +289,7 @@ def test_completed_run_requires_configured_compiler(injected_run):
     selected = record["toolchain"]["selected"]
     if language == "cpp":
         selected["candidate"] = "c++"
+        selected["executable_basename"] = "c++"
         assert validator.evaluate("", "", {"candidate_runner": record})["is_valid"]
     selected["candidate"] = "rustc" if language == "cpp" else "g++"
     assert validator.evaluate("", "", {"candidate_runner": record}) == {
@@ -305,20 +311,82 @@ def test_compiled_example_filters_environment(injected_run, tmp_path):
             assert env.get("RUSTUP_AUTO_INSTALL") == "0"
 
 
-@pytest.mark.parametrize(
-    ("language", "compiler"), [("cpp", "g++"), ("rust", "rustc")]
-)
-def test_compiled_example_host_toolchain_builds_seed_when_available(tmp_path, language, compiler):
-    if shutil.which(compiler) is None:
-        pytest.skip(f"{compiler} is not installed")
-    _, problem, config, stage, validator = _example(language)
-    executor = _executor(config, None, shutil.which)
-    # CandidateRunnerExecutor's default is the real owned host process runner.
-    result = _run(executor, problem, stage, tmp_path / f"real-{language}")
-    record = result.to_dict()
+def _check_host_result(record, validator):
+    if record["failure_reason"] == "candidate_runner_toolchain_unavailable":
+        pytest.skip("no usable configured host compiler")
     assert record["status"] == "completed", record["failure_detail"]
     assert validator.evaluate("", "", {"candidate_runner": record})["is_valid"] is True
     assert record["runner"]["stdout"].strip() == "36"
+
+
+@pytest.mark.parametrize("language", ["cpp", "rust"])
+def test_compiled_example_host_toolchain_builds_seed_when_available(tmp_path, language):
+    _, problem, config, stage, validator = _example(language)
+    executor = _executor(config, None, shutil.which)
+    # The executor tries every configured candidate and probes each offline.
+    record = _run(executor, problem, stage, tmp_path / f"real-{language}").to_dict()
+    _check_host_result(record, validator)
+
+
+@pytest.mark.parametrize("reason", ["candidate_runner_build_failed", "candidate_runner_run_failed", "candidate_runner_toolchain_mismatch"])
+def test_host_check_does_not_skip_other_failures(reason):
+    record = {"status": "failed", "failure_reason": reason, "failure_detail": reason}
+    with pytest.raises(AssertionError, match=reason):
+        _check_host_result(record, None)
+
+
+def test_host_check_skips_unavailable_toolchain():
+    record = {"status": "failed", "failure_reason": "candidate_runner_toolchain_unavailable"}
+    with pytest.raises(pytest.skip.Exception):
+        _check_host_result(record, None)
+
+
+def test_cpp_uses_second_compiler_candidate(tmp_path, monkeypatch):
+    _, problem, config, stage, validator = _example("cpp")
+    compiler = tmp_path / "c++"
+    compiler.write_bytes(b"fake compiler")
+
+    def process(argv, cwd, timeout_sec, env):
+        if argv[-1] == "--version":
+            return ProcessOutcome(0, "fake c++\n", "")
+        if argv[0] == str(compiler):
+            (cwd / "program.exe").write_bytes(b"fake executable")
+            return ProcessOutcome(0, "", "")
+        return ProcessOutcome(0, "36\n", "")
+    executor = _executor(config, process, lambda name, **kwargs: str(compiler) if name == "c++" else None)
+    record = _run(executor, problem, stage, tmp_path / "fallback").to_dict()
+    assert record["toolchain"]["attempts"][0]["candidate"] == "g++"
+    _check_host_result(record, validator)
+    original_executor = _executor
+    monkeypatch.setattr(shutil, "which", lambda name, **kwargs: str(compiler) if name == "c++" else None)
+    monkeypatch.setattr(sys.modules[__name__], "_executor", lambda config, runner, which: original_executor(config, process, which))
+    test_compiled_example_host_toolchain_builds_seed_when_available(tmp_path / "host", "cpp")
+
+
+def test_host_test_skips_present_but_unusable_rustup(tmp_path, monkeypatch):
+    compiler = tmp_path / "rustc"
+    compiler.write_bytes(b"rustup proxy")
+
+    def probe(argv, cwd, timeout_sec, env):
+        return ProcessOutcome(1, "", "toolchain is not installed")
+
+    original_executor = _executor
+    monkeypatch.setattr(shutil, "which", lambda name, **kwargs: str(compiler) if name == "rustc" else None)
+    monkeypatch.setattr(sys.modules[__name__], "_executor", lambda config, runner, which: original_executor(config, probe, which))
+    with pytest.raises(pytest.skip.Exception):
+        test_compiled_example_host_toolchain_builds_seed_when_available(tmp_path / "host", "rust")
+
+
+def test_compiler_basename_must_match_candidate(injected_run):
+    language, validator, record, _ = injected_run
+    selected = record["toolchain"]["selected"]
+    compiler = selected["candidate"]
+    for basename in (compiler, compiler + ".exe", compiler + ".EXE"):
+        selected["executable_basename"] = basename
+        assert validator.evaluate("", "", {"candidate_runner": record})["is_valid"]
+    for basename in ("rustc" if language == "cpp" else "g++", compiler + "-other", "../" + compiler):
+        selected["executable_basename"] = basename
+        assert not validator.evaluate("", "", {"candidate_runner": record})["is_valid"]
 
 
 @pytest.mark.parametrize("language", ["cpp", "rust"])

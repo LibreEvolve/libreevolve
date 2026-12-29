@@ -114,6 +114,9 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
         or selected.get("candidate") != "rustc"
         or any(not isinstance(selected.get(key), str) or not selected[key].strip()
                for key in ("executable_basename", "version_output_sha256", "executable_sha256"))
+        or selected["executable_basename"].lower() not in (
+            selected["candidate"].lower(), selected["candidate"].lower() + ".exe"
+        )
         or any(re.fullmatch(r"[0-9a-f]{64}", selected[key]) is None
                for key in ("version_output_sha256", "executable_sha256"))
         or type(build.get("returncode")) is not int

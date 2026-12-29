@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import socket
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -229,6 +230,18 @@ def test_report_without_artifacts_is_not_ready(observations: list[dict]) -> None
     assert "missing_ready_artifacts" in codes(report)
 
 
+def test_excluded_grade_does_not_supply_coverage(observations: list[dict], artifact: dict) -> None:
+    report = build_feedback_calibration_report(
+        "cal-excluded", [observations[0], observations[2]], artifacts=[artifact]
+    )
+    assert report["calibration_ready"] is False
+    validation = validate_feedback_calibration_report(report)
+    assert not validation.ok and not validation.calibration_ready
+    assert (validation.grader_count, validation.task_count) == (1, 2)
+    assert (validation.record_count, validation.excluded_record_count) == (1, 1)
+    assert "missing_grader_task_coverage" in {issue.code for issue in validation.issues}
+
+
 def test_grader_definition_must_not_change(problem: Problem, observations: list[dict]) -> None:
     changed = feedback_record(problem, score_reply(0.5), {"name": "style", "bounds": [0, 1]})
     observations.append(
@@ -255,6 +268,27 @@ def test_build_rejects_bad_observations(observations: list[dict], mutate, match:
         build_feedback_calibration_report("cal-bad", observations)
 
 
+@pytest.mark.parametrize(
+    ("in_feedback", "field", "value"),
+    [
+        (False, "task_id", []),
+        (True, "name", []),
+        pytest.param(False, "expected_normalized_score", 10**400, id="expected-score"),
+        pytest.param(True, "normalized_score", 10**400, id="observed-score"),
+        pytest.param(True, "score_bounds", [0, 10**400], id="upper-bound"),
+        pytest.param(True, "score_bounds", [-(10**400), 0], id="lower-bound"),
+    ],
+)
+def test_build_rejects_malformed_ids_and_oversized_numbers(
+    observations: list[dict], in_feedback: bool, field: str, value: object
+) -> None:
+    observation = observations[0]
+    row = observation["feedback_record"] if in_feedback else observation
+    row[field] = value
+    with pytest.raises(FeedbackCalibrationError, match=rf"\.{field} must be"):
+        build_feedback_calibration_report("cal-bad", observations)
+
+
 def test_build_rejects_unsafe_artifacts(observations: list[dict], artifact: dict) -> None:
     artifact["path"] = "../outside.json"
     with pytest.raises(FeedbackCalibrationError, match="path"):
@@ -277,7 +311,81 @@ def test_build_rejects_secret_artifact_paths(observations: list[dict], artifact:
 def test_report_round_trips_through_json_file(report: dict, tmp_path: Path) -> None:
     path = tmp_path / "calibration.json"
     path.write_text(json.dumps(report), encoding="utf-8")
-    assert validate_feedback_calibration_report(path).calibration_ready
+    validation = validate_feedback_calibration_report(path)
+    assert validation.calibration_ready
+    assert validation == validate_feedback_calibration_report(report)
+
+
+@pytest.fixture(params=["mapping", "json"])
+def report_input(request: pytest.FixtureRequest, tmp_path: Path) -> Callable[[dict], dict | Path]:
+    def as_input(report: dict) -> dict | Path:
+        if request.param == "mapping":
+            return report
+        path = tmp_path / "calibration.json"
+        path.write_text(json.dumps(report), encoding="utf-8")
+        return path
+
+    return as_input
+
+
+@pytest.mark.parametrize("field", ["graders", "tasks", "records"])
+@pytest.mark.parametrize("value", [42, {"wrong": "shape"}])
+def test_malformed_top_level_lists(
+    report: dict, report_input: Callable[[dict], dict | Path], field: str, value: object
+) -> None:
+    report[field] = value
+    assert f"invalid_{field}" in codes(report_input(report))
+
+
+@pytest.mark.parametrize(
+    ("collection", "field", "code"),
+    [
+        ("graders", "name", "invalid_grader_name"),
+        ("tasks", "task_id", "invalid_task_id"),
+        ("records", "grader", "invalid_record_grader"),
+        ("records", "task_id", "invalid_record_task_id"),
+        ("excluded_records", "grader", "invalid_record_grader"),
+        ("excluded_records", "task_id", "invalid_record_task_id"),
+    ],
+)
+def test_unhashable_identifiers(
+    report: dict, report_input: Callable[[dict], dict | Path], collection: str, field: str, code: str
+) -> None:
+    report[collection][0][field] = []
+    validation = validate_feedback_calibration_report(report_input(report))
+    assert not validation.ok and not validation.calibration_ready
+    assert code in {issue.code for issue in validation.issues}
+
+
+@pytest.mark.parametrize(
+    ("collection", "field", "value", "code"),
+    [
+        ("graders", "score_bounds", [0, 10**400], "invalid_grader_score_bounds"),
+        ("graders", "score_bounds", [-(10**400), 0], "invalid_grader_score_bounds"),
+        ("records", "expected_normalized_score", 10**400, "invalid_expected_normalized_score"),
+        ("records", "observed_normalized_score", 10**400, "invalid_observed_normalized_score"),
+        ("records", "absolute_error", 10**400, "invalid_absolute_error"),
+        ("grader_summaries", "mean_absolute_error", 10**400, "grader_summaries_mismatch"),
+        ("grader_summaries", "max_absolute_error", 10**400, "grader_summaries_mismatch"),
+    ],
+    ids=["upper-bound", "lower-bound", "expected-score", "observed-score", "error", "mean", "max"],
+)
+def test_oversized_scores_and_bounds(
+    report: dict,
+    report_input: Callable[[dict], dict | Path],
+    collection: str,
+    field: str,
+    value: object,
+    code: str,
+) -> None:
+    report[collection][0][field] = value
+    validation = validate_feedback_calibration_report(report_input(report))
+    assert not validation.ok and not validation.calibration_ready
+    found = {issue.code for issue in validation.issues}
+    assert code in found
+    if collection == "records":
+        assert validation.record_count == 1
+        assert {"missing_grader_task_coverage", "missing_ready_coverage"} <= found
 
 
 def test_unknown_and_missing_fields(report: dict) -> None:
@@ -290,7 +398,7 @@ def test_unknown_and_missing_fields(report: dict) -> None:
 def test_absolute_error_must_match(report: dict) -> None:
     report["records"][0]["absolute_error"] = 0.5
     found = codes(report)
-    assert "absolute_error_mismatch" in found
+    assert {"absolute_error_mismatch", "missing_grader_task_coverage"} <= found
 
 
 def test_summaries_must_be_recomputable(report: dict) -> None:

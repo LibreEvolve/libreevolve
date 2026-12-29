@@ -23,7 +23,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -121,7 +121,7 @@ def build_feedback_calibration_report(
     if not isinstance(report_id, str) or _ID_RE.fullmatch(report_id) is None:
         raise FeedbackCalibrationError("report_id must be a stable identifier")
     graders: dict[str, dict] = {}
-    tasks: list[str] = []
+    tasks: set[str] = set()
     records: list[dict] = []
     excluded: list[dict] = []
     for index, observation in enumerate(observations):
@@ -145,8 +145,7 @@ def build_feedback_calibration_report(
             raise FeedbackCalibrationError(
                 f"{label}: grader {grader['name']!r} changed metric, direction or bounds"
             )
-        if task_id not in tasks:
-            tasks.append(task_id)
+        tasks.add(task_id)
         error = feedback.get("error")
         if error is not None:
             reason = error if isinstance(error, str) and _REASON_RE.fullmatch(error) else (
@@ -192,8 +191,9 @@ def build_feedback_calibration_report(
     }
     if find_sensitive_material(report):
         raise FeedbackCalibrationError("calibration inputs carry sensitive material")
+    coverage = _coverage_complete(graders.keys(), tasks, records)
     report["calibration_ready"] = not _readiness_gaps(
-        len(graders), len(tasks), records, artifact_records, _coverage_complete(report)
+        len(graders), len(tasks), records, artifact_records, coverage
     )
     return report
 
@@ -286,7 +286,7 @@ def validate_feedback_calibration_report(
     excluded = _validate_excluded(data.get("excluded_records"), graders, tasks, issues)
     _validate_summaries(data.get("grader_summaries"), graders, records, issues)
     artifacts = _validate_artifacts(data.get("artifacts"), issues)
-    coverage = _coverage_complete(data)
+    coverage = _coverage_complete(graders, tasks, records)
     if graders and tasks and not coverage:
         issues.append(
             FeedbackCalibrationIssue(
@@ -332,15 +332,13 @@ def _readiness_gaps(
     return gaps
 
 
-def _coverage_complete(data: Mapping[str, Any]) -> bool:
-    graders = {g.get("name") for g in data.get("graders") or [] if isinstance(g, Mapping)}
-    tasks = {t.get("task_id") for t in data.get("tasks") or [] if isinstance(t, Mapping)}
-    covered = {
-        (r.get("grader"), r.get("task_id"))
-        for r in data.get("records") or []
-        if isinstance(r, Mapping)
-    }
-    return bool(graders and tasks) and {(g, t) for g in graders for t in tasks} <= covered
+def _coverage_complete(
+    graders: Set[str], tasks: Set[str], records: Sequence[Mapping[str, Any]]
+) -> bool:
+    covered = {(record["grader"], record["task_id"]) for record in records}
+    return bool(graders and tasks) and all(
+        (grader, task_id) in covered for grader in graders for task_id in tasks
+    )
 
 
 def render_feedback_calibration_summary(report: object | str | Path) -> str:
@@ -444,11 +442,19 @@ def _seed(value: object, label: str, issues: list[FeedbackCalibrationIssue]) -> 
         )
 
 
-def _unit(value: object) -> float | None:
+def _finite_number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    number = float(value)
-    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+    try:
+        number = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _unit(value: object) -> float | None:
+    number = _finite_number(value)
+    if number is None or not 0.0 <= number <= 1.0:
         return None
     return number
 
@@ -456,10 +462,8 @@ def _unit(value: object) -> float | None:
 def _bounds(value: object) -> list[float] | None:
     if not isinstance(value, (list, tuple)) or len(value) != 2:
         return None
-    if any(isinstance(item, bool) or not isinstance(item, (int, float)) for item in value):
-        return None
-    lo, hi = float(value[0]), float(value[1])
-    if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
+    lo, hi = _finite_number(value[0]), _finite_number(value[1])
+    if lo is None or hi is None or lo >= hi:
         return None
     return [lo, hi]
 
@@ -538,7 +542,7 @@ def _check_refs(
     graders: set[str],
     tasks: set[str],
     issues: list[FeedbackCalibrationIssue],
-) -> None:
+) -> tuple[str | None, str | None]:
     grader = _id(item.get("grader"), "record_grader", f"{label}.grader", issues)
     task_id = _id(item.get("task_id"), "record_task_id", f"{label}.task_id", issues)
     if grader is not None and grader not in graders:
@@ -550,6 +554,7 @@ def _check_refs(
             FeedbackCalibrationIssue("unknown_record_task", f"{label} references an undeclared task")
         )
     _seed(item.get("seed"), label, issues)
+    return grader, task_id
 
 
 def _validate_records(
@@ -564,9 +569,10 @@ def _validate_records(
         if not isinstance(item, Mapping):
             issues.append(FeedbackCalibrationIssue("invalid_record", f"{label} must be an object"))
             continue
+        issue_count = len(issues)
         _fields(item, _RECORD_FIELDS, "record", label, issues)
-        _check_refs(item, label, graders, tasks, issues)
-        scores = {}
+        grader, task_id = _check_refs(item, label, graders, tasks, issues)
+        scores: dict[str, float | None] = {}
         for field in ("expected_normalized_score", "observed_normalized_score", "absolute_error"):
             number = _unit(item.get(field))
             if number is None:
@@ -576,16 +582,21 @@ def _validate_records(
                     )
                 )
             scores[field] = number
-        if None not in scores.values():
-            diff = abs(scores["expected_normalized_score"] - scores["observed_normalized_score"])  # type: ignore[operator]
-            if abs(diff - scores["absolute_error"]) > _ERROR_TOLERANCE:  # type: ignore[operator]
-                issues.append(
-                    FeedbackCalibrationIssue(
-                        "absolute_error_mismatch",
-                        f"{label}.absolute_error must equal the normalized score difference",
-                    )
+        expected = scores["expected_normalized_score"]
+        observed = scores["observed_normalized_score"]
+        error = scores["absolute_error"]
+        if expected is None or observed is None or error is None:
+            continue
+        diff = abs(expected - observed)
+        if abs(diff - error) > _ERROR_TOLERANCE:
+            issues.append(
+                FeedbackCalibrationIssue(
+                    "absolute_error_mismatch",
+                    f"{label}.absolute_error must equal the normalized score difference",
                 )
-            records.append(dict(item))
+            )
+        if len(issues) == issue_count:
+            records.append({"grader": grader, "task_id": task_id, "absolute_error": error})
     return records
 
 
@@ -651,8 +662,10 @@ def _summaries_match(actual: list, expected: list[dict]) -> bool:
             if want[field] is None:
                 if got[field] is not None:
                     return False
-            elif _unit(got[field]) is None or abs(got[field] - want[field]) > _ERROR_TOLERANCE:
-                return False
+            else:
+                number = _unit(got[field])
+                if number is None or abs(number - want[field]) > _ERROR_TOLERANCE:
+                    return False
     return True
 
 

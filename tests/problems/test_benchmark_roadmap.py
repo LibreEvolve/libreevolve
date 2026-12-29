@@ -7,7 +7,10 @@ def test_math_benchmark_roadmap_keeps_standalone_utilities():
     section = " ".join(section.split())
     assert "<<<<<<<" not in section
     assert "exact rational 2D star-discrepancy utility supports up to 64 points" in section
-    assert "a runnable low-discrepancy example is not yet bundled" in section
+    assert "runnable `low_discrepancy_seq` Python example" in section
+    assert "16-, 32-, and 64-point prefixes of one sequence" in section
+    assert "deterministic Halton baseline" in section
+    assert "a runnable low-discrepancy example is not yet bundled" not in section
     assert "standalone cache-policy simulator supports set-associative traces" in section
     assert "A runnable cache benchmark is still planned" in section
     assert "standalone binary codebook verifier checks exact Hamming distances" in section

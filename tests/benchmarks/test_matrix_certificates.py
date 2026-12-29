@@ -124,6 +124,33 @@ def test_integral_float_preserves_its_residue_at_zero_tolerance():
     assert result.certificate.reason is F.RECONSTRUCTION_MISMATCH
 
 
+def test_large_float_quarter_tie_is_rejected():
+    with pytest.raises(ValueError, match="ambiguous"):
+        certify_approximate_decomposition(
+            _one_by_one("F3", u=2**49 + 0.25, v=2), tolerance=0.21
+        )
+
+
+def test_large_float_distance_uses_exact_value_for_tolerance_and_record():
+    candidate = _one_by_one("F3", u=2**49 + 0.125, v=2)
+    with pytest.raises(ValueError, match="outside"):
+        certify_approximate_decomposition(candidate, tolerance=0.11)
+    result = certify_approximate_decomposition(candidate, tolerance=0.125)
+    assert result.certificate.certified
+    assert result.near_integrality.max_distance == "0.125000"
+
+
+def test_float_tolerance_uses_exact_value():
+    result = certify_approximate_decomposition(
+        _one_by_one("C", u=0.1, v=10), tolerance=0.1, precision=2
+    )
+    assert result.near_integrality.tolerance == "0.10"
+    result = certify_approximate_decomposition(
+        _one_by_one("C"), tolerance=0.015, precision=2
+    )
+    assert result.near_integrality.tolerance == "0.01"
+
+
 def test_snapping_is_exact_for_large_integers_and_low_decimal_precision():
     from decimal import localcontext
 

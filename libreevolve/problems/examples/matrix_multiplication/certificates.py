@@ -7,7 +7,7 @@ does not change the strict exact parser or the matrix example evaluator.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Context, Decimal, InvalidOperation, localcontext
+from decimal import Context, Decimal, localcontext
 from fractions import Fraction
 import math
 from typing import Any
@@ -35,27 +35,16 @@ class ApproximateCertification:
     certificate: MatrixCertificate
 
 
-def _as_finite_decimal(value: object) -> Decimal:
+def _as_finite_fraction(value: object) -> Fraction:
     if type(value) in (int, float):
         if type(value) is float and not math.isfinite(value):
             raise ValueError("approximate coefficients must be finite")
-        # The shortest round-trip decimal can denote a different integer.
-        if type(value) is float and value.is_integer():
-            return Decimal(int(value))
-        raw = repr(value) if type(value) is float else str(value)
-    else:
-        raise ValueError("approximate coefficients must be ints, floats or complex values")
-    try:
-        result = Decimal(raw)
-    except InvalidOperation as exc:
-        raise ValueError("approximate coefficient is not numeric") from exc
-    if not result.is_finite():
-        raise ValueError("approximate coefficients must be finite")
-    return result
+        return Fraction(value)
+    raise ValueError("approximate coefficients must be ints, floats or complex values")
 
 
 def _snap_component(value: object, tolerance: Fraction) -> tuple[Fraction, Fraction]:
-    number = Fraction(_as_finite_decimal(value))
+    number = _as_finite_fraction(value)
     # Integer multiples of 1/2; ties occur at quarter integers and are refused.
     scaled = number * 2
     floor = scaled.numerator // scaled.denominator
@@ -106,7 +95,7 @@ def certify_approximate_decomposition(
         raise ValueError("tolerance must be a finite number")
     if not 0 <= tolerance <= 0.25:
         raise ValueError("tolerance must be in [0, 0.25]")
-    tolerance_fraction = Fraction(Decimal(repr(tolerance)))
+    tolerance_fraction = Fraction(tolerance)
     if not valid_precision(precision):
         raise ValueError("invalid precision")
     if not isinstance(decomposition, MatrixDecomposition):
@@ -144,7 +133,7 @@ def certify_approximate_decomposition(
                     raw_components = (value,)
                 integer_component_distances = []
                 for component in raw_components:
-                    number = Fraction(_as_finite_decimal(component))
+                    number = _as_finite_fraction(component)
                     lower = number.numerator // number.denominator
                     integer_component_distances.append(
                         min(abs(number - lower), abs(number - lower - 1))

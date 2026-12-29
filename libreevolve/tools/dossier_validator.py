@@ -63,11 +63,33 @@ def validate(data: object, fixture_bytes: Mapping[str, bytes] | None = None) -> 
                 checksums[name] = digest.lower()
 
     sources = data.get('sources')
-    identities: set[tuple[str, str]] = set()
-    filenames: set[str] = set()
     if not isinstance(sources, list) or not sources:
         error('sources', 'expected a nonempty list')
         sources = []
+    inventory: list[tuple[int, tuple[str, str] | None, str | None]] = []
+    identity_counts: dict[tuple[str, str], int] = {}
+    filename_counts: dict[str, int] = {}
+    for index, source in enumerate(sources):
+        if not isinstance(source, dict):
+            inventory.append((index, None, None))
+            continue
+        source_id, version, name = (source.get(key) for key in ('id', 'version', 'file'))
+        identity = (source_id, version) if nonblank(source_id) and nonblank(version) else None
+        valid_name = (name if isinstance(name, str) and _FILENAME.fullmatch(name)
+                      and name not in ('.', '..') else None)
+        inventory.append((index, identity, valid_name))
+        if identity is not None:
+            identity_counts[identity] = identity_counts.get(identity, 0) + 1
+        if valid_name is not None:
+            filename_counts[valid_name] = filename_counts.get(valid_name, 0) + 1
+
+    ambiguous_identities = {
+        identity for _, identity, name in inventory
+        if identity is not None and name is not None and filename_counts[name] > 1
+    }
+    identities = set(identity_counts)
+    seen_identities: set[tuple[str, str]] = set()
+    seen_filenames: set[str] = set()
     for index, source in enumerate(sources):
         field = f'sources[{index}]'
         if not isinstance(source, dict):
@@ -77,30 +99,34 @@ def validate(data: object, fixture_bytes: Mapping[str, bytes] | None = None) -> 
         for key, value in (('id', source_id), ('version', version)):
             if not nonblank(value):
                 error(f'{field}.{key}', 'expected a nonblank string')
-        if nonblank(source_id) and nonblank(version):
-            identity = (source_id, version)
-            if identity in identities:
+        identity = (source_id, version) if nonblank(source_id) and nonblank(version) else None
+        if identity is not None:
+            if identity in seen_identities:
                 error(field, 'duplicate source and version')
-            identities.add(identity)
+            seen_identities.add(identity)
         if not isinstance(name, str) or not _FILENAME.fullmatch(name) or name in ('.', '..'):
             error(f'{field}.file', 'expected a simple filename')
             continue
-        if name in filenames:
+        if name in seen_filenames:
             error(f'{field}.file', 'filename already assigned to a source version')
-        filenames.add(name)
+        seen_filenames.add(name)
+        pin_eligible = (identity is not None and identity_counts[identity] == 1
+                        and filename_counts[name] == 1)
         if name not in checksums or name in invalid_checksums:
             error(f'{field}.file', 'missing or ambiguous checksum')
             continue
-        pins[name] = 'unchecked'
+        status = 'unchecked'
         if fixture_bytes is not None and name in fixture_bytes:
             content = fixture_bytes[name]
             if not isinstance(content, bytes):
                 error(f'{field}.file', 'fixture must be bytes')
             elif hashlib.sha256(content).hexdigest() == checksums[name]:
-                pins[name] = 'matched'
+                status = 'matched'
             else:
-                pins[name] = 'mismatch'
+                status = 'mismatch'
                 error(f'{field}.file', 'checksum mismatch')
+        if pin_eligible:
+            pins[name] = status
 
     claims = data.get('claims')
     if not isinstance(claims, list) or not claims:
@@ -127,8 +153,12 @@ def validate(data: object, fixture_bytes: Mapping[str, bytes] | None = None) -> 
                 error(f'{path}.source', 'expected a nonblank string')
             if not nonblank(version):
                 error(f'{path}.version', 'expected a nonblank string')
-            elif nonblank(source_id) and (source_id, version) not in identities:
-                error(f'{path}.version', 'source and version do not resolve')
+            elif nonblank(source_id):
+                identity = (source_id, version)
+                if identity in ambiguous_identities or identity_counts.get(identity, 0) > 1:
+                    error(f'{path}.version', 'source and version are ambiguous')
+                elif identity not in identities:
+                    error(f'{path}.version', 'source and version do not resolve')
             locator = attribution.get('locator')
             if not isinstance(locator, dict):
                 error(f'{path}.locator', 'expected an object')

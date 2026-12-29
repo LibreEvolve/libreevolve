@@ -322,7 +322,12 @@ def detect_oci_runtime(
 def required_isolation_options(
     config: OciSandboxConfig, *, seccomp_profile_path: str | None = None
 ) -> tuple[str, ...]:
-    """The exact isolation options every launch must carry."""
+    """Return required options using the path yielded by PrivateSeccompProfile."""
+    if config.seccomp_profile is None:
+        if seccomp_profile_path is not None:
+            raise OciSandboxError("unexpected seccomp profile path when seccomp is disabled")
+    elif not isinstance(seccomp_profile_path, str) or not os.path.isabs(seccomp_profile_path):
+        raise OciSandboxError("configured seccomp requires an absolute prepared profile path")
     tmpfs_opts = ["rw", "nosuid", "nodev", f"size={config.tmpfs_size_mb}m"]
     if config.tmpfs_noexec:
         tmpfs_opts.insert(1, "noexec")
@@ -344,7 +349,7 @@ def required_isolation_options(
         "--security-opt=no-new-privileges",
         *(
             (f"--security-opt=seccomp={seccomp_profile_path}",)
-            if seccomp_profile_path
+            if seccomp_profile_path is not None
             else ()
         ),
         f"--user={config.user}",
@@ -511,8 +516,7 @@ class OciCandidateRunner:
             raise OciSandboxError(f"workspace directory does not exist: {workspace_dir}")
         runtime = self.runtime()
         container_name = f"libreevolve-{uuid4().hex}"
-        profile_context = _private_seccomp_profile(self._config)
-        with profile_context as profile_path:
+        with PrivateSeccompProfile(self._config) as profile_path:
             argv = build_oci_run_command(
                 self._config,
                 runtime,
@@ -602,7 +606,11 @@ class OciCandidateRunner:
         }
 
 
-class _private_seccomp_profile:
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+class PrivateSeccompProfile:
     """Validate a local profile and expose a private, temporary byte copy."""
 
     def __init__(self, config: OciSandboxConfig) -> None:
@@ -612,7 +620,13 @@ class _private_seccomp_profile:
     def __enter__(self) -> str | None:
         if self.config.seccomp_profile is None:
             return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        # A FIFO must reach fstat without waiting for a writer.
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
         fd = os.open(self.config.seccomp_profile, flags)
         try:
             info = os.fstat(fd)
@@ -636,8 +650,8 @@ class _private_seccomp_profile:
         if hashlib.sha256(data).hexdigest() != self.config.seccomp_profile_sha256:
             raise OciSandboxError("seccomp profile SHA-256 does not match its pin")
         try:
-            parsed = json.loads(data)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            parsed = json.loads(data, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError) as exc:
             raise OciSandboxError("seccomp profile must contain valid JSON") from exc
         if not isinstance(parsed, dict):
             raise OciSandboxError("seccomp profile JSON must be an object")
@@ -675,6 +689,7 @@ __all__ = [
     "OciRuntimeUnavailableError",
     "OciSandboxConfig",
     "OciSandboxError",
+    "PrivateSeccompProfile",
     "SUPPORTED_OCI_RUNTIMES",
     "build_oci_run_command",
     "detect_oci_runtime",

@@ -1,6 +1,7 @@
 """Offline checks for OCI resource-limit launch policy."""
 
 import os
+import signal
 import subprocess
 import hashlib
 
@@ -277,10 +278,18 @@ def test_seccomp_requires_bounded_regular_file(tmp_path):
         )
     assert calls == []
 
+
+@pytest.mark.skipif(not getattr(os, "O_NOFOLLOW", 0), reason="requires O_NOFOLLOW")
+def test_seccomp_rejects_symlink(tmp_path):
+    runtime = sandbox.OciRuntime("podman", fake_exe("podman"), True)
+    calls = []
     target = tmp_path / "target.json"
     target.write_text("{}", encoding="utf-8")
     link = tmp_path / "link.json"
-    link.symlink_to(target)
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
     linked_config = sandbox.OciSandboxConfig(
         image=IMAGE,
         seccomp_profile=str(link),
@@ -291,3 +300,67 @@ def test_seccomp_requires_bounded_regular_file(tmp_path):
             tmp_path, ["true"], timeout_sec=1
         )
     assert calls == []
+
+
+@pytest.mark.skipif(
+    not (hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK") and hasattr(signal, "alarm")),
+    reason="requires nonblocking FIFOs and SIGALRM",
+)
+def test_seccomp_rejects_fifo_without_waiting_for_writer(tmp_path):
+    fifo = tmp_path / "profile.fifo"
+    os.mkfifo(fifo)
+    config = sandbox.OciSandboxConfig(
+        image=IMAGE, seccomp_profile=str(fifo), seccomp_profile_sha256="0" * 64,
+    )
+    runtime = sandbox.OciRuntime("podman", fake_exe("podman"), True)
+    runner = sandbox.OciCandidateRunner(config, runtime, run_process=pytest.fail)
+
+    def timed_out(*_):
+        pytest.fail("opening the profile blocked waiting for a writer")
+
+    previous = signal.signal(signal.SIGALRM, timed_out)
+    try:
+        signal.alarm(2)
+        with pytest.raises(sandbox.OciSandboxError, match="bounded regular file"):
+            runner.run(tmp_path, ["true"], timeout_sec=1)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_seccomp_rejects_non_json_constants(tmp_path, constant, mocker):
+    profile = tmp_path / "profile.json"
+    profile.write_bytes(f'{{"values":[{constant}]}}'.encode())
+    config = sandbox.OciSandboxConfig(
+        image=IMAGE, seccomp_profile=str(profile),
+        seccomp_profile_sha256=hashlib.sha256(profile.read_bytes()).hexdigest(),
+    )
+    runtime = sandbox.OciRuntime("podman", fake_exe("podman"), True)
+    launch = mocker.Mock()
+    with pytest.raises(sandbox.OciSandboxError, match="valid JSON"):
+        sandbox.OciCandidateRunner(config, runtime, run_process=launch).run(
+            tmp_path, ["true"], timeout_sec=1
+        )
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize("configured,path", [
+    (True, None), (True, ""), (True, "unconfined"), (False, "copy.json"), (False, ""),
+])
+@pytest.mark.parametrize("builder", [False, True])
+def test_seccomp_helpers_require_consistent_preparation(tmp_path, configured, path, builder):
+    config = sandbox.OciSandboxConfig(
+        image=IMAGE,
+        seccomp_profile="source.json" if configured else None,
+        seccomp_profile_sha256="a" * 64 if configured else None,
+    )
+    with pytest.raises(sandbox.OciSandboxError, match="seccomp"):
+        if builder:
+            sandbox.build_oci_run_command(
+                config, sandbox.OciRuntime("podman", fake_exe("podman"), True),
+                workspace_dir=tmp_path, command=["true"], container_name="test",
+                seccomp_profile_path=path,
+            )
+        else:
+            sandbox.required_isolation_options(config, seccomp_profile_path=path)

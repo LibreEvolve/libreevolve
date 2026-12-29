@@ -437,8 +437,11 @@ offline tests and the "Available today" lists are updated.
   runnable graph crossing task.
   An exact rational 2D star-discrepancy utility supports up to 64 points;
   a runnable low-discrepancy example is not yet bundled.
-  A standalone cache-policy simulator supports set-associative traces and a
-  reference LRU policy. A runnable cache benchmark is still planned.
+  A standalone cache-policy simulator scores trusted policies against LRU on
+  separate synthetic development and holdout splits (streaming, thrashing, and
+  Zipfian). The evaluator caps stored metadata at eight bits per line; it does
+  not bound a Python policy's own memory or execution. A registered cache
+  benchmark and hardware timing remain unimplemented.
   The standalone MOLS verifier checks Latin squares and pairwise orthogonality
   exactly and reports pair coverage. A bundled MOLS task is still planned.
   The standalone binary codebook verifier checks exact Hamming distances and

@@ -202,7 +202,7 @@ def run_curriculum(
     ``best_program`` is executable: subsequent phases strictly re-evaluate the
     preceding winner as their sole seed. Deltas compare consecutive training
     fitness values, not held-out results. A partial manifest covers only the
-    verified prefix if a later phase raises or is cancelled.
+    verified prefix if any phase raises or is cancelled.
     """
     if not isinstance(problem, Problem):
         raise TypeError("problem must be a Problem")
@@ -240,9 +240,11 @@ def run_curriculum(
     total: dict = {}
     summary: dict[str, object] = {
         "schema": "libreevolve.curriculum.v1",
+        "status": "partial",
         "phases": rows,
         "cumulative_consumed": total,
     }
+    strict_json_dump(summary, root / _MANIFEST, indent=2)
     current = copy(problem)
     previous: float | None = None
     for index, phase in enumerate(prepared):

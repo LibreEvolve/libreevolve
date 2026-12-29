@@ -189,8 +189,35 @@ def test_bad_saved_phase_never_starts_refinement(tmp_path, monkeypatch, offline,
     with pytest.raises(ValueError, match="best_workspace|binding|budget|mismatched completed phase manifest"):
         run_curriculum(_problem(tmp_path), _phases(), root, base_config=Config(max_generations=0))
     assert not (root / "refine").exists()
-    assert not (root / "curriculum_manifest.json").exists()
+    partial = json.loads((root / "curriculum_manifest.json").read_text(encoding="utf-8"))
+    assert partial == {"schema": "libreevolve.curriculum.v1", "status": "partial",
+                       "phases": [], "cumulative_consumed": {}}
     assert not offline
+
+
+@pytest.mark.parametrize("outcome", ["cancel", "failure", "no_winner"])
+def test_first_phase_stop_records_empty_prefix(tmp_path, monkeypatch, outcome):
+    root = tmp_path / "curriculum"
+    error = KeyboardInterrupt() if outcome == "cancel" else RuntimeError("phase failed")
+
+    def stop(problem, config):
+        partial = json.loads((root / "curriculum_manifest.json").read_text(encoding="utf-8"))
+        assert partial == {"schema": "libreevolve.curriculum.v1", "status": "partial",
+                           "phases": [], "cumulative_consumed": {}}
+        if outcome == "no_winner":
+            return None
+        raise error
+
+    monkeypatch.setattr(curriculum, "evolve", stop)
+    expected = ValueError if outcome == "no_winner" else type(error)
+    with pytest.raises(expected) as caught:
+        run_curriculum(_problem(tmp_path), _phases(), root, base_config=Config(max_generations=0))
+    if outcome != "no_winner":
+        assert caught.value is error
+    partial = json.loads((root / "curriculum_manifest.json").read_text(encoding="utf-8"))
+    assert partial == {"schema": "libreevolve.curriculum.v1", "status": "partial",
+                       "phases": [], "cumulative_consumed": {}}
+    assert not (root / "refine").exists()
 
 
 def test_fresh_seed_validation_can_stop_refinement(tmp_path, monkeypatch, offline):

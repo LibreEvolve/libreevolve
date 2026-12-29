@@ -1268,6 +1268,35 @@ class PromptSampler:
             max_tokens=self.max_prompt_estimated_tokens,
             token_counter=self.prompt_token_counter,
         )
+        if not _rendered_prompt_within_budget(
+            render_values["parent_code"],
+            max_chars=effective_max_chars,
+            max_tokens=body_max_tokens,
+            token_counter=self.prompt_token_counter,
+        ):
+            compressed_code, compressed_paths_metadata = _render_program_files_with_metadata(
+                parent,
+                selected_paths=prompt_context_policy["parent_code_paths"],
+                required_terms=prompt_context_policy["parent_code_required_terms"],
+                excluded_terms=prompt_context_policy["parent_code_excluded_terms"],
+                ranking_terms=prompt_context_policy["parent_code_ranking_terms"],
+                order_policy=prompt_context_policy["parent_code_order_policy"],
+                file_limit=prompt_context_policy["parent_code_limit"],
+                max_chars_by_path=prompt_context_policy["parent_code_max_chars_by_path"],
+                query_text=task,
+                compress_siblings=True,
+            )
+            compressed_code, compressed_policy_metadata = _apply_parent_code_policy(
+                compressed_code,
+                prompt_context_policy["parent_code_max_chars"],
+                prompt_context_policy["parent_code_truncation"],
+                path_metadata=compressed_paths_metadata,
+            )
+            if len(compressed_code) < len(render_values["parent_code"]):
+                render_values["parent_code"] = compressed_code
+                parent_code_paths_metadata = compressed_paths_metadata
+                parent_code_policy_metadata = compressed_policy_metadata
+                unpacked_rendered = variant.format(**render_values)
         render_values, packing_metadata = _pack_prompt_sections(
             variant,
             render_values,
@@ -4441,7 +4470,10 @@ def _render_program_files_with_metadata(
     file_limit: object = None,
     max_chars_by_path: object = None,
     query_text: str = "",
+    compress_siblings: bool = False,
 ) -> tuple[str, dict]:
+    from libreevolve.core.repo_compressor import summarize_python
+
     workspace = program.workspace()
     policy_paths = _validate_prompt_context_parent_code_paths(selected_paths)
     parent_required_terms = _validate_prompt_context_source_terms(
@@ -4589,13 +4621,28 @@ def _render_program_files_with_metadata(
         path_text = _short(path, max_chars=160) or "unknown"
         original_content_text = content if isinstance(content, str) else str(content)
         max_chars = content_caps.get(path)
+        content_for_prompt = original_content_text
+        prioritized = (
+            (bool(policy_paths) or parent_order_policy == "task_term_ranked")
+            and path == rendered_paths[0]
+        )
+        if (
+            compress_siblings
+            and len(rendered_paths) > 1
+            and path != workspace.primary_file
+            and not prioritized
+            and path.endswith(".py")
+        ):
+            summary = summarize_python(original_content_text)
+            if summary is not None and len(summary) < len(content_for_prompt):
+                content_for_prompt = summary
         if max_chars is None:
-            content_text = original_content_text
+            content_text = content_for_prompt
         elif max_chars == 0:
             content_text = ""
         else:
             content_text = _truncate_parent_file_content(
-                original_content_text,
+                content_for_prompt,
                 max_chars,
             )
         content_policy_records.append(

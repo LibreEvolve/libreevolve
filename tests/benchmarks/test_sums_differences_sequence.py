@@ -1,5 +1,7 @@
 """Finite exact encoding checks for bounded vector sequences."""
 
+import inspect
+import sys
 from itertools import product
 
 import pytest
@@ -90,3 +92,45 @@ def test_pair_limit_configuration_is_validated():
 
 def test_default_pair_bound_is_finite():
     assert MAX_PAIR_COUNT > 0
+
+
+@pytest.mark.parametrize("container", [list, tuple])
+@pytest.mark.parametrize("is_prefix", [True, False])
+def test_rejects_containers_with_misleading_type_equality(container, is_prefix):
+    class MisleadingType(type):
+        def __eq__(cls, other):
+            return other is container
+
+    class MisleadingContainer(container, metaclass=MisleadingType):
+        def __len__(self):
+            return 1
+
+    if is_prefix:
+        prefix = MisleadingContainer([(0,)])
+        reason = "invalid_prefix"
+    else:
+        prefix = [MisleadingContainer([0, 1])]
+        reason = "invalid_vector"
+    assert verify_finite_encoding(prefix, 1)["reason"] == reason
+
+
+def test_row_mutation_after_validation_does_not_change_arithmetic():
+    row = [0]
+    source, start = inspect.getsourcelines(verify_finite_encoding)
+    arithmetic_line = start + next(i for i, line in enumerate(source) if line.strip() == "base = 2 * bound + 1")
+
+    def mutate_at_arithmetic(frame, event, arg):
+        if frame.f_code is verify_finite_encoding.__code__ and event == "line" and frame.f_lineno == arithmetic_line:
+            row[0] = 1
+        return mutate_at_arithmetic
+
+    previous_trace = sys.gettrace()
+    try:
+        sys.settrace(mutate_at_arithmetic)
+        result = verify_finite_encoding([row, [1]], 1)
+    finally:
+        sys.settrace(previous_trace)
+    assert row == [1]
+    assert result["is_valid"]
+    assert result["sum_count"] == 3
+    assert result["difference_count"] == 3

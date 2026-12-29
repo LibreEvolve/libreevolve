@@ -27,7 +27,7 @@ def verify_finite_encoding(prefix, bound, *, max_pairs=MAX_PAIR_COUNT):
         return _invalid("invalid_bound")
     if type(max_pairs) is not int or max_pairs <= 0:
         return _invalid("invalid_pair_limit")
-    if type(prefix) not in (list, tuple):
+    if type(prefix) is not list and type(prefix) is not tuple:
         return _invalid("invalid_prefix")
     size = len(prefix)
     if size == 0:
@@ -39,8 +39,9 @@ def verify_finite_encoding(prefix, bound, *, max_pairs=MAX_PAIR_COUNT):
     vectors = tuple(prefix)
     if len(vectors) != size:
         return _invalid("invalid_prefix")
-    if any(type(vector) not in (list, tuple) for vector in vectors):
+    if any(type(vector) is not list and type(vector) is not tuple for vector in vectors):
         return _invalid("invalid_vector", pair_count=pair_count)
+    vectors = tuple(tuple(vector) for vector in vectors)
     dimension = len(vectors[0])
     if dimension == 0:
         return _invalid("invalid_dimension", pair_count=pair_count)

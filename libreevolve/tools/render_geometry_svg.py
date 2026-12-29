@@ -95,15 +95,12 @@ def _artifact(shapes: list[str], bounds: list[tuple[Fraction, Fraction]], title:
     xs, ys = zip(*bounds)
     xmin, xmax, ymin, ymax = min(xs), max(xs), min(ys), max(ys)
     try:
-        span = float(max(xmax - xmin, ymax - ymin))
-        padding = span * 0.05 if span else 0.5
-        left, top = float(xmin) - padding, float(ymin) - padding
-        width = float(xmax - xmin) + 2 * padding
-        height = float(ymax - ymin) + 2 * padding
+        base_left, base_top = float(xmin), float(ymin)
+        base_width, base_height = float(xmax - xmin), float(ymax - ymin)
     except OverflowError as exc:
         raise ValueError('geometry is too large to render') from exc
-    if not all(math.isfinite(v) for v in (left, top, width, height)) or width <= 0 or height <= 0:
-        raise ValueError('geometry cannot be represented in a finite viewBox')
+    span = max(base_width, base_height)
+    padding = span * 0.05 if span else 0.5
 
     # The SVG contains decimal tokens, which can differ from the exact floats.
     # Compare those tokens with the emitted geometry and round outwards.
@@ -115,6 +112,8 @@ def _artifact(shapes: list[str], bounds: list[tuple[Fraction, Fraction]], title:
         return edge
 
     def dimension(edge: float, size: float, maximum: Fraction) -> float:
+        # A flat axis still needs a positive dimension without padding.
+        size = max(size, math.ulp(0.0))
         required = maximum - _decimal(edge)
         if _decimal(size) < required:
             try:
@@ -127,9 +126,19 @@ def _artifact(shapes: list[str], bounds: list[tuple[Fraction, Fraction]], title:
             raise ValueError('geometry cannot be represented in a finite viewBox')
         return size
 
-    left, top = lower(left, xmin), lower(top, ymin)
-    width, height = dimension(left, width, xmax), dimension(top, height, ymax)
-    viewbox = ' '.join(_fmt(v) for v in (left, top, width, height))
+    def viewbox_values(padding: float) -> tuple[float, float, float, float]:
+        left, top = base_left - padding, base_top - padding
+        width, height = base_width + 2 * padding, base_height + 2 * padding
+        if not all(math.isfinite(v) for v in (left, top, width, height)):
+            raise ValueError('geometry cannot be represented in a finite viewBox')
+        left, top = lower(left, xmin), lower(top, ymin)
+        return left, top, dimension(left, width, xmax), dimension(top, height, ymax)
+
+    try:
+        values = viewbox_values(padding)
+    except ValueError:
+        values = viewbox_values(0.0)
+    viewbox = ' '.join(_fmt(v) for v in values)
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{viewbox}" '
            f'preserveAspectRatio="xMidYMid meet" role="img">\n'
            f'<title>{_title(title)}</title>\n' + '\n'.join(shapes) + '\n</svg>\n')

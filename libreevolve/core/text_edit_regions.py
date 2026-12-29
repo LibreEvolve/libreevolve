@@ -221,7 +221,7 @@ def find_language_markers(text: str, grammar: CommentGrammar) -> list[LanguageMa
     if grammar.lexer == "python":
         raise ValueError("python markers are parsed by the candidate tokenizer")
     lines = split_text_lines(text)
-    states, final_state, ambiguous = _scan_line_states(lines, grammar.lexer)
+    states, final_state, ambiguous = _scan_line_states(text, lines, grammar.lexer)
     pattern = grammar.marker_pattern()
     markers: list[LanguageMarker] = []
     offset = 0
@@ -254,9 +254,11 @@ def _line_body(line: str) -> str:
     return line
 
 
-def _scan_line_states(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
+def _scan_line_states(
+    source: str, lines: list[str], lexer: str,
+) -> tuple[list[str], str, bool]:
     if lexer in {"c", "cpp", "rust", "verilog", "sql"}:
-        return _scan_c_like(lines, lexer)
+        return _scan_c_like(source, lines, lexer)
     if lexer == "yaml":
         return _scan_yaml(lines)
     if lexer == "markdown":
@@ -265,8 +267,12 @@ def _scan_line_states(lines: list[str], lexer: str) -> tuple[list[str], str, boo
 
 
 _CPP_RAW_STRING = re.compile(r'(?:u8|[uUL])?R"([^()\\ \t\v\f]{0,16})\(')
-# Scan preprocessing numbers so digit separators stay within their token.
-_CPP_PP_NUMBER = re.compile(r"\.?[0-9](?:[eEpP][+-]|[\w.]|'[A-Za-z_0-9])*")
+# Match through line splices without removing characters from the physical source.
+_CPP_SPLICE = r"\\(?:\r\n?|\n)"
+_CPP_PP_NUMBER = re.compile(
+    rf"\.?[0-9](?:[eEpP](?:{_CPP_SPLICE})*[+-]|[\w.]"
+    rf"|'(?:{_CPP_SPLICE})*[A-Za-z_0-9]|{_CPP_SPLICE})*"
+)
 _RUST_RAW_STRING = re.compile(r'b?r(#*)"')
 _RUST_CHAR_LITERAL = re.compile(
     r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\r\n])'"
@@ -277,7 +283,9 @@ def _is_ident_char(char: str) -> bool:
     return char.isalnum() or char == "_"
 
 
-def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
+def _scan_c_like(
+    source: str, lines: list[str], lexer: str,
+) -> tuple[list[str], str, bool]:
     """Track block comments and string literals for C-family and SQL text.
 
     State is one of: ``None`` (code), ``("comment", depth)``,
@@ -292,13 +300,17 @@ def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
     states: list[str] = []
     state: tuple | None = None
     ambiguous = False
+    offset = number_end = 0
     for line in lines:
+        line_start = offset
+        offset += len(line)
         states.append(_public_state(state))
         body = _line_body(line)
         if state is not None and state[0] == "line_comment":
             state = ("line_comment",) if body.endswith("\\") else None
             continue
-        i = 0
+        # A preprocessing number may already cover part or all of this line.
+        i = max(0, number_end - line_start)
         n = len(body)
         while i < n:
             if state is not None and state[0] == "comment":
@@ -348,9 +360,10 @@ def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
                     state = ("raw", ")" + raw.group(1) + '"')
                     i = raw.end()
                     continue
-                number = _CPP_PP_NUMBER.match(body, i)
+                number = _CPP_PP_NUMBER.match(source, line_start + i)
                 if number is not None:
-                    i = number.end()
+                    number_end = number.end()
+                    i = number_end - line_start
                     continue
             if lexer == "rust" and not _is_ident_char(previous):
                 raw = _RUST_RAW_STRING.match(body, i)

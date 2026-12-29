@@ -439,20 +439,24 @@ def test_markers_inside_comments_or_strings_fail_closed(path, code, expected):
 @pytest.mark.parametrize("ext", [".cpp", ".cu"])
 @pytest.mark.parametrize(
     "literal",
-    ["1'000", "07'55", "0b10'01", "0xA'BC", "0x1.a'bp+3", "1.25e+0'1"],
+    [
+        "1'000", "07'55", "0b10'01", "0xA'BC", "0x1.a'bp+3", "1.25e+0'1",
+        "1'000\\\n'000", "1'\\\n000'000", "0xA\\\n\\\n'BC",
+    ],
 )
 def test_cpp_numeric_separator_does_not_hide_block_comment(ext, literal, newline):
     path = f"a{ext}"
     code = (
         f"int n = {literal}; /*\n"
         "// EVOLVE-BLOCK-START example\n"
+        "text\n"
         "*/\n"
         "// EVOLVE-BLOCK-END\n"
     ).replace("\n", newline)
 
     assert validate_evolve_blocks(code, path=path) == "marker_in_comment"
     assert extract_evolve_blocks(code, path=path) == []
-    assert apply_candidate_mutation(code, _diff("*/", "replacement"), path=path) == (
+    assert apply_candidate_mutation(code, _diff("text", "replacement"), path=path) == (
         code,
         "malformed_evolve_blocks:marker_in_comment",
     )
@@ -487,7 +491,10 @@ def test_native_token_boundaries_preserve_region_offsets_and_mutation(ext, newli
         replacement = "wire changed_value;"
         epilogue = "endmodule\n"
     else:
-        prologue = "int token = '/*';\nchar quote = '\\'';\nint n = '7' + 1'000; /* note */\n"
+        prologue = (
+            "int token = '/*';\nchar quote = '\\'';\nint n = '7' + 1'000; /* note */\n"
+            "int total = 1'000\\\n'000 + '/*';\n"
+        )
         body = "int value = 0xA'BC;"
         replacement = "int changed_value = 0b10'01;"
         epilogue = ""

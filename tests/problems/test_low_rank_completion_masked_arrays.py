@@ -168,3 +168,25 @@ def test_iterable_label_indexed_rows_are_checked_and_reused(masked):
         case = CompletionCase(truth, [[True, False]])
         assert case.relative_error([[1.0, 3.0]]) == 0.5
     assert truth.iterations == 1
+
+
+@pytest.mark.parametrize("container", [set, frozenset])
+def test_unordered_truth_row_is_rejected(container):
+    with pytest.raises(ValueError, match="truth must be a real numeric matrix"):
+        CompletionCase([container([1.0, 2.0])], [[True, False]])
+
+
+def test_unordered_sampling_row_is_rejected():
+    with pytest.raises(ValueError, match="mask must match truth"):
+        CompletionCase([[1.0, 2.0]], [{True, False}])
+
+
+def test_unordered_recovered_row_is_rejected():
+    case = CompletionCase([[1.0, 2.0]], [[True, False]])
+    with pytest.raises(ValueError, match="recovered must be a real numeric matrix"):
+        case.relative_error([{1.0, 2.0}])
+
+
+def test_unordered_collection_of_rows_is_rejected():
+    with pytest.raises(ValueError, match="truth must be a real numeric matrix"):
+        CompletionCase({(1.0, 2.0)}, [[True, False]])

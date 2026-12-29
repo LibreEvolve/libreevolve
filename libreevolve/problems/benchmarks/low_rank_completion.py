@@ -8,7 +8,7 @@ lower-density test cases use independent random streams and different matrices;
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -28,7 +28,7 @@ def _checked_values(value: object, name: str, depth: int = 2) -> object:
         if mask.any():
             raise ValueError(f"{name} must not contain masked entries")
         return value
-    if not depth or isinstance(value, (np.ndarray, Mapping, str, bytes, bytearray, memoryview)):
+    if not depth or isinstance(value, (np.ndarray, Mapping, Set, str, bytes, bytearray, memoryview)):
         return value
     # Materialize once so iteration and conversion see the same rows, including
     # containers whose indexing uses labels and positional iteration fallback.

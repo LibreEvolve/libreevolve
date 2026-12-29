@@ -77,6 +77,7 @@ on `main`.
 - Load-time problem preflight: `load_problem` rejects links in `initial_programs/`, `context/` and `held_out/`, held-out or credential leaks in task/context text, and non-canonical seed paths with a typed `ProblemLoadError`.
 - Matrix artifact inventory: explicitly selected local regular files can be hashed and rechecked with bounded reads and portable relative names on systems with descriptor-relative no-follow access.
 - Host-independent benchmark artifact path policy (#827): `safe_relative_path` rejects POSIX/Windows absolute, UNC, drive, traversal and NUL paths plus Windows device names, NTFS streams, trailing dots/spaces, control characters and lone surrogates, and `certify_result` shape-checks every declared artifact before any filesystem access.
+- Static Python workspace import graphs: local import records, exported names, cycle groups, deterministic ordering for acyclic graphs, and bounded reverse dependent traversal. Dynamic imports and computed exports are approximate; this graph is not wired into evaluation.
 - Line-ending invariant EVOLVE-BLOCK parsing and mutation for LF, CRLF (`autocrlf`) and CR files.
 - Offline harness attribution: `tools/harness_attribution.py` validates a
   complete matrix of declared in-situ scores and matched baseline identities,

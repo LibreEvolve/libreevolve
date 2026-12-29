@@ -13,6 +13,38 @@ def _sparse_packing(radius=0.05):
     ]
 
 
+@pytest.mark.parametrize("invalid", ["0.05", True, None])
+def test_invalid_start_is_rejected_before_solver(monkeypatch, invalid):
+    import scipy.optimize
+
+    def unexpected_solver(*args, **kwargs):
+        pytest.fail("solver called for invalid input")
+
+    monkeypatch.setattr(scipy.optimize, "minimize", unexpected_solver)
+    circles = _sparse_packing()
+    circles[0] = (circles[0][0], circles[0][1], invalid)
+    assert not validate.verify(circles)["is_valid"]
+    with pytest.raises(ValueError, match="valid 26-circle packing"):
+        nlp_polisher.refine_circle_packing(circles)
+
+
+def test_float_subclass_preserves_verified_value(monkeypatch):
+    import scipy.optimize
+
+    class MisleadingFloat(float):
+        def __float__(self):
+            return 0.4
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("solver failed")
+
+    monkeypatch.setattr(scipy.optimize, "minimize", fail)
+    circles = _sparse_packing(MisleadingFloat(0.05))
+    result = nlp_polisher.refine_circle_packing(circles)
+    assert validate.verify(result["circles"])["is_valid"]
+    assert result["before_score"] == result["after_score"] == pytest.approx(1.3)
+
+
 def test_refines_feasible_sparse_packing(monkeypatch):
     import scipy.optimize
 

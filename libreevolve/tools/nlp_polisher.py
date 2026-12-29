@@ -38,10 +38,14 @@ def refine_circle_packing(
             or not math.isfinite(budget_seconds) or budget_seconds <= 0):
         raise ValueError("invalid iteration or elapsed-time limit")
 
-    original = [tuple(float(value) for value in circle) for circle in circles]
-    initial_verdict = validate.verify(original)
+    initial_verdict = validate.verify(circles)
     if not initial_verdict["is_valid"]:
         raise ValueError("input circles must be a valid 26-circle packing")
+    original = [
+        tuple(float.__float__(value) if isinstance(value, float) else float(value)
+              for value in circle)
+        for circle in circles
+    ]
     before_score = initial_verdict["sum_radii"]
     incumbent = original
     incumbent_score = before_score

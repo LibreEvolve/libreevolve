@@ -1,0 +1,15 @@
+Implement solve(case) for two public regular graph constructions. Each case gives
+vertices, degree, and min_girth: (10, 3, 5) and (32, 4, 4), respectively.
+Return a dictionary with adjacency (a list of neighbor lists, vertices numbered
+0 through vertices-1) and least_eigenvalue (an integer). The graph must be
+simple, undirected, exactly regular and meet the girth constraint. Its adjacency
+matrix must have the claimed least eigenvalue, not just a lower bound.
+
+For 32 vertices also return witness, a nonempty list of distinct pairwise
+nonadjacent vertex indices. On 10 vertices the witness is optional but checked
+if present. Do not return other fields. Use plain lists and integers.
+
+Maximize the mean of f / (1 + H - f). Here f is the exact independence fraction
+for 10 vertices or the verified witness size divided by 32 for the larger graph.
+H = -least_eigenvalue / (degree - least_eigenvalue) is the Hoffman upper bound.
+One invalid case rejects the whole result. Return fresh outputs for each call.

@@ -163,6 +163,12 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         quality_rule="every public graph must have an exact graceful labeling",
     ),
     BenchmarkSpec(
+        "regular_graph_indset", "regular_graph_indset", "solve",
+        "Regular graphs with independent sets and exact Hoffman certificates.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="both graph certificates must pass with a positive mean score",
+    ),
+    BenchmarkSpec(
         "workspace_math", "workspace_math", "solve",
         "Multi-file workspace; every reference case must return its answer.",
         min_score=1.0, min_score_inclusive=True,

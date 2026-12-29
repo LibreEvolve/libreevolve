@@ -196,7 +196,8 @@ def test_benchmark_roadmap_keeps_both_standalone_tools_and_limits():
     assert "exact independence fractions up to 24 vertices" in section
     assert "Exact rational Hoffman certificates" in section
     assert "distinguishing conservative spectral bounds from exact eigenvalues" in section
-    assert "This is not a registered benchmark" in section
+    assert "registered `regular_graph_indset` benchmark" in section
+    assert "partial witness on 32 vertices" in section
     assert "does not provide spectral scoring" not in section
 
 

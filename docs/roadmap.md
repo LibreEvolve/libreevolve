@@ -191,7 +191,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: `llm/ensemble.py` schedules calls across configured backends
   with per-role limits and an `llm_calls.jsonl` ledger. Alongside UCB1 and
   throughput/depth strategies, `LLMEnsemble` supports `lane_schedule` for
-  fast/strong routing with configurable quotas (80/20 by default).
+  fast/strong routing. Offline tests exercise `build_llm(config)` with backend
+  roles `fast` and `strong` and verify the default 80/20 split. Custom quotas
+  are available on `LLMEnsemble` directly, not through `Config`.
   `llm/backend_registry.py` builds Codex OAuth
   (`llm/codex_cli.py`) and the optional Anthropic, Gemini, OpenAI and Ollama
   adapters, importing each provider SDK only when its backend is built.

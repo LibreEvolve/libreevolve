@@ -139,6 +139,15 @@ def load_audit(path: Path = AUDIT_PATH) -> Any:
 # -- smoke checks -------------------------------------------------------------
 
 
+def _smoke_nikodym() -> bool:
+    from itertools import product
+
+    from libreevolve.problems.benchmarks.nikodym_verifier import verify_nikodym
+
+    points = [point for point in product(range(3), repeat=3) if any(point)]
+    return verify_nikodym(points, prime=3, dimension=3).valid
+
+
 def _smoke_kissing() -> bool:
     from libreevolve.problems.benchmarks import geometry_validators as gv
 
@@ -197,6 +206,7 @@ def _smoke_sums_differences() -> bool:
 
 #: One deterministic valid-baseline run per verifier reference the audit may name.
 SMOKE_CHECKS: Mapping[str, Callable[[], bool]] = {
+    "libreevolve/problems/benchmarks/nikodym_verifier.py::verify_nikodym": _smoke_nikodym,
     "libreevolve/problems/benchmarks/cohn_elkies.py::verify_signs": _smoke_cohn_elkies,
     "libreevolve/problems/benchmarks/sums_differences/validate.py::verify": _smoke_sums_differences,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_kissing_benchmark": _smoke_kissing,

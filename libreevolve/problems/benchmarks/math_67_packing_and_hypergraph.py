@@ -12,6 +12,8 @@ from itertools import combinations
 from math import comb
 
 MAX_SPHERES = 256
+MAX_POLYGON_VERTICES = 256
+MAX_DISCS = 256
 MAX_VERTICES = 64
 MAX_EDGES = 10000
 MAX_ENUMERATION_WORK = 1_000_000
@@ -66,6 +68,101 @@ def verify_sphere_packing(spheres: list | tuple) -> PackingVerification:
     for point, radius in parsed:
         if any(x - radius < 0 or x + radius > 1 for x in point):
             return PackingVerification(False, None)
+    for (a, ra), (b, rb) in combinations(parsed, 2):
+        if sum((x - y) ** 2 for x, y in zip(a, b)) < (ra + rb) ** 2:
+            return PackingVerification(False, None)
+    return PackingVerification(True, sum((radius for _, radius in parsed), Fraction()))
+
+
+def verify_disc_packing(
+    vertices: list | tuple, discs: list | tuple
+) -> PackingVerification:
+    """Check exact disc containment in a strictly convex polygon.
+
+    Polygon vertices may be listed clockwise or counterclockwise. Inputs are
+    bounded before any quadratic geometry checks; tangency is allowed.
+    """
+    if (not isinstance(vertices, (list, tuple)) or
+            not 3 <= len(vertices) <= MAX_POLYGON_VERTICES):
+        raise ValueError("vertices must be a bounded polygon with at least three points")
+    if not isinstance(discs, (list, tuple)) or len(discs) > MAX_DISCS:
+        raise ValueError("discs must be a bounded list or tuple")
+
+    points = []
+    for vertex in vertices:
+        if not isinstance(vertex, (list, tuple)) or len(vertex) != 2:
+            raise ValueError("each polygon vertex must have two coordinates")
+        points.append(tuple(_rational(coordinate) for coordinate in vertex))
+    if len(set(points)) != len(points):
+        raise ValueError("polygon vertices must be distinct")
+
+    parsed = []
+    for disc in discs:
+        if not isinstance(disc, (list, tuple)) or len(disc) != 2:
+            raise ValueError("each disc must be a center and radius pair")
+        center, radius = disc
+        if not isinstance(center, (list, tuple)) or len(center) != 2:
+            raise ValueError("each disc center must have two coordinates")
+        point = tuple(_rational(coordinate) for coordinate in center)
+        radius = _rational(radius)
+        if radius <= 0:
+            raise ValueError("radii must be positive")
+        parsed.append((point, radius))
+
+    def cross(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    count = len(points)
+    turns = [
+        cross(points[i], points[(i + 1) % count], points[(i + 2) % count])
+        for i in range(count)
+    ]
+    if any(turn == 0 for turn in turns) or not (
+        all(turn > 0 for turn in turns) or all(turn < 0 for turn in turns)
+    ):
+        raise ValueError("polygon must be strictly convex")
+
+    # Strict turns alone also admit star polygons, so reject intersections
+    # between every pair of nonadjacent boundary edges.
+    def on_segment(a, b, p):
+        return (min(a[0], b[0]) <= p[0] <= max(a[0], b[0]) and
+                min(a[1], b[1]) <= p[1] <= max(a[1], b[1]))
+
+    def intersects(a, b, c, d):
+        ab_c, ab_d = cross(a, b, c), cross(a, b, d)
+        cd_a, cd_b = cross(c, d, a), cross(c, d, b)
+        if (
+            (ab_c > 0 and ab_d < 0 or ab_c < 0 and ab_d > 0)
+            and (cd_a > 0 and cd_b < 0 or cd_a < 0 and cd_b > 0)
+        ):
+            return True
+        return (
+            (ab_c == 0 and on_segment(a, b, c))
+            or (ab_d == 0 and on_segment(a, b, d))
+            or (cd_a == 0 and on_segment(c, d, a))
+            or (cd_b == 0 and on_segment(c, d, b))
+        )
+
+    for i in range(count):
+        a, b = points[i], points[(i + 1) % count]
+        for j in range(i + 1, count):
+            if j == i + 1 or (j + 1) % count == i:
+                continue
+            c, d = points[j], points[(j + 1) % count]
+            if intersects(a, b, c, d):
+                raise ValueError("polygon boundary must not self-intersect")
+
+    orientation = 1 if turns[0] > 0 else -1
+    for center, radius in parsed:
+        for i, start in enumerate(points):
+            end = points[(i + 1) % count]
+            inward = orientation * cross(start, end, center)
+            edge_length_squared = (
+                (end[0] - start[0]) ** 2 + (end[1] - start[1]) ** 2
+            )
+            if inward <= 0 or inward**2 < radius**2 * edge_length_squared:
+                return PackingVerification(False, None)
+
     for (a, ra), (b, rb) in combinations(parsed, 2):
         if sum((x - y) ** 2 for x, y in zip(a, b)) < (ra + rb) ** 2:
             return PackingVerification(False, None)

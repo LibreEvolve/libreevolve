@@ -65,6 +65,49 @@ def test_duplicate_completed_receipt_identities_are_invalid_and_unscored():
     assert res.validate_ablation_results(record).ok
 
 
+def test_rejected_receipts_remove_affected_comparisons_only():
+    report = fx.runner_report()
+    # A supplied seed baseline does not depend on the rejected receipt.
+    report["seed_public_score_source"] = "supplied"
+    report["runs"].append(copy.deepcopy(report["runs"][0]))
+    record = _record(report)
+    comparisons = record["comparisons"]["target"]
+    assert "vs_full_system" not in comparisons
+    assert "full_system" not in comparisons["vs_no_evolution"]
+    assert "full_system" not in comparisons["vs_seed"]
+    unaffected = comparisons["vs_no_evolution"]["small_base_llm_only"]
+    assert unaffected["paired_seeds"] == [1, 2, 3]
+    assert unaffected["excluded"] == []
+    assert unaffected["n"] == 3
+    assert comparisons["vs_seed"]["no_evolution"]["n"] == 3
+    assert res.validate_ablation_results(record).ok
+
+
+def test_rejected_receipt_removes_comparisons_using_derived_seed():
+    report = fx.runner_report()
+    report["runs"][0]["evaluations_used"] += 1
+    record = _record(report)
+    assert "vs_seed" not in record["comparisons"]["target"]
+    assert "vs_full_system" not in record["comparisons"]["target"]
+    assert res.validate_ablation_results(record).ok
+
+
+def test_evidence_is_recomputed_after_all_genuine_receipts_are_rejected():
+    report = fx.runner_report(offline=False)
+    report["runs"].extend(copy.deepcopy(report["runs"]))
+    record = _record(report)
+    source = record["sources"][0]
+    for evidence in (source, record["evidence"]):
+        assert evidence["offline_fixture"] is False
+        assert evidence["genuine_model_run"] is False
+        assert evidence["live_model_verified"] is False
+        assert evidence["evidence_label"] == ar.EVIDENCE_NO_RESPONSE
+    assert len(source["label_downgrades"]) == 3
+    assert all(run["status"] == ar.STATUS_INVALID and not run["genuine_model_run"]
+               for run in record["runs"])
+    assert res.validate_ablation_results(record).ok
+
+
 def test_saved_validation_checks_declared_seed_and_duplicate_completed_identity():
     record = _record()
     completed = next(run for run in record["runs"] if run["status"] == ar.STATUS_COMPLETED)

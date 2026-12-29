@@ -8,6 +8,10 @@ summaries, the runner's paired comparisons (equal provider spend under equal
 caps, with excluded seeds and their typed reasons), documented gaps and
 Figure 8 panel coverage.
 
+Comparisons affected by a receipt rejected here are omitted, since the
+runner's saved statistics still include that receipt. A derived seed baseline
+also makes all seed comparisons dependent on every completed receipt.
+
 This is a new record family. It does not change any of the frozen cross-tier
 contracts in ``docs/adr/alphaevolve_data_contracts.md``; it only reads runner
 reports.
@@ -169,7 +173,6 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
     raw_runs = report.get("runs")
     if not isinstance(raw_runs, list):
         raise AblationResultsError(f"source for {source.target_id} has no runs list")
-    evidence = recompute_runner_evidence(report)
     arms = report.get("arms") if isinstance(report.get("arms"), Mapping) else {}
     executed = {name for name, arm in arms.items() if isinstance(arm, Mapping) and arm.get("executed")}
     duplicate_identities: set[tuple[str, str, int]] = set()
@@ -188,14 +191,23 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
     duplicate_identities = {key for key, count in identity_counts.items() if count > 1}
     runs: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
+    rejected_arms: set[str] = set()
+    rejected_completed = False
     for raw in raw_runs:
         if not isinstance(raw, Mapping):
             raise AblationResultsError(f"source for {source.target_id} has a non-object run")
         run = _run_receipt(raw, source.target_id, registry, executed, set(seeds), max_calls, max_evals,
                            duplicate_identities)
         runs.append(run)
+        if raw.get("status") == _runner.STATUS_COMPLETED and run["status"] != _runner.STATUS_COMPLETED:
+            rejected_completed = True
+            if isinstance(raw.get("arm"), str):
+                rejected_arms.add(raw["arm"])
         if run["status"] == _runner.STATUS_COMPLETED:
             records.extend(_fraction_records(run, raw.get("best_so_far"), max_evals))
+    evidence = recompute_runner_evidence({
+        **report, "runs": [{**raw, "status": run["status"]} for raw, run in zip(raw_runs, runs)],
+    })
     gaps = []
     for gap in report.get("gaps", []) if isinstance(report.get("gaps"), list) else []:
         if isinstance(gap, Mapping) and isinstance(gap.get("name"), str):
@@ -210,9 +222,13 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
             continue
         baseline_arm = key[3:] if key.startswith("vs_") else key
         baseline = baseline_arm if baseline_arm == "seed" else _variant_for_arm(registry, baseline_arm).variant_id
+        if baseline_arm in rejected_arms or (baseline_arm == "seed" and rejected_completed
+                and report.get("seed_public_score_source") != "supplied"):
+            continue
         comparisons[f"vs_{baseline}"] = {
             _variant_for_arm(registry, arm).variant_id: _runner._json_safe(summary)
             for arm, summary in sorted(table.items())
+            if arm not in rejected_arms
         }
     return {
         "target": {

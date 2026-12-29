@@ -26,6 +26,65 @@ def test_equivalent_cte_and_repeatable_steps():
     assert sql.score_query(sql.REFERENCE_QUERY).valid
 
 
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_fixture_has_two_unmatched_orders_and_reference_ignores_them(seed):
+    original = sql._fixture(seed)
+    cleaned = sql._fixture(seed)
+    missing_customer_id = 1000 + seed
+    try:
+        unmatched = original.execute(
+            "SELECT o.customer_id, o.amount FROM orders AS o "
+            "LEFT JOIN customers AS c ON c.id = o.customer_id "
+            "WHERE c.id IS NULL AND (o.customer_id IS NULL OR o.customer_id = ?)",
+            (missing_customer_id,),
+        ).fetchall()
+        assert unmatched == [(None, 101 + seed), (missing_customer_id, 211 + seed)]
+
+        original_rows = sql._run_query(
+            original, sql.REFERENCE_QUERY, 200_000, 1000
+        ).rows
+        cleaned.execute(
+            "DELETE FROM orders WHERE customer_id IS NULL OR customer_id = ?",
+            (missing_customer_id,),
+        )
+        cleaned_rows = sql._run_query(
+            cleaned, sql.REFERENCE_QUERY, 200_000, 1000
+        ).rows
+        assert sql._multiset(original_rows) == sql._multiset(cleaned_rows)
+    finally:
+        original.close()
+        cleaned.close()
+
+
+def test_orders_first_left_join_is_rejected_on_unmatched_orders():
+    query = """
+    SELECT c.region, COUNT(o.customer_id), SUM(o.amount)
+    FROM orders AS o LEFT JOIN customers AS c ON o.customer_id = c.id
+    GROUP BY c.id, c.region
+    """
+    assert sql.score_query(query) == sql.QueryScore(
+        False, (), 'result mismatch on fixture 0'
+    )
+
+
+def test_orders_first_indexed_join_and_cte_pass_every_fixture():
+    indexed_join = """
+    SELECT c.region, COUNT(o.customer_id), SUM(o.amount)
+    FROM orders AS o INDEXED BY orders_customer
+    JOIN customers AS c ON o.customer_id = c.id
+    GROUP BY c.id, c.region
+    """
+    for query in (indexed_join, CTE):
+        first = sql.score_query(query)
+        second = sql.score_query(query)
+        assert first.valid, first.error
+        assert len(first.fixtures) == 3
+        assert [fixture.steps for fixture in first.fixtures] == [
+            fixture.steps for fixture in second.fixtures
+        ]
+        assert all(fixture.steps > 0 for fixture in first.fixtures)
+
+
 @pytest.mark.parametrize("query", [
     "SELECT DISTINCT region, n, total FROM (" + CTE + ")",
     CTE.replace("t.total", "coalesce(t.total, 0)"),

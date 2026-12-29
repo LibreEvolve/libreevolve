@@ -3,6 +3,7 @@
 import asyncio
 import concurrent.futures
 import threading
+import time
 
 import pytest
 
@@ -114,6 +115,61 @@ def test_dispatcher_normal_lifecycle_accounts_for_collected_work():
     assert ledger["started"] == 1
     assert ledger["dispositions"]["released:evaluated"] == 1
     assert validate_dispatch_ledger(ledger)["ok"]
+
+
+def test_interrupted_thread_start_before_identifier_is_published(monkeypatch):
+    dispatcher = ControllerEvaluationDispatcher(_evaluate, worker_count=2, queue_capacity=2)
+    initial_ledger = dispatcher.ledger()
+    ident_blocked = threading.Event()
+    release_ident = threading.Event()
+    failure = KeyboardInterrupt("interrupted during thread launch")
+    original_set_ident = threading.Thread._set_ident
+    original_launch = threading._start_new_thread
+
+    def set_ident(thread):
+        if thread.name == _LOOP_THREAD:
+            ident_blocked.set()
+            release_ident.wait(_WAIT)
+        original_set_ident(thread)
+
+    def launch(function, args):
+        original_launch(function, args)
+        assert ident_blocked.wait(_WAIT)
+        raise failure
+
+    def release_after_cleanup_begins():
+        assert ident_blocked.wait(_WAIT)
+        deadline = time.monotonic() + _WAIT
+        while not dispatcher._loop.is_closed() and time.monotonic() < deadline:
+            time.sleep(0.001)
+        # Give the interrupted caller time to return if it fails to wait.
+        time.sleep(0.1)
+        release_ident.set()
+
+    helper = threading.Thread(target=release_after_cleanup_begins)
+    helper.start()
+    monkeypatch.setattr(threading.Thread, "_set_ident", set_ident)
+    monkeypatch.setattr(threading, "_start_new_thread", launch)
+    try:
+        with pytest.raises(KeyboardInterrupt) as exc_info:
+            dispatcher.submit(_job())
+        assert exc_info.value is failure
+        assert dispatcher._thread._started.is_set()
+        assert not dispatcher._thread.is_alive()
+        assert dispatcher._loop.is_closed()
+        assert dispatcher.ledger() == initial_ledger
+        assert dispatcher.outstanding_count == 0
+        assert dispatcher.close() == dispatcher.close()
+    finally:
+        release_ident.set()
+        helper.join(_WAIT)
+        if dispatcher._thread._started.wait(_WAIT):
+            dispatcher._thread.join(_WAIT)
+        if not dispatcher._loop.is_closed():
+            if dispatcher._loop.is_running():
+                dispatcher._loop.call_soon_threadsafe(dispatcher._loop.stop)
+            else:
+                dispatcher._loop.close()
 
 
 @pytest.mark.parametrize("thread_limit", [False, True], ids=["normal", "no-spare-thread"])

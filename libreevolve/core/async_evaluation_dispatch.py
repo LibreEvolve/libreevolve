@@ -319,12 +319,19 @@ class ControllerEvaluationDispatcher:
         self._closed = False
         self._final_report: dict[str, Any] | None = None
         self._entry_task: asyncio.Task[Any] | None = None
+        self._loop_start_lock = threading.Lock()
+        self._loop_start_cancelled = False
+        self._loop_start_ready = False
 
     # ----------------------------------------------------------------- loop
 
     def _run_loop(self, loop: asyncio.AbstractEventLoop, ready: threading.Event) -> None:
-        asyncio.set_event_loop(loop)
-        ready.set()
+        with self._loop_start_lock:
+            if self._loop_start_cancelled:
+                return
+            asyncio.set_event_loop(loop)
+            self._loop_start_ready = True
+            ready.set()
         try:
             loop.run_forever()
         finally:
@@ -524,8 +531,25 @@ class ControllerEvaluationDispatcher:
         loop, thread = self._loop, self._thread
         if loop is None:
             return
-        if thread is None or thread.ident is None:
-            loop.close()
+        with self._loop_start_lock:
+            self._loop_start_cancelled = True
+            closed_early = not self._loop_start_ready
+            if closed_early:
+                loop.close()
+                # A launch interrupted inside Thread.start can still be in
+                # threading's limbo before the identifier is published. The
+                # gate makes even a later arrival harmless; wait for a pending
+                # launch outside the lock so it can finish and be joined.
+                pending = thread is not None and (
+                    thread.ident is not None or thread in threading.enumerate()
+                )
+            else:
+                pending = False
+        if closed_early:
+            if pending and thread is not None:
+                thread._started.wait(timeout=10.0)
+                if thread.ident is not None:
+                    thread.join(timeout=10.0)
             return
         try:
             asyncio.run_coroutine_threadsafe(loop.shutdown_default_executor(), loop).result(

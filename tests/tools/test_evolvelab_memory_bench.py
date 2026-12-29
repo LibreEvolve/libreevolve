@@ -127,6 +127,61 @@ def test_retrieval_ranking_changes_scripted_outcome_and_overhead():
         assert family["recency"]["transfer"]["prompt_token_overhead"] > 0
 
 
+def test_target_replay_applies_age_management_per_step_and_is_order_independent():
+    sources = {
+        "packing": (Trajectory("packing-source", "success", 0, 0, 1,
+                                hypothesis="packing bestfit"),),
+        "routing": (Trajectory("routing-source", "success", 0, 0, 1,
+                                hypothesis="routing nearest"),),
+    }
+    limited = MemoryConfig(max_age_steps=1, weights=RetrievalWeights(10000, 0, 0), top_k=1)
+    unlimited = MemoryConfig(weights=RetrievalWeights(10000, 0, 0), top_k=1)
+    arms = {"limited": limited, "unlimited": unlimited}
+    budgets = {"limited": 2, "unlimited": 2, "no_memory": 2}
+
+    result = bench.compare(arms, budgets, sources=sources)
+    reversed_result = bench.compare(dict(reversed(list(arms.items()))), budgets, sources=sources)
+    assert bench.to_json(result) == bench.to_json(reversed_result)
+
+    for family in ("packing", "routing"):
+        rows = result["families"][family]
+        limited_transfer = rows["limited"]["transfer"]
+        unlimited_transfer = rows["unlimited"]["transfer"]
+        assert limited_transfer["calls"] == unlimited_transfer["calls"] == 2
+        assert rows["limited"]["transfer_delta"] == 0.5
+        assert rows["unlimited"]["transfer_delta"] == 1.0
+
+        system = bench.MemorySystem(limited)
+        system.observe(sources[family][0])
+        one_section_tokens = len(bench._TOKEN.findall(
+            system.render_prompt_section(bench._QUERIES[family], now_step=1)
+        ))
+        assert limited_transfer["prompt_token_overhead"] == one_section_tokens
+        assert unlimited_transfer["prompt_token_overhead"] == 2 * one_section_tokens
+        assert rows["limited"]["cold"]["score"] == rows["no_memory"]["score"]
+        assert rows["limited"]["cold"]["prompt_token_overhead"] == 0
+        assert rows["no_memory"]["calls"] == 2
+        assert rows["no_memory"]["prompt_token_overhead"] == 0
+
+
+def test_target_replay_drops_hints_expired_before_first_target_step():
+    expired_sources = {
+        family: (
+            Trajectory(f"{family}-hint", "success", 0, 0, 1, hypothesis=hint),
+            Trajectory(f"{family}-later", "success", 2, 0, 1, hypothesis="unrelated gardening"),
+        )
+        for family, hint in (("packing", "packing bestfit"), ("routing", "routing nearest"))
+    }
+    config = MemoryConfig(max_age_steps=1, weights=RetrievalWeights(10000, 0, 0), top_k=1)
+    result = bench.compare({"limited": config}, {"limited": 2, "no_memory": 2},
+                           sources=expired_sources)
+    for family in result["families"].values():
+        arm = family["limited"]
+        assert arm["transfer"] == arm["cold"]
+        assert arm["transfer_delta"] == 0
+        assert family["no_memory"]["calls"] == 2
+
+
 def test_token_count_counts_only_rendered_memory_section():
     system = bench.MemorySystem(MemoryConfig())
     system.observe(Trajectory("source", "success", 0, 0, 1, hypothesis="packing bestfit"))

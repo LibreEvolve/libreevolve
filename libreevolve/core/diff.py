@@ -5,8 +5,11 @@ accepts both the AlphaEvolve-style fence spelling and the older compact local
 format for backward compatibility.
 """
 from __future__ import annotations
+import ast
 import hashlib
+import io
 import re
+import tokenize
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -73,6 +76,187 @@ def apply_diff(
     """
     application = apply_diff_detailed(code, diff_text, fuzzy=fuzzy)
     return application.code, application.error
+
+
+AST_EVOLVE_BLOCK_DIFF = "ast_evolve_block_diff"
+
+
+@dataclass(frozen=True)
+class AstBlockDiagnostic:
+    """Source-free coordinates for a rejected Python statement region."""
+
+    reason: str
+    source: Literal["parent", "candidate"]
+    line: int
+    node: str | None
+
+
+def _ast_byte_column(text: str, offset: int) -> int:
+    """Convert a character offset in LF-normalized source to an AST column."""
+    line_start = text.rfind("\n", 0, offset) + 1
+    return len(text[line_start:offset].encode("utf-8"))
+
+
+def diagnose_off_target_search(
+    code: str, start: int, end: int, search: str
+) -> AstBlockDiagnostic | None:
+    """Locate an unambiguous missed hunk without ever applying it globally."""
+    if not search.strip():
+        return None
+    text = _normalize_line_endings(code)
+    needle = _normalize_line_endings(search)
+    offset = text.find(needle)
+    if offset < 0 or text.find(needle, offset + 1) >= 0:
+        return None
+    if needle in _normalize_line_endings(code[start:end]):
+        return None
+    line = 1 + text.count("\n", 0, offset)
+    node = None
+    try:
+        # Ignore indentation and trailing spaces, but require the entire hunk
+        # to fit the statement, not just its first line.
+        left = offset + len(needle) - len(needle.lstrip(" \t"))
+        right = offset + len(needle.rstrip(" \t"))
+        first = (line, _ast_byte_column(text, left))
+        last = (line + needle.count("\n"), _ast_byte_column(text, right))
+        innermost = (0, 0)
+        for stmt in ast.walk(ast.parse(code)):
+            if not isinstance(stmt, ast.stmt) or stmt.end_lineno is None or stmt.end_col_offset is None:
+                continue
+            begin = (stmt.lineno, stmt.col_offset)
+            if innermost < begin <= first and last <= (stmt.end_lineno, stmt.end_col_offset):
+                innermost = begin
+                node = type(stmt).__name__
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        pass  # The text location is still useful for an invalid parent.
+    return AstBlockDiagnostic("search_outside_target", "parent", line, node)
+
+
+class _Target(ast.stmt):
+    """Unique placeholder; a real Pass in the fixed skeleton must not match it."""
+
+    _fields = ()
+
+
+def _uncovered_token_line(
+    code: str, first: int, last: int, suite: tuple[ast.stmt, ast.stmt] | None
+) -> int | None:
+    """Only comments and layout may surround the complete siblings in the region."""
+    text = _normalize_line_endings(code)
+    logical_start = True
+    end: tuple[int, int] | None = None
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        line = token.start[0]
+        if line > last:
+            break
+        if token.type == tokenize.NEWLINE:
+            logical_start = True
+            continue
+        if token.type in (
+            tokenize.COMMENT, tokenize.NL, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER,
+        ):
+            continue
+        if line < first:
+            logical_start = False
+            continue
+        if suite is None:
+            return line
+        if end is None:
+            # Python represents an elif clause as an If in the preceding
+            # statement's orelse, with its own span starting at the keyword.
+            if token.string == "elif":
+                return line
+            start = suite[0]
+            decorators = getattr(start, "decorator_list", ())
+            if decorators:
+                # The AST locates the expression, not the leading @ or parentheses.
+                if not logical_start or token.string != "@" or line > decorators[0].lineno:
+                    return line
+            elif token.start != (start.lineno, start.col_offset):
+                return line
+        end = token.end
+    if end is not None and suite is not None:
+        # tokenize counts characters, whereas AST columns count UTF-8 bytes.
+        row, column = end
+        byte_column = len(text.split("\n")[row - 1][:column].encode("utf-8"))
+        if (row, byte_column) != (suite[1].end_lineno, suite[1].end_col_offset):
+            return row
+    return None
+
+
+def _masked_ast(
+    code: str, first: int, last: int, source: Literal["parent", "candidate"]
+) -> tuple[str | None, AstBlockDiagnostic | None]:
+    """Collapse one nonempty sequence of sibling statements, ignoring line shifts."""
+    try:
+        tree = ast.parse(code)
+        suite: tuple[ast.stmt, ast.stmt] | None = None
+        # Queue children only *after* masking their parent's suite. Any
+        # remaining node starting inside the region crosses a boundary.
+        pending: list[ast.AST] = [tree]
+        while pending:
+            node = pending.pop()
+            line = getattr(node, "lineno", 0)
+            if first <= line <= last:
+                return None, AstBlockDiagnostic(
+                    "partial_statement", source, line, type(node).__name__
+                )
+            for _, children in ast.iter_fields(node):
+                if not (
+                    isinstance(children, list) and children and isinstance(children[0], ast.stmt)
+                ):
+                    continue
+                indexes = []
+                for index, stmt in enumerate(children):
+                    decorators = getattr(stmt, "decorator_list", ())
+                    start = decorators[0].lineno if decorators else stmt.lineno
+                    if first <= start and (stmt.end_lineno or stmt.lineno) <= last:
+                        indexes.append(index)
+                if indexes:
+                    if suite is not None:
+                        stmt = children[indexes[0]]
+                        return None, AstBlockDiagnostic(
+                            "multiple_suites", source, stmt.lineno, type(stmt).__name__
+                        )
+                    suite = children[indexes[0]], children[indexes[-1]]
+                    children[indexes[0]:indexes[-1] + 1] = [_Target()]
+            pending.extend(ast.iter_child_nodes(node))
+        # Closing delimiters and folded literals need not start any AST node.
+        uncovered = _uncovered_token_line(code, first, last, suite)
+        if uncovered is not None:
+            return None, AstBlockDiagnostic("partial_statement", source, uncovered, None)
+        if suite is None:
+            return None, AstBlockDiagnostic("no_statements", source, first, None)
+        return ast.dump(tree), None
+    except SyntaxError as exc:
+        return None, AstBlockDiagnostic("syntax_error", source, exc.lineno or first, None)
+    except (ValueError, RecursionError, OverflowError, tokenize.TokenError, SystemError):
+        return None, AstBlockDiagnostic("ast_parse_failed", source, first, None)
+
+
+def validate_ast_block_edit(
+    code: str, start: int, end: int, replacement: str
+) -> AstBlockDiagnostic | None:
+    """Check a marker interior in context, not as a dedented Python fragment.
+
+    Identical fixed text alone cannot prevent an edit from pulling a later
+    statement into a new suite, or moving statements out of a function.
+    """
+    first = 1 + _normalize_line_endings(code[:start]).count("\n")
+    before, error = _masked_ast(
+        code, first, first + _normalize_line_endings(code[start:end]).count("\n"), "parent"
+    )
+    if error is not None:
+        return error
+    after, error = _masked_ast(
+        code[:start] + replacement + code[end:],
+        first, first + _normalize_line_endings(replacement).count("\n"), "candidate",
+    )
+    if error is not None:
+        return error
+    if before != after:
+        return AstBlockDiagnostic("changed_enclosing_ast", "candidate", first, None)
+    return None
 
 
 FUZZY_MATCH_BOUNDS_EXCEEDED = "fuzzy_match_bounds_exceeded"
@@ -426,9 +610,14 @@ def skeleton_violation(detail: str) -> str:
 
 
 def _line_ending_tolerant_matches(code: str, search: str) -> int:
-    normalized_code, _starts, _ends = _normalize_line_endings_with_offsets(code)
-    normalized_search = _normalize_line_endings(search)
-    return normalized_code.count(normalized_search)
+    """Distinguish missing, unique and ambiguous matches, including overlaps."""
+    text = _normalize_line_endings(code)
+    needle = _normalize_line_endings(search)
+    first = text.find(needle)
+    if first < 0:
+        return 0
+    # Starting one character later also catches both spans of '11' in '111'.
+    return 2 if text.find(needle, first + 1) >= 0 else 1
 
 
 def _replace_line_ending_tolerant(code: str, search: str, replace: str) -> str:

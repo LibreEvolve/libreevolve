@@ -52,6 +52,17 @@ def test_extras_declare_bounded_provider_requirements():
     assert Requirement(extras["all"][0]).extras == set(EXPECTED_EXTRAS)
 
 
+def test_build_and_dev_require_setuptools_with_spdx_license_support():
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    # The offline distribution test builds with the dev environment's backend.
+    for requirements in (
+        config["build-system"]["requires"],
+        config["project"]["optional-dependencies"]["dev"],
+    ):
+        specs = {req.name: req.specifier for req in map(Requirement, requirements)}
+        assert ">=77.0.3" in {str(spec) for spec in specs["setuptools"]}
+
+
 def test_core_dependencies_keep_existing_pins_and_urls():
     project = _project()
     core = {Requirement(r).name: str(Requirement(r).specifier) for r in project["dependencies"]}

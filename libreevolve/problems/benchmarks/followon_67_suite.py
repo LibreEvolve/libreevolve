@@ -20,9 +20,9 @@ each problem it records:
       A bundled example problem whose ``validate.py`` is registered as a
       ``libreevolve benchmark`` and is exercised by named tests.
   ``verifier_only``
-      An offline benchmark verifier module covers (some instance of) the
-      problem and is exercised by named tests, but no problem is registered as
-      a ``libreevolve benchmark``.
+      Named tests exercise an offline verifier for an instance of the problem.
+      The problem has no CLI registration under ``libreevolve benchmark``.
+      A bundled task may still be loaded by path.
   ``contract_only``
       The evaluation contract is recorded here from the source; no LibreEvolve
       code checks candidates.
@@ -174,6 +174,12 @@ def _smoke_spherical_code() -> bool:
     return cg.verify_spherical_code(cg.baseline_spherical_code(12, 3), dimension=3, n=12).valid
 
 
+def _smoke_erdos_overlap() -> bool:
+    from fractions import Fraction
+    from libreevolve.problems.benchmarks.erdos_overlap.initial_programs.seed import construct
+    from libreevolve.problems.benchmarks.erdos_overlap.validate import maximum_overlap
+
+    return maximum_overlap(construct()) == (Fraction(1, 2), Fraction(0))
 def _smoke_cohn_elkies() -> bool:
     from libreevolve.problems.benchmarks.cohn_elkies import verify_signs
 
@@ -197,6 +203,7 @@ def _smoke_sums_differences() -> bool:
 
 #: One deterministic valid-baseline run per verifier reference the audit may name.
 SMOKE_CHECKS: Mapping[str, Callable[[], bool]] = {
+    "libreevolve/problems/benchmarks/erdos_overlap/validate.py::maximum_overlap": _smoke_erdos_overlap,
     "libreevolve/problems/benchmarks/cohn_elkies.py::verify_signs": _smoke_cohn_elkies,
     "libreevolve/problems/benchmarks/sums_differences/validate.py::verify": _smoke_sums_differences,
     "libreevolve/problems/benchmarks/geometry_validators.py::verify_kissing_benchmark": _smoke_kissing,
@@ -481,7 +488,10 @@ class _Checker:
                 self.fail(f"{where}: bundled_verified needs at least one test node")
         elif status == "verifier_only":
             if problem_dir is not None or benchmark is not None:
-                self.fail(f"{where}: verifier_only has no bundled problem or benchmark")
+                self.fail(
+                    f"{where}: verifier_only has no CLI registration, "
+                    "so problem_dir and benchmark must be null"
+                )
             if not verifiers or not tests:
                 self.fail(f"{where}: verifier_only needs a verifier and a test node")
         else:

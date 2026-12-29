@@ -76,6 +76,107 @@ def test_seeded_heterogeneous_stream_with_continuous_arrivals():
     assert sum(s.completed for s in q.stats().values()) == 33
 
 
+def test_wait_bound_through_repeated_full_queue_waves():
+    clock = Clock()
+    q = FairScheduler(2, 4, min_priority=0, max_priority=2,
+                      aging_interval=2, clock=clock)
+    rng = random.Random(20261229)
+    priorities = {}
+    service = {}
+    accepted_at = {}
+    dispatched_at = {}
+    completed_at = {}
+    attempts = {}
+    active_until = {}
+
+    def submit(job_id, priority):
+        attempts[job_id] = attempts.get(job_id, 0) + 1
+        try:
+            q.submit(job_id, None, priority)
+        except OverflowError:
+            assert job_id not in accepted_at
+            return False
+        accepted_at[job_id] = clock.now
+        priorities[job_id] = priority
+        service[job_id] = rng.randint(1, 3)
+        return True
+
+    def dispatch_until_full():
+        while (job := q.dispatch()) is not None:
+            assert job.id not in dispatched_at
+            dispatched_at[job.id] = clock.now
+            active_until[job.id] = clock.now + service[job.id]
+        assert len(q.active_ids) <= 2
+        assert len(q.pending_ids) <= 4
+
+    # Occupy both workers, fill all pending slots, and force one overflow.
+    for job_id, priority in (("initial-0", 0), ("initial-1", 1)):
+        assert submit(job_id, priority)
+    dispatch_until_full()
+    for job_id, priority in (("backlog-0", 0), ("backlog-1", 1),
+                             ("backlog-2", 0), ("backlog-3", 2)):
+        assert submit(job_id, priority)
+    assert not submit("retry-after-overflow", 0)
+    assert len(q.pending_ids) == 4
+
+    # Continue with low arrivals and periodic high-priority bursts. Each tick
+    # completes due work, promptly fills worker vacancies, then admits arrivals.
+    for tick in range(1, 80):
+        clock.now = tick
+        for job_id, end in list(active_until.items()):
+            if end == tick:
+                assert q.complete(job_id)
+                completed_at[job_id] = tick
+                del active_until[job_id]
+        dispatch_until_full()
+        if "retry-after-overflow" not in accepted_at and len(q.pending_ids) < 4:
+            assert submit("retry-after-overflow", 0)
+
+        arrivals = [(f"low-{tick}", 0)]
+        if tick % 3 == 0:
+            arrivals.extend(((f"burst-{tick}-a", 2), (f"burst-{tick}-b", 2)))
+        for job_id, priority in arrivals:
+            submit(job_id, priority)
+            assert len(q.pending_ids) <= 4
+            assert len(q.active_ids) <= 2
+        dispatch_until_full()
+
+        if not q.pending_ids and not q.active_ids and tick > 30:
+            break
+
+    # Drain all accepted jobs, keeping the same deterministic tick clock.
+    while q.pending_ids or q.active_ids:
+        clock.now += 1
+        for job_id, end in list(active_until.items()):
+            if end <= clock.now:
+                assert q.complete(job_id)
+                completed_at[job_id] = clock.now
+                del active_until[job_id]
+        dispatch_until_full()
+
+    assert q.pending_ids == frozenset()
+    assert q.active_ids == frozenset()
+    assert set(accepted_at) == set(dispatched_at) == set(completed_at)
+    assert len(dispatched_at) == len(set(dispatched_at))
+    assert len(completed_at) == len(set(completed_at))
+    assert all(0 <= dispatched_at[job_id] - accepted_at[job_id] <= 19
+               for job_id in accepted_at)
+    assert all(completed_at[job_id] > dispatched_at[job_id]
+               for job_id in accepted_at)
+    assert attempts["retry-after-overflow"] == 2
+
+    stats = q.stats()
+    for priority in range(3):
+        ids = [job_id for job_id, value in priorities.items() if value == priority]
+        waits = [dispatched_at[job_id] - accepted_at[job_id] for job_id in ids]
+        observed = stats.get(priority)
+        assert observed is not None
+        assert observed.dispatched == len(ids)
+        assert observed.completed == len(ids)
+        assert observed.total_wait == sum(waits)
+        assert observed.max_wait == max(waits, default=0)
+
+
 def test_concurrent_dispatch_and_completion_are_atomic():
     q = FairScheduler(4, 100, min_priority=0, max_priority=1, aging_interval=1)
     for i in range(100):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from fractions import Fraction
 
 import pytest
 
@@ -114,3 +115,23 @@ def test_lcb_exact_rational_margin_cancels_mean(monkeypatch):
     monkeypatch.setattr(cascade_stats, "normal_quantile", lambda probability: 1.0)
     result = evaluate_gate(_spec(0.0), [0.0, 0.0, 1.0], final=False)
     assert result.lower_bound == 0.0
+
+
+@pytest.mark.parametrize("extra", [0, 2**100])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_lcb_nonsquare_margin_nearly_cancels_mean(extra, sign):
+    spec = _spec(0.0)
+    z = cascade_stats.normal_quantile(1 - spec.alpha)
+    scale = 2**300 + extra
+    mean = int(Fraction(z) * scale)
+    assert Fraction(mean) == Fraction(z) * scale
+    samples = [sign * x for x in (mean - scale - 1, mean - scale + 1, mean - scale, mean + 3 * scale)]
+
+    result = evaluate_gate(spec, samples, final=False)
+    expected = float(Fraction(z) / (12 * scale))
+    assert result.decision == CONTINUE
+    if sign > 0:
+        assert result.lower_bound == pytest.approx(-expected, rel=1e-14, abs=0)
+    else:
+        assert result.upper_bound == pytest.approx(expected, rel=1e-14, abs=0)
+    json.dumps(result.to_record(), allow_nan=False)

@@ -151,6 +151,20 @@ def _sqrt_fraction_for_bound(value: Fraction) -> Fraction:
     return Fraction(root, 1 << shift) if shift >= 0 else Fraction(root * (1 << -shift))
 
 
+def _confidence_bound(mean: Fraction, se_squared: Fraction, z: float, *, upper: bool) -> float | None:
+    """Compute a bound without losing a small difference to cancellation."""
+    z_fraction = Fraction(z)
+    margin = z_fraction * _sqrt_fraction_for_bound(se_squared)
+    if (upper and mean < 0) or (not upper and mean > 0):
+        # Rationalize the difference; the numerator must remain exact even
+        # when the approximate square root is indistinguishable from the mean.
+        magnitude = (mean * mean - z_fraction * z_fraction * se_squared) / (abs(mean) + margin)
+        bound = -magnitude if upper else magnitude
+    else:
+        bound = mean + margin if upper else mean - margin
+    return _finite_float(bound)
+
+
 @dataclass(frozen=True)
 class GateSpec:
     """Validated parameters of one stage's statistical gate."""
@@ -470,15 +484,14 @@ def _lcb_gate(spec: GateSpec, observations: Sequence[object], *, final: bool) ->
             decision, reason = PROMOTE, "lower_confidence_bound_at_or_above_min"
         elif reject:
             decision, reason = REJECT, "upper_confidence_bound_at_or_below_min"
-    bound_se = _sqrt_fraction_for_bound(variance / n)
     result = GateDecision(
         policy=spec.policy,
         decision=decision,
         sample_count=n,
         final=final,
         reason=reason,
-        lower_bound=_finite_float(mean - Fraction(z_alpha) * bound_se),
-        upper_bound=_finite_float(mean + Fraction(z_beta) * bound_se),
+        lower_bound=_confidence_bound(mean, variance / n, z_alpha, upper=False),
+        upper_bound=_confidence_bound(mean, variance / n, z_beta, upper=True),
         p_value=p_value,
         statistic_name="z_score",
         statistic=z_score,

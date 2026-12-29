@@ -7,8 +7,8 @@ tests exercise the rules below. They are small examples of the immutable
 evaluator requirement: an evaluator must be named at a fixed revision before
 two declarations can match. Equal moving branch aliases such as `main` do not
 establish that pin, while distinct valid pins remain a mismatch. The examples
-accept the existing fictional revision label and lowercase 64-character
-SHA-256 digest form as declaration values; accepting their syntax does not
+accept only the existing fictional revision label and lowercase 64-character
+SHA-256 digest form for evaluator revisions; accepting their syntax does not
 verify that either identifies real or immutable bytes. The checker is local to
 these examples and does not define a production grammar. It checks declaration
 syntax and field agreement only; it neither verifies an evaluator nor says

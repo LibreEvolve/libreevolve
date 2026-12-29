@@ -33,8 +33,12 @@ def valid(declaration):
         for field in fields:
             if not isinstance(obj.get(field), str) or not obj[field].strip():
                 return False
-    # This examples-only checker treats the moving branch alias as unpinned.
-    if declaration["evaluator"]["revision"] == "main":
+    # This examples-only checker accepts only the documented fictional label
+    # and lowercase SHA-256 revision form; branch aliases are not pins.
+    revision = declaration["evaluator"]["revision"]
+    if revision != "fictional-revision-1" and (
+        len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision)
+    ):
         return False
     for section, field in (("source", "pdf_sha256"), ("input", "sha256"), ("output", "artifact_sha256")):
         digest = declaration[section][field]
@@ -144,9 +148,10 @@ def test_immutable_evaluator_pin_examples():
     assert compatible(left, right)
 
     # Equal moving aliases do not become a pin through string equality.
-    left["evaluator"]["revision"] = "main"
-    right["evaluator"]["revision"] = "main"
-    assert not compatible(left, right)
+    for alias in ("main", "develop", "release"):
+        left["evaluator"]["revision"] = alias
+        right["evaluator"]["revision"] = alias
+        assert not compatible(left, right)
 
     # Two well-formed but distinct digest pins are a mismatch.
     left["evaluator"]["revision"] = "a" * 64

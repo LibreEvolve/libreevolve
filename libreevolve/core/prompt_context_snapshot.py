@@ -260,6 +260,7 @@ def build_prompt_context_snapshot(
     holdout_guard_active: bool,
     score_scan_ran: bool,
     final_truncated: bool = False,
+    uncertain_template_fields: Iterable[str] = (),
 ) -> dict[str, object]:
     """Record every channel and program ID the final prompt includes.
 
@@ -268,8 +269,12 @@ def build_prompt_context_snapshot(
     text survived: the parent through its code section, a full-code
     inspiration through its ``--- Inspiration N (`` header, and a
     semantic-delta inspiration or delta child through its program ID.
+    Fields in ``uncertain_template_fields`` have no plain occurrence in the
+    template, so formatting may have changed the section and inclusion is
+    unknown. Channel counts and hashes then describe pre-formatting values.
     """
     fields = set(template_fields)
+    uncertain_fields = set(uncertain_template_fields)
     channels: dict[str, dict[str, object]] = {}
     for name in sorted(set(channel_names)):
         text = _section_text(render_values.get(name, ""))
@@ -291,6 +296,10 @@ def build_prompt_context_snapshot(
             "inspiration_header",
             "program_id_listed",
         }
+        field = "parent_code" if candidate.role == PROGRAM_ROLE_PARENT else "inspirations"
+        if is_included and field in uncertain_fields:
+            is_included = None
+            evidence = "unknown_after_template_formatting"
         if final_truncated and is_included:
             is_included = None
             evidence = "unknown_after_final_truncation"
@@ -315,7 +324,10 @@ def build_prompt_context_snapshot(
     record: dict[str, object] = {
         "schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA,
         "channels": channels,
-        "channel_evidence_scope": "before_final_truncation" if final_truncated else "final_prompt",
+        "channel_evidence_scope": (
+            "before_final_truncation" if final_truncated else
+            "before_template_formatting" if uncertain_fields else "final_prompt"
+        ),
         "programs": programs,
         "program_count": len(candidates),
         "programs_truncated": max(0, len(candidates) - MAX_SNAPSHOT_PROGRAMS),

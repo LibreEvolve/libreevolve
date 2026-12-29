@@ -1393,6 +1393,13 @@ class PromptSampler:
             holdout_guard_active=self.holdout_guard is not None,
             score_scan_ran=self.holdout_guard is not None,
             final_truncated=metadata["truncated"],
+            uncertain_template_fields={
+                name for name, occurrences in _formatted_prompt_section_lengths(
+                    variant, render_values
+                ).items()
+                if name in {"parent_code", "inspirations"}
+                and not any(plain for _, plain in occurrences)
+            },
         )
         metadata["prompt_sha256"] = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
         metadata["prompt_sha256_scope"] = "rendered_prompt"

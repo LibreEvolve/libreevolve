@@ -212,6 +212,43 @@ def test_mcgs_plugin_observes_real_loop_without_steering_it(tmp_path, monkeypatc
         plugin.graph.stats(best.id)
 
 
+@pytest.mark.parametrize("placeholder,visible", [
+    ("{inspirations:.0s}", False),
+    ("{inspirations!r}", False),
+    ("{inspirations:.0s}{inspirations}", True),
+])
+def test_real_loop_template_formatting_controls_reference_evidence(tmp_path, monkeypatch, placeholder, visible):
+    prompts = []
+
+    class OfflineBackend:
+        name = "offline"
+        def generate(self, prompt, **kwargs):
+            prompts.append(prompt)
+            return "<<<SEARCH\nx=1\n===\nx=2\n>>>REPLACE"
+
+    monkeypatch.setattr("libreevolve.core.loop.build_llm", lambda *a, **k: LLMEnsemble([OfflineBackend()]))
+    validator = tmp_path / "validate.py"
+    validator.write_text("def evaluate(code):\n    return {'score': 0.8 if 'x=2' in code else 0.2, 'is_valid': True}\n")
+    problem = Problem(name="formatted", task_description="Improve x.", problem_dir=tmp_path,
+                      metrics=[{"name": "score", "primary": True, "bounds": [0.0, 1.0]}],
+                      primary_metric="score", primary_bounds=(0.0, 1.0),
+                      validate_path=validator, initial_programs=["x=1\n", "x=1\ny=3\n"])
+    config = Config(max_generations=1, seed=11, n_islands=2, num_inspirations=1,
+                    mutation_mode="diff", log_dir=str(tmp_path / "runs"),
+                    problem_name="formatted",
+                    prompt_variants=[DEFAULT_TEMPLATE.replace("{inspirations}", placeholder)])
+    plugin = MCGSPlugin()
+    best = evolve(problem, config, plugins=[plugin])
+    rows = [json.loads(line) for line in (tmp_path / "runs" / "formatted" / "history.jsonl").read_text().splitlines()]
+    metadata = next(row["metadata"] for row in rows if row["id"] == best.id)
+    refs = metadata["proposal_lineage"]["inspirations"]
+    assert refs and (refs[0]["prompt_visible"] is True) == visible
+    edges = [edge for edge in plugin.graph.incoming(best.id) if edge.kind == "reference"]
+    assert bool(edges) == visible
+    if placeholder == "{inspirations:.0s}":
+        assert "--- Inspiration 1 (" not in prompts[0]
+
+
 def test_mcgs_observes_seed_without_children(tmp_path):
     class ExistingPlugin(PluginBase):
         calls = 0

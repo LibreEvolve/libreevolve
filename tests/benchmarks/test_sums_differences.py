@@ -2,6 +2,7 @@
 
 import math
 from pathlib import Path
+from typing import get_args, get_type_hints
 
 import pytest
 
@@ -11,6 +12,38 @@ from libreevolve.problems.benchmarks.sums_differences import validate
 
 
 PROBLEM = Path(__file__).resolve().parents[2] / "libreevolve/problems/benchmarks/sums_differences"
+
+
+def test_public_contracts_distinguish_witnesses_from_candidate_source() -> None:
+    verify = get_type_hints(validate.verify)
+    evaluate = get_type_hints(validate.evaluate)
+    assert verify["raw"] is object
+    assert evaluate["code"] is str
+    result = get_type_hints(evaluate["return"])
+    assert result["theta"] is float
+    assert result["is_valid"] is bool
+    direct = {get_type_hints(t)["maximum"] for t in get_args(verify["return"])}
+    outputs = {get_type_hints(t)["maximum"] for t in get_args(result["outputs"])}
+    assert direct == {int, type(None)}
+    assert outputs == direct | {validate.EncodedMaximum}
+
+
+def test_tuple_witness_matches_candidate_output() -> None:
+    verdict = validate.verify((7, 0, 3, 1))
+    assert verdict["is_valid"]
+    assert verdict == validate.evaluate("def solve(): return (7, 0, 3, 1)")["outputs"]
+
+
+def test_roadmap_lists_finite_c6_in_available_benchmarks() -> None:
+    roadmap = (PROBLEM.parents[3] / "docs/roadmap.md").read_text(encoding="utf-8")
+    overview = roadmap.split("## Available today", 1)[1].split("\n## ", 1)[0]
+    assert "sums_differences" in overview
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    entry = next(
+        item for item in benchmarks.split("- Available today:")[1:]
+        if "problems/benchmarks/sums_differences" in item
+    )
+    assert "finite" in entry and "C6" in entry and "theta" in entry
 
 
 def test_asymmetric_hand_counted_witness():

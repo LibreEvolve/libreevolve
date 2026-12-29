@@ -58,6 +58,19 @@ def test_hexagon_packing_verifier_registered_for_both_sizes():
         assert row.local_verifier == "libreevolve.problems.benchmarks.hexagon_packing:verify_hexagon_packing"
 
 
+def test_distance_ratio_rows_link_only_to_the_exact_verifier() -> None:
+    from libreevolve.problems.benchmarks.combinatorial_geometry import verify_distance_ratio
+
+    family = next(f for f in load_appendix_b_registry().families if f.section_id == "B.8")
+    assert family.local_status == "verifier_only"
+    assert {row.row_id for row in family.rows} == {"b8_n16_d2_ratio_sq", "b8_n14_d3_ratio_sq"}
+    for row in family.rows:
+        assert row.local_benchmark is None
+        assert row.quantity == "squared_distance_ratio" and row.direction == "minimize"
+        assert row.local_verifier is not None
+        assert resolve_verifier(row.local_verifier) is verify_distance_ratio
+
+
 def test_paper_values_keep_their_stated_precision():
     row = load_appendix_b_registry().row("b2_c2_lower")
     assert (row.prior.value, row.prior.precision) == ("0.88922", 5)

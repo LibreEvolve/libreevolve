@@ -42,6 +42,29 @@ def test_complete_truth_table_and_reordered_observations():
     assert result.passed and result.checked == 16 and result.missing == 0
 
 
+@pytest.mark.parametrize(("limit", "coverage"), [(64, "exhaustive"), (48, "sampled")])
+def test_shift_add_mac_rejects_missing_partial_product_offline(limit, coverage):
+    vectors = generate_vectors(ArithmeticSpec("multiply_accumulate", 2, 3), max_vectors=limit)
+    correct, faulty, errors = [], [], []
+    for case in vectors.cases:
+        a, b, addend = case.inputs
+        # Exactly 24 of 64 inputs activate the omitted term, so any 48 include errors.
+        if a != 0 and b >= 2:
+            errors.append(case.index)
+        low = a if b & 1 else 0
+        high = a << 1 if b & 2 else 0
+        correct.append((case.index, f"{(low + high + addend) & 7:03b}"))
+        faulty.append((case.index, f"{(low + addend) & 7:03b}"))
+
+    assert compare_observations(vectors, correct).passed
+    summary = _summarize_observations(vectors, faulty, executable_lookup=lambda _: None)
+    result = summary["comparison"]
+    assert not result["passed"]
+    assert result["coverage"] == coverage and result["checked"] == limit
+    assert result["mismatched"] == len(errors) > 0
+    assert result["examples"][0] == {"index": errors[0], "reason": "mismatch"}
+
+
 def test_summary_reports_missing_tools_and_preserves_exhaustive_comparison():
     vectors = generate_vectors(ArithmeticSpec("multiply", 2, 4))
     calls = []

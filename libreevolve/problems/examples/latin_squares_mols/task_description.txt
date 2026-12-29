@@ -1,0 +1,11 @@
+Implement solve(n, k) for (n, k) = (4, 3), (5, 4), (7, 6) and (10, 2).
+Return a list of k Latin squares, each a list of n rows of n Python integers.
+Every row and column must contain 0 through n-1 exactly once. Boolean and
+floating-point entries are invalid. A malformed or non-Latin answer on any
+case invalidates the entire result.
+
+Aim for mutually orthogonal Latin squares: for every two squares A and B,
+all n*n ordered pairs (A[i][j], B[i][j]) must be distinct. Maximize the
+fraction of distinct pairs, averaged over square pairs within each order,
+then equally over orders. Partial coverage is useful for search; exact_mols
+is 1 only when every pair in every case is orthogonal.

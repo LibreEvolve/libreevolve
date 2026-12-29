@@ -2,19 +2,63 @@
 
 import base64
 import math
+from typing import Literal, TypedDict
 
 MAX_WITNESS_SIZE = 512
 # Python's minimum nonzero limit for decimal integer conversion is 640 digits.
 _FIRST_ENCODED_MAXIMUM = 10**640
 
 
-def _invalid(reason):
+class InvalidVerdict(TypedDict):
+    is_valid: Literal[False]
+    reason: str
+    sum_count: None
+    difference_count: None
+    maximum: None
+    theta: None
+
+
+class _ValidFields(TypedDict):
+    is_valid: Literal[True]
+    reason: None
+    sum_count: int
+    difference_count: int
+    theta: float
+
+
+class ValidVerdict(_ValidFields):
+    maximum: int
+
+
+Verdict = ValidVerdict | InvalidVerdict
+
+
+class EncodedMaximum(TypedDict):
+    encoding: Literal["base64-big-endian"]
+    value: str
+
+
+class EncodedVerdict(_ValidFields):
+    maximum: EncodedMaximum
+
+
+class EvaluationResult(TypedDict):
+    theta: float
+    is_valid: bool
+    outputs: Verdict | EncodedVerdict
+
+
+def _invalid(reason: str) -> InvalidVerdict:
     return {"is_valid": False, "reason": reason, "sum_count": None,
             "difference_count": None, "maximum": None, "theta": None}
 
 
-def verify(raw):
-    """Check a list or tuple of distinct built-in integers and score it."""
+def verify(raw: object) -> Verdict:
+    """Check arbitrary solve() output for a list or tuple of distinct built-in ints.
+
+    Valid witnesses retain their exact integer maximum, even beyond Python's
+    decimal conversion limit. Malformed witnesses return an invalid verdict.
+    """
     if type(raw) is not list and type(raw) is not tuple:
         return _invalid("malformed_output")
     if not 2 <= len(raw) <= MAX_WITNESS_SIZE:
@@ -41,9 +85,10 @@ def verify(raw):
             "difference_count": difference_count, "maximum": maximum, "theta": theta}
 
 
-def evaluate(code):
-    """Run candidate solve() and independently compute all scores from its output."""
-    namespace = {"__name__": "_libreevolve_candidate"}
+def evaluate(code: str) -> EvaluationResult:
+    """Run candidate Python source and return a JSON-safe score and verdict."""
+    namespace: dict[str, object] = {"__name__": "_libreevolve_candidate"}
+    verdict: Verdict
     try:
         exec(compile(code, "<candidate>", "exec"), namespace)  # noqa: S102
     except BaseException:
@@ -57,12 +102,16 @@ def evaluate(code):
                 verdict = verify(solve())
             except BaseException:
                 verdict = _invalid("candidate_failed")
+    if not verdict["is_valid"]:
+        return {"theta": 0.0, "is_valid": False, "outputs": verdict}
+
+    outputs: ValidVerdict | EncodedVerdict = verdict
     maximum = verdict["maximum"]
-    if maximum is not None and maximum >= _FIRST_ENCODED_MAXIMUM:
+    if maximum >= _FIRST_ENCODED_MAXIMUM:
         byte_count = (maximum.bit_length() + 7) // 8
-        verdict["maximum"] = {
+        encoded: EncodedMaximum = {
             "encoding": "base64-big-endian",
             "value": base64.b64encode(maximum.to_bytes(byte_count, "big")).decode("ascii"),
         }
-    return {"theta": verdict["theta"] if verdict["is_valid"] else 0.0,
-            "is_valid": verdict["is_valid"], "outputs": verdict}
+        outputs = {**verdict, "maximum": encoded}
+    return {"theta": verdict["theta"], "is_valid": True, "outputs": outputs}

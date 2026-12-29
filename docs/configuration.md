@@ -225,6 +225,7 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `migration_stagnation_generations` | `0` |
 | `map_elites_bins` | `10` |
 | `map_elites_complexity_max_chars` | `100000` |
+| `map_elites_descriptor_mode` | `'default'` |
 | `map_elites_descriptor_axes` | `['performance', 'complexity', 'diversity']` |
 | `elite_archive_size` | `50` |
 | `archive_replacement_policy` | `'scalar'` |
@@ -294,6 +295,7 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `mutation_prompt_retention_mode`, `explicit_context_retention_mode`, `quarantine_snapshot_retention_mode` | `full`, `redacted`, `hash_only`, `off` |
 | `prompt_reward_mode` | `absolute`, `improvement` |
 | `migration_topology` | `ring`, `star`, `hypercube`, `all_to_all` |
+| `map_elites_descriptor_mode` | `default`, `ast_structural` |
 | `workspace_retention_policy` | `all`, `elites_and_ancestors`, `elites_only` (anything but `all` needs `retain_candidate_workspaces: true`) |
 | `ensemble_strategy` | `ucb1`, `throughput_depth`, `sliding_ucb`, `thompson`, `lane_schedule` |
 | `llm_role_scheduler_scope` | `shared`, `role_scoped` |
@@ -316,10 +318,20 @@ is `cell_occupants`. Missing scores or coordinates do not trigger a fallback.
 The saved `inspiration_selection.sampling_decision` describes the ranked draw
 before any prompt filtering or truncation.
 
-`map_elites_descriptor_axes` must name exactly three axes. Besides the
-built-in names, `metric:NAME` and `evaluation_metadata:NAME` axes are
-accepted. `async_generation_window` above 1 needs `async_candidate_evaluation`
-or `async_llm_sampling`.
+In `default` mode, `map_elites_descriptor_axes` must name exactly three axes.
+Besides the built-in names, `metric:NAME` and `evaluation_metadata:NAME` axes
+are accepted.
+
+Set `map_elites_descriptor_mode: ast_structural` and leave the axes at their
+defaults to use `ast_control_flow`, `ast_recursion_comprehensions` and
+`ast_vocabulary`. These fixed coordinates depend only on the primary Python
+source. Unparseable source is rejected as `missing_fixed_descriptor`. For
+`novelty` sampling and the novelty step of `mixed` inspirations, programs rank
+by mean distance to their nearest eligible neighbors (up to 15) in this space.
+The ranking can change as the pool changes; the coordinates do not.
+
+`async_generation_window` above 1 needs `async_candidate_evaluation` or
+`async_llm_sampling`.
 
 ## Nested blocks
 

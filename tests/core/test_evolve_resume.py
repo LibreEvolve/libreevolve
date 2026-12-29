@@ -350,7 +350,8 @@ def test_resume_checkpoint_with_pre_resurfacing_fingerprint(tmp_path):
     # Reproduce the v1 fingerprint algorithm against the old config fields.
     def old_fingerprint(config, *, seed_workspace_sha256, evaluation_cache_contract_sha256):
         excluded = {"log_dir", "problem_name", "run_id", "run_collision_policy",
-                    "resurface_feedback_name", "resurface_descriptor_name"}
+                    "resurface_feedback_name", "resurface_descriptor_name",
+                    "map_elites_descriptor_mode"}
         value = {
             "schema": "libreevolve.evolve_resume_fingerprint.v1",
             "config": {f.name: getattr(config, f.name) for f in dataclasses.fields(config)

@@ -126,6 +126,11 @@ class LLMEnsemble:
     adaptation over caller-provided reward updates, currently admission-gated
     fitness improvements in the evolution loop, not a canonical regret-analyzed
     UCB1 implementation or a MadEvolve reproduction.
+
+    In ``role_scoped`` mode, ``role_explore_coeffs`` overrides the bandit
+    exploration coefficient for exact call roles; other roles and ``shared``
+    mode use ``explore_coeff``. This does not change reward accounting or
+    weighted routes, which bypass bandit scoring.
     """
 
     def __init__(
@@ -158,6 +163,8 @@ class LLMEnsemble:
         lane_quotas: Mapping[str, float] | None = None,
         breakthrough_reward_threshold: float = DEFAULT_BREAKTHROUGH_REWARD_THRESHOLD,
         role_routes: Mapping[str, Mapping] | None = None,
+        *,
+        role_explore_coeffs: Mapping[str, float] | None = None,
     ):
         if not backends:
             raise ValueError("LLMEnsemble requires at least one backend.")
@@ -187,6 +194,7 @@ class LLMEnsemble:
             reward_accounted_roles
         )
         self.role_scheduler_scope = _validate_role_scheduler_scope(role_scheduler_scope)
+        self._role_explore_coeffs = _validate_role_explore_coeffs(role_explore_coeffs)
         self.max_calls_by_role = _validate_max_calls_by_role(max_calls_by_role)
         self.role_failure_quarantine_after = _validate_role_quarantine_thresholds(
             role_failure_quarantine_after
@@ -326,6 +334,7 @@ class LLMEnsemble:
             else:
                 idx = self._ucb1_select(
                     exclude=excluded,
+                    role=role,
                     allowed_indices=role_backend_indices,
                     account_selection=reward_accounted,
                     selection_record=selection_record,
@@ -744,9 +753,10 @@ class LLMEnsemble:
 
         The fingerprint covers bandit counts, applied rewards, selection totals,
         per-role scheduler state, quarantine state and the seeded tie-break
-        cursor. Two ensembles with equal fingerprints and the same backend
-        configuration make the same next selection. Call ids, call history and
-        provider telemetry are excluded because they do not affect selection.
+        cursor. Two ensembles with equal fingerprints and the same scheduler
+        and backend configuration make the same next selection. Call ids,
+        call history and provider telemetry do not affect selection and are
+        excluded.
         """
         role_state = {
             role: {
@@ -1014,10 +1024,16 @@ class LLMEnsemble:
             ),
         )
 
+    def _explore_coeff_for_role(self, role: str | None) -> float:
+        if role is not None and self.role_scheduler_scope == "role_scoped":
+            return self._role_explore_coeffs.get(role, self.c)
+        return self.c
+
     def _ucb1_select(
         self,
         exclude: set[int] | None = None,
         *,
+        role: str | None = None,
         allowed_indices: set[int] | None = None,
         account_selection: bool = True,
         selection_record: dict | None = None,
@@ -1025,6 +1041,7 @@ class LLMEnsemble:
     ) -> int:
         idx = self._select_backend(
             exclude,
+            explore_coeff=self._explore_coeff_for_role(role),
             allowed_indices=allowed_indices,
             account_selection=account_selection,
             selection_record=selection_record,
@@ -1044,6 +1061,7 @@ class LLMEnsemble:
         self,
         exclude: set[int] | None,
         *,
+        explore_coeff: float,
         allowed_indices: set[int] | None,
         account_selection: bool,
         selection_record: dict | None,
@@ -1081,7 +1099,7 @@ class LLMEnsemble:
                 counts=counts,
                 wins=wins,
                 total=effective_total,
-                explore_coeff=self.c,
+                explore_coeff=explore_coeff,
                 tie_break=self._break_selection_tie,
             )
 
@@ -1092,7 +1110,7 @@ class LLMEnsemble:
                 continue
             scores.append(
                 (wins[i] / max(counts[i], 1))
-                + self.c * math.sqrt(math.log(effective_total) / max(counts[i], 1))
+                + explore_coeff * math.sqrt(math.log(effective_total) / max(counts[i], 1))
             )
         if self.strategy == "throughput_depth":
             return self._throughput_depth_select(
@@ -1513,7 +1531,7 @@ class LLMEnsemble:
                 reward_accounted=reward_accounted,
                 role_scheduler_scope=self.role_scheduler_scope,
             ),
-            "explore_coeff": self.c,
+            "explore_coeff": self._explore_coeff_for_role(role),
             "max_retries": self.max_retries,
             "max_call_attempts": self.max_call_attempts,
             "fallback": self.fallback,
@@ -2363,6 +2381,24 @@ def _validate_explore_coeff(explore_coeff: object) -> float:
     if not math.isfinite(value) or value < 0.0:
         raise ValueError("ensemble exploration coefficient must be a finite non-negative number")
     return value
+
+
+def _validate_role_explore_coeffs(raw: object) -> dict[str, float]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ValueError("role_explore_coeffs must be a mapping from roles to coefficients")
+    result: dict[str, float] = {}
+    for role, value in raw.items():
+        try:
+            label = validate_llm_call_role(role)
+        except ValueError:
+            raise ValueError("role_explore_coeffs keys must be manifest-safe call roles") from None
+        try:
+            result[label] = _validate_explore_coeff(value)
+        except (ValueError, OverflowError):
+            raise ValueError("role_explore_coeffs values must be finite non-negative numbers") from None
+    return result
 
 
 def _validate_max_retries(max_retries: object) -> int:

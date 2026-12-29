@@ -136,6 +136,10 @@ def evolve_run_fingerprint(
     if record.get("resurface_feedback_name") is None and record.get("resurface_descriptor_name") is None:
         record.pop("resurface_feedback_name", None)
         record.pop("resurface_descriptor_name", None)
+    # Before descriptor modes, v1 always meant the default mode. Keep exactly
+    # that encoding for it; every opt-in mode and the axes remain significant.
+    if record.get("map_elites_descriptor_mode") == "default":
+        del record["map_elites_descriptor_mode"]
     return _canonical_sha256(
         {
             "schema": EVOLVE_RESUME_FINGERPRINT_SCHEMA,

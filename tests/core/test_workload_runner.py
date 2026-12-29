@@ -40,6 +40,41 @@ def test_completed_snapshot_survives_soft_expiry(tmp_path, kind):
     assert (result.status, result.data, result.score) == ('verified', b'3.5', 3.5)
 
 
+@pytest.mark.parametrize('kind', ['inner_search', 'ml_training'])
+def test_toy_workload_recovers_latest_verified_construction_after_timeout(tmp_path, kind):
+    clock = Clock()
+
+    def toy_producer(*, inner_time_budget_sec, incumbent_artifact_path):
+        deadline = clock() + inner_time_budget_sec
+        # The third completion has a valid digest but overstates its score.
+        for bits, claimed in [(b'1000', 1), (b'1100', 2), (b'1110', 4), (b'1111', 4)]:
+            clock.now += 1
+            if clock() >= deadline:
+                incumbent_artifact_path.write_bytes(bits[:2])
+                raise TimeoutError('interrupted checkpoint')
+            incumbent_artifact_path.write_bytes(bits)
+            yield witness(bits, claimed)
+
+    def count_ones(data):
+        return data.count(b'1')
+
+    statuses = []
+    with pytest.raises(TimeoutError, match='interrupted checkpoint'):
+        with prepare_workload(kind, 20, 14, tmp_path, clock=clock) as run:
+            for completion in toy_producer(
+                inner_time_budget_sec=run.inner_time_budget_sec,
+                incumbent_artifact_path=run.incumbent_artifact_path,
+            ):
+                statuses.append(run.capture(completion, count_ones).status)
+
+    assert clock() == run.deadline == 14
+    assert statuses == ['verified', 'verified', 'score_mismatch']
+    assert run.incumbent_artifact_path.read_bytes() == b'11'
+    recovered = run.recover()
+    assert (recovered.status, recovered.data, recovered.score) == ('verified', b'1100', 2)
+    assert recovered.sha256 == sha256(b'1100').hexdigest()
+
+
 def test_absent_partial_stale_and_score_mismatch(tmp_path):
     clock = Clock()
     run = prepare_workload('inner_search', 2, 20, tmp_path, clock=clock)
@@ -107,6 +142,19 @@ def test_verifier_propagates_provider_and_grouped_cancellation(tmp_path, error):
         with pytest.raises(type(error)) as caught:
             run.capture(witness(b'1', 1), interrupted)
         assert caught.value is error
+
+
+def test_verifier_propagates_explicitly_wrapped_asyncio_cancellation(tmp_path):
+    wrapper = RuntimeError('verification interrupted')
+
+    def interrupted(data):
+        raise wrapper from asyncio.CancelledError()
+
+    with prepare_workload('ml_training', 3, 20, tmp_path, clock=Clock()) as run:
+        run.incumbent_artifact_path.write_bytes(b'1')
+        with pytest.raises(RuntimeError) as caught:
+            run.capture(witness(b'1', 1), interrupted)
+        assert caught.value is wrapper
 
 
 def test_capture_expiring_during_verification_is_not_accepted(tmp_path):

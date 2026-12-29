@@ -5,12 +5,15 @@ scorer. This is a data separation convention, not an execution sandbox.
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from math import fsum
 from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
+Grid = list[list[float]]
 FloatGrid = NDArray[np.float64]
 BLOCK = 4
 COARSE_SHAPE = (8, 8)
@@ -63,19 +66,23 @@ def _expand(coarse: FloatGrid) -> FloatGrid:
     return np.repeat(np.repeat(coarse, BLOCK, axis=0), BLOCK, axis=1)
 
 
-def generate_region(seed: int, *, terrain: Literal["flat", "varied"] = "varied") -> Region:
+def generate_region(seed: int, *, terrain: Literal["flat", "varied", "ridge"] = "varied") -> Region:
     """Generate an independent region using a local random generator.
 
     Flat terrain has constant elevation and block-constant precipitation.
-    Varied terrain adds an orographic anomaly to a random precipitation field;
+    Rolling hills and narrow ridges induce within-block orographic anomalies;
     coarse observations are always derived from the resulting fine truth.
     """
-    if terrain not in ("flat", "varied"):
-        raise ValueError("terrain must be 'flat' or 'varied'")
+    if terrain not in ("flat", "varied", "ridge"):
+        raise ValueError("terrain must be 'flat', 'varied' or 'ridge'")
     rng = np.random.default_rng(seed)
     base = rng.uniform(5.0, 15.0, size=COARSE_SHAPE)
     if terrain == "flat":
         elevation = np.full(FINE_SHAPE, 500.0)
+    elif terrain == "ridge":
+        y, x = np.indices(FINE_SHAPE)
+        crest = rng.uniform(10, 22) + 0.5 * (y - 16)
+        elevation = 300 + 1100 * np.exp(-0.5 * ((x - crest) / 1.5) ** 2)
     else:
         y, x = np.mgrid[0:32, 0:32]
         phase = rng.uniform(0, 2 * np.pi, size=2)
@@ -115,3 +122,24 @@ def score_prediction(prediction: object, region: Region) -> Scores:
     if not np.isfinite([rmse, extreme_error, baseline_error, skill]).all():
         raise ValueError("score must be finite")
     return Scores(rmse, skill)
+
+
+def score_downscaler(downscale: Callable[[Grid, Grid], Grid], regions: Sequence[Region]) -> Scores:
+    """Score a callable on independent copies of the inputs, weighting regions equally."""
+    if not regions:
+        raise ValueError("at least one region is required")
+    scores = []
+    for region in regions:
+        inputs = region.inputs
+        prediction = downscale(inputs.coarse.tolist(), inputs.elevation.tolist())
+        if not isinstance(prediction, list) or any(
+            not isinstance(row, list)
+            or any(isinstance(cell, bool) or not isinstance(cell, (float, int)) for cell in row)
+            for row in prediction
+        ):
+            raise ValueError("downscale must return a nested list of real numbers")
+        scores.append(score_prediction(prediction, region))
+    return Scores(
+        rmse=fsum(score.rmse for score in scores) / len(scores),
+        extreme_skill=fsum(score.extreme_skill for score in scores) / len(scores),
+    )

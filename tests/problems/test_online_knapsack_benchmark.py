@@ -1,8 +1,12 @@
 """Offline checks for the online knapsack simulator and exact oracle."""
 from itertools import combinations
+from pathlib import Path
 
 import pytest
 
+from libreevolve.cli_benchmarks import problem_source, scaffold_problem
+from libreevolve.core import evaluator as engine_evaluator
+from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.problems.benchmarks.online_knapsack import (
     MAX_CAPACITY,
     MAX_ITEMS,
@@ -11,6 +15,12 @@ from libreevolve.problems.benchmarks.online_knapsack import (
     offline_optimum,
     simulate,
 )
+from libreevolve.problems.examples.online_knapsack_adversarial import validate
+from libreevolve.problems.examples.online_knapsack_adversarial.held_out import validate_holdout
+from libreevolve.problems.loader import load_problem
+
+PROBLEM = "online_knapsack_adversarial"
+GREEDY = "def decide_accept(weight, value, remaining, capacity, step): return weight <= remaining"
 
 
 def brute_force(items, capacity):
@@ -102,3 +112,84 @@ def test_reservation_improves_on_greedy_for_increasing_density_traps():
     assert reserve_result.ratios == (0.625, 0.5625)
     assert reserve_result.worst_ratio > greedy_result.worst_ratio
     assert reserve_result.mean_ratio > greedy_result.mean_ratio
+
+
+def test_bundled_seed_improves_both_training_ratios() -> None:
+    prefix, ramp, _ = validate.training_streams()
+    assert ramp[:len(prefix)] == prefix
+    seed_code, = load_problem(problem_source(PROBLEM)).initial_programs
+    assert "EVOLVE-BLOCK-START" in seed_code
+    greedy = validate.evaluate(GREEDY)
+    seed = validate.evaluate(seed_code)
+    assert greedy == {
+        "is_valid": True,
+        "worst_ratio": 1 / 16,
+        "mean_ratio": pytest.approx((1 + 1 / 16 + 4 / 43) / 3),
+    }
+    assert seed == validate.evaluate(seed_code)
+    assert seed["is_valid"]
+    assert seed["worst_ratio"] == 11 / 32 > greedy["worst_ratio"]
+    assert seed["mean_ratio"] > greedy["mean_ratio"]
+
+
+def test_candidate_state_restarts_at_each_stream() -> None:
+    stateful = """
+next_step = 0
+def decide_accept(weight, value, remaining, capacity, step):
+    global next_step
+    assert step == next_step
+    next_step += 1
+    return weight <= remaining
+"""
+    assert validate.evaluate(stateful) == validate.evaluate(GREEDY)
+    assert validate_holdout.evaluate_holdout(stateful) == validate_holdout.evaluate_holdout(GREEDY)
+
+
+@pytest.mark.parametrize("invalid", [
+    "def decide_accept(*args): return True",  # accepts an item after capacity is exhausted
+    "def decide_accept(*args): return 1",  # truthy non-Bool
+    "def decide_accept(*args): raise SystemExit()",
+    "decide_accept = 0",
+    "def decide_accept(",
+])
+def test_both_splits_reject_infeasible_or_broken_policies(invalid: str) -> None:
+    expected = {"is_valid": False, "worst_ratio": 0.0, "mean_ratio": 0.0}
+    assert validate.evaluate(invalid) == expected
+    assert validate_holdout.evaluate_holdout(invalid) == expected
+
+
+def test_holdout_is_disjoint_and_training_does_not_use_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert set(validate.training_streams()).isdisjoint(validate_holdout.held_out_streams())
+    assert validate_holdout.evaluate_holdout(GREEDY)["worst_ratio"] == 1 / 10
+    assert validate.evaluate(GREEDY)["worst_ratio"] == 1 / 16
+
+    def unexpected_holdout() -> validate.Streams:
+        pytest.fail("training must not request the reporting streams")
+
+    monkeypatch.setattr(validate_holdout, "held_out_streams", unexpected_holdout)
+    assert validate.evaluate(GREEDY)["is_valid"]
+
+
+def test_scaffold_excludes_holdout_and_scores_seed_from_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Tests also run from an uninstalled checkout. Point the real validator
+    # subprocesses at this tree without changing the production environment policy.
+    checkout = Path(__file__).resolve().parents[2]
+    validator_env = engine_evaluator._validator_env
+    monkeypatch.setattr(engine_evaluator, "_validator_env", lambda allow: {
+        **validator_env(allow), "PYTHONPATH": str(checkout),
+    })
+    source = problem_source(PROBLEM)
+    assert load_problem(source).held_out is not None
+    scaffold = tmp_path / PROBLEM
+    assert scaffold_problem(PROBLEM, scaffold).seed_count == 1
+    assert not (scaffold / "held_out").exists()
+    problem = load_problem(scaffold)
+    assert problem.held_out is None
+    seed_code, = problem.initial_programs
+    metrics = validate.evaluate(seed_code)
+    result = CascadeEvaluator(problem, timeout_sec=15).evaluate(seed_code, None)
+    assert result.is_valid, (result.error, result.stderr)
+    assert result.metrics == metrics
+    assert result.fitness == metrics["worst_ratio"]

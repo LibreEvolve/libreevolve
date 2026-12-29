@@ -262,6 +262,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit per-seed rank hit-rate reports.",
     ),
     _scope(
+        "online_knapsack_adversarial",
+        "toy",
+        "synthetic_online_knapsack_control",
+        "Small fixed adversarial streams scored against an exact oracle, with a separate "
+        "reporting split and no live-run or comparison evidence.",
+        "Evaluate broader arrival families and record repeated-seed, equal-budget results.",
+    ),
+    _scope(
         "scheduling_vector_bp",
         "benchmark",
         "synthetic_scheduling_benchmark_candidate",

@@ -1,0 +1,11 @@
+Implement decide_accept(weight, value, remaining_capacity, total_capacity, step_idx).
+Each call reveals one item in an online 0/1 knapsack stream. The five arguments
+are integers. Step indices are zero-based and restart for each stream. Return
+True to accept irrevocably or False to reject. Returning True for an item that
+exceeds the remaining capacity invalidates the evaluation. Future items and the
+stream length are not policy inputs. Use only the information revealed so far.
+
+The score for a stream is accepted value divided by that stream's exact offline
+0/1 optimum. Maximize the worst competitive ratio across training streams. The
+mean competitive ratio is also reported. The training examples include streams
+that stop and streams where higher-density items arrive after low-density items.

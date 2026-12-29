@@ -321,7 +321,13 @@ offline tests and the "Available today" lists are updated.
   the search loop; callers must ensure descriptors come from training evidence.
 - Available today: standalone `population/mcgs.py` provides a code-state DAG,
   reference provenance and budget-scheduled UCB selection with path updates.
-  It is not connected to mutation execution, plugins or archive sampling.
+  It is not connected to mutation execution or archive sampling.
+  The optional `MCGSPlugin` observer runs before archive admission. Pass an
+  instance from `plugins/mcgs_plugin.py` to `evolve(plugins=[...])` in Python
+  to inspect its per-run, in-memory `graph`. For valid evaluations with hook
+  scores in [0, 1], it credits the program's lineage and records prompt-visible
+  inspirations as reference edges only. The observer has no registry entry and
+  does not change prompts or scores.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing

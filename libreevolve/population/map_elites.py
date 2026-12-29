@@ -782,17 +782,16 @@ class MAPElites:
         elif self._replacement_policy == "lexicographic":
             event.update(self._replace_lexicographic_cell(program, cell, descriptors))
         else:
-            if occ is None or _scalar_cell_candidate_wins(
+            replacement_reason = _scalar_cell_replacement_reason(
                 program, occ, self._parsimony_tiebreaker
-            ):
+            )
+            if replacement_reason is not None:
                 self._grid[cell] = program
                 self._cell_descriptors[cell] = dict(descriptors)
                 event["entered_cell"] = True
                 event["cell_replaced"] = occ is not None
             event["cell_replacement_reason"] = (
-                "scalar_selection_key_improved"
-                if event["entered_cell"]
-                else "not_improving_cell"
+                replacement_reason or "not_improving_cell"
             )
             event["cell_front_size"] = 1 if cell in self._grid else 0
         self._elite.append(program)
@@ -1091,6 +1090,8 @@ class MAPElites:
 
     def state_snapshot(self) -> dict:
         snapshot = self._base_state_snapshot()
+        if self._parsimony_tiebreaker:
+            snapshot["parsimony_tiebreaker"] = True
         if self._descriptor_bounds or self._fixed_descriptor_model:
             snapshot["fixed_descriptor_model"] = self._fixed_descriptor_model_record()
         if self._replacement_policy != "scalar":
@@ -1146,7 +1147,6 @@ class MAPElites:
             "perf_bounds": [self._perf_min, self._perf_max],
             "complexity_max_chars": self._complexity_max_chars,
             "descriptor_axes": list(self._descriptor_axes),
-            "parsimony_tiebreaker": self._parsimony_tiebreaker,
             "cells": [
                 {
                     "cell": list(cell),
@@ -1394,25 +1394,29 @@ def _selection_key(program: Program) -> tuple[float, float]:
     return (_selection_score(program), fitness)
 
 
-def _scalar_cell_candidate_wins(
+def _scalar_cell_replacement_reason(
     candidate: Program,
-    incumbent: Program,
+    incumbent: Program | None,
     parsimony_tiebreaker: bool,
-) -> bool:
+) -> str | None:
+    if incumbent is None:
+        return "scalar_selection_key_improved"
     candidate_key = _selection_key(candidate)
     incumbent_key = _selection_key(incumbent)
-    if candidate_key != incumbent_key:
-        return candidate_key > incumbent_key
-    if not parsimony_tiebreaker:
-        return False
+    if candidate_key > incumbent_key:
+        return "scalar_selection_key_improved"
+    if not parsimony_tiebreaker or candidate_key != incumbent_key:
+        return None
     candidate_size = measure_program_size(candidate)
     incumbent_size = measure_program_size(incumbent)
     if candidate_size is None or incumbent_size is None:
-        return False
-    return (candidate_size.ast_nodes, candidate_size.effective_lines) < (
+        return None
+    if (candidate_size.ast_nodes, candidate_size.effective_lines) < (
         incumbent_size.ast_nodes,
         incumbent_size.effective_lines,
-    )
+    ):
+        return "parsimony_tiebreaker"
+    return None
 
 
 def _json_finite_selection_score(program: Program) -> float | None:

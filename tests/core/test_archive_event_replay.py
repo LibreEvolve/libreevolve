@@ -157,10 +157,14 @@ def test_replay_run_dir_uses_persisted_manifest_evidence(tmp_path):
     # Without runtime evidence the replay is only diagnostic.
     assert engine.replay_run_dir(run_dir)["status"] == "diagnostic"
 
+    # Manifests saved before the parsimony option have no such island field.
+    state = db.archive_state_snapshot()
+    for island in state["archive_contents"]["islands"]:
+        island["archive"].pop("parsimony_tiebreaker", None)
     db.update_manifest_runtime(
         {
             "history": {
-                "archive_state": db.archive_state_snapshot(),
+                "archive_state": state,
                 "archive_admission_stream_commitment": db.admission_stream_commitment(),
             }
         }

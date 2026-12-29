@@ -679,13 +679,20 @@ def audit_fairness(
                     )
                 )
             seen.add(run.seed)
-            overruns = run.compute_usage.overruns(run.compute_budget)
-            if overruns:
+            violations = run.compute_usage.overruns(run.compute_budget)
+            if violations:
+                exceeded = [name for name in violations if not name.endswith("_unreported")]
+                unreported = [name for name in violations if name.endswith("_unreported")]
+                details = []
+                if exceeded:
+                    details.append(f"exceeded {', '.join(exceeded)}")
+                if unreported:
+                    details.append(f"unreported usage: {', '.join(unreported)}")
                 issues.append(
                     FairnessIssue(
                         BUDGET_OVERRUN,
                         "compute_usage",
-                        f"arm {arm!r} seed {run.seed} exceeded {', '.join(overruns)}",
+                        f"arm {arm!r} seed {run.seed} {'; '.join(details)}",
                     )
                 )
         if len(seen) < spec.min_replicates:

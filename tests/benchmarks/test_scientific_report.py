@@ -236,6 +236,30 @@ def test_budget_overrun_invalidates_comparison() -> None:
     details = " ".join(issue.detail for issue in report.issues)
     assert "llm_calls" in details
     assert "wall_clock_seconds_unreported" in details
+    assert "exceeded llm_calls; unreported usage: wall_clock_seconds_unreported" in details
+
+
+@pytest.mark.parametrize(
+    ("usage", "detail"),
+    [
+        (ComputeUsage(), "unreported usage: llm_calls_unreported, evaluations_unreported, wall_clock_seconds_unreported"),
+        (ComputeUsage(llm_calls=41, evaluations=41, wall_clock_seconds=601),
+         "exceeded llm_calls, evaluations, wall_clock_seconds"),
+        (ComputeUsage(llm_calls=41, evaluations=None, wall_clock_seconds=601),
+         "exceeded llm_calls, wall_clock_seconds; unreported usage: evaluations_unreported"),
+    ],
+)
+def test_budget_issue_distinguishes_missing_usage_from_overruns(
+    usage: ComputeUsage, detail: str
+) -> None:
+    runs = synthetic_runs()
+    runs[1] = dataclasses.replace(runs[1], compute_usage=usage)
+    report = build_scientific_report(runs, SPEC)
+    (issue,) = report.issues
+    assert issue.code == sr.BUDGET_OVERRUN
+    assert issue.detail == f"arm {runs[1].arm!r} seed {runs[1].seed} {detail}"
+    assert not report.valid
+    assert report.effect is None
 
 
 @pytest.mark.parametrize(

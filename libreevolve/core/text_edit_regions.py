@@ -221,7 +221,7 @@ def find_language_markers(text: str, grammar: CommentGrammar) -> list[LanguageMa
     if grammar.lexer == "python":
         raise ValueError("python markers are parsed by the candidate tokenizer")
     lines = split_text_lines(text)
-    states, final_state, ambiguous = _scan_line_states(lines, grammar.lexer)
+    states, final_state, ambiguous = _scan_line_states(text, lines, grammar.lexer)
     pattern = grammar.marker_pattern()
     markers: list[LanguageMarker] = []
     offset = 0
@@ -254,9 +254,11 @@ def _line_body(line: str) -> str:
     return line
 
 
-def _scan_line_states(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
+def _scan_line_states(
+    source: str, lines: list[str], lexer: str,
+) -> tuple[list[str], str, bool]:
     if lexer in {"c", "cpp", "rust", "verilog", "sql"}:
-        return _scan_c_like(lines, lexer)
+        return _scan_c_like(source, lines, lexer)
     if lexer == "yaml":
         return _scan_yaml(lines)
     if lexer == "markdown":
@@ -265,6 +267,14 @@ def _scan_line_states(lines: list[str], lexer: str) -> tuple[list[str], str, boo
 
 
 _CPP_RAW_STRING = re.compile(r'(?:u8|[uUL])?R"([^()\\ \t\v\f]{0,16})\(')
+# Match through line splices without removing characters from the physical source.
+# C++23 allows non-newline whitespace after the backslash.
+_CPP_SPLICE_SPACE = " \t\v\f"
+_CPP_SPLICE = rf"\\[{_CPP_SPLICE_SPACE}]*(?:\r\n?|\n)"
+_CPP_PP_NUMBER = re.compile(
+    rf"\.?[0-9](?:[eEpP](?:{_CPP_SPLICE})*[+-]|[\w.]"
+    rf"|'(?:{_CPP_SPLICE})*[A-Za-z_0-9]|{_CPP_SPLICE})*"
+)
 _RUST_RAW_STRING = re.compile(r'b?r(#*)"')
 _RUST_CHAR_LITERAL = re.compile(
     r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\r\n])'"
@@ -275,7 +285,31 @@ def _is_ident_char(char: str) -> bool:
     return char.isalnum() or char == "_"
 
 
-def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
+def _cpp_previous_logical_char(source: str, offset: int) -> str:
+    """Find the character before offset after removing preceding line splices."""
+    pos = offset
+    while pos:
+        end = pos
+        if source[pos - 1] == "\n":
+            pos -= 1
+            if pos and source[pos - 1] == "\r":
+                pos -= 1
+        elif source[pos - 1] == "\r":
+            pos -= 1
+        else:
+            break
+        while pos and source[pos - 1] in _CPP_SPLICE_SPACE:
+            pos -= 1
+        if not pos or source[pos - 1] != "\\":
+            pos = end
+            break
+        pos -= 1
+    return source[pos - 1] if pos else ""
+
+
+def _scan_c_like(
+    source: str, lines: list[str], lexer: str,
+) -> tuple[list[str], str, bool]:
     """Track block comments and string literals for C-family and SQL text.
 
     State is one of: ``None`` (code), ``("comment", depth)``,
@@ -290,13 +324,19 @@ def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
     states: list[str] = []
     state: tuple | None = None
     ambiguous = False
+    offset = number_end = 0
     for line in lines:
+        line_start = offset
+        offset += len(line)
         states.append(_public_state(state))
         body = _line_body(line)
+        tail = body.rstrip(_CPP_SPLICE_SPACE) if lexer == "cpp" else body
+        continued = tail.endswith("\\")
         if state is not None and state[0] == "line_comment":
-            state = ("line_comment",) if body.endswith("\\") else None
+            state = ("line_comment",) if continued else None
             continue
-        i = 0
+        # A preprocessing number may already cover part or all of this line.
+        i = max(0, number_end - line_start)
         n = len(body)
         while i < n:
             if state is not None and state[0] == "comment":
@@ -332,7 +372,7 @@ def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
                     i = end + len(terminator)
                 continue
             if body.startswith(line_comment, i):
-                if lexer in {"c", "cpp"} and body.endswith("\\"):
+                if lexer in {"c", "cpp"} and continued:
                     state = ("line_comment",)
                 break
             if body.startswith("/*", i):
@@ -346,6 +386,15 @@ def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
                     state = ("raw", ")" + raw.group(1) + '"')
                     i = raw.end()
                     continue
+                logical_previous = _cpp_previous_logical_char(source, line_start + i)
+                number = (
+                    _CPP_PP_NUMBER.match(source, line_start + i)
+                    if not _is_ident_char(logical_previous) else None
+                )
+                if number is not None:
+                    number_end = number.end()
+                    i = number_end - line_start
+                    continue
             if lexer == "rust" and not _is_ident_char(previous):
                 raw = _RUST_RAW_STRING.match(body, i)
                 if raw is not None:
@@ -353,6 +402,12 @@ def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
                     i = raw.end()
                     continue
             char = body[i]
+            if lexer == "verilog" and char == "\\":
+                # Comment punctuation can be part of an escaped identifier.
+                i += 1
+                while i < n and not body[i].isspace():
+                    i += 1
+                continue
             if lexer == "rust" and char == "'":
                 literal = _RUST_CHAR_LITERAL.match(body, i)
                 i = literal.end() if literal is not None else i + 1
@@ -361,7 +416,7 @@ def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
                 state = ("string", char)
             i += 1
         if state is not None and state[0] == "string" and not multiline_strings:
-            if not (escapes and body.endswith("\\")):
+            if not (escapes and continued):
                 state = None
     return states, _public_state(state), ambiguous
 

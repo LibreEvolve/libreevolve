@@ -267,7 +267,8 @@ def _parse_number(value: object, where: str) -> Fraction:
     if isinstance(value, numbers.Integral):
         return Fraction(int(value))
     if isinstance(value, Fraction):
-        return value
+        # Fraction can retain fixed-width NumPy integers that overflow during scaling.
+        return Fraction(int(value.numerator), int(value.denominator))
     if isinstance(value, numbers.Real):
         as_float = float(value)
         if not math.isfinite(as_float):
@@ -762,7 +763,8 @@ def verify_distance_ratio(
         if n is not None and (type(n) is not int or n < 2):
             raise _GeometryError("n must be an integer of at least 2")
         claim = _parse_claim(claimed_bound)
-        parsed = _parse_points(points, dimension, MAX_POLYGON_POINTS)
+        limit = MAX_POLYGON_POINTS if n is None else min(n, MAX_POLYGON_POINTS)
+        parsed = _parse_points(points, dimension, limit)
     except _GeometryError as exc:
         return result([str(exc)])
 

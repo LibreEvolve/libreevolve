@@ -226,9 +226,11 @@ offline tests and the "Available today" lists are updated.
 - Available today (offline only, not wired into the ensemble):
   `llm/model_mix.py` compares fixed fast/strong call allocations over shared
   fixture seeds and declared compute limits, reporting coverage of usage data.
-- Available today (standalone): `llm/response_schema.py` validates a bounded
-  schema subset and strictly parses JSON responses with content-free errors.
-  Provider requests, feedback parsing and retries do not yet use this contract.
+- Available today: `llm/response_schema.py` validates a bounded schema subset
+  and strictly parses JSON responses with content-free errors. `GeminiBackend`
+  can send the schema through Gemini's native JSON generation configuration and
+  validate extracted responses offline; feedback parsing and other provider
+  adapters do not yet use this contract. No live provider check is claimed.
 - Planned: a config-level custom-backend opt-in and integration of the
   fixed-call allocator from `llm/model_mix.py` into the ensemble.
   Provider SDKs stay out of the core dependencies.

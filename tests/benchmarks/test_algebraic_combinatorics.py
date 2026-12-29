@@ -1,9 +1,13 @@
-"""Offline examples and independent checks for small Bruhat intervals."""
+"""Offline examples and independent checks for Bruhat intervals and Rota bases."""
 
-from itertools import permutations
+from itertools import permutations, product
 
 import pytest
 
+from libreevolve.problems.benchmarks.algebraic_combinatorics.berczy import (
+    count_square_parities,
+    verify_rota_basis_exchange,
+)
 from libreevolve.problems.benchmarks.algebraic_combinatorics.bruhat import (
     WorkLimitExceeded,
     bruhat_leq,
@@ -95,3 +99,73 @@ def test_rank_order_against_subwords_in_s4():
         word = words[upper]
         below = {decode_word(4, [s for i, s in enumerate(word) if mask & (1 << i)]) for mask in range(1 << len(word))}
         assert {lower for lower in permutations(range(1, 5)) if bruhat_leq(lower, upper)} == below
+
+
+@pytest.mark.parametrize("n", [4, 6])
+def test_rota_cyclic_rearrangement_of_standard_bases(n):
+    # With identical standard bases, independent columns correspond exactly
+    # to the Latin-square column condition.
+    basis = [[int(i == j) for j in range(n)] for i in range(n)]
+    cyclic = [[(i + j) % n for j in range(n)] for i in range(n)]
+    assert count_square_parities([cyclic], n, 1) == (1, 0)
+    assert verify_rota_basis_exchange([basis] * n, cyclic)
+    cyclic[-1][-2], cyclic[-1][-1] = cyclic[-1][-1], cyclic[-1][-2]
+    assert not verify_rota_basis_exchange([basis] * n, cyclic)
+
+
+def test_rota_distinct_bases_against_cofactor_oracle():
+    def determinant(u, v, w):
+        return (
+            u[0] * (v[1] * w[2] - v[2] * w[1])
+            - u[1] * (v[0] * w[2] - v[2] * w[0])
+            + u[2] * (v[0] * w[1] - v[1] * w[0])
+        )
+
+    bases = (
+        ((0, 2, 0), (0, 0, 3), (-4, 1, 2)),
+        ((1, 0, 1), (0, 2, 0), (1, 0, 0)),
+        ((1, 0, 0), (0, 1, 0), (0, 0, 1)),
+    )
+    outcomes = set()
+    for witness in product(permutations(range(3)), repeat=3):
+        rows = [[basis[index] for index in order] for basis, order in zip(bases, witness)]
+        expected = all(determinant(*column) != 0 for column in zip(*rows))
+        outcomes.add(expected)
+        assert verify_rota_basis_exchange(bases, witness) is expected
+    assert outcomes == {True, False}
+
+
+def test_rota_exact_near_dependence_and_repeated_column_indices():
+    m = 2**100
+    # Determinant one despite the large, nearly equal coordinates.
+    u, v = (m, m - 1), (m + 1, m)
+    witness = ((0, 1), (0, 1))
+    assert verify_rota_basis_exchange(((u, v), (v, u)), witness)
+    # The first column is still independent, but the last is proportional.
+    second_basis = ((1, 0), (2 * (m + 1), 2 * m))
+    assert not verify_rota_basis_exchange(((u, v), second_basis), witness)
+
+
+@pytest.mark.parametrize("bad_row", [(0, 0), (0, 2), (-1, 0), (False, 1), (0, 1.0), (0,), None])
+def test_rota_requires_permutations(bad_row):
+    basis = ((1, 0), (0, 1))
+    with pytest.raises(ValueError):
+        verify_rota_basis_exchange([basis, basis], [(0, 1), bad_row])
+
+
+def test_rota_rejects_invalid_instances_even_if_columns_would_span():
+    basis = ((1, 0), (0, 1))
+    identity = ((0, 1), (0, 1))
+    for invalid in [
+        ((1, 1), (2, 2)),  # Both output columns span, but this row does not.
+        ((0, 1),),
+        ((0,), (1, 0)),
+        ((0, True), (1, 0)),
+        ((0, 1.0), (1, 0)),
+    ]:
+        with pytest.raises(ValueError):
+            verify_rota_basis_exchange((basis, invalid), identity)
+    with pytest.raises(ValueError):
+        verify_rota_basis_exchange([], [])
+    with pytest.raises(ValueError):
+        verify_rota_basis_exchange((basis, basis), identity[:1])

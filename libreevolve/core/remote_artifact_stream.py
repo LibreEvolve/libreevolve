@@ -1,9 +1,10 @@
-"""Offline, bounded description of the exact bytes in a workspace tree.
+"""Bounded workspace manifests and an offline, in-memory chunk transfer.
 
-The manifest describes chunks; it does not store, fetch, or verify their data.
-A consumer must verify chunk and file digests when it receives the bytes.
+The manifest describes chunks. The loopback store verifies their data before
+returning a reconstructed tree; it provides no transport or execution.
 """
 
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
@@ -109,6 +110,14 @@ class WorkspaceBlobManifest:
                    max_files: int = DEFAULT_MAX_FILES,
                    max_bytes: int = DEFAULT_MAX_BYTES,
                    max_chunks: int = DEFAULT_MAX_CHUNKS) -> "WorkspaceBlobManifest":
+        manifest, _ = cls._prepare(files, chunk_size, max_files, max_bytes, max_chunks)
+        return manifest
+
+    @classmethod
+    def _prepare(cls, files: Mapping[str, str | bytes | bytearray], chunk_size: int,
+                 max_files: int, max_bytes: int,
+                 max_chunks: int) -> tuple["WorkspaceBlobManifest", dict[str, bytes]]:
+        """Retain the same bounded snapshot for hashing and delta uploads."""
         _limits(max_files, max_bytes, max_chunks)
         _integer(chunk_size, "chunk_size", 1)
         if not isinstance(files, Mapping) or len(files) > max_files:
@@ -135,8 +144,8 @@ class WorkspaceBlobManifest:
             entries.append(_File(path, len(data), hashlib.sha256(data).hexdigest(),
                                  tuple(hashlib.sha256(data[i:i + chunk_size]).hexdigest()
                                        for i in range(0, len(data), chunk_size))))
-        return cls(chunk_size, tuple(entries), total, chunks,
-                   tree_sha256_from_digests({entry.path: entry.sha256 for entry in entries}))
+        tree = tree_sha256_from_digests({entry.path: entry.sha256 for entry in entries})
+        return cls(chunk_size, tuple(entries), total, chunks, tree), normalized
 
     def to_dict(self) -> dict:
         return {"schema": SCHEMA, "chunk_size": self.chunk_size,
@@ -215,3 +224,146 @@ class WorkspaceBlobManifest:
                 or tree_sha256_from_digests({f.path: f.sha256 for f in entries}) != tree):
             raise ValueError("inconsistent manifest")
         return cls(chunk_size, tuple(entries), total, count, tree)
+
+
+@dataclass(frozen=True)
+class NegotiateBlobsRequest:
+    manifest: WorkspaceBlobManifest
+
+
+@dataclass(frozen=True)
+class MissingChunksResponse:
+    """Distinct missing digests in first-reference order."""
+
+    missing_chunks: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ArtifactStreamResult:
+    """Verified files and payload accounting, excluding manifest metadata.
+
+    bytes_saved includes both cache hits and repeated references within a tree.
+    """
+
+    files: dict[str, bytes]
+    tree_sha256: str
+    uploaded_chunks: tuple[str, ...]
+    bytes_sent: int
+    bytes_saved: int
+
+
+def _checked_manifest(request: NegotiateBlobsRequest) -> WorkspaceBlobManifest:
+    # A directly constructed dataclass may not have passed the strict reader.
+    # Bound the containers before to_dict() copies any of their contents.
+    if type(request) is not NegotiateBlobsRequest or type(request.manifest) is not WorkspaceBlobManifest:
+        raise ValueError("invalid negotiation request")
+    manifest = request.manifest
+    if type(manifest.files) is not tuple or len(manifest.files) > DEFAULT_MAX_FILES:
+        raise ValueError("invalid manifest files")
+    count = 0
+    for entry in manifest.files:
+        if type(entry) is not _File or type(entry.chunks) is not tuple:
+            raise ValueError("invalid manifest entry")
+        count += len(entry.chunks)
+        if count > DEFAULT_MAX_CHUNKS:
+            raise ValueError("manifest exceeds chunk limit")
+    return WorkspaceBlobManifest.from_dict(manifest.to_dict())
+
+
+class ArtifactStreamStore:
+    """Single-threaded loopback store with a byte- and entry-bounded LRU.
+
+    Each transfer is separately bounded by the default manifest limits. The
+    tree need not fit in the cache. Only successful uploads change recency.
+    """
+
+    def __init__(self, *, max_cache_bytes: int = DEFAULT_MAX_BYTES,
+                 max_cache_chunks: int = DEFAULT_MAX_CHUNKS) -> None:
+        self._max_bytes = _integer(max_cache_bytes, "max_cache_bytes")
+        self._max_chunks = _integer(max_cache_chunks, "max_cache_chunks")
+        self._cache: OrderedDict[str, bytes] = OrderedDict()
+        self._cache_bytes = 0
+
+    @property
+    def cache_bytes(self) -> int:
+        return self._cache_bytes
+
+    @property
+    def cache_chunks(self) -> int:
+        return len(self._cache)
+
+    def _missing(self, manifest: WorkspaceBlobManifest) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(ref for entry in manifest.files for ref in entry.chunks
+                                   if ref not in self._cache))
+
+    def negotiate(self, request: NegotiateBlobsRequest) -> MissingChunksResponse:
+        return MissingChunksResponse(self._missing(_checked_manifest(request)))
+
+    def transfer(self, files: Mapping[str, str | bytes | bytearray], *,
+                 chunk_size: int = DEFAULT_CHUNK_SIZE) -> ArtifactStreamResult:
+        """Negotiate and send only the missing payloads from one snapshot."""
+        manifest, snapshot = WorkspaceBlobManifest._prepare(
+            files, chunk_size, DEFAULT_MAX_FILES, DEFAULT_MAX_BYTES, DEFAULT_MAX_CHUNKS
+        )
+        request = NegotiateBlobsRequest(manifest)
+        missing = set(self.negotiate(request).missing_chunks)
+        chunks = {}
+        for entry in manifest.files:
+            for index, ref in enumerate(entry.chunks):
+                if ref in missing:
+                    start = index * chunk_size
+                    chunks[ref] = snapshot[entry.path][start:start + chunk_size]
+                    missing.remove(ref)
+        return self.upload(request, chunks)
+
+    def upload(self, request: NegotiateBlobsRequest, chunks: dict[str, bytes]) -> ArtifactStreamResult:
+        """Accept exactly the current delta, or fail without updating the cache."""
+        manifest = _checked_manifest(request)
+        missing = self._missing(manifest)
+        if not _has_fields(chunks, set(missing)):
+            raise ValueError("upload must contain exactly the missing chunks")
+
+        # Keep the working set separate from the LRU: a new chunk may evict
+        # a hit needed later in this same tree. Verify cached payloads too.
+        verified: dict[str, bytes] = {}
+        files = {}
+        digests = {}
+        for entry in manifest.files:
+            for index, ref in enumerate(entry.chunks):
+                if ref in verified:
+                    continue
+                data = chunks[ref] if ref in chunks else self._cache[ref]
+                length = min(manifest.chunk_size, entry.size - index * manifest.chunk_size)
+                if type(data) is not bytes or len(data) != length:
+                    raise ValueError("invalid chunk type or size")
+                if hashlib.sha256(data).hexdigest() != ref:
+                    raise ValueError("chunk digest mismatch")
+                verified[ref] = data
+            content = b"".join(verified[ref] for ref in entry.chunks)
+            digest = hashlib.sha256(content).hexdigest()
+            if digest != entry.sha256:
+                raise ValueError("file digest mismatch")
+            files[entry.path] = content
+            digests[entry.path] = digest
+        tree = tree_sha256_from_digests(digests)
+        if tree != manifest.tree_sha256:
+            raise ValueError("workspace tree digest mismatch")
+
+        for entry in manifest.files:
+            for ref in entry.chunks:
+                self._remember(ref, verified[ref])
+        sent = sum(len(verified[ref]) for ref in missing)
+        return ArtifactStreamResult(files, tree, missing, sent, manifest.total_bytes - sent)
+
+    def _remember(self, ref: str, data: bytes) -> None:
+        if ref in self._cache:
+            self._cache.move_to_end(ref)
+            return
+        if not self._max_chunks or len(data) > self._max_bytes:
+            return
+        while (len(self._cache) >= self._max_chunks
+               or self._cache_bytes + len(data) > self._max_bytes):
+            _, evicted = self._cache.popitem(last=False)
+            self._cache_bytes -= len(evicted)
+        self._cache[ref] = data
+        self._cache_bytes += len(data)

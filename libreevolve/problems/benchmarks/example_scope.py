@@ -244,6 +244,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Record repeated-seed, equal-budget runs with independent verification.",
     ),
     _scope(
+        "latin_squares_mols",
+        "toy",
+        "exact_latin_square_control",
+        "Public Latin square constructions at four orders with exact pair counts; "
+        "the seed is not orthogonal at order 10. No discovery result is claimed.",
+        "Add independent held-out cases and repeated-seed verification artifacts.",
+    ),
+    _scope(
         "matrix_4x4_complex",
         "benchmark",
         "tensor_decomposition_benchmark_candidate",
@@ -295,6 +303,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "contract whose status is runnable_contract_not_certified.",
         "Record repeated-seed runs with fixed evaluator, model and budget.",
         "Emit hardening reports and certification artifacts.",
+    ),
+    _scope(
+        "symbolic_regression",
+        "toy",
+        "expression_accuracy_simplicity_control",
+        "A single small polynomial fit with separate extrapolation samples tests "
+        "the accuracy versus expression size tradeoff, not scientific discovery.",
+        "Use a broader target family and independently verify repeated equal-budget runs.",
     ),
     _scope(
         "workspace_math",

@@ -586,6 +586,9 @@ def _run_grader(
     llm_call: dict | None = None
     parsed: ParsedFeedback | None = None
     failure: Exception | None = None
+    # A role limit can reject generate() before it replaces last_call. Compare
+    # against the start of this grade so a blocked retry keeps its own earlier dispatch.
+    call_before_grading = _last_llm_call(llm)
     for attempt in range(grader.failure_retries + 1):
         attempt_started = time.perf_counter()
         response, backend_idx = "", None
@@ -603,6 +606,8 @@ def _run_grader(
             parsed = None
             failure = exc
             llm_call = _last_llm_call(llm)
+            if llm_call == call_before_grading:
+                llm_call = None
             attempt_record = {
                 "attempt": attempt,
                 "exception": exc.__class__.__name__,

@@ -309,6 +309,16 @@ def test_plugin_roadmap_preserves_diagnostics_and_standalone_tools():
     assert "no registry activation" in available
 
 
+def test_plugin_roadmap_describes_offline_retained_parent_selector():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    entries = plugins.split("- Planned:", 1)[0].split("\n- Available today:")
+    entry = next((" ".join(item.split()) for item in entries if "`ParentSelector`" in item), "")
+    for detail in ("ttt_discover_parents.py", "offline", "caller-supplied", "eligible retained",
+                   "public offspring rewards", "runtime sampling", "archive integration"):
+        assert detail in entry
+
+
 def test_shard_simulator_roadmap_distinguishes_planned_work():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entry = next(
@@ -420,8 +430,12 @@ def test_roadmap_lists_standalone_benchmark_tools():
 
     assert (
         "standalone MOLS verifier checks Latin squares and pairwise orthogonality "
-        "exactly and reports pair coverage. A bundled MOLS task is still planned."
+        "exactly and reports pair coverage."
     ) in " ".join(section.split())
+    available = section.split("- Planned:", 1)[0]
+    assert "`latin_squares_mols`" in available
+    assert "orders 4, 5, 7 and 10" in " ".join(available.split())
+    assert "A bundled MOLS task is still planned" not in section
 
     entries = [" ".join(item.split()) for item in section.split("\n- Available today: ")[1:]]
 
@@ -672,7 +686,8 @@ def test_roadmap_distinguishes_offline_comparisons_from_held_out_results():
     ]
     for tool, scope in (
         ("`llm/model_mix.py`", "shared fixture seeds and declared compute limits"),
-        ("`problems/benchmarks/marl_coordination.py`", "does not implement grid worlds or held-out evaluation"),
+        ("`problems/benchmarks/marl_coordination.py`", "does not include held-out evaluation"),
+        ("`problems/benchmarks/marl_grid_coordination.py`", "held-out evaluation remain planned"),
         ("`tools/benchmark_bundle.py`", "separating held-out scores and effects from run identities"),
     ):
         assert any(tool in entry and scope in entry for entry in entries), tool
@@ -740,11 +755,11 @@ def test_population_roadmap_lists_standalone_tools():
     graph = entry("mcgs")
     assert len({illumination, monitor, ast, lexicase, novelty, graph}) == 6
     assert "Island sampling and persistent events are not connected" in " ".join(monitor.split())
-    assert "AST structural descriptor" in ast and "not connected" in ast
+    assert "map_elites_descriptor_mode: ast_structural" in ast and "missing_fixed_descriptor" in ast
     assert "does not change the archive" in illumination and "not wired" in illumination
     assert "epsilon-lexicase selection" in lexicase
     assert "not yet wired into parent selection" in lexicase
-    assert "training evidence" in novelty and "not wired" in novelty
+    assert "training evidence" in novelty and "AST novelty sampling" in novelty
     graph_scope = " ".join(graph.split())
     assert "standalone `population/mcgs.py`" in graph_scope
     assert "not connected to mutation execution or archive sampling" in graph_scope
@@ -1031,8 +1046,15 @@ def test_ensemble_roadmap_distinguishes_routing_replay_and_gemini_limits():
     assert "offline only" in available and "`llm/model_mix.py`" in available
     assert "`api_key_env`" in available and "Config currently rejects" in available
     assert "fixed-call allocator" in planned
-    assert "`llm/response_schema.py`" in available
-    assert "Provider requests, feedback parsing and retries do not yet use this contract." in available
+    schema = next(
+        " ".join(entry.split()) for entry in available.split("\n- ")
+        if "`llm/response_schema.py`" in entry
+    )
+    assert "Ollama" in schema and "`response_json_schema`" in schema
+    assert "`generate`" in schema and "`generate_cancellable`" in schema
+    assert "`format`" in schema and "offline" in schema
+    assert "Other providers, ensemble configuration and feedback parsing" in schema
+    assert "does not retry schema failures" in schema
 
 
 def test_roadmap_keeps_standalone_benchmarks_after_merge():
@@ -1162,7 +1184,7 @@ def test_roadmap_keeps_advisor_and_ttt_selector_after_merge():
     assert "model-update-contract.md" in available
 
 
-def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():
+def test_math_roadmap_preserves_coordination_simulators_and_witness_export_limits():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
     available = section.split("- Planned:", 1)[0]
@@ -1172,12 +1194,17 @@ def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():
         if item.startswith("Available today: `")
     }
     game = entries["problems/benchmarks/marl_coordination.py"]
+    grid = entries["problems/benchmarks/marl_grid_coordination.py"]
     results = entries["problems/benchmarks/matrix_results.py"]
     witness = entries["tools.witness_export.export_witness"]
     assert "local seeded randomness" in game
     assert "mean team reward and cumulative external regret" in game
     assert "not registered as a benchmark" in game
-    assert "grid worlds or held-out evaluation" in game
+    assert "does not include held-out evaluation" in game
+    assert "local observations" in grid
+    assert "simultaneous movement" in grid
+    assert "mean team reward" in grid
+    assert "Benchmark registration and held-out evaluation remain planned." in grid
     assert "near-integrality diagnostics" in results
     assert "Approximate diagnostics do not certify a scheme" in results
     assert "standalone exact verifier bundle" in witness
@@ -1262,3 +1289,15 @@ def test_roadmap_keeps_gym_and_symbolic_regression_as_separate_entries():
     assert "injected trusted verifier" in gym[0]
     assert "negative RMSE and inverse node count" in symbolic[0]
     assert "training and holdout splits" in symbolic[0]
+
+
+def test_roadmap_distinguishes_reward_diagnosis_from_promotion():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    entry, = (item for item in roadmap.split("\n- ") if "adaptive_reward_shaping.py" in item)
+    entry = " ".join(entry.split())
+    assert entry.startswith("Available today:")
+    assert "injected offline critic" in entry
+    assert "synthetic summary" in entry
+    assert "inert reward term" in entry
+    assert "promote_diagnosis()" in entry
+    assert "requires explicit paired evidence" in entry

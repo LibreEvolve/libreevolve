@@ -85,6 +85,15 @@ def replace_arm(runs: list[ArmRunRecord], arm: str, **changes: object) -> list[A
     return [dataclasses.replace(run, **changes) if run.arm == arm else run for run in runs]
 
 
+def count_budget_records(budget: ComputeBudget) -> list[dict[str, object]]:
+    return [
+        dataclasses.replace(
+            run, compute_budget=budget, compute_usage=ComputeUsage(llm_calls=5, evaluations=5)
+        ).to_record()
+        for run in synthetic_runs()
+    ]
+
+
 # Fair comparisons -----------------------------------------------------------
 
 
@@ -153,6 +162,23 @@ def test_runs_of_other_arms_are_ignored() -> None:
     assert build_scientific_report(runs, SPEC).valid
 
 
+@pytest.mark.parametrize(
+    "usage",
+    [{"llm_calls": 5, "evaluations": 0}, {"evaluations": 5}],
+    ids=["explicit-zero", "unbounded-count-omitted"],
+)
+def test_count_budget_accepts_reported_usage(usage: dict[str, int]) -> None:
+    records = count_budget_records(ComputeBudget(evaluations=5))
+    records[1]["compute_usage"] = usage
+    runs = [ArmRunRecord.from_record(record) for record in json.loads(json.dumps(records))]
+
+    assert build_scientific_report(runs, SPEC).valid
+    round_trip = ArmRunRecord.from_record(json.loads(json.dumps(runs[1].to_record())))
+    assert round_trip.compute_usage == runs[1].compute_usage == ComputeUsage(
+        llm_calls=usage.get("llm_calls"), evaluations=usage["evaluations"]
+    )
+
+
 # Refusals -------------------------------------------------------------------
 
 
@@ -210,6 +236,70 @@ def test_budget_overrun_invalidates_comparison() -> None:
     details = " ".join(issue.detail for issue in report.issues)
     assert "llm_calls" in details
     assert "wall_clock_seconds_unreported" in details
+    assert "exceeded llm_calls; unreported usage: wall_clock_seconds_unreported" in details
+
+
+@pytest.mark.parametrize(
+    ("usage", "detail"),
+    [
+        (ComputeUsage(), "unreported usage: llm_calls_unreported, evaluations_unreported, wall_clock_seconds_unreported"),
+        (ComputeUsage(llm_calls=41, evaluations=41, wall_clock_seconds=601),
+         "exceeded llm_calls, evaluations, wall_clock_seconds"),
+        (ComputeUsage(llm_calls=41, evaluations=None, wall_clock_seconds=601),
+         "exceeded llm_calls, wall_clock_seconds; unreported usage: evaluations_unreported"),
+    ],
+)
+def test_budget_issue_distinguishes_missing_usage_from_overruns(
+    usage: ComputeUsage, detail: str
+) -> None:
+    runs = synthetic_runs()
+    runs[1] = dataclasses.replace(runs[1], compute_usage=usage)
+    report = build_scientific_report(runs, SPEC)
+    (issue,) = report.issues
+    assert issue.code == sr.BUDGET_OVERRUN
+    assert issue.detail == f"arm {runs[1].arm!r} seed {runs[1].seed} {detail}"
+    assert not report.valid
+    assert report.effect is None
+
+
+@pytest.mark.parametrize(
+    ("budget", "usage", "reason"),
+    [
+        (ComputeBudget(evaluations=5), None, "evaluations_unreported"),
+        (ComputeBudget(evaluations=5), {"llm_calls": 5}, "evaluations_unreported"),
+        (ComputeBudget(llm_calls=5, evaluations=5), {"evaluations": 5}, "llm_calls_unreported"),
+        (ComputeBudget(evaluations=5), {"llm_calls": 5, "evaluations": 6}, "evaluations"),
+    ],
+    ids=["missing-usage", "missing-evaluations", "missing-llm-calls", "reported-overrun"],
+)
+def test_count_budget_refuses_missing_or_excess_usage(
+    budget: ComputeBudget, usage: dict[str, int] | None, reason: str
+) -> None:
+    records = count_budget_records(budget)
+    if usage is None:
+        del records[1]["compute_usage"]
+    else:
+        records[1]["compute_usage"] = usage
+    runs = [ArmRunRecord.from_record(record) for record in json.loads(json.dumps(records))]
+
+    report = build_scientific_report(runs, SPEC)
+    assert not report.valid
+    (issue,) = report.issues
+    assert issue.code == sr.BUDGET_OVERRUN
+    assert issue.field == "compute_usage"
+    assert reason in issue.detail.split()
+    assert report.effect is None
+    assert report.baseline_variability is None
+    assert report.treatment_variability is None
+
+    run = runs[1]
+    round_trip = ArmRunRecord.from_record(json.loads(json.dumps(run.to_record())))
+    reported = usage or {}
+    assert round_trip.compute_usage == run.compute_usage == ComputeUsage(
+        llm_calls=reported.get("llm_calls"), evaluations=reported.get("evaluations")
+    )
+    runs[1] = round_trip
+    assert build_scientific_report(runs, SPEC) == report
 
 
 def test_inconsistent_values_within_an_arm_are_refused() -> None:

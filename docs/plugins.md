@@ -148,13 +148,19 @@ implement the control probes; the plugin does not send candidate or held-out
 material to them. Callbacks are trusted code, not a sandbox.
 
 The hook bounds the number of proposals processed per evaluation and the length
-of each case and hint. Metadata contains only counts, coverage (paired cases
-divided by all proposed cases, including rejected and excess cases), and mean
-paired hinted-minus-unhinted pseudo-label difference. An empty denominator
-produces a null difference and zero coverage. Counts reset at run start.
-Controls detect obvious constant or inconsistent labels but cannot establish
-that pseudo-labels are correct. The plugin returns the evaluator score unchanged,
-retains no raw responses or cases, and performs no model requests or training.
+of each case and hint. For each evaluation, only complete, valid `case` pairs
+count toward non-triviality. If their labels across both hint conditions are
+all true or all false, the hook rejects each such pair as `trivial_batch`.
+Scripted controls and previous evaluations do not count. A mixed batch keeps
+all valid pairs, including those where the hint had no effect.
+
+Metadata contains only counts, coverage (paired cases divided by all proposed
+cases, including rejected and excess cases), and `hint_delta` (the mean of
+hinted minus unhinted pseudo-labels across accepted pairs). With no accepted
+pairs, `hint_delta` is null and coverage is zero. Counts reset at run start.
+Neither the controls nor the batch check establishes that pseudo-labels are
+correct. The plugin returns the evaluator score unchanged, retains no raw
+responses or cases, and performs no model requests or training.
 
 ## Third-party plugins
 

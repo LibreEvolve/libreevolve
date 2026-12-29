@@ -658,6 +658,10 @@ offline tests and the "Available today" lists are updated.
   and entropic reward weighting helper (`libreevolve/plugins/ttt_discover.py`).
   These helpers do not register a plugin, alter default sampling, train a model,
   or use held-out evaluation.
+- Available today: the offline `ParentSelector`
+  (`libreevolve/plugins/ttt_discover_parents.py`) selects among caller-supplied
+  eligible retained Programs and tracks public offspring rewards per parent.
+  It has no runtime sampling or archive integration.
 - Available today: a declaration-only
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style

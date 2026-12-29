@@ -309,6 +309,16 @@ def test_plugin_roadmap_preserves_diagnostics_and_standalone_tools():
     assert "no registry activation" in available
 
 
+def test_plugin_roadmap_describes_offline_retained_parent_selector():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    entries = plugins.split("- Planned:", 1)[0].split("\n- Available today:")
+    entry = next((" ".join(item.split()) for item in entries if "`ParentSelector`" in item), "")
+    for detail in ("ttt_discover_parents.py", "offline", "caller-supplied", "eligible retained",
+                   "public offspring rewards", "runtime sampling", "archive integration"):
+        assert detail in entry
+
+
 def test_shard_simulator_roadmap_distinguishes_planned_work():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entry = next(

@@ -24,6 +24,25 @@ class Convolution:
     integral_square: Fraction
 
 
+@dataclass(frozen=True)
+class SignedC3Comparison:
+    earlier: Fraction
+    corrected: Fraction
+    earlier_indices: tuple[int, ...]
+    corrected_indices: tuple[int, ...]
+
+
+def _rational_heights(heights: Sequence[Rational]) -> tuple[Fraction, ...]:
+    if not isinstance(heights, Sequence):
+        raise TypeError("heights must be a sequence")
+    if not 1 <= len(heights) <= MAX_INTERVALS:
+        raise ValueError("invalid number of intervals")
+    if any(isinstance(h, bool) or not isinstance(h, Rational) for h in heights):
+        raise TypeError("heights must be rational numbers")
+    # Rational components can be fixed-width integers, so normalize them first.
+    return tuple(Fraction(int(h.numerator), int(h.denominator)) for h in heights)
+
+
 def self_convolution(
     heights: Sequence[Rational], *, allow_negative: bool = False
 ) -> Convolution:
@@ -35,15 +54,8 @@ def self_convolution(
     """
     if type(allow_negative) is not bool:
         raise TypeError("allow_negative must be a bool")
-    if not isinstance(heights, Sequence):
-        raise TypeError("heights must be a sequence")
-    n = len(heights)
-    if not 1 <= n <= MAX_INTERVALS:
-        raise ValueError("invalid number of intervals")
-    if any(isinstance(h, bool) or not isinstance(h, Rational) for h in heights):
-        raise TypeError("heights must be rational numbers")
-    # Rational components can be fixed-width integers, so normalize them first.
-    values = tuple(Fraction(int(h.numerator), int(h.denominator)) for h in heights)
+    values = _rational_heights(heights)
+    n = len(values)
     if not allow_negative and any(h < 0 for h in values):
         raise ValueError("negative heights require allow_negative=True")
     width = Fraction(1, 2 * n)
@@ -73,4 +85,30 @@ def self_convolution(
     return Convolution(
         knots, minimum, maximum, max(abs(minimum), abs(maximum)),
         integral_abs, integral_square,
+    )
+
+
+def compare_signed_c3(heights: Sequence[Rational]) -> SignedC3Comparison:
+    """Compare both signed C3 conventions on one unit-integral convolution.
+
+    ThetaEvolve describes the earlier quantity as the absolute value of the
+    maximum sample. The corrected quantity is the maximum absolute sample.
+    Indices count the interior samples from zero in increasing knot order.
+    """
+    values = _rational_heights(heights)
+    total = sum(values, Fraction(0))
+    if total == 0:
+        raise ValueError("signed C3 is undefined without a nonzero sum of heights")
+
+    scale = 2 * len(values) / total
+    normalized = tuple(height * scale for height in values)
+    convolution = self_convolution(normalized, allow_negative=True)
+    samples = tuple(y for _, y in convolution.knots[1:-1])
+    signed_maximum = max(samples)
+    corrected = max(map(abs, samples))
+    return SignedC3Comparison(
+        earlier=abs(signed_maximum),
+        corrected=corrected,
+        earlier_indices=tuple(i for i, y in enumerate(samples) if y == signed_maximum),
+        corrected_indices=tuple(i for i, y in enumerate(samples) if abs(y) == corrected),
     )

@@ -129,6 +129,8 @@ def test_supplied_cascade_counts_must_be_a_coherent_completed_pair(valid_run, co
     cascade = next(item for item in rows if item["id"] == best_id)["evaluation"][
         "metadata"
     ]["cascade_exit"]
+    cascade.pop("configured_stages_planned", None)
+    cascade.pop("configured_stages_run", None)
     cascade.update(counts)
 
     with pytest.raises(ValidatorBoundaryBindingError) as caught:

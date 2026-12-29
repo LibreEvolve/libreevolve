@@ -1,17 +1,18 @@
-"""Internal, planning-only policy for matched meta-harness candidates.
+"""Internal matched meta-harness planning and offline fixture comparison.
 
-This module does not execute trials or select a winner. Task identities are
-opaque, caller-supplied strings and must identify the underlying task across
-both partitions, not merely its display name.
+Task identities are opaque, caller-supplied strings and must identify the
+underlying task across both partitions, not merely its display name.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+import math
+from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from libreevolve.core.config import Config
 from libreevolve.tools.ablation_runner import FORBIDDEN_ARM_KEYS
@@ -109,13 +110,16 @@ def _task_ids(values: Sequence[str], label: str) -> tuple[str, ...]:
     if (not result or any(not isinstance(item, str) or not item or item != item.strip()
                           for item in result) or len(set(result)) != len(result)):
         raise ValueError(f'{label} must contain distinct nonempty task identities')
+    for task in result:
+        # Surrogate pairs could otherwise alias another task after JSON encoding.
+        task.encode('utf-8')
     return result
 
 
 def prepare_candidates(candidates: Sequence[HarnessCandidate], *, base_config: Mapping[str, Any],
                        training_tasks: Sequence[str], held_out_tasks: Sequence[str],
-                       seeds: Sequence[int]) -> CandidatePlan:
-    """Validate all candidates and build the complete matched training schedule."""
+                       seeds: Sequence[int], max_trials: int | None = None) -> CandidatePlan:
+    """Plan training, reserving room for winner testing if a limit is supplied."""
     if not isinstance(candidates, Sequence) or not candidates or any(
             type(c) is not HarnessCandidate for c in candidates):
         raise ValueError('candidates must be a nonempty sequence of HarnessCandidate')
@@ -130,10 +134,23 @@ def prepare_candidates(candidates: Sequence[HarnessCandidate], *, base_config: M
             or any(type(seed) is not int for seed in seeds) or len(set(seeds)) != len(seeds)):
         raise ValueError('seeds must be distinct integers')
     seeds = tuple(seeds)
+    if max_trials is not None:
+        required = (len(candidates) * len(train) + len(held)) * len(seeds)
+        if type(max_trials) is not int or required > max_trials:
+            raise ValueError('max_trials must cover training and winner evaluation')
+    schedule = _schedule(candidates, _snapshot(base_config), train, seeds)
+    return CandidatePlan(candidates, train, held, seeds, schedule)
+
+
+def _snapshot(base_config: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(base_config, Mapping):
         raise ValueError('base_config must be a mapping')
     # JSON snapshot detaches all nested inputs, and rejects nonportable objects.
-    base = json.loads(_canonical(dict(base_config)))
+    return json.loads(_canonical(dict(base_config)))
+
+
+def _schedule(candidates: Sequence[HarnessCandidate], base: Mapping[str, Any],
+              tasks: Sequence[str], seeds: Sequence[int]) -> tuple[ScheduledEvaluation, ...]:
     base_validated = Config(**base)
     schedule = []
     for candidate in candidates:
@@ -141,7 +158,7 @@ def prepare_candidates(candidates: Sequence[HarnessCandidate], *, base_config: M
         values.update(candidate.config_overrides)
         values.update(candidate.mutation_policy)
         values['prompt_variants'] = [candidate.prompt_template]
-        for task in train:
+        for task in tasks:
             for seed in seeds:
                 # Hash opaque task identities instead of placing them in paths.
                 # A generated base ID namespaces independently prepared plans.
@@ -152,4 +169,94 @@ def prepare_candidates(candidates: Sequence[HarnessCandidate], *, base_config: M
                 Config(**run_values)
                 schedule.append(ScheduledEvaluation(candidate.identity, task, seed,
                                                     _canonical(run_values)))
-    return CandidatePlan(candidates, train, held, seeds, tuple(schedule))
+    return tuple(schedule)
+
+
+@dataclass(frozen=True)
+class TrialResult:
+    """One completed offline trial, with fixture-reported spend."""
+
+    score: float
+    llm_calls: int
+    evaluations: int
+
+    def __post_init__(self) -> None:
+        try:
+            finite = type(self.score) in (int, float) and math.isfinite(self.score)
+        except OverflowError:
+            finite = False
+        if not finite:
+            raise ValueError('trial score must be a finite number')
+        if any(type(n) is not int or n < 0 for n in (self.llm_calls, self.evaluations)):
+            raise ValueError('trial usage must be nonnegative integers')
+
+
+def run_meta_harness(candidates: Sequence[HarnessCandidate], *, base_config: Mapping[str, Any],
+                     training_tasks: Sequence[str], held_out_tasks: Sequence[str],
+                     seeds: Sequence[int], evaluate: Callable[[ScheduledEvaluation], TrialResult],
+                     output_dir: Path, max_trials: int = 256) -> dict[str, Any]:
+    """Select by mean training score (first candidate wins ties), then test once.
+
+    The trusted offline callback sees only its own scheduled row. It must use
+    independent task state and enforce the supplied config within each trial.
+    Counts are checked, not independently metered. Failed or unmatched trials
+    abort the comparison rather than silently changing the selection cohort.
+    """
+    if max_trials is None:
+        raise ValueError('offline execution requires a max_trials limit')
+    # Preserve shared settings for the winner even if the caller mutates the
+    # original inputs during training. Never pass the whole plan to a callback.
+    base = _snapshot(base_config)
+    shared = Config(**base)
+    base['run_id'] = shared.run_id
+    plan = prepare_candidates(candidates, base_config=base, training_tasks=training_tasks,
+                              held_out_tasks=held_out_tasks, seeds=seeds, max_trials=max_trials)
+    path = Path(output_dir) / 'meta_harness_report.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise FileExistsError(path)
+
+    trace: list[dict[str, Any]] = []
+
+    def run_trial(row: ScheduledEvaluation, split: str) -> TrialResult:
+        config = row.config
+        result = evaluate(row)
+        if type(result) is not TrialResult:
+            raise ValueError('expected a TrialResult from the offline evaluator')
+        if (config.max_llm_calls is None or result.llm_calls > config.max_llm_calls
+                or config.max_evaluations is None or result.evaluations > config.max_evaluations):
+            raise ValueError('reported trial usage exceeds shared limits')
+        trace.append({
+            'split': split, 'candidate_id': row.candidate_id, 'task_id': row.task_id,
+            'seed': row.seed, 'run_id': config.run_id,
+            'config_sha256': hashlib.sha256(_canonical(asdict(config)).encode()).hexdigest(),
+            **asdict(result),
+        })
+        return result
+
+    # Compare exact totals: every candidate has the same denominator. This
+    # avoids overflow or a rounded tie when finite scores have very different scales.
+    totals = {candidate.identity: Fraction() for candidate in plan.candidates}
+    spend: dict[tuple[str, int], tuple[int, int]] = {}
+    for row in plan.schedule:
+        result = run_trial(row, 'training')
+        usage = (result.llm_calls, result.evaluations)
+        if spend.setdefault((row.task_id, row.seed), usage) != usage:
+            raise ValueError('unmatched training usage for the same task and seed')
+        totals[row.candidate_id] += Fraction(result.score)
+    winner = max(plan.candidates, key=lambda candidate: totals[candidate.identity])
+    for row in _schedule([winner], base, plan.held_out_tasks, plan.seeds):
+        run_trial(row, 'held_out')
+
+    count = len(plan.training_tasks) * len(plan.seeds)
+    report = {
+        'kind': 'meta_harness_report_v1', 'evidence': 'offline_fixture',
+        'selection': 'max_training_mean_first_on_tie', 'winner_id': winner.identity,
+        'training_means': {key: float(total / count) for key, total in totals.items()},
+        'max_trials': max_trials, 'max_llm_calls': shared.max_llm_calls,
+        'max_evaluations': shared.max_evaluations, 'trace': trace,
+    }
+    payload = _canonical(report) + '\n'
+    with path.open('x', encoding='utf-8') as stream:
+        stream.write(payload)
+    return report

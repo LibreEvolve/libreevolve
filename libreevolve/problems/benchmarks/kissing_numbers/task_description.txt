@@ -1,0 +1,10 @@
+Implement solve(dimension=11), returning a list of at least two nonzero
+integer vectors of length dimension. The evaluator calls solve(11). Maximize
+the number of vectors. Coordinates must be Python integers (not booleans or
+floats); lists and tuples are accepted. At most 4096 vectors are allowed.
+
+The exact certificate requires min_{i<j} ||x_i-x_j||^2 >= max_i ||x_i||^2.
+The validator independently checks that the normalized directions are at
+least 60 degrees apart. An invalid construction scores zero. The margin is
+minimum squared separation minus maximum squared norm, with no tolerance.
+The supplied seed is the 22-point cross polytope in dimension 11.

@@ -495,6 +495,18 @@ def test_cyclic_difference_set_roadmap_distinguishes_scorer_from_benchmark():
     assert "runnable benchmark is pending" in text
 
 
+def test_math_roadmap_preserves_kissing_and_circle_packing_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    epic = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available = epic.split("- Planned:", 1)[0]
+    entries = [" ".join(entry.split()) for entry in available.split("\n- ")]
+    kissing, = [entry for entry in entries if "local kissing-numbers task" in entry]
+    circle, = [entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry]
+    assert kissing != circle
+    assert "strict integer separation" in kissing and "dimension-11 seed" in kissing
+    assert "cooperative elapsed-time budget" in circle and "detects SCIP availability" in circle
+
+
 def test_benchmark_roadmap_retains_merged_verifier_descriptions():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -601,6 +613,7 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     packing = next(entry for entry in entries if "binpacking_distributions.py" in entry)
     assert any("cuda_ptx_occupancy.py" in entry and entry != packing for entry in entries)
     assert "(binpacking-distributions.md)" in packing
+    kissing, = [entry for entry in entries if "local kissing-numbers task" in entry]
     allocation, = [entry for entry in entries if "offline register-allocation scoring kernel" in entry]
     sqlite, = [entry for entry in entries if "internal SQLite scorer" in entry]
     covering, = [entry for entry in entries if "standalone online bin-covering helper" in entry]
@@ -608,16 +621,18 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     circle, = [entry for entry in entries if "libreevolve.tools.nlp_baseline.run_circle_packing" in entry]
     assert "cooperative elapsed-time budget" in " ".join(circle.split())
     assert "detects SCIP availability" in " ".join(circle.split())
-    schur = next(entry for entry in entries if "standalone Schur partition checker" in entry)
+    schur, = [entry for entry in entries if "standalone Schur partition checker" in entry]
     kuhn, = [entry for entry in entries if "Kuhn poker oracle" in entry]
     ramsey, = [entry for entry in entries if "standalone offline Ramsey verifier" in entry]
     job_shop, = [entry for entry in entries if "job-shop simulator" in entry]
     scorer, = [entry for entry in entries if "symbolic_regression.py" in entry]
     hexagons = next(entry for entry in entries if "verify_hexagon_packing" in entry)
     assert len({
-        packing, sqlite, consensus, schur, kuhn, ramsey, circle, job_shop,
+        packing, sqlite, kissing, consensus, schur, kuhn, ramsey, circle, job_shop,
         allocation, scorer, hexagons, covering,
-    }) == 12
+    }) == 13
+    assert "exact volume-bound score" in " ".join(covering.split())
+    assert "independently verifies angles" in " ".join(kissing.split())
     assert "forbidden cliques" in ramsey
     assert "typed result multisets" in sqlite
     assert "not a registered benchmark or a held-out evaluator" in " ".join(covering.split())
@@ -1065,9 +1080,25 @@ def test_roadmap_keeps_standalone_benchmarks_after_merge():
     assert not any(marker in section for marker in ("<<<<<<<", "=======", ">>>>>>>"))
 
 
+def test_merge_keeps_kissing_kuhn_and_dna_roadmap_entries_separate():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    available = math.split("- Planned:", 1)[0]
+    entries = [" ".join(entry.split()) for entry in available.split("\n- Available today:")[1:]]
+    kissing = [entry for entry in entries if "local kissing-numbers task" in entry]
+    dna = [entry for entry in entries if "standalone DNA consensus scorer" in entry]
+    kuhn = [entry for entry in entries if "offline Kuhn poker oracle" in entry]
+    assert len(kissing) == len(kuhn) == len(dna) == 1
+    assert len({kissing[0], kuhn[0], dna[0]}) == 3
+    assert "NashConv and exploitability" in kuhn[0]
+    assert "dimension-11 seed" in kissing[0]
+    assert "held-out fixtures" in dna[0]
+    assert not any(marker in available for marker in ("<<<<<<<", "=======", ">>>>>>>"))
+
+
 def test_merge_keeps_benchmark_manifest_and_roadmap_entries():
     manifest = Path("MANIFEST.in").read_text(encoding="utf-8").splitlines()
-    for benchmark in ("fhe_ntt_scheduling", "sums_differences"):
+    for benchmark in ("fhe_ntt_scheduling", "kissing_numbers", "sums_differences"):
         assert (
             f"recursive-include libreevolve/problems/benchmarks/{benchmark} "
             "*.md *.txt *.yaml *.py"
@@ -1078,6 +1109,7 @@ def test_merge_keeps_benchmark_manifest_and_roadmap_entries():
     math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
     available = " ".join(math.split("- Planned:", 1)[0].split())
     assert "offline FHE NTT scheduling microbenchmark" in available
+    assert "local kissing-numbers task" in available
     assert "online knapsack simulator and exact offline integer oracle" in available
     assert "problems/benchmarks/graph_layout.py" in available
     assert "standalone DNA consensus scorer" in available

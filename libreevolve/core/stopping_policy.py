@@ -449,18 +449,26 @@ class StopDecision:
         )
         try:
             reason = StopReason(record["reason"])
-            contributing = tuple(StopReason(item) for item in record["contributing_reasons"])
+            path = record["rule_path"]
+            if not isinstance(path, str) or not path:
+                raise StoppingPolicyError("stop decision rule_path must be a non-empty string")
+            raw_reasons = record["contributing_reasons"]
+            if isinstance(raw_reasons, (str, bytes)) or not isinstance(raw_reasons, Sequence) or not raw_reasons:
+                raise StoppingPolicyError("stop decision contributing_reasons must be a non-empty sequence")
+            contributing = tuple(StopReason(item) for item in raw_reasons)
+            if contributing[0] != reason:
+                raise StoppingPolicyError("stop decision first contributing reason must match its reason")
             decision = cls(
                 reason=reason,
-                rule_path=str(record["rule_path"]),
+                rule_path=path,
                 elapsed_seconds=_non_negative("elapsed_seconds", record["elapsed_seconds"]),
                 contributing_reasons=contributing,
                 scope_kind=ScopeKind(record["scope_kind"]) if "scope_kind" in record else None,
                 scope=record.get("scope"),
-                scope_elapsed_seconds=_optional_number(record.get("scope_elapsed_seconds")),
+                scope_elapsed_seconds=_optional_non_negative("scope_elapsed_seconds", record.get("scope_elapsed_seconds")),
                 threshold=_optional_number(record.get("threshold")),
                 direction=ScoreDirection(record["direction"]) if "direction" in record else None,
-                tolerance=_optional_number(record.get("tolerance")),
+                tolerance=_optional_non_negative("tolerance", record.get("tolerance")),
                 best_score=_optional_number(record.get("best_score")),
                 deadline_seconds=_optional_number(record.get("deadline_seconds")),
                 detail=record.get("detail"),
@@ -789,15 +797,18 @@ class StoppingController:
         scopes = snapshot["scope_elapsed_seconds"]
         if not isinstance(scopes, Mapping) or not all(isinstance(key, str) for key in scopes):
             raise StoppingPolicyError("scope_elapsed_seconds must map scope keys to seconds")
-        decision = snapshot["decision"]
+        elapsed = _non_negative("elapsed_seconds", snapshot["elapsed_seconds"])
+        decision = StopDecision.from_record(snapshot["decision"]) if snapshot["decision"] is not None else None
+        if decision is not None and decision.elapsed_seconds > elapsed:
+            raise StoppingPolicyError("stop decision elapsed_seconds exceeds the saved elapsed time")
         return cls(
             policy,
             clock=clock,
-            prior_elapsed_seconds=_non_negative("elapsed_seconds", snapshot["elapsed_seconds"]),
+            prior_elapsed_seconds=elapsed,
             prior_scope_elapsed_seconds={key: _non_negative(key, val) for key, val in scopes.items()},
             best_maximize=_optional_number(snapshot["best_maximize"]),
             best_minimize=_optional_number(snapshot["best_minimize"]),
-            decision=StopDecision.from_record(decision) if decision is not None else None,
+            decision=decision,
         )
 
 
@@ -861,6 +872,10 @@ def _non_negative(name: str, value: object) -> float:
     if number < 0:
         raise StoppingPolicyError(f"{name} must be non-negative")
     return number
+
+
+def _optional_non_negative(name: str, value: object) -> float | None:
+    return None if value is None else _non_negative(name, value)
 
 
 def _require_finite(name: str, value: object) -> None:

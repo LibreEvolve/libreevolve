@@ -17,6 +17,7 @@ from __future__ import annotations
 import enum
 import math
 import os
+import threading
 import time
 from collections.abc import Callable, Mapping
 from copy import deepcopy
@@ -29,6 +30,13 @@ from libreevolve.llm.ensemble import (
     validate_backend_model_id,
     validate_llm_prompt,
     validate_llm_response_text,
+)
+from libreevolve.llm.live_cancellation import (
+    ProviderAttemptAccounting,
+    ProviderCallCancelled,
+    ProviderFailureReason,
+    run_provider_attempt,
+    wait_backoff_or_cancel,
 )
 from libreevolve.llm.prompt_roles import (
     prompt_role_policy_record,
@@ -277,6 +285,7 @@ class GeminiBackend:
                 timeout_sec=self._timeout_sec,
             )
         self._provider_response_metadata: dict = {}
+        self._attempt_accounting = ProviderAttemptAccounting()
 
     # -- LLMBackend protocol ------------------------------------------------
 
@@ -285,6 +294,37 @@ class GeminiBackend:
         return f"{GEMINI_BACKEND_TYPE}/{self._model}"
 
     def generate(self, prompt: str, **kwargs: object) -> str:
+        return self._generate(prompt, kwargs, cancel_event=None)
+
+    def generate_cancellable(
+        self,
+        prompt: str,
+        *,
+        cancel_event: threading.Event,
+        role: str = "mutation",
+        **kwargs: object,
+    ) -> str:
+        """Like ``generate``, but ``cancel_event`` cancels before, during or between attempts.
+
+        The google-genai client is not given an abortable transport, so a
+        cancelled in-flight request is abandoned locally: the attempt raises a
+        typed ``ProviderCallCancelled`` after a bounded join, and its
+        ``call_outcome.worker_joined`` says whether the SDK call had exited.
+        """
+        return self._generate(prompt, {**kwargs, "role": role}, cancel_event=cancel_event)
+
+    @property
+    def attempt_accounting(self) -> dict:
+        """Record-once totals of this adapter's provider attempts."""
+        return self._attempt_accounting.summary()
+
+    def _generate(
+        self,
+        prompt: str,
+        kwargs: Mapping[str, object],
+        *,
+        cancel_event: threading.Event | None,
+    ) -> str:
         prompt = validate_llm_prompt(prompt)
         role = kwargs.get("role", "mutation")
         if not isinstance(role, str):
@@ -293,14 +333,31 @@ class GeminiBackend:
         self._provider_response_metadata = {}
         failures: list[dict] = []
         attempts_allowed = self._provider_max_retries + 1
+        accounting = self._attempt_accounting.call(self._provider_max_retries)
         for attempt in range(attempts_allowed):
-            try:
-                response = self._client.models.generate_content(
-                    model=self._model,
-                    contents=prompt,
-                    config=deepcopy(config),
+            if cancel_event is not None and cancel_event.is_set():
+                raise ProviderCallCancelled(
+                    f"{GEMINI_SOURCE} call cancelled before attempt {attempt + 1}",
+                    reason=ProviderFailureReason.CANCELLED_CONTROLLER,
                 )
+            accounting.begin()
+            try:
+                response = run_provider_attempt(
+                    lambda: self._client.models.generate_content(
+                        model=self._model,
+                        contents=prompt,
+                        config=deepcopy(config),
+                    ),
+                    cancel_event=cancel_event,
+                    provider="gemini",
+                )
+            except ProviderCallCancelled as exc:
+                accounting.failed(exc)
+                failures.append(provider_retry_failure(attempt, exc))
+                self._record_retry(attempt, failures)
+                raise
             except Exception as exc:  # noqa: BLE001 - classified below
+                accounting.failed(exc)
                 failures.append(provider_retry_failure(attempt, exc))
                 self._record_retry(attempt, failures)
                 typed, retryable = _classify_exception(
@@ -310,8 +367,17 @@ class GeminiBackend:
                 )
                 if not retryable or attempt + 1 >= attempts_allowed:
                     raise typed from None
-                self._sleep(_backoff_delay(self._retry_backoff_sec, attempt))
+                try:
+                    wait_backoff_or_cancel(
+                        _backoff_delay(self._retry_backoff_sec, attempt),
+                        cancel_event,
+                        sleep=self._sleep,
+                        provider=GEMINI_SOURCE,
+                    )
+                except ProviderCallCancelled as cancelled:
+                    raise cancelled from None
                 continue
+            accounting.succeeded()
             self._provider_response_metadata = _gemini_metadata(response)
             self._record_retry(attempt, failures)
             # Response-shape failures (blocked, truncated, tool-only) are

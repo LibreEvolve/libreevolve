@@ -903,11 +903,11 @@ class FakeSocket:
         self.calls.append("close")
 
 
-def test_force_close_detaches_and_closes_raw_handle(monkeypatch):
+def test_force_close_windows_branch_detaches_and_closes_raw_handle(monkeypatch):
     closed: list[int] = []
     monkeypatch.setattr(socket, "close", closed.append)
     fake = FakeSocket(shutdown_error=True)
-    assert force_close_socket(fake) is True  # type: ignore[arg-type]
+    assert force_close_socket(fake, real_close=True) is True  # type: ignore[arg-type]
     # shutdown first (wakes POSIX readers), then the real close of the handle,
     # never the deferred socket.close().
     assert fake.calls == ["shutdown", "detach"]
@@ -918,7 +918,18 @@ def test_force_close_detaches_and_closes_raw_handle(monkeypatch):
 def test_force_close_skips_already_released_handle(monkeypatch, fake):
     closed: list[int] = []
     monkeypatch.setattr(socket, "close", closed.append)
-    assert force_close_socket(fake) is False  # type: ignore[arg-type]
+    assert force_close_socket(fake, real_close=True) is False  # type: ignore[arg-type]
+    assert closed == []
+
+
+@pytest.mark.parametrize(("shutdown_error", "expected"), [(False, True), (True, False)])
+def test_force_close_posix_branch_only_shuts_down(monkeypatch, shutdown_error, expected):
+    """POSIX never closes the descriptor here, so its number cannot be reused under a reader."""
+    closed: list[int] = []
+    monkeypatch.setattr(socket, "close", closed.append)
+    fake = FakeSocket(shutdown_error=shutdown_error)
+    assert force_close_socket(fake, real_close=False) is expected  # type: ignore[arg-type]
+    assert fake.calls == ["shutdown"]
     assert closed == []
 
 
@@ -935,7 +946,10 @@ def test_plain_close_is_deferred_while_makefile_reader_is_alive():
     assert a.fileno() == -1
 
 
-def test_force_close_wakes_reader_blocked_in_makefile_and_releases_handle():
+@pytest.mark.parametrize("real_close", [None, True, False])
+def test_force_close_wakes_reader_blocked_in_makefile(real_close):
+    if real_close is False and sys.platform == "win32":
+        pytest.skip("Winsock shutdown() does not wake recv(); that is why Windows real-closes")
     a, b = socket.socketpair()
     reader = a.makefile("rb")
     entered = threading.Event()
@@ -952,16 +966,22 @@ def test_force_close_wakes_reader_blocked_in_makefile_and_releases_handle():
     thread.start()
     try:
         assert entered.wait(WAIT)
-        assert force_close_socket(a) is True
+        assert force_close_socket(a, real_close=real_close) is True
         thread.join(WAIT)
         assert not thread.is_alive()
-        assert a.fileno() == -1  # really closed despite the live reader
         assert results and (results[0] == b"" or isinstance(results[0], OSError))
-        # Reads through the stale reader fail instead of touching a reused handle.
-        with pytest.raises((OSError, ValueError)):
-            reader.read(1)
+        really_closed = real_close if real_close is not None else sys.platform == "win32"
+        if really_closed:
+            assert a.fileno() == -1  # really closed despite the live reader
+            # Reads through the stale reader fail instead of touching a reused handle.
+            with pytest.raises((OSError, ValueError)):
+                reader.read(1)
+        else:
+            assert a.fileno() != -1  # still owned: its number cannot be reused yet
+            assert reader.read(1) == b""  # every later read sees EOF at once
     finally:
         b.close()
+        a.close()
         try:
             reader.close()
         except OSError:

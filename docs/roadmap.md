@@ -41,7 +41,8 @@ on `main`.
   `anthropic`, `gemini`, `openai` and `ollama` provider adapters, which config
   accepts alone or in an ensemble and which are tested offline only, with fake
   SDKs.
-  Bundled example tasks: `bin_packing`, `scheduling_vector_bp`, `circle_packing`,
+  Bundled example tasks: `bin_packing`, `scheduling_vector_bp`, `job_shop_scheduling`,
+  `circle_packing`,
   `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`),
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
@@ -511,7 +512,9 @@ offline tests and the "Available today" lists are updated.
   [distribution comparison notes](binpacking-distributions.md).
 - Available today: the standalone job-shop simulator provides deterministic
   integer-tick dispatch and FIFO/SPT comparisons on locally generated instances.
-  A bundled job-shop task and held-out evaluation remain planned.
+  The bundled `job_shop_scheduling` task scores priority rules by mean SPT
+  makespan ratio on seeded 6×6 and 10×10 cases. Its reporting-only `evaluate_holdout`
+  uses a separate set of seeds excluded from training scaffolds.
 - Available today: the offline FHE NTT scheduling microbenchmark checks small
   cyclic and negacyclic modular transforms and products against independent
   references and scores a documented simulated cycle and spill model. It is not

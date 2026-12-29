@@ -20,6 +20,7 @@ A crash between the two leaves an uncommitted mark. The next collection
 recovers it first, against the *current* roots: a victim that has since
 become reachable is renamed back, every other victim is deleted, and a
 ``commit`` with ``recovered: true`` closes the transaction.
+Trash without a matching validated mark is kept and reported as refused.
 
 The retained set never excludes live archive elites, Pareto frontier members,
 the best program, explicitly pinned (replay or audit) ids or programs an
@@ -387,8 +388,8 @@ def collect_workspace_garbage(
     lineage_index = history_lineage_index(run_dir)
 
     journal = store / GC_JOURNAL_NAME
-    pending = _pending_transactions(journal)
-    plan = _plan(store, policy, roots, lineage_index, pending)
+    pending, marked_trash = _journal_transactions(journal)
+    plan = _plan(store, policy, roots, lineage_index, pending, marked_trash)
     if dry_run:
         return WorkspaceGcReport(
             policy=policy,
@@ -409,7 +410,7 @@ def collect_workspace_garbage(
         _recover_transaction(store, journal, tx, plan.retained) for tx in pending
     ]
     if pending:
-        plan = _plan(store, policy, roots, lineage_index, [])
+        plan = _plan(store, policy, roots, lineage_index, [], marked_trash)
     refused = list(plan.refused)
     victims = list(plan.victims)
     indexed = plan.indexed
@@ -501,11 +502,12 @@ def _plan(
     roots: RetentionRoots,
     lineage_index: Mapping[str, Iterable[str]],
     pending: list[dict[str, Any]],
+    marked_trash: set[str],
 ) -> _GcPlan:
     refused: list[dict[str, str]] = []
     candidates: list[str] = []
     staging: list[str] = []
-    orphan_trash: list[str] = []
+    recovered_trash: list[str] = []
     pending_trash = {
         _trash_name(tx["gc_id"], victim) for tx in pending for victim in tx["victims"]
     }
@@ -521,8 +523,10 @@ def _plan(
         if name.startswith(_STAGING_PREFIX) and child.is_dir():
             staging.append(name)
         elif name.startswith(_TRASH_PREFIX) and child.is_dir():
-            if name not in pending_trash:
-                orphan_trash.append(name)
+            if name not in marked_trash:
+                refused.append({"entry": name, "reason": "unmatched_trash"})
+            elif name not in pending_trash:
+                recovered_trash.append(name)
         elif _is_program_id(name) and child.is_dir():
             candidates.append(name)
         else:
@@ -562,7 +566,7 @@ def _plan(
         victims.append(program_id)
         reclaimable += size
     removable_staging: list[str] = []
-    for name in staging + orphan_trash:
+    for name in staging + recovered_trash:
         size = _tree_size_refusing_links(store / name)
         if size is None:
             refused.append({"entry": name, "reason": "contains_link"})
@@ -850,16 +854,18 @@ def _read_journal(
     return records
 
 
-def _pending_transactions(journal: Path) -> list[dict[str, Any]]:
-    marks: dict[str, dict[str, Any]] = {}
+def _journal_transactions(journal: Path) -> tuple[list[dict[str, Any]], set[str]]:
+    pending: dict[str, dict[str, Any]] = {}
+    marked_trash: set[str] = set()
     for record in _read_journal(journal, for_collection=True):
+        gc_id = record["gc_id"]
         if record["op"] == "mark":
-            marks[record["gc_id"]] = {
-                "gc_id": record["gc_id"], "victims": list(record["victims"])
-            }
+            victims = list(record["victims"])
+            pending[gc_id] = {"gc_id": gc_id, "victims": victims}
+            marked_trash.update(_trash_name(gc_id, victim) for victim in victims)
         else:
-            del marks[record["gc_id"]]
-    return list(marks.values())
+            del pending[gc_id]
+    return list(pending.values()), marked_trash
 
 
 def _pending_victims(pending: list[dict[str, Any]]) -> set[str]:

@@ -210,6 +210,16 @@ offline tests and the "Available today" lists are updated.
 - Available today (offline only, not wired into the ensemble):
   `llm/model_mix.py` compares fixed fast/strong call allocations over shared
   fixture seeds and declared compute limits, reporting coverage of usage data.
+- Available today (standalone): `llm/prompt_memo.py` provides
+  `MemoizingLLMBackend` for direct calls. It reuses matching requests at
+  temperature zero, reports `memo_hit`, and bypasses unknown or nonzero
+  temperatures unless `allow_stochastic_memo=True`. `CodexCLIBackend`
+  ignores call-time temperature, so it always requires that opt-in for reuse.
+  The file-locked JSONL cache defaults to a 24-hour TTL and 5,000 entries,
+  with a 16 MiB ceiling on serialized data, including repairs.
+  Keep it private: responses are plaintext. Use separate paths for settings
+  the wrapper cannot see, such as hidden system prompts. Misses call the
+  wrapped backend; this is not strict offline replay or a CLI option.
 - Available today (standalone): `llm/response_schema.py` validates a bounded
   schema subset and strictly parses JSON responses with content-free errors.
   Provider requests, feedback parsing and retries do not yet use this contract.

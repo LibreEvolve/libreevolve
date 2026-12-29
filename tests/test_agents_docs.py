@@ -309,6 +309,30 @@ def test_plugin_roadmap_preserves_diagnostics_and_standalone_tools():
     assert "no registry activation" in available
 
 
+def test_roadmap_keeps_router_alongside_other_standalone_tools():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 1. Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
+    available = section.split("- Planned:", 1)[0]
+    assert "`core/hardware_tiers.py`" in available
+    assert "`core/evaluation_patience.py`" in available
+    assert "`distributed/throughput_benchmark.py`" in available
+    population = roadmap.split("### 5. Population/QD", 1)[1].split("- Planned:", 1)[0]
+    assert "`population/lexicase.py`" in population
+    benchmarks = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available_benchmarks = benchmarks.split("- Planned:", 1)[0]
+    assert "binpacking_distributions.py" in available_benchmarks
+    assert "`problems/benchmarks/cuda_ptx_occupancy.py`" in available_benchmarks
+    assert "Kuhn poker oracle scores supplied strategies" in available_benchmarks
+
+
+def test_roadmap_keeps_router_and_hadamard_available_after_merge():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    core = roadmap.split("### 1. Core Loop & Async Distributed", 1)[1].split("- Planned:", 1)[0]
+    math = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert "`core/hardware_tiers.py`" in core
+    assert "Hadamard verifier" in math
+
+
 def test_shard_simulator_roadmap_distinguishes_planned_work():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
     entry = next(

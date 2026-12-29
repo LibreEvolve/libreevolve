@@ -8,14 +8,35 @@ lower-density test cases use independent random streams and different matrices;
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 
+def _has_masked_entries(value: object, depth: int = 2) -> bool:
+    if isinstance(value, np.ma.MaskedArray):
+        mask = np.ma.getmask(value)
+        if mask.dtype.names is not None:
+            mask = np.ma.flatten_mask(mask)
+        return bool(mask.any())
+    # A two-dimensional input can also contain masked rows or scalar cells.
+    if depth and isinstance(value, Sequence) and not isinstance(
+        value, (str, bytes, bytearray, memoryview)
+    ):
+        return any(_has_masked_entries(item, depth - 1) for item in value)
+    return False
+
+
+def _completion_array(value: ArrayLike, name: str) -> np.ndarray:
+    if _has_masked_entries(value):
+        raise ValueError(f"{name} must not contain masked entries")
+    return np.asarray(value)
+
+
 def _real_matrix(value: ArrayLike, name: str) -> NDArray[np.float64]:
     try:
-        array = np.asarray(value)
+        array = _completion_array(value, name)
         if array.ndim != 2 or array.dtype.kind not in "iuf":
             raise ValueError(f"{name} must be a real numeric matrix")
         array = np.array(array, dtype=np.float64, copy=True)
@@ -29,6 +50,8 @@ def _real_matrix(value: ArrayLike, name: str) -> NDArray[np.float64]:
 class CompletionCase:
     """Own a reference matrix and mask; provide copies for a candidate.
 
+    Truth, the sampling mask and recovered matrices must have explicit values
+    at every cell.
     Observed values must match with absolute and relative tolerance 1e-8.
     A zero missing-entry reference norm scores 0 for an exact reconstruction;
     otherwise the relative error is undefined and raises ValueError.
@@ -37,7 +60,7 @@ class CompletionCase:
 
     def __init__(self, truth: ArrayLike, mask: ArrayLike):
         self._truth = _real_matrix(truth, "truth")
-        mask_array = np.asarray(mask)
+        mask_array = _completion_array(mask, "mask")
         if (mask_array.dtype.kind != "b" or mask_array.shape != self._truth.shape
                 or not mask_array.any() or mask_array.all()):
             raise ValueError("mask must match truth and contain observed and missing entries")

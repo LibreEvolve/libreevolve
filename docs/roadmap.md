@@ -580,6 +580,10 @@ offline tests and the "Available today" lists are updated.
 - Available today: `libreevolve.tools.nlp_baseline.run_circle_packing` runs
   offline SciPy SLSQP starts under a cooperative elapsed-time budget. It only
   detects SCIP availability and runs separately from the ablation runner.
+- Available today: standalone `libreevolve.tools.nlp_polisher.refine_circle_packing`
+  refines a supplied feasible circle packing with SLSQP, retaining the best
+  verified result under a cooperative time budget. A native solver call can
+  overrun that budget.
 - Available today: a standalone offline Ramsey verifier checks two-color
   constructions for forbidden cliques and includes an editable five-cycle seed.
   It is not integrated into the optimization workflow or a held-out evaluator.

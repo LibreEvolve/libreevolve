@@ -29,6 +29,9 @@ from __future__ import annotations
 
 import ast
 
+DEFAULT_DESCRIPTOR_AXES = ("performance", "complexity", "diversity")
+AST_STRUCTURAL_AXES = ("ast_control_flow", "ast_recursion_comprehensions", "ast_vocabulary")
+
 _BRANCHES = (ast.If, ast.IfExp, ast.Match, ast.ExceptHandler)
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -105,3 +108,19 @@ def ast_structural_descriptor(source: str) -> dict[str, float]:
     visitor.visit(ast.parse(source))
     visitor.counts["vocabulary"] = len(visitor.vocabulary)
     return {name: min(visitor.counts[name], cap) / cap for name, cap in _CAPS.items()}
+
+
+def ast_structural_coordinates(source: str) -> dict[str, float]:
+    """Project all six features onto the three fixed MAP-Elites axes.
+
+    Control flow balances depth against mean branch/loop frequency. The
+    second axis averages recursion and comprehensions; vocabulary stands
+    alone. All weights and caps are powers of two, so the sums are exact.
+    """
+    features = ast_structural_descriptor(source)
+    control, expressions, vocabulary = AST_STRUCTURAL_AXES
+    return {
+        control: features["nesting"] / 2 + (features["branches"] + features["loops"]) / 4,
+        expressions: (features["recursion"] + features["comprehensions"]) / 2,
+        vocabulary: features["vocabulary"],
+    }

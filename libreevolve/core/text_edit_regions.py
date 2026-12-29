@@ -268,7 +268,9 @@ def _scan_line_states(
 
 _CPP_RAW_STRING = re.compile(r'(?:u8|[uUL])?R"([^()\\ \t\v\f]{0,16})\(')
 # Match through line splices without removing characters from the physical source.
-_CPP_SPLICE = r"\\(?:\r\n?|\n)"
+# C++23 allows non-newline whitespace after the backslash.
+_CPP_SPLICE_SPACE = " \t\v\f"
+_CPP_SPLICE = rf"\\[{_CPP_SPLICE_SPACE}]*(?:\r\n?|\n)"
 _CPP_PP_NUMBER = re.compile(
     rf"\.?[0-9](?:[eEpP](?:{_CPP_SPLICE})*[+-]|[\w.]"
     rf"|'(?:{_CPP_SPLICE})*[A-Za-z_0-9]|{_CPP_SPLICE})*"
@@ -296,6 +298,8 @@ def _cpp_previous_logical_char(source: str, offset: int) -> str:
             pos -= 1
         else:
             break
+        while pos and source[pos - 1] in _CPP_SPLICE_SPACE:
+            pos -= 1
         if not pos or source[pos - 1] != "\\":
             pos = end
             break
@@ -326,8 +330,10 @@ def _scan_c_like(
         offset += len(line)
         states.append(_public_state(state))
         body = _line_body(line)
+        tail = body.rstrip(_CPP_SPLICE_SPACE) if lexer == "cpp" else body
+        continued = tail.endswith("\\")
         if state is not None and state[0] == "line_comment":
-            state = ("line_comment",) if body.endswith("\\") else None
+            state = ("line_comment",) if continued else None
             continue
         # A preprocessing number may already cover part or all of this line.
         i = max(0, number_end - line_start)
@@ -366,7 +372,7 @@ def _scan_c_like(
                     i = end + len(terminator)
                 continue
             if body.startswith(line_comment, i):
-                if lexer in {"c", "cpp"} and body.endswith("\\"):
+                if lexer in {"c", "cpp"} and continued:
                     state = ("line_comment",)
                 break
             if body.startswith("/*", i):
@@ -410,7 +416,7 @@ def _scan_c_like(
                 state = ("string", char)
             i += 1
         if state is not None and state[0] == "string" and not multiline_strings:
-            if not (escapes and body.endswith("\\")):
+            if not (escapes and continued):
                 state = None
     return states, _public_state(state), ambiguous
 

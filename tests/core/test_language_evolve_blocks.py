@@ -411,6 +411,8 @@ def test_mutation_introducing_bad_markers_is_rejected(ext):
     [
         ("a.c", "/*\n// EVOLVE-BLOCK-START\n*/\n", "marker_in_comment"),
         ("a.h", "/* open\n/* EVOLVE-BLOCK-START */\n", "marker_in_comment"),
+        ("a.cpp", "// first \\ \nsecond \\\t\r\n// EVOLVE-BLOCK-START\n", "marker_in_comment"),
+        ("a.cu", 'auto s = "a\\ \t\r\n// EVOLVE-BLOCK-START\n";\n', "marker_in_string_literal"),
         ("a.cpp", "// continued \\\n// EVOLVE-BLOCK-START\n", "marker_in_comment"),
         ("a.cpp", 'auto s = R"x(\n// EVOLVE-BLOCK-START\n)x";\n', "marker_in_string_literal"),
         ("a.cu", 'const char* s = "a\\\n// EVOLVE-BLOCK-START\n";\n', "marker_in_string_literal"),
@@ -441,6 +443,7 @@ def test_markers_inside_comments_or_strings_fail_closed(path, code, expected):
     "literal",
     [
         "1'000", "07'55", "0b10'01", "0xA'BC", "0x1.a'bp+3", "1.25e+0'1",
+        "1\\ \n'000", "1'\\\t\n0\\ \n'000", "0xA\\ \t\n\\\v\f\n'BC",
         "1'000\\\n'000", "1'\\\n000'000", "0xA\\\n\\\n'BC",
     ],
 )
@@ -465,10 +468,11 @@ def test_cpp_numeric_separator_does_not_hide_block_comment(ext, literal, newline
 @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
 @pytest.mark.parametrize("ext", [".cpp", ".cu"])
 @pytest.mark.parametrize("splice_count", [1, 2])
-def test_spliced_utf8_char_prefix_does_not_hide_comment(newline, ext, splice_count):
+@pytest.mark.parametrize("padding", ["", " ", "\t", " \t\v\f"])
+def test_spliced_utf8_char_prefix_does_not_hide_comment(newline, ext, splice_count, padding):
     path = f"a{ext}"
     code = (
-        "auto c = u" + ("\\" + newline) * splice_count + "8'a'; /*" + newline
+        "auto c = u" + ("\\" + padding + newline) * splice_count + "8'a'; /*" + newline
         + "// EVOLVE-BLOCK-START example" + newline
         + "text" + newline + "*/" + newline + "// EVOLVE-BLOCK-END" + newline
     )

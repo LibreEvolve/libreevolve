@@ -13,11 +13,14 @@ from dataclasses import dataclass
 from itertools import pairwise
 from math import isfinite
 from threading import RLock
-from typing import Sequence
+from typing import Callable, Sequence
 
 MAX_BATCH = 1000
 MAX_HISTORY = 1000
 MAX_ID_LENGTH = 256
+MAX_SUMMARY_CHARS = 4096
+MAX_DIAGNOSIS_CHARS = 1024
+MAX_TERM_DESCRIPTION_CHARS = 1024
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,35 @@ class Decision:
     total: int
     control_valid: int
     proposed_valid: int
+
+
+@dataclass(frozen=True)
+class RewardProposal:
+    """Inert identifier and description for a proposed shaping term."""
+
+    term_id: str
+    description: str
+
+
+@dataclass(frozen=True)
+class RewardDiagnosis:
+    """Validated, inert critic output; it carries no executable reward code."""
+
+    bottleneck: str
+    proposal: RewardProposal
+
+
+@dataclass(frozen=True)
+class DiagnosisResult:
+    """Result of an offline critic call. A diagnosis never promotes itself."""
+
+    accepted: bool
+    reason: str
+    diagnosis: RewardDiagnosis | None = None
+
+
+def _bounded_text(value: object, limit: int) -> bool:
+    return type(value) is str and bool(value.strip()) and len(value) <= limit
 
 
 def _ordering_changed(values: list[tuple[float, float]]) -> bool:
@@ -120,6 +152,56 @@ class AdaptiveRewardGate:
         if any(not a.valid and b.valid for a, b in pairs):
             return "invalid_gained_eligibility", total, cv, pv, values
         return None, total, cv, pv, values
+
+    def diagnose(self, summary: str,
+                 critic: Callable[[str], object]) -> DiagnosisResult:
+        """Ask an injected offline critic for bounded, inert diagnosis data.
+
+        The callback receives only the caller-supplied synthetic summary. It
+        must return exactly ``bottleneck``, ``term_id`` and ``description`` as
+        non-empty strings within their respective size limits. No returned
+        text is interpreted or executed, and this method never promotes a rule.
+        """
+        if not _bounded_text(summary, MAX_SUMMARY_CHARS):
+            return DiagnosisResult(False, "invalid_summary")
+        if not callable(critic):
+            return DiagnosisResult(False, "invalid_critic")
+        try:
+            raw = critic(summary)
+        except Exception:
+            return DiagnosisResult(False, "critic_failed")
+        if type(raw) is not dict or set(raw) != {
+            "bottleneck", "term_id", "description"
+        }:
+            return DiagnosisResult(False, "malformed_diagnosis")
+        bottleneck = raw["bottleneck"]
+        term_id = raw["term_id"]
+        description = raw["description"]
+        if not _bounded_text(bottleneck, MAX_DIAGNOSIS_CHARS):
+            return DiagnosisResult(False, "malformed_diagnosis")
+        if not _bounded_text(term_id, MAX_ID_LENGTH):
+            return DiagnosisResult(False, "malformed_diagnosis")
+        if not _bounded_text(description, MAX_TERM_DESCRIPTION_CHARS):
+            return DiagnosisResult(False, "malformed_diagnosis")
+        diagnosis = RewardDiagnosis(
+            bottleneck=bottleneck,
+            proposal=RewardProposal(term_id=term_id, description=description),
+        )
+        return DiagnosisResult(True, "diagnosed", diagnosis)
+
+    def promote_diagnosis(self, diagnosis: RewardDiagnosis,
+                          control: Sequence[Observation],
+                          proposed: Sequence[Observation]) -> Decision:
+        """Promote a validated proposal only against explicit paired evidence."""
+        if (not isinstance(diagnosis, RewardDiagnosis)
+                or not _bounded_text(diagnosis.bottleneck, MAX_DIAGNOSIS_CHARS)
+                or not isinstance(diagnosis.proposal, RewardProposal)
+                or not _bounded_text(diagnosis.proposal.term_id, MAX_ID_LENGTH)
+                or not _bounded_text(diagnosis.proposal.description,
+                                     MAX_TERM_DESCRIPTION_CHARS)):
+            with self._lock:
+                return self._record(False, "invalid_diagnosis")
+        return self.promote(diagnosis.proposal.term_id, control, proposed)
 
     def promote(self, rule: str, control: Sequence[Observation],
                 proposed: Sequence[Observation]) -> Decision:

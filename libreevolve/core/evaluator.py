@@ -4283,15 +4283,14 @@ class _AttemptResourceScope:
         attributions = {
             item["attribution"] for item in self.process_usage if "attribution" in item
         }
-        candidate_unmeasured = any(
-            item["measurement"] == "candidate_process_unmeasured"
-            for item in self.process_usage
-        )
+        def complete(key: str) -> bool:
+            return all(item.get(key) is not None for item in self.process_usage)
+
         return {
             "wall_sec": usage.elapsed_sec,
-            "cpu_user_sec": None if candidate_unmeasured else usage.cpu_user_sec,
-            "cpu_system_sec": None if candidate_unmeasured else usage.cpu_system_sec,
-            "peak_rss_kb": None if candidate_unmeasured else max(peaks, default=None),
+            "cpu_user_sec": usage.cpu_user_sec if complete("cpu_user_sec") else None,
+            "cpu_system_sec": usage.cpu_system_sec if complete("cpu_system_sec") else None,
+            "peak_rss_kb": max(peaks, default=None) if complete("peak_rss_kb") else None,
             "measurement": usage.measurement,
             "attribution": "+".join(sorted(attributions)) or None,
         }

@@ -334,7 +334,8 @@ offline tests and the "Available today" lists are updated.
   Wall time covers the whole attempt. Check `measurement` and `attribution`:
   cold POSIX child counters are process-wide, can include concurrent children
   and only reveal RSS when the high-water mark increases. Warm `wait4` readings
-  describe a single child. Unavailable readings are null, and Windows job
+  describe a single child. Each CPU or RSS field is null if any subprocess
+  lacks that reading, and Windows job
   commit is not reported as RSS. Restricted-host and OCI candidate commands
   have unavailable CPU and RSS measurements: the attempt profile reports
   those fields as null even if the scorer was measured, and marks the missing

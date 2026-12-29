@@ -79,7 +79,7 @@ def test_process_observations_aggregate_and_keep_attribution(monkeypatch, scope)
     ]
     assert scope.process_usage == [first, second, third]
     assert [item["peak_rss_kb"] for item in scope.process_usage] == [4, None, 8]
-    assert scope.profiling_metrics(scope.usage(7.5))["peak_rss_kb"] == 8
+    assert scope.profiling_metrics(scope.usage(7.5))["peak_rss_kb"] is None
     assert all(r["attribution"] == "process_wide_children_window" for r in scope.process_usage)
     assert all(r["measurement"] == "posix_rusage_children_delta" for r in scope.process_usage)
     usage = scope.usage(7.5)
@@ -115,6 +115,32 @@ def test_missing_measurements_are_distinct_from_measured_zero(monkeypatch, scope
     assert (usage.cpu_user_sec, usage.cpu_system_sec, usage.cpu_sec) == (0.0, 0.0, 0.0)
     assert usage.peak_memory_bytes is None
     assert usage.measurement == "posix_rusage_children_delta+unmeasured"
+
+
+@pytest.mark.parametrize("missing", [
+    ("cpu_user_sec", "cpu_system_sec", "peak_memory_bytes"),
+    ("cpu_user_sec",),
+    ("cpu_system_sec",),
+    ("peak_memory_bytes",),
+])
+def test_profile_suppresses_each_incomplete_resource(scope, missing):
+    measured = {
+        "measurement": "warm_worker_wait4", "attribution": "single_child_wait4",
+        "cpu_user_sec": 2.0, "cpu_system_sec": 1.0, "peak_memory_bytes": 4096,
+    }
+    partial = {**measured, **{key: None for key in missing}}
+    if len(missing) == 3:
+        partial["measurement"] = "unmeasured"
+    scope.record(partial)  # build
+    scope.record(measured.copy())  # candidate
+    scope.record(measured.copy())  # scorer
+
+    profile = scope.profiling_metrics(scope.usage(4.0))
+    assert profile["wall_sec"] == 4.0
+    assert profile["cpu_user_sec"] == (None if "cpu_user_sec" in missing else 6.0)
+    assert profile["cpu_system_sec"] == (None if "cpu_system_sec" in missing else 3.0)
+    assert profile["peak_rss_kb"] == (None if "peak_memory_bytes" in missing else 4.0)
+    assert partial["measurement"] in profile["measurement"]
 
 
 def test_overlapping_candidate_windows_are_marked_process_wide(monkeypatch, scope):

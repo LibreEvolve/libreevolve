@@ -2,6 +2,7 @@ import csv
 from dataclasses import replace
 from enum import Enum
 import hashlib
+from html import unescape
 import io
 import json
 import random
@@ -58,6 +59,11 @@ def test_deterministic_bundle_inventory_and_paired_statistics():
     stats = rows(first, 'paired_stats.csv')
     assert len(stats) == 4
     assert all(row['score_scope'] == 'heldout' for row in stats)
+    comparisons = json.loads(first['summary.json'])['heldout_paired_comparisons']
+    assert [
+        {key: '' if value is None else str(value) for key, value in comparison.items()}
+        for comparison in comparisons
+    ] == stats
     expected = require_fair_comparison(
         [r for p, r in data if p == 'p1'],
         ComparisonSpec('base', 'other', bootstrap_resamples=100),
@@ -69,6 +75,56 @@ def test_deterministic_bundle_inventory_and_paired_statistics():
     assert float(row['exact_sign_flip_p_value']) == expected.exact_sign_flip_p_value
     assert 'held-out' in first['report.md'].decode().lower()
     assert 'ranking' not in first['summary.json'].decode().lower()
+
+
+def test_minimizing_heldout_comparison_agrees_across_artifacts():
+    problem = 'paper-plane'
+    data = [
+        (problem, replace(run, metric='flight-time', metric_direction='minimize',
+                          score=run.seed if run.arm == 'base' else 2 * run.seed))
+        for label, run in records() if label == 'p1' and run.arm != 'third'
+    ]
+    bundle = build_bundle(data, baseline_arm='base', bootstrap_resamples=100)
+    assert build_bundle(reversed(data), baseline_arm='base', bootstrap_resamples=100) == bundle
+
+    summary = json.loads(bundle['summary.json'])
+    assert summary['schema'] == 'libreevolve.benchmark_bundle.v1'
+    assert summary['evidence_scope'] == 'offline_run_records'
+    assert summary['problems'] == [{'problem': problem, 'arms': ['base', 'other'], 'run_count': 6}]
+    comparison, = summary['heldout_paired_comparisons']
+    stats, = rows(bundle, 'paired_stats.csv')
+    assert comparison['score_scope'] == stats['score_scope'] == 'heldout'
+
+    effect = require_fair_comparison(
+        [run for _, run in data], ComparisonSpec('base', 'other', bootstrap_resamples=100)
+    ).effect
+    assert effect is not None
+    assert effect.ci_low < effect.ci_high < 0
+    expected = {
+        'problem': problem, 'baseline_arm': 'base', 'treatment_arm': 'other',
+        'metric': 'flight-time', 'metric_direction': 'minimize', 'pairs': 3,
+        'mean_difference': -2.0, 'ci_low': effect.ci_low, 'ci_high': effect.ci_high,
+        'exact_sign_flip_p_value': 0.25,
+    }
+    assert {field: comparison[field] for field in expected} == expected
+    assert {field: stats[field] for field in expected} == {
+        field: str(value) for field, value in expected.items()
+    }
+    header, alignment, row = bundle['report.md'].decode().splitlines()[-3:]
+    assert [cell.strip() for cell in header.split('|')[1:-1]][3:5] == [
+        'Metric', 'Metric direction'
+    ]
+    assert alignment.count('|') == header.count('|')
+    assert [unescape(cell.strip()) for cell in row.split('|')[1:-1]] == [
+        str(value) for value in expected.values()
+    ]
+
+    runs = rows(bundle, 'runs.csv')
+    assert len(runs) == len(data) and all(set(row) == {'problem', 'arm', 'seed'} for row in runs)
+    heldout = rows(bundle, 'holdout_summary.csv')
+    assert len(heldout) == len(data)
+    assert {(row['problem'], row['arm'], int(row['seed']), float(row['heldout_score']))
+            for row in heldout} == {(label, run.arm, run.seed, run.score) for label, run in data}
 
 
 def test_integer_enums_preserve_seed_joins_and_bootstrap_settings():
@@ -247,4 +303,6 @@ def test_large_pair_count_marks_permutation_unavailable():
             for arm, offset in [('base', 0), ('other', 1)] for seed in range(17)]
     bundle = build_bundle(data, baseline_arm='base', bootstrap_resamples=100)
     assert rows(bundle, 'paired_stats.csv')[0]['exact_sign_flip_p_value'] == ''
-    assert 'not computed' in bundle['report.md'].decode()
+    comparison, = json.loads(bundle['summary.json'])['heldout_paired_comparisons']
+    assert comparison['exact_sign_flip_p_value'] is None
+    assert bundle['report.md'].decode().splitlines()[-1].endswith(' | not computed |')

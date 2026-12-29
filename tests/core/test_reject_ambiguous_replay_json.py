@@ -32,6 +32,7 @@ def _assert_unreadable(findings, artifact):
         ("manifest.json", '{"data":[{"secret_name":1,"secret_name":2}]}', '{"data":[{"secret_name":2}]}'),
         ("manifest.json", '{"elapsed_seconds":{"secret_name":1,"secret_name":2}}', '{"elapsed_seconds":2}'),
         ("history.jsonl", '{"id":"first"}\n\n{"id":"hidden_id","id":"second"}\n', '{"id":"first"}\n{"id":"second"}\n'),
+        ("history.jsonl", '{"id":"first"}\n{"recursion depth":1,"recursion depth":2}\n', '{"id":"first"}\n{}\n'),
         ("manifest.json", '{"data":[1e999]}', '{"data":[1]}'),
         ("manifest.json", '{"elapsed_seconds":-1e999}', '{"elapsed_seconds":1}'),
         ("manifest.json", '{"data":NaN}', '{"data":1}'),
@@ -47,12 +48,14 @@ def test_pair_rejects_ambiguous_json_without_disclosing_values(tmp_path, side, a
     rendered = json.dumps(report.to_record())
     assert "secret_name" not in rendered
     assert "hidden_id" not in rendered
+    assert "recursion depth" not in rendered
     assert "1e999" not in rendered
 
 
 @pytest.mark.parametrize("artifact", ["history.jsonl", "prompt_history.jsonl", "archive_events.jsonl"])
 @pytest.mark.parametrize("invalid", [
     '{"data":{"secret_name":1,"secret_name":2}}',
+    '{"recursion depth":1,"recursion depth":2}',
     '{"elapsed_seconds":[1e999]}',
 ])
 def test_identifier_audit_rejects_invalid_streams(tmp_path, artifact, invalid):
@@ -62,6 +65,7 @@ def test_identifier_audit_rejects_invalid_streams(tmp_path, artifact, invalid):
     _assert_unreadable(report.findings, artifact)
     rendered = json.dumps(report.to_record())
     assert "secret_name" not in rendered
+    assert "recursion depth" not in rendered
     assert "1e999" not in rendered
 
 

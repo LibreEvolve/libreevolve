@@ -1,5 +1,6 @@
 """Cancellation checks for callbacks whose ordinary failures can be isolated."""
 
+import asyncio
 from concurrent.futures import CancelledError
 
 from libreevolve.llm.adapter_contract import ProviderAdapterError, ProviderErrorKind
@@ -9,6 +10,7 @@ from libreevolve.llm.live_cancellation import ProviderCallCancelled
 from libreevolve.llm.ollama import OllamaCallCancelledError
 
 _CANCELLATIONS = (
+    asyncio.CancelledError,
     CancelledError,
     CodexCancelledError,
     ProviderCallCancelled,
@@ -24,7 +26,21 @@ def _is_cancellation(error: BaseException) -> bool:
 
 
 def contains_cancellation(error: Exception) -> bool:
-    """Recognize cancellation even inside a mixed or nested exception group."""
-    if isinstance(error, ExceptionGroup):
-        return error.subgroup(_is_cancellation) is not None
-    return _is_cancellation(error)
+    """Recognize cancellation through explicit causes and exception-group members."""
+    pending: list[BaseException] = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        identity = id(current)
+        if identity in seen:
+            continue
+        seen.add(identity)
+
+        if _is_cancellation(current):
+            return True
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        cause = current.__cause__
+        if cause is not None:
+            pending.append(cause)
+    return False

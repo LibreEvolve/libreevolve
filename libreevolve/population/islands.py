@@ -3,11 +3,14 @@ import math, random
 import copy
 import hashlib
 import json
-from collections.abc import Mapping
+from collections import ChainMap
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from libreevolve.core.config import Config, ISLAND_MIGRATION_TOPOLOGIES
 from libreevolve.core.seed_policy import pinned_seed_island
+from libreevolve.population.descriptors import AST_STRUCTURAL_AXES
 from libreevolve.population.map_elites import MAPElites, _selection_key
+from libreevolve.population.novelty_archive import NoveltyArchive
 from libreevolve.population.program import (
     Program,
     validate_program_identity,
@@ -311,8 +314,9 @@ class IslandModel:
             return selected
         if strategy == "novelty":
             pool = self._retained_programs(exclude)
-            selected = max(pool, key=_novelty_key) if pool else None
-            self._record_sample_metadata(strategy, selected)
+            key, metadata = self._novelty_ranking(pool)
+            selected = max(pool, key=key) if pool else None
+            self._record_sample_metadata(strategy, selected, **metadata)
             return selected
         if strategy == "recency":
             pool = self._retained_programs(exclude)
@@ -448,7 +452,10 @@ class IslandModel:
         programs_by_id: dict[str, Program],
     ) -> dict:
         """Restore cursor/counter state and replayable per-island archive contents."""
-        cursor = self.restore_cursor_state(snapshot)
+        # AST restore can reject conflicting vectors. Stage every island before
+        # advancing the cursor; MAPElites restore replaces its archive containers.
+        cursor = None if self.islands[0]._ast_structural else self.restore_cursor_state(snapshot)
+        islands = self.islands if cursor is not None else [copy.copy(i) for i in self.islands]
         contents = _validate_archive_contents_snapshot(
             snapshot.get("archive_contents"),
             self.n_islands,
@@ -456,11 +463,14 @@ class IslandModel:
         restored_islands = []
         for island_record in contents["islands"]:
             island_id = island_record["island_id"]
-            restored = self.islands[island_id].restore_state_snapshot(
+            restored = islands[island_id].restore_state_snapshot(
                 island_record["archive"],
                 programs_by_id,
             )
             restored_islands.append({"island_id": island_id, **restored})
+        if cursor is None:
+            cursor = self.restore_cursor_state(snapshot)
+            self.islands = islands
         self._last_sample_metadata = {}
         return {
             **cursor,
@@ -555,25 +565,46 @@ class IslandModel:
             )
             return selected
         if strategy == "novelty":
-            selected = sorted(candidates, key=_novelty_key, reverse=True)[:k]
-            self._record_diverse_sample_metadata(strategy, selected, k, exclude_ids)
+            key, metadata = self._novelty_ranking(candidates)
+            selected = sorted(candidates, key=key, reverse=True)[:k]
+            self._record_diverse_sample_metadata(strategy, selected, k, exclude_ids, **metadata)
             return selected
         if strategy == "recency":
             selected = sorted(candidates, key=self._recency_key, reverse=True)[:k]
             self._record_diverse_sample_metadata(strategy, selected, k, exclude_ids)
             return selected
         if strategy == "mixed":
+            key, metadata = self._novelty_ranking(candidates)
             random_tail = self._rng.sample(candidates, len(candidates))
             selected = _first_unique(
                 _metric_leaders(candidates, self._metric_order)
-                + sorted(candidates, key=_novelty_key, reverse=True)
+                + sorted(candidates, key=key, reverse=True)
                 + sorted(candidates, key=_selection_key, reverse=True)
                 + random_tail,
                 k,
             )
-            self._record_diverse_sample_metadata(strategy, selected, k, exclude_ids)
+            self._record_diverse_sample_metadata(strategy, selected, k, exclude_ids, **metadata)
             return selected
         raise ValueError(f"Unknown inspiration strategy: {strategy!r}")
+
+    def _novelty_ranking(
+        self, pool: list[Program]
+    ) -> tuple[Callable[[Program], tuple[float, float, float]], dict]:
+        if not self.islands[0]._ast_structural:
+            return _novelty_key, {}
+        # Snapshots serialize cells in coordinate order. Give max() and stable
+        # sorts the same tie order on this local pool before and after restore.
+        pool.sort(key=lambda p: (self._archive_sequences.get(p.id, 0), p.id))
+        # Score only this eligible cohort. Never feed these pool-dependent
+        # distances back into the fixed coordinates or carry them across draws.
+        descriptors = ChainMap(*(island._program_descriptors for island in self.islands))
+        cohort = {program.id: descriptors[program.id] for program in pool}
+        scores = NoveltyArchive(AST_STRUCTURAL_AXES).score_and_insert(cohort)
+
+        def key(program: Program) -> tuple[float, float, float]:
+            return (scores[program.id], *_selection_key(program))
+
+        return key, {"ast_novelty_scores": scores}
 
     def _occupied_programs(
         self, exclude_ids: set[str] | None = None

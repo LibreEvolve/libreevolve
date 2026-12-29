@@ -420,8 +420,12 @@ def test_roadmap_lists_standalone_benchmark_tools():
 
     assert (
         "standalone MOLS verifier checks Latin squares and pairwise orthogonality "
-        "exactly and reports pair coverage. A bundled MOLS task is still planned."
+        "exactly and reports pair coverage."
     ) in " ".join(section.split())
+    available = section.split("- Planned:", 1)[0]
+    assert "`latin_squares_mols`" in available
+    assert "orders 4, 5, 7 and 10" in " ".join(available.split())
+    assert "A bundled MOLS task is still planned" not in section
 
     entries = [" ".join(item.split()) for item in section.split("\n- Available today: ")[1:]]
 

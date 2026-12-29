@@ -5,6 +5,7 @@ import numpy as np
 
 from libreevolve.problems.benchmarks.autocorrelation.knots import (
     MAX_INTERVALS,
+    compare_signed_c3,
     self_convolution,
 )
 
@@ -59,3 +60,43 @@ def test_sign_policy_and_exact_fractions():
     assert self_convolution([F(1, 2), F(7, 2)]).integral_abs == 1
     with pytest.raises(TypeError):
         self_convolution([2], allow_negative=1)
+
+
+def test_signed_c3_conventions_separate_on_negative_peak():
+    result = compare_signed_c3([5, -4])
+    assert (result.earlier, result.earlier_indices) == (F(100), (0,))
+    assert (result.corrected, result.corrected_indices) == (F(160), (1,))
+
+
+def test_signed_c3_conventions_agree_and_reject_zero_sum():
+    result = compare_signed_c3([3, -1])
+    assert (result.earlier, result.earlier_indices) == (F(9), (0,))
+    assert (result.corrected, result.corrected_indices) == (F(9), (0,))
+    with pytest.raises(ValueError, match="nonzero sum|undefined"):
+        compare_signed_c3([1, -1])
+
+
+def test_signed_c3_preserves_tied_sample_order():
+    result = compare_signed_c3([1, 1, -1])
+    assert (result.earlier, result.earlier_indices) == (F(12), (1,))
+    assert (result.corrected, result.corrected_indices) == (F(12), (1, 3))
+
+
+def test_signed_c3_normalizes_rational_heights_with_negative_sum():
+    result = compare_signed_c3((-1, -1, F(-1, 2)))
+    assert isinstance(result.earlier, F)
+    assert isinstance(result.corrected, F)
+    assert (result.earlier, result.earlier_indices) == (F(48, 25), (1, 2))
+    assert (result.corrected, result.corrected_indices) == (F(48, 25), (1, 2))
+
+
+@pytest.mark.parametrize("heights", [[2.0], [True], ["2"], [None], {2}])
+def test_signed_c3_rejects_nonrational_heights_and_nonsequences(heights):
+    with pytest.raises(TypeError):
+        compare_signed_c3(heights)
+
+
+@pytest.mark.parametrize("heights", [[], [2] * (MAX_INTERVALS + 1)])
+def test_signed_c3_rejects_invalid_interval_counts(heights):
+    with pytest.raises(ValueError, match="intervals"):
+        compare_signed_c3(heights)

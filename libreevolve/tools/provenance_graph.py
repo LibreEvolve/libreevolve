@@ -87,6 +87,16 @@ def _text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip()) and value == value.strip()
 
 
+def _inventory_shape_errors(graph: Graph) -> tuple[str, ...]:
+    """Return deterministic diagnostics for inventory containers we cannot reuse."""
+    fields = ("sources", "findings", "components", "issues", "tests", "edges")
+    return tuple(
+        f"{field}: expected a list or tuple"
+        for field in sorted(fields)
+        if not isinstance(getattr(graph, field), (list, tuple))
+    )
+
+
 # RFC 3986 registered names, also allowing internationalized names.
 # Percent escapes are checked separately across the entire locator.
 _NAME_CHAR = r"[a-zA-Z0-9._~!$&'()*+,;=%\-\x80-\U0010ffff]"
@@ -126,6 +136,10 @@ def _https_url(value: object) -> bool:
 
 def validate_graph(graph: Graph) -> Result:
     """Validate all inventories and edges, then trace each promoted branch."""
+    shape_errors = _inventory_shape_errors(graph)
+    if shape_errors:
+        return Result((), shape_errors)
+
     errors: list[str] = []
     records: dict[str, tuple[str, object]] = {}
     inventories = (

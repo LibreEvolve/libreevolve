@@ -33,15 +33,21 @@ def _adjacency(n: int, edges: Iterable[tuple[int, int]]) -> list[set[int]]:
 def score_layout(
     n: int, edges: Iterable[tuple[int, int]], order: Sequence[int]
 ) -> tuple[int, int]:
-    """Return ``(bandwidth, profile)`` for an ordered list of vertex IDs.
+    """Return ``(bandwidth, profile)`` for a permutation of vertex IDs.
+
+    The order must be a sequence of integer IDs, such as a list, tuple,
+    ``range``, or ``collections.UserList``. Strings, bytes, and bytearrays
+    are rejected.
 
     Profile sums the distance from each vertex to its earliest preceding
     neighbor; vertices without one contribute zero. Empty graphs score (0, 0).
     Invalid graphs and orders raise TypeError or ValueError.
     """
     adjacency = _adjacency(n, edges)
-    if not isinstance(order, (list, tuple)):
-        raise TypeError("order must be a list or tuple of vertex IDs")
+    if not isinstance(order, Sequence) or isinstance(order, (str, bytes, bytearray)):
+        raise TypeError(
+            "order must be a sequence of vertex IDs (excluding str, bytes, and bytearray)"
+        )
     if len(order) != n:
         raise ValueError("order must contain every vertex exactly once")
     positions = [-1] * n

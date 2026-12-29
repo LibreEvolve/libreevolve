@@ -62,6 +62,50 @@ def test_privacy_counts_metrics_and_attribution(tmp_path):
     assert child["metrics"][0]["id"] == seed["metrics"][0]["id"]
 
 
+@pytest.mark.parametrize("before,after", [
+    pytest.param("x = 1", "x = 1\n", id="add-final-lf"),
+    pytest.param("x = 1\n", "x = 1", id="remove-final-lf"),
+    pytest.param("a\fb\n", "a\f\fb\n", id="form-feed"),
+    pytest.param("a\u2028b\n", "a\u2028\u2028b\n", id="unicode-line-separator"),
+    pytest.param("a\u2029b\n", "a\u2029\u2029b\n", id="unicode-paragraph-separator"),
+])
+def test_physical_line_replacement_counts(before, after):
+    rows = [row("root", code=before), row("child", "root", code=after)]
+    records = [json.loads(line) for line in export_history_jsonl(rows).splitlines()]
+    child = next(record for record in records if record["parent_id"] is not None)
+    assert child["changes"] == [{
+        "file_id": "file-000001",
+        "kind": "modified",
+        "lines_added": 1,
+        "lines_deleted": 1,
+    }]
+
+
+def test_line_endings_are_normalized_before_counting_changes():
+    rows = [row("root", code="x = 1\r\ny = 2\r"), row("child", "root", code="x = 1\ny = 2\n")]
+    records = [json.loads(line) for line in export_history_jsonl(rows).splitlines()]
+    child = next(record for record in records if record["parent_id"] is not None)
+    assert child["changes"] == []
+
+
+@pytest.mark.parametrize("kind,lines_added,lines_deleted", [
+    ("added", 2, 0),
+    ("deleted", 0, 2),
+])
+def test_added_and_deleted_file_counts(kind, lines_added, lines_deleted):
+    shared = {"keep.py": "x = 1\n"}
+    extended = {**shared, "changed.txt": "first\nsecond\n", "empty.txt": ""}
+    before, after = (shared, extended) if kind == "added" else (extended, shared)
+    rows = [row("root", files=before), row("child", "root", files=after)]
+    records = [json.loads(line) for line in export_history_jsonl(rows).splitlines()]
+    child = next(record for record in records if record["parent_id"] is not None)
+    assert child["changes"] == [
+        {"file_id": "file-000001", "kind": kind,
+         "lines_added": lines_added, "lines_deleted": lines_deleted},
+        {"file_id": "file-000002", "kind": kind, "lines_added": 0, "lines_deleted": 0},
+    ]
+
+
 def test_missing_source_is_not_a_deletion():
     child = row("child", "root")
     del child["code"]

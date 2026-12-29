@@ -261,9 +261,16 @@ class AblationSpec:
                 or any(type(s) is not int for s in seeds) or len(set(seeds)) != len(seeds)):
             raise AblationSpecError(f'seeds must be 1..{MAX_SEEDS} distinct ints')
         arms = self.arms
-        if (not isinstance(arms, tuple) or not arms or len(set(arms)) != len(arms)
-                or any(arm not in ALL_ARMS for arm in arms)):
-            raise AblationSpecError(f'arms must be distinct names from {list(ALL_ARMS)}')
+        arm_error = f'arms must be distinct names from {list(ALL_ARMS)}'
+        if (not isinstance(arms, tuple) or not arms
+                or any(not isinstance(arm, str) or arm not in ALL_ARMS for arm in arms)):
+            raise AblationSpecError(arm_error)
+        try:
+            distinct_arms = set(arms)
+        except TypeError as exc:
+            raise AblationSpecError(arm_error) from exc
+        if len(distinct_arms) != len(arms):
+            raise AblationSpecError(arm_error)
         if self.small_model is not None and (not isinstance(self.small_model, str)
                                              or not self.small_model.strip()):
             raise AblationSpecError('small_model must be a non-empty string')

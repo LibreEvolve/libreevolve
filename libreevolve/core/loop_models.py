@@ -34,3 +34,5 @@ class _PreparedCandidate:
     proposal_llm_calls: list[dict]
     # Digest records of plugin prompt context; empty without plugins.
     plugin_context: list[dict] = field(default_factory=list)
+    # Captured at dispatch, before later proposals can change the archive.
+    crossover_metadata: dict[str, object] = field(default_factory=dict)

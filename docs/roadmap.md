@@ -228,11 +228,12 @@ offline tests and the "Available today" lists are updated.
 - Available today: SEARCH/REPLACE diff and full-rewrite mutation modes over
   `EVOLVE-BLOCK` regions, with strict parsing (`core/diff.py`,
   `core/string_edit_parser.py`, `core/candidate.py`).
-- Available today (operator only, not yet wired into the loop): a
-  CodeEvolve-style semantic crossover operator (`core/mutation_operators.py`,
-  `crossover_probability`, default 0.0) that picks a seeded, distant second
-  parent from another MAP-Elites cell or island and falls back to point
-  mutation with a typed reason.
+- Available today: `evolve()` can request CodeEvolve-style semantic crossover
+  per proposal (`crossover_probability`, default 0.0). A seeded tournament
+  prefers structurally distant retained partners from another MAP-Elites cell
+  or island. The partner must fit in full within `extra_context_max_chars`
+  and reach the prompt through one verbatim `extra_context` slot. History
+  records both parents on success or a point-mutation fallback reason otherwise.
 - Available today: `problems/benchmarks/mutation_modes.py` compares recorded
   diff, full and adaptive runs offline by problem and seed under matching
   identities and compute limits. It reports attempted edits, failures and

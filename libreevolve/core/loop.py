@@ -91,6 +91,11 @@ from libreevolve.core.prompt_guards import (
     PromptLeakError,
 )
 from libreevolve.core.mutation_mode_selection import select_mutation_mode
+from libreevolve.core.mutation_operators import (
+    CrossoverPolicy,
+    SemanticCrossoverSampler,
+    record_crossover_lineage,
+)
 from libreevolve.core.prompt import PromptSampler, validate_direct_context_files, validate_direct_task_description, validate_prompt_context_policy
 from libreevolve.core.semantic_delta import CONTEXT_MODE_FULL_CODE, CONTEXT_MODE_SEMANTIC_DELTA
 from libreevolve.core.provenance import git_state, plugin_identity_record, plugin_provenance, problem_provenance, runtime_environment_provenance, source_provenance
@@ -993,6 +998,9 @@ def evolve(
                     "candidate_status_replay"
                 ] = candidate_status_replay
 
+        crossover_sampler = SemanticCrossoverSampler(
+            CrossoverPolicy.from_config(config), seed=config.seed
+        )
         proposal_count = config.proposals_per_generation
         seed_validation_report = _seed_validation_report(
             config.initial_program_validity_policy,
@@ -1094,6 +1102,7 @@ def evolve(
                                         },
                                         "parent_selection": parent_selection_metadata,
                                         "inspiration_selection": inspiration_selection_metadata,
+                                        **prepared.crossover_metadata,
                                         "prompt_program_id": prompt_program.id,
                                         "evaluation_cache": evaluation_cache_metadata,
                                         "llm_calls": _program_llm_calls(
@@ -1512,9 +1521,13 @@ def evolve(
                 and inspiration_sample_count > 0
             ):
                 inspiration_pool_count = max(inspiration_sample_count * 5, 20)
+            crossover_plan, crossover_partner = db.plan_crossover(
+                crossover_sampler, parent,
+                generation=candidate_generation, proposal_index=proposal_index,
+            )
             inspirations = db.sample_diverse(
                 k=inspiration_pool_count,
-                exclude_ids={parent.id},
+                exclude_ids={parent.id, *crossover_plan.secondary_parent_ids},
                 strategy=inspiration_strategy,
             )
             inspiration_selection_metadata = db.last_sample_metadata()
@@ -1593,6 +1606,7 @@ def evolve(
                     capture_proposal_metadata=proposal_metadata_enabled,
                     context_policy=prompt_program.context_policy,
                     inspiration_selection=inspiration_selection_metadata,
+                    crossover_partner=crossover_partner,
                 )
             except PromptLeakError as leak:
                 # Fail closed: the prompt is never dispatched or retained.
@@ -1628,6 +1642,9 @@ def evolve(
             )
             prompt_sampler.last_metadata["mutation_mode_selection"] = copy.deepcopy(
                 mutation_mode_selection
+            )
+            crossover_metadata = record_crossover_lineage(
+                crossover_plan, inspiration_selection_metadata, prompt_sampler.last_metadata
             )
             metric_diverse_inspiration = _metric_diverse_inspiration_record(
                 inspirations,
@@ -1859,6 +1876,7 @@ def evolve(
                     _llm_call_span(llm, candidate_llm_call_start)
                 ),
                 plugin_context=copy.deepcopy(plugin_context),
+                crossover_metadata=crossover_metadata,
             )
             capture = CandidateAdmissionCapture(
                 prompt=prompt,

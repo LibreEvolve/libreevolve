@@ -259,6 +259,7 @@ def build_prompt_context_snapshot(
     visible_inspiration_count: int,
     holdout_guard_active: bool,
     score_scan_ran: bool,
+    rendered_crossover: SnapshotProgram | None = None,
 ) -> dict[str, object]:
     """Record every channel and program ID the final prompt includes.
 
@@ -266,7 +267,9 @@ def build_prompt_context_snapshot(
     section packer ran, so a program counts as included only if its section
     text survived: the parent through its code section, a full-code
     inspiration through its ``--- Inspiration N (`` header, and a
-    semantic-delta inspiration or delta child through its program ID.
+    semantic-delta inspiration or delta child through its program ID. The
+    caller supplies a crossover partner only if its complete extra-context
+    section survived the final prompt cap.
     """
     fields = set(template_fields)
     channels: dict[str, dict[str, object]] = {}
@@ -280,11 +283,18 @@ def build_prompt_context_snapshot(
     programs: list[dict[str, object]] = []
     included: list[str] = []
     omitted: list[str] = []
+    if rendered_crossover is not None:
+        # Keep both parents even when the ordinary inspiration list is capped.
+        candidates = [*candidates[:1], rendered_crossover, *candidates[1:]]
     for candidate in candidates[:MAX_SNAPSHOT_PROGRAMS]:
-        evidence = _program_evidence(
-            candidate, channels, render_values, visible_inspiration_count
-        )
+        if candidate is rendered_crossover:
+            evidence = "crossover_section"
+        else:
+            evidence = _program_evidence(
+                candidate, channels, render_values, visible_inspiration_count
+            )
         is_included = evidence in {
+            "crossover_section",
             "parent_code_section",
             "inspiration_header",
             "program_id_listed",

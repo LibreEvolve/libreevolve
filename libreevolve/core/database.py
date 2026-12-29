@@ -80,6 +80,7 @@ from libreevolve.population.sampling import (
     validate_sample_count,
 )
 from libreevolve.population import objective_history as _objective_history
+from libreevolve.core.mutation_operators import MutationPlan, SemanticCrossoverSampler
 from libreevolve.core.proposal_lineage import attach_proposal_lineage
 from libreevolve.population import resurfacing as _resurfacing
 from libreevolve.core import archive_queries as _archive_queries
@@ -1098,6 +1099,28 @@ class ProgramDatabase:
 
     def last_sample_metadata(self) -> dict:
         return self._islands.last_sample_metadata()
+
+    def plan_crossover(
+        self, sampler: SemanticCrossoverSampler, parent: Program, *,
+        generation: int, proposal_index: int,
+    ) -> tuple[MutationPlan, Program | None]:
+        """Plan against current retention, not historical admission flags alone."""
+        pool: dict[str, Program] = {}
+
+        def partners() -> Iterable[Program]:
+            # The sampler only consumes this iterator on a successful draw.
+            excluded = self.sampling_ineligible_ids()
+            retained = self._islands._retained_programs(set(excluded))
+            self._require_sampling_eligible(retained, excluded)
+            pool.update((program.id, program) for program in retained)
+            yield from retained
+
+        plan = sampler.plan(
+            parent, partners(), generation=generation, proposal_index=proposal_index
+        )
+        if plan.secondary_parent_id is None:
+            return plan, None
+        return plan, _program_snapshot(pool[plan.secondary_parent_id])
 
     def sample_diverse(
         self, k: int, exclude_ids: set[str] | None = None, strategy: str = "mixed"

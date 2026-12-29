@@ -302,16 +302,22 @@ rejections write no program, so they have no lineage record.
 ### Crossover lineage (optional)
 
 `libreevolve.core.mutation_operators` (#359) holds a CodeEvolve-style
-semantic crossover operator. The loop does not call it yet, so current runs
-never write these keys. A crossover child records its second parent in the
-optional `metadata.secondary_parent_ids` list and the decision in
+semantic crossover operator. In `evolve()`, a crossover child records its
+second parent in `metadata.secondary_parent_ids` and the decision in
 `metadata.crossover_decision` (`libreevolve.crossover_decision.v1`); a
 point-mutation fallback under an enabled policy keeps only the decision, with
 a typed `fallback_reason`. Both keys sit inside `metadata`, so the frozen
 `libreevolve.history.program.v1` field set does not change, and runs with
 `crossover_probability = 0.0` (the default) write byte-identical records.
 The phylogeny graph shows the second parent as an `inspiration` edge with role
-`secondary_parent` once the loop records it as an inspiration.
+`secondary_parent`. The partner is additional to `num_inspirations` and is
+excluded from the ordinary inspiration draw. `prompt_diagnostics.crossover_context`
+identifies the rendered section. The partner takes priority within
+`extra_context_max_chars`; any remaining space goes to ordinary extra context.
+If the full partner does not fit, the template lacks a single verbatim slot
+(`{extra_context}` or `{extra_context!s}`), or policy or packing removes the
+section, `crossover_partner_not_rendered` records a fallback without a second
+parent.
 
 ### Phylogeny graph and stepping stones
 

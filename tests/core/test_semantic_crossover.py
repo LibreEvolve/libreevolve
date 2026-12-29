@@ -1,7 +1,7 @@
 """Offline tests for the CodeEvolve-style semantic crossover operator (#359).
 
-No model requests, subprocesses or network calls are made. Programs are
-small fictional fixtures.
+Loop tests use a scripted fake LLM and the local validator subprocess.
+No model requests or network calls are made.
 """
 from __future__ import annotations
 
@@ -9,11 +9,19 @@ import dataclasses
 import hashlib
 import json
 import random
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from libreevolve.core.config import Config, ConfigError
-from libreevolve.core.database import _program_history_record
+from libreevolve.core.database import ProgramDatabase, _program_history_record
+from libreevolve.core.evolve_resume import (
+    EVOLVE_RESUME_FINGERPRINT_SCHEMA,
+    RESUME_LOCATION_CONFIG_FIELDS,
+    evolve_run_fingerprint,
+)
+from libreevolve.core.loop import evolve
 from libreevolve.core.mutation_operators import (
     BASIS_POINTS,
     CROSSOVER_DECISION_METADATA_KEY,
@@ -33,6 +41,7 @@ from libreevolve.core.mutation_operators import (
     niche_distance,
     niche_location,
     probability_to_basis_points,
+    record_crossover_lineage,
     secondary_parent_edges,
     secondary_parent_ids,
     secondary_parent_ids_from_record,
@@ -43,6 +52,7 @@ from libreevolve.core.mutation_operators import (
 from libreevolve.core.prompt import (
     CROSSOVER_INSTRUCTIONS,
     CROSSOVER_PROMPT_CONTEXT_SCHEMA,
+    DEFAULT_TEMPLATE,
     PromptSampler,
     PromptTemplateError,
     render_crossover_section,
@@ -50,6 +60,10 @@ from libreevolve.core.prompt import (
 from libreevolve.population.lineage import EDGE_INSPIRATION, EDGE_PARENT, PhylogenyGraph
 from libreevolve.population.program import Program
 from libreevolve.tools.evotrace import analyze_history_rows
+from libreevolve.tools.trace_export import export_history_jsonl
+from tests.core.test_loop import (
+    TO_2, TO_3, _FakeLLM, _async, _config, _problem as _loop_problem, _rows,
+)
 from tests.core.test_prompt_characterization import _GOLDEN, _problem
 
 
@@ -183,6 +197,11 @@ def test_niche_location_reads_admission_and_tolerates_malformed_values():
 
 def test_fitness_key_avoids_raw_float_comparison():
     assert fitness_key(0.1 + 0.2) == fitness_key(0.3)
+    assert fitness_key(2.5e-6) == 2
+    assert fitness_key(3.5e-6) == 4
+    assert fitness_key(1e302) == round(1e302 * 1_000_000)
+    assert fitness_key(-1e308) == int(-1e308) * 1_000_000
+    assert fitness_key(float("inf")) is None
     assert fitness_key(float("nan")) is None
     assert fitness_key(True) is None
 
@@ -506,9 +525,232 @@ def test_crossover_prompt_presents_both_parents():
     assert again == prompt
 
 
+def test_partner_text_outside_extra_context_does_not_establish_lineage() -> None:
+    partner = _archive()[3]
+    section = render_crossover_section(partner, _problem())
+    prompt, sampler = _render(partner=partner, template="{task}\n" + section)
+    assert section in prompt
+    assert not sampler.last_metadata["crossover_context"]["rendered"]
+    snapshot = sampler.last_metadata["prompt_context_snapshot"]
+    assert partner.id not in snapshot["included_program_ids"]
+
+
+@pytest.mark.parametrize("room", [None, -1, 0, 6], ids=["zero", "short", "exact", "spare"])
+def test_partner_is_atomic_within_extra_context_cap(room: int | None) -> None:
+    partner = _archive()[3]
+    section = render_crossover_section(partner, _problem())
+    limit = 0 if room is None else len(section) + room
+    extra = "Prefer small edits."
+    sampler = PromptSampler(rng=random.Random(7))
+    prompt = sampler.build(
+        _primary(), [], _problem(), extra_context=extra, crossover_partner=partner,
+        template="{task}\nEXTRA={extra_context!s}",
+        context_policy={"extra_context_max_chars": limit},
+    )
+    fits = limit >= len(section)
+    expected = (section + "\n" + extra if fits else extra)[:limit]
+    assert prompt.partition("EXTRA=")[2] == expected
+    diagnostics = sampler.last_metadata
+    assert diagnostics["extra_context_policy"]["rendered_chars"] == len(expected)
+    assert diagnostics["crossover_context"]["rendered"] is fits
+    assert (partner.id in diagnostics["prompt_context_snapshot"]["included_program_ids"]) is fits
+    selection = {"selected_program_ids": []}
+    lineage = record_crossover_lineage(_crossover_plan(), selection, diagnostics)
+    if fits:
+        assert lineage[SECONDARY_PARENT_IDS_METADATA_KEY] == [partner.id]
+    else:
+        assert SECONDARY_PARENT_IDS_METADATA_KEY not in lineage
+        assert lineage[CROSSOVER_DECISION_METADATA_KEY]["fallback_reason"] == (
+            CrossoverFallbackReason.PARTNER_NOT_RENDERED.value
+        )
+
+
 def test_crossover_prompt_rejects_bad_partner():
     same = Program(id="parent", code="x = 1\n", fitness=0.1)
     with pytest.raises(PromptTemplateError, match="differ"):
         _render("diff", same)
     with pytest.raises(PromptTemplateError, match="Program"):
         _render("diff", "partner")  # type: ignore[arg-type]
+
+
+# ----------------------------------------------------------- evolution loop
+
+
+def _run_crossover(
+    tmp_path: Path, *, seeds: int = 2, **overrides: object
+) -> tuple[list[dict], list[str]]:
+    problem = _loop_problem(tmp_path)
+    problem.initial_programs = ["x=1\n", "x=1\ny=7\n", "x=1\nz=9\n"][:seeds]
+    options = dict(n_islands=3, parent_selection_strategy="exploit",
+                   crossover_probability=1.0, proposals_per_generation=1)
+    config = _config(tmp_path, "cross", **(options | overrides))
+    llm = _FakeLLM([TO_2, TO_3])
+    with patch("libreevolve.core.loop.build_llm", return_value=llm):
+        evolve(problem, config)
+    rows = _rows(Path(config.log_dir) / config.problem_name, "history.jsonl")
+    assert len(llm.prompts) == config.proposals_per_generation == len(rows) - seeds
+    assert export_history_jsonl(rows)  # validates selection, snapshot and ancestry together
+    return rows, llm.prompts
+
+
+@pytest.mark.parametrize("count", [0, 3])
+def test_evolve_records_one_visible_secondary_parent(tmp_path: Path, count: int) -> None:
+    rows, prompts = _run_crossover(tmp_path, seeds=3, num_inspirations=count)
+    child = rows[-1]
+    assert child["evaluation"]["is_valid"] and child["code"].startswith("x=2")
+    partner_id, = secondary_parent_ids_from_record(child)
+    seeds = {row["id"]: row for row in rows[:-1]}
+    primary, partner = seeds[child["parent_id"]], seeds[partner_id]
+    assert child["lineage"] == [primary["id"]]
+    assert prompts[0].count("[CROSSOVER PARTNER") == 1
+    assert CROSSOVER_INSTRUCTIONS in prompts[0]
+    assert json.dumps(partner["code"]) in prompts[0]
+    metadata = child["metadata"]
+    decision = metadata[CROSSOVER_DECISION_METADATA_KEY]
+    assert decision["kind"] == MUTATION_KIND_CROSSOVER
+    assert decision["partner"]["island_differs"]
+    assert decision["partner"]["structural_distance_bp"] > 0
+    assert decision["secondary_parent_id"] == partner_id
+    snapshot = metadata["prompt_diagnostics"]["prompt_context_snapshot"]
+    assert partner_id in snapshot["included_program_ids"]
+    assert [p["program_id"] for p in snapshot["programs"]
+            if p["evidence"] == "crossover_section"] == [partner_id]
+    references = metadata["proposal_lineage"]["inspirations"]
+    assert len(references) == (2 if count else 1)
+    assert [ref["program_id"] for ref in references].count(partner_id) == 1
+    assert references[-1]["role"] == SECONDARY_PARENT_ROLE
+    assert references[-1]["prompt_visible"] is True
+    graph = PhylogenyGraph.from_history_rows(rows)
+    assert graph.issues == ()
+    edges = graph.parents(child["id"])
+    assert edges[0].source == primary["id"]
+    assert [(e.source, e.kind) for e in edges if e.role == SECONDARY_PARENT_ROLE] == [
+        (partner_id, EDGE_INSPIRATION)
+    ]
+
+
+@pytest.mark.parametrize(("options", "reason"), [
+    ({"crossover_probability": 0.0}, None),
+    ({"seeds": 1}, CrossoverFallbackReason.NO_CANDIDATES),
+    ({"prompt_max_chars": 128}, CrossoverFallbackReason.PARTNER_NOT_RENDERED),
+])
+def test_evolve_point_mutation_has_no_false_partner(
+    tmp_path: Path, options: dict, reason: CrossoverFallbackReason | None
+) -> None:
+    rows, prompts = _run_crossover(tmp_path, num_inspirations=0, **options)
+    metadata = rows[-1]["metadata"]
+    assert "CROSSOVER PARTNER" not in prompts[0]
+    assert SECONDARY_PARENT_IDS_METADATA_KEY not in metadata
+    assert "crossover_context" not in metadata["prompt_diagnostics"]
+    assert metadata["proposal_lineage"]["inspirations"] == []
+    if reason is None:
+        assert CROSSOVER_DECISION_METADATA_KEY not in metadata
+    else:
+        decision = metadata[CROSSOVER_DECISION_METADATA_KEY]
+        assert decision["kind"] == MUTATION_KIND_POINT
+        assert decision["fallback_reason"] == reason.value
+
+
+@pytest.mark.parametrize("slot", ["{extra_context!r}", "{extra_context:.160}",
+                                  "{extra_context}\n{extra_context:.80}"])
+def test_evolve_omits_partner_before_lossy_formatting(tmp_path: Path, slot: str) -> None:
+    variant = DEFAULT_TEMPLATE.replace("{extra_context}", slot)
+    rows, prompts = _run_crossover(tmp_path, num_inspirations=0, prompt_variants=[variant])
+    assert "CROSSOVER PARTNER" not in prompts[0]
+    assert "complementary mechanisms" not in prompts[0]
+    metadata = rows[-1]["metadata"]
+    assert SECONDARY_PARENT_IDS_METADATA_KEY not in metadata
+    assert metadata[CROSSOVER_DECISION_METADATA_KEY]["fallback_reason"] == (
+        CrossoverFallbackReason.PARTNER_NOT_RENDERED.value
+    )
+    assert metadata["proposal_lineage"]["inspirations"] == []
+    snapshot = metadata["prompt_diagnostics"]["prompt_context_snapshot"]
+    assert not any(p["evidence"] == "crossover_section" for p in snapshot["programs"])
+
+
+def test_evolve_async_batch_keeps_each_proposals_draw(tmp_path: Path) -> None:
+    rows, prompts = _run_crossover(
+        tmp_path, crossover_probability=0.5, proposals_per_generation=2, **_async()
+    )
+    kinds = []
+    for index, child in enumerate(rows[2:]):
+        decision = child["metadata"][CROSSOVER_DECISION_METADATA_KEY]
+        draw = random.Random(decision_seed(11, 1, index, child["parent_id"])).randrange(BASIS_POINTS)
+        assert decision["draw_bp"] == draw
+        assert bool(secondary_parent_ids_from_record(child)) == (draw < 5000)
+        assert ("CROSSOVER PARTNER" in prompts[index]) == (draw < 5000)
+        kinds.append(decision["kind"])
+    assert set(kinds) == {MUTATION_KIND_CROSSOVER, MUTATION_KIND_POINT}
+
+
+def test_guard_blocks_a_marker_in_the_partner_before_dispatch(tmp_path: Path) -> None:
+    marker = "fictional_guard_label_502"
+    problem = _loop_problem(tmp_path)
+    problem.initial_programs = ["x=3\n", f"x=1  # {marker}\n"]
+    config = _config(
+        tmp_path, "guard", n_islands=2, parent_selection_strategy="exploit",
+        crossover_probability=1.0, proposals_per_generation=1, num_inspirations=0,
+        prompt_holdout_labels=[marker],
+    )
+    llm = _FakeLLM([TO_2])
+    with patch("libreevolve.core.loop.build_llm", return_value=llm):
+        evolve(problem, config)
+    run_dir = Path(config.log_dir) / config.problem_name
+    primary, _ = _rows(run_dir, "history.jsonl")
+    failure, = _rows(run_dir, "failure_history.jsonl")
+    assert failure["parent_id"] == primary["id"]
+    assert failure["diff_error"] == "prompt_holdout_leak"
+    assert marker not in json.dumps(failure)
+    assert not llm.prompts
+
+
+def test_database_crossover_keeps_extreme_finite_partner(tmp_path: Path) -> None:
+    config = _config(tmp_path, "extreme", n_islands=2, crossover_probability=1.0)
+    db = ProgramDatabase(config, objective_schema=_loop_problem(tmp_path).objective_schema())
+    primary = _program("primary", "x = 1\n", island=None, fitness=0.5)
+    candidate = _program("partner", "x = 2\n", island=None, fitness=1e308)
+    for program in (primary, candidate):
+        assert db.admit(program)["sampling_eligible"]
+        db.log(program)
+
+    plan, partner = db.plan_crossover(
+        SemanticCrossoverSampler(CrossoverPolicy.from_config(config), seed=11), primary,
+        generation=1, proposal_index=0,
+    )
+    assert plan.is_crossover and plan.secondary_parent_id == candidate.id
+    assert partner is not None and partner.id == candidate.id
+    assert plan.partner is not None and plan.partner.island_differs
+    assert plan.partner.fitness_key == int(1e308) * 1_000_000
+
+
+def test_database_partner_must_still_be_sampling_eligible(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path, "retention", n_islands=2, map_elites_bins=1,
+        elite_archive_size=3, sampling_eligibility_scope="cell_occupants",
+    )
+    db = ProgramDatabase(config, objective_schema=_loop_problem(tmp_path).objective_schema())
+    old = _program("old", "obsolete", island=None, fitness=0.25)
+    primary = _program("primary", "current", island=None)
+    replacement = _program("new", "current", island=None, fitness=0.75)
+    for program in (old, primary, replacement):
+        db.admit(program)
+        db.log(program)
+    assert old.metadata["archive_admission"]["sampling_eligible"]
+    assert old.id in db.sampling_ineligible_ids()
+    plan, partner = db.plan_crossover(
+        SemanticCrossoverSampler(CrossoverPolicy(BASIS_POINTS), seed=11), primary,
+        generation=1, proposal_index=0,
+    )
+    assert partner is None and plan.reason == CrossoverFallbackReason.NO_STRUCTURAL_DISTANCE
+
+
+@pytest.mark.parametrize("probability", [0.0, 0.5])
+def test_resume_distinguishes_pre_wiring_checkpoints_only_when_enabled(probability: float) -> None:
+    config = Config(crossover_probability=probability)
+    inputs = dict(seed_workspace_sha256=[], evaluation_cache_contract_sha256="a" * 64)
+    record = {f.name: getattr(config, f.name) for f in dataclasses.fields(config)
+              if f.name not in RESUME_LOCATION_CONFIG_FIELDS}
+    legacy = {"schema": EVOLVE_RESUME_FINGERPRINT_SCHEMA, "config": record, **inputs}
+    digest = hashlib.sha256(json.dumps(legacy, sort_keys=True, separators=(",", ":"),
+                                       default=str).encode()).hexdigest()
+    assert (evolve_run_fingerprint(config, **inputs) == digest) == (probability == 0.0)

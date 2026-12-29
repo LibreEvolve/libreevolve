@@ -50,9 +50,8 @@ Honesty boundaries
 * Token usage comes from the server's ``prompt_eval_count`` / ``eval_count``
   fields.  No dollar cost is implied for local inference.
 
-Private helpers here (host normalisation, request-parameter validation, error
-translation, message building) are candidates for consolidation with the
-other provider clients in #235.
+HTTP retry policy, backoff and secret replacement use SDK-free provider
+helpers. Host resolution, cancellation and typed error translation stay local.
 """
 
 from __future__ import annotations
@@ -84,6 +83,11 @@ from libreevolve.llm.prompt_roles import (
     prompt_role_policy_record,
     prompt_role_spec_for_role,
     validate_prompt_role_policy,
+)
+from libreevolve.llm.provider_helpers import (
+    classify_http_status_failure,
+    compute_backoff_delay,
+    redact_provider_secret,
 )
 from libreevolve.llm.provider_metadata import (
     copy_provider_response_metadata,
@@ -128,11 +132,9 @@ OLLAMA_INSTALL_HINT = "pip install 'libreevolve[providers]'"
 OLLAMA_RESPONSE_CONTRACT = "ollama_chat_response_contract_v1"
 OLLAMA_SOURCE = "Ollama chat"
 
-_REDACTED = "[REDACTED]"
 _LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}")
 _HEADER_NAME_RE = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}")
 _KEEP_ALIVE_RE = re.compile(r"-?\d+(?:\.\d+)?(?:ms|s|m|h)?")
-_RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 _TRUNCATION_REASONS = frozenset({"length", "max_tokens", "context", "context_length"})
 _TIMEOUT_TYPE_NAMES = frozenset({"TimeoutException", "ReadTimeout", "WriteTimeout", "PoolTimeout"})
 _TRANSPORT_TYPE_NAMES = frozenset(
@@ -275,7 +277,7 @@ def resolve_ollama_host(
 
 
 # --------------------------------------------------------------------------
-# Argument validation (private; #235 consolidation candidates)
+# Argument validation
 # --------------------------------------------------------------------------
 
 
@@ -568,7 +570,9 @@ class OllamaBackend:
         )
 
     def _backoff(self, attempt: int, cancel_event: threading.Event | None) -> None:
-        delay = min(self._retry_backoff_sec * (2 ** attempt), MAX_OLLAMA_RETRY_BACKOFF_SEC)
+        delay = compute_backoff_delay(
+            self._retry_backoff_sec, attempt, cap=MAX_OLLAMA_RETRY_BACKOFF_SEC
+        )
         if cancel_event is None:
             if delay > 0:
                 time.sleep(delay)
@@ -592,9 +596,7 @@ class OllamaBackend:
 
     def _scrub(self, text: str) -> str:
         """Redact header values and secret-like substrings from error text."""
-        for value in self._headers.values():
-            text = text.replace(value, _REDACTED)
-        return redact_provider_text(text)
+        return redact_provider_secret(text, self._headers.values(), redactor=redact_provider_text)
 
     def _translate_error(self, exc: Exception) -> Exception:
         """Map SDK / transport exceptions onto typed backend errors.
@@ -615,10 +617,12 @@ class OllamaBackend:
                     f"({detail}). Pull it with: ollama pull {self._model}",
                     status_code=404,
                 )
+            # Keep non-HTTP integer SDK codes in the message only.
+            status_code, retryable = classify_http_status_failure(status)
             return OllamaRequestError(
                 f"Ollama server at {self._host} returned HTTP {status}: {detail}",
-                status_code=status if status is not None and 100 <= status <= 599 else None,
-                retryable=status in _RETRYABLE_STATUS_CODES,
+                status_code=status_code,
+                retryable=retryable,
             )
         if self._is_sdk_error(exc, "RequestError"):
             detail = self._scrub(str(getattr(exc, "error", exc)))[:500]

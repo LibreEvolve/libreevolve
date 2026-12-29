@@ -616,8 +616,17 @@ offline tests and the "Available today" lists are updated.
   A bundled job-shop task and held-out evaluation remain planned.
 - Available today: the offline FHE NTT scheduling microbenchmark checks small
   cyclic and negacyclic modular transforms and products against independent
-  references and scores a documented simulated cycle and spill model. It is not
-  a measurement of TPU performance or a security assurance.
+  references and scores a documented simulated cycle and spill model. Its CKKS
+  arithmetic verifier checks supplied polynomial products independently in each
+  residue limb using exact integer convolution and negacyclic reduction, and
+  checks ring automorphisms as signed coefficient permutations, including
+  exponents that wrap past the polynomial degree. It rejects malformed
+  dimensions, inconsistent moduli, noncanonical residues and invalid
+  permutation parameters before awarding efficiency credit. The deterministic
+  cost breakdown uses the scheduling model's register pressure and matrix versus
+  vector work assumptions. This does not cover TFHE, encryption, key material or
+  hardware execution, and is not a measurement of TPU performance or a security
+  assurance.
 - Available today: a bounded online knapsack simulator and exact offline integer
   oracle can score caller-supplied streams; the example task and held-out
   evaluator are still planned.

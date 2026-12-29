@@ -506,7 +506,9 @@ offline tests and the "Available today" lists are updated.
   generation and bundled CLI integration remain planned.
 - Available today: opt-in offline bin-packing distribution comparisons in
   `problems/benchmarks/binpacking_distributions.py` generate separate seeded
-  training and reporting cases and compare verified packings to L1/L2 bounds.
+  training and reporting cases for uniform, Weibull and exact-fill triplet
+  distributions. Per-family reports compare verified packings to L1/L2 bounds
+  and first-fit and best-fit baselines, one split at a time.
   They do not change onboarding scores or supply search feedback; see the
   [distribution comparison notes](binpacking-distributions.md).
 - Available today: the standalone job-shop simulator provides deterministic

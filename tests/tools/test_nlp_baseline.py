@@ -241,3 +241,52 @@ def test_starts_are_seeded_and_different(monkeypatch):
     assert np.array_equal(seen[0], seen[2]) and np.array_equal(seen[1], seen[3])
     assert not np.array_equal(seen[0], seen[1])
     assert not np.array_equal(seen[1], seen[5])
+
+
+def test_matched_budget_comparator_pairs_sorted_seeds_and_keeps_missing_incumbent(monkeypatch):
+    calls = []
+    outcomes = {
+        2: {'elapsed_seconds': 0.8, 'status': 'completed', 'best_public_score': 2.0},
+        9: {'elapsed_seconds': 1.7, 'status': 'budget_exhausted', 'best_public_score': None},
+    }
+
+    def fake_run(*, seed, budget_seconds, max_starts):
+        calls.append((seed, budget_seconds, max_starts))
+        return {'runs': [outcomes[seed]]}
+
+    monkeypatch.setattr(baseline, 'run_circle_packing', fake_run)
+    rows = baseline._compare_matched_budget_circle_packing([
+        {'arm': 'synthetic', 'seed': 9, 'status': 'completed',
+         'best_public_score': 1.9, 'elapsed_sec': 3.5},
+        {'arm': 'synthetic', 'seed': 2, 'status': 'completed',
+         'best_public_score': 2.25, 'elapsed_sec': 1.25},
+    ])
+
+    assert calls == [(2, 1.25, 1), (9, 3.5, 1)]
+    assert rows[0] == {
+        'arm': 'synthetic', 'seed': 2, 'requested_budget_seconds': 1.25,
+        'actual_solver_seconds': 0.8, 'status': 'completed',
+        'comparison_public_score': 2.25, 'baseline_public_score': 2.0,
+        'comparison_minus_baseline': pytest.approx(0.25),
+    }
+    assert rows[1] == {
+        'arm': 'synthetic', 'seed': 9, 'requested_budget_seconds': 3.5,
+        'actual_solver_seconds': 1.7, 'status': 'budget_exhausted',
+        'comparison_public_score': 1.9, 'baseline_public_score': None,
+        'comparison_minus_baseline': None,
+    }
+
+
+def test_matched_budget_comparator_validates_all_rows_before_running(monkeypatch):
+    calls = []
+    monkeypatch.setattr(baseline, 'run_circle_packing', lambda **kwargs: calls.append(kwargs))
+    rows = [
+        {'arm': 'synthetic', 'seed': 1, 'status': 'completed',
+         'best_public_score': 2.0, 'elapsed_sec': 1.0},
+        {'arm': 'synthetic', 'seed': 2, 'status': 'completed',
+         'best_public_score': True, 'elapsed_sec': 1.0},
+    ]
+
+    with pytest.raises(ValueError):
+        baseline._compare_matched_budget_circle_packing(rows)
+    assert calls == []

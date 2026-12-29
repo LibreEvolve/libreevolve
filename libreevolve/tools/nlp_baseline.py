@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import math
 import time
+from collections.abc import Mapping, Sequence
 from typing import Callable
 
 from libreevolve.problems.examples.circle_packing import validate
@@ -21,6 +22,9 @@ from libreevolve.problems.examples.circle_packing.initial_programs.seed import s
 
 class _Deadline(Exception):
     pass
+
+
+_MAX_MATCHED_ROWS = 256
 
 
 def _scip_available() -> bool:
@@ -132,3 +136,65 @@ def run_circle_packing(*, seed: int, budget_seconds: float, max_starts: int,
                   'elapsed_seconds': elapsed, 'status': status, 'best_public_score': best}],
         'optional_scip': {'status': 'not_run' if _scip_available() else 'unavailable'},
     }
+
+
+def _compare_matched_budget_circle_packing(comparison_rows: Sequence[Mapping]) -> list[dict]:
+    """Compare completed synthetic rows against SLSQP at matched elapsed budgets.
+
+    Each input row must be a completed circle-packing run from one arm and
+    use the ablation runner's ``elapsed_sec`` field. Elapsed-time matching is
+    cooperative and does not guarantee equal actual runtime.
+    """
+    if (not isinstance(comparison_rows, Sequence)
+            or isinstance(comparison_rows, (str, bytes, bytearray))
+            or not 1 <= len(comparison_rows) <= _MAX_MATCHED_ROWS):
+        raise ValueError(f'comparison_rows must contain 1 to {_MAX_MATCHED_ROWS} rows')
+
+    validated = []
+    seeds = set()
+    arm = None
+    for row in comparison_rows:
+        if not isinstance(row, Mapping):
+            raise ValueError('each comparison row must be a mapping')
+        row_arm = row.get('arm')
+        seed = row.get('seed')
+        elapsed = row.get('elapsed_sec')
+        score = row.get('best_public_score')
+        if not isinstance(row_arm, str) or not row_arm:
+            raise ValueError('each comparison row must have a non-empty arm')
+        if type(seed) is not int or seed < 0:
+            raise ValueError('each comparison seed must be a non-negative int')
+        if seed in seeds:
+            raise ValueError('comparison seeds must be unique')
+        if row.get('status') != 'completed':
+            raise ValueError('each comparison row must be completed')
+        if (isinstance(elapsed, bool) or not isinstance(elapsed, (int, float))
+                or not math.isfinite(elapsed) or elapsed <= 0):
+            raise ValueError('each elapsed_sec must be finite and positive')
+        if (isinstance(score, bool) or not isinstance(score, (int, float))
+                or not math.isfinite(score)):
+            raise ValueError('each best_public_score must be finite')
+        if arm is not None and row_arm != arm:
+            raise ValueError('comparison rows must use one arm')
+        arm = row_arm
+        seeds.add(seed)
+        validated.append((seed, float(elapsed), float(score)))
+
+    paired_rows = []
+    for seed, requested_budget, comparison_score in sorted(validated):
+        report = run_circle_packing(seed=seed, budget_seconds=requested_budget, max_starts=1)
+        baseline = report['runs'][0]
+        baseline_score = baseline['best_public_score']
+        difference = (comparison_score - baseline_score
+                      if baseline_score is not None else None)
+        paired_rows.append({
+            'arm': arm,
+            'seed': seed,
+            'requested_budget_seconds': requested_budget,
+            'actual_solver_seconds': baseline['elapsed_seconds'],
+            'status': baseline['status'],
+            'comparison_public_score': comparison_score,
+            'baseline_public_score': baseline_score,
+            'comparison_minus_baseline': difference,
+        })
+    return paired_rows

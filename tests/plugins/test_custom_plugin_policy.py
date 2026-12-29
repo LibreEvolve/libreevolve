@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import hashlib
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -213,6 +214,31 @@ def test_runtime_preserves_explicit_version_and_only_package_identity(monkeypatc
     direct = Plugin("private-option")
     assert direct == plugin
     assert "entry_point" not in plugin_identity_record(direct, 1)
+
+
+def test_inherited_plugin_version_precedes_module_and_distribution(monkeypatch):
+    class BasePlugin(PluginBase):
+        __version__ = "base-version"
+
+    class Plugin(BasePlugin):
+        pass
+
+    monkeypatch.setattr(sys.modules[__name__], "__version__", "module-version", raising=False)
+    entry = EntryPoint("example", Plugin, "1.0", "example:Plugin")
+    monkeypatch.setattr(registry.metadata, "entry_points", lambda: EntryPoints([entry]))
+    [plugin] = load_plugins([spec()])
+
+    assert plugin_identity_record(plugin, 0)["version"] == {
+        "status": "present", "source": "class", "value": "base-version",
+    }
+    monkeypatch.delattr(sys.modules[__name__], "__version__")
+    assert plugin_identity_record(plugin, 0)["version"] == {
+        "status": "present", "source": "class", "value": "base-version",
+    }
+    plugin.__version__ = "instance-version"
+    assert plugin_identity_record(plugin, 0)["version"] == {
+        "status": "present", "source": "instance", "value": "instance-version",
+    }
 
 
 def test_missing_package_version_does_not_claim_an_empty_version(monkeypatch):

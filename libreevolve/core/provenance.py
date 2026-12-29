@@ -2392,7 +2392,7 @@ def _plugin_version_record(
     instance_dict = getattr(plugin, "__dict__", {})
     if isinstance(instance_dict, dict) and "__version__" in instance_dict:
         candidates.append(("instance", instance_dict["__version__"]))
-    if "__version__" in getattr(cls, "__dict__", {}):
+    if hasattr(cls, "__version__"):
         candidates.append(("class", getattr(cls, "__version__")))
     module = sys.modules.get(module_name)
     if module is not None and hasattr(module, "__version__"):

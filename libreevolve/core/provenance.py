@@ -2394,7 +2394,11 @@ def _plugin_version_record(
     class_version = inspect.getattr_static(cls, "__version__", missing)
     if class_version is not missing and hasattr(type(class_version), "__get__"):
         # Slots and properties belong to instances, even when inherited.
-        instance_version = getattr(plugin, "__version__", missing)
+        try:
+            instance_version = getattr(plugin, "__version__", missing)
+        except Exception:
+            # A plugin's version may be unavailable even though it has a descriptor.
+            instance_version = missing
         if instance_version is not missing and instance_version is not class_version:
             candidates.append(("instance", instance_version))
     else:

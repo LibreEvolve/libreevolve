@@ -276,6 +276,27 @@ def test_inherited_version_descriptor_uses_instance_or_fallback(monkeypatch, des
     }
 
 
+@pytest.mark.parametrize("error", [RuntimeError, KeyError])
+def test_failing_version_property_uses_fallbacks(monkeypatch, error):
+    class Plugin(PluginBase):
+        @property
+        def __version__(self):
+            raise error("temporarily unavailable")
+
+    entry = EntryPoint("example", Plugin, "1.0", "example:Plugin")
+    monkeypatch.setattr(registry.metadata, "entry_points", lambda: EntryPoints([entry]))
+    monkeypatch.setattr(sys.modules[__name__], "__version__", "module-version", raising=False)
+    [plugin] = load_plugins([spec()])
+    assert plugin_identity_record(plugin, 0)["version"] == {
+        "status": "present", "source": "module", "value": "module-version",
+    }
+    monkeypatch.delattr(sys.modules[__name__], "__version__")
+    assert plugin_identity_record(plugin, 0)["version"] == {
+        "status": "present", "source": "entry_point_distribution", "value": "1.0",
+    }
+    assert plugin_identity_record(Plugin(), 0)["version"] == {"status": "missing"}
+
+
 def test_missing_package_version_does_not_claim_an_empty_version(monkeypatch):
     class Plugin(PluginBase):
         pass

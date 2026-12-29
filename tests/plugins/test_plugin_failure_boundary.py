@@ -97,6 +97,63 @@ def test_interruption_propagates_without_state_or_log(tmp_path, error):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested-group"])
+@pytest.mark.parametrize("cancel_type", [CancelledError, asyncio.CancelledError], ids=["futures", "asyncio"])
+def test_explicitly_wrapped_cancellation_propagates_without_state_or_log(tmp_path, nested, cancel_type):
+    boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
+    cancellation = cancel_type("stopped")
+    wrapper = RuntimeError("hook interrupted")
+    error: Exception = wrapper
+    if nested:
+        wrapper.__cause__ = cancellation
+        error = ExceptionGroup("hook", [ValueError(), ExceptionGroup("child", [wrapper])])
+
+    def hook():
+        if nested:
+            raise error
+        raise wrapper from cancellation
+
+    with pytest.raises(type(error)) as caught:
+        boundary.invoke(0, "on_run_start", hook)
+
+    assert caught.value is error
+    assert boundary.active_slots == (0,)
+    assert boundary.quarantined_slots == ()
+    result = boundary.invoke(0, "on_run_end", lambda: 42)
+    assert result.status == "success"
+    assert result.value == 42
+    assert not list(tmp_path.iterdir())
+
+
+def test_ordinary_cyclic_cause_chain_counts_as_one_failure(tmp_path):
+    boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
+    error = RuntimeError("hook failed")
+    cause = ValueError("cause")
+    error.__cause__ = cause
+    cause.__cause__ = error
+
+    def hook():
+        raise error
+
+    assert boundary.invoke(0, "on_run_start", hook).status == "failed"
+    assert boundary.quarantined_slots == (0,)
+    assert [row["failure_count"] for row in rows(tmp_path / "plugin_failures.jsonl")] == [1]
+
+
+def test_implicit_cancellation_context_still_counts_as_failure(tmp_path):
+    boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
+
+    def hook():
+        try:
+            raise CancelledError("stopped")
+        except CancelledError:
+            raise RuntimeError("hook failed while handling cancellation")
+
+    assert boundary.invoke(0, "on_run_start", hook).status == "failed"
+    assert boundary.quarantined_slots == (0,)
+    assert [row["failure_count"] for row in rows(tmp_path / "plugin_failures.jsonl")] == [1]
+
+
 @pytest.mark.parametrize("before_launch", [True, False])
 def test_codex_cancellation_propagates_without_state_or_log(tmp_path, before_launch):
     event = threading.Event()

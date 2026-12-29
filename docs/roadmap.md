@@ -22,6 +22,10 @@ on `main`.
   the initial program and gates archive insertion on episode-bound results.
   Prompts use caller-supplied training material; this is not a sandbox or a
   training loop and is not connected to inference.
+- `ttt/reward_shaping.py` provides `decide_proposal` for ordered parse,
+  unchanged, missing-solution and invalid-solution checks before evaluation.
+  Callers invoke it separately from `Gym.verify`; `ProposalDecision.accepted`
+  distinguishes a valid negative objective from a rejection sentinel.
 - Python-only [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)
   with caller-supplied callbacks.
 - `core/human_steering.py` reads a bounded JSON snapshot as a standalone

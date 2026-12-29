@@ -1,9 +1,15 @@
 from itertools import permutations
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+from libreevolve.cli_benchmarks import scaffold_problem
+from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.problems.benchmarks.combinatorial_designs import verify_mols
+from libreevolve.problems.examples.latin_squares_mols import validate
+from libreevolve.problems.examples.latin_squares_mols.initial_programs.seed import solve
+from libreevolve.problems.loader import load_problem
 
 
 def affine_five():
@@ -185,3 +191,98 @@ def test_malformed_or_non_latin_inputs_do_not_receive_coverage(squares, order):
     assert result.issues
     assert result.pair_coverage is None
     assert result.pair_counts == ()
+
+
+def order_ten() -> list[list[list[int]]]:
+    """Develop (row, column, symbol A, symbol B) tuples modulo 7, fixing 7..9."""
+    a = [[-1] * 10 for _ in range(10)]
+    b = [[-1] * 10 for _ in range(10)]
+    # Each pair of coordinates occurs in opposite directions in two triples.
+    # Differences around (0, 1, 3) are 1, 2, 4 mod 7; negating fills 3, 5, 6.
+    triples = ((0, 1, 2), (0, 3, 1), (0, 2, 3), (1, 3, 2))
+    for shift in range(7):
+        a[shift][shift] = b[shift][shift] = shift
+        for triple in triples:
+            for fixed, scale in enumerate((1, 2, 4), start=7):
+                point = [fixed] * 4
+                for coord, offset in zip(triple, (0, 1, 3), strict=True):
+                    point[coord] = (shift + scale * offset) % 7
+                i, j, x, y = point
+                a[i][j], b[i][j] = x, y
+    # Complete the remaining 3x3 corner with an orthogonal pair modulo 3.
+    for i in range(3):
+        for j in range(3):
+            a[7 + i][7 + j] = 7 + (i + j) % 3
+            b[7 + i][7 + j] = 7 + (i + 2 * j) % 3
+    return [a, b]
+
+
+def test_order_ten_witness_completes_all_four_targets():
+    witnesses = {4: order_four(), 5: affine_five(), 7: solve(7, 6), 10: order_ten()}
+    for n, squares in witnesses.items():
+        assert verify_mols(squares, n).valid
+    result = validate.evaluate(f'def solve(n, k): return {witnesses!r}[n]')
+    assert result['is_valid'] and result['exact_mols'] == 1
+    assert result['pair_coverage'] == 1.0
+
+
+def test_seed_scaffolds_and_runs_in_offline_evaluator(tmp_path: Path):
+    task = tmp_path / 'mols'
+    report = scaffold_problem('latin_squares_mols', task)
+    assert report.seed_count == 1
+    problem = load_problem(task)
+    result = CascadeEvaluator(problem).evaluate(problem.initial_programs[0], None)
+    assert result.is_valid, (result.error, result.stderr)
+    assert result.metrics['exact_mols'] == 0
+    assert result.metrics['pair_coverage'] == pytest.approx(0.875)
+    assert result.fitness == pytest.approx(0.875)
+    by_order = result.metadata['program_outputs']['value']['coverage_by_order']
+    assert by_order == {'4': 1, '5': 1, '7': 1, '10': 0.5}
+    for n, k in ((4, 3), (5, 4), (7, 6), (10, 2)):
+        squares = solve(n, k)
+        assert len(squares) == k
+        assert verify_mols(squares, n).pair_coverage == by_order[str(n)]
+
+
+def test_one_nonorthogonal_pair_costs_coverage_but_is_not_exact():
+    squares = affine_five()
+    squares[-1] = squares[-2]
+    witnesses = {4: order_four(), 5: squares, 7: solve(7, 6), 10: order_ten()}
+    result = validate.evaluate(f'def solve(n, k): return {witnesses!r}[n]')
+    assert result['is_valid'] and result['exact_mols'] == 0
+    assert result['pair_coverage'] == pytest.approx((3 + 130 / 150) / 4)
+
+
+@pytest.mark.parametrize('change', [
+    'return squares[:1]',
+    'return squares + squares',
+    'squares[0].pop()',
+    'squares[0][0].pop()',
+    'squares[0][0][0] = False',
+    'squares[0][0][0] = 0.0',
+    'squares[0][0][0] = 1',
+    'squares[0][0] = squares[0][1]',
+    'squares[0] = [[x + 1 for x in row] for row in squares[0]]',
+    'raise ValueError()',
+])
+def test_invalid_last_case_discards_earlier_credit(change: str):
+    seed = Path(validate.__file__).parent / 'initial_programs' / 'seed.py'
+    code = seed.read_text(encoding='utf-8') + f'''
+baseline = solve
+def solve(n, k):
+    squares = baseline(n, k)
+    if n == 10:
+        {change}
+    return squares
+'''
+    result = validate.evaluate(code)
+    assert not result['is_valid']
+    assert result['pair_coverage'] == result['exact_mols'] == 0
+    assert 'order 10' in result['outputs']['reason']
+
+
+@pytest.mark.parametrize('code', ['def solve(', 'solve = None', 'raise RuntimeError()'])
+def test_candidate_load_errors_are_invalid(code: str):
+    result = validate.evaluate(code)
+    assert not result['is_valid']
+    assert result['pair_coverage'] == result['exact_mols'] == 0

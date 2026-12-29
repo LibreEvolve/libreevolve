@@ -7,8 +7,16 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from libreevolve.core.jsonl import StrictJsonlError
+from libreevolve.core.jsonl import StrictJsonlError, strict_json_loads_object
 from libreevolve.core.meta_prompt import PromptDatabase, PromptProgram
+
+
+async def _run_eight_workers(worker):
+    loop = asyncio.get_running_loop()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return await asyncio.gather(
+            *(loop.run_in_executor(pool, worker, index) for index in range(8))
+        )
 
 
 def test_concurrent_selection_scores_and_replay(tmp_path, monkeypatch):
@@ -32,15 +40,8 @@ def test_concurrent_selection_scores_and_replay(tmp_path, monkeypatch):
             results.append((selected.id, reward))
         return results
 
-    async def run_workers():
-        loop = asyncio.get_running_loop()
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            groups = await asyncio.gather(
-                *(loop.run_in_executor(pool, worker, index) for index in range(8))
-            )
-        return [item for group in groups for item in group]
-
-    results = asyncio.run(run_workers())
+    groups = asyncio.run(_run_eight_workers(worker))
+    results = [item for group in groups for item in group]
 
     counts = Counter(prompt_id for prompt_id, _ in results)
     totals = {prompt_id: sum(reward for arm, reward in results if arm == prompt_id)
@@ -51,6 +52,41 @@ def test_concurrent_selection_scores_and_replay(tmp_path, monkeypatch):
         assert program.reward_sum == totals.get(program.id, 0)
     records = [json.loads(line) for line in (tmp_path / 'prompt_history.jsonl').read_text().splitlines()]
     assert len(records) == 322
+    assert [p.to_dict() for p in PromptDatabase(tmp_path).all()] == [p.to_dict() for p in db.all()]
+
+
+@pytest.mark.parametrize('reverse', [False, True], ids=['forward', 'reverse'])
+def test_fixed_rewards_across_concurrent_schedules(tmp_path, reverse):
+    db = PromptDatabase(tmp_path, templates=['first {task}', 'second {task}'])
+    first, second = db.all()
+    # Eight workers repeat this block eight times. Binary fractions keep sums exact.
+    schedule = [
+        (first.id, 0.25), (second.id, 0.75), (second.id, 0.125),
+        (first.id, 0.5), (second.id, 1.0),
+    ] * 8
+    if reverse:
+        schedule.reverse()
+    expected = {first.id: (128, 48.0), second.id: (192, 120.0)}
+    wave = threading.Barrier(8, timeout=10)
+
+    def worker(_):
+        for prompt_id, reward in schedule:
+            # Finish each wave before changing the pair. Selection is adaptive;
+            # the reward belongs to an already dispatched prompt, not this read.
+            wave.wait()
+            assert db.select().id in expected
+            db.record_result(prompt_id, reward)
+
+    asyncio.run(_run_eight_workers(worker))
+    assert {p.id: (p.uses, p.reward_sum) for p in db.all()} == expected
+
+    history = (tmp_path / 'prompt_history.jsonl').read_text(encoding='utf-8')
+    records = [strict_json_loads_object(line) for line in history.splitlines()]
+    assert [r['event'] for r in records] == ['add', 'add'] + ['score'] * 320
+    scores = [r['program'] for r in records[2:]]
+    assert [
+        (p['id'], p['metadata']['last_prompt_reward']['raw']) for p in scores
+    ] == [pair for pair in schedule for _ in range(8)]
     assert [p.to_dict() for p in PromptDatabase(tmp_path).all()] == [p.to_dict() for p in db.all()]
 
 

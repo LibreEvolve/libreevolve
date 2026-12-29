@@ -55,6 +55,11 @@ def compare_sample_efficiency(
     issues = audit_fairness(run_list, spec)
     if issues:
         raise UnfairComparisonError(issues)
+    if any(not isinstance(key, tuple) or len(key) != 2
+           or not isinstance(key[0], str)
+           or isinstance(key[1], bool) or not isinstance(key[1], int)
+           for key in trajectories):
+        raise ScientificReportError('trajectory keys must be (arm, integer seed) tuples')
     selected = [r for r in run_list if r.arm in (spec.baseline_arm, spec.treatment_arm)]
     budget = selected[0].compute_budget.llm_calls
     if budget is None or budget <= 0:

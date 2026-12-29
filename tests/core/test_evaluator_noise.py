@@ -22,6 +22,30 @@ def test_paired_noise_constant_improvement_and_margin():
     assert not calibrate_noise(2, 0, [9, 2, 4, 7], noisy, margin=2).promote
 
 
+@pytest.mark.parametrize(('direction', 'candidate_score'), [
+    ('maximize', 3.14),
+    ('minimize', -3.14),
+])
+def test_bootstrap_plateau_preserves_exact_promotion_threshold(direction, candidate_score):
+    def trial(score, seed):
+        return score
+
+    tied = calibrate_noise(
+        candidate_score, 0.0, [1, 2, 3], trial, direction=direction, margin=3.14,
+    )
+    assert tied.lower_bound == tied.upper_bound == 3.14
+    assert tied.variance == 0.0
+    assert not tied.promote
+    assert tied.reasons == ('lower_bound_not_above_margin',)
+
+    below = calibrate_noise(
+        candidate_score, 0.0, [1, 2, 3], trial, direction=direction,
+        margin=math.nextafter(3.14, -math.inf),
+    )
+    assert below.promote
+    assert below.reasons == ()
+
+
 def test_high_variance_and_minimize():
     def trial(item, seed):
         return 0.0 if item == 'base' else [11, -9, 11, -9][seed]

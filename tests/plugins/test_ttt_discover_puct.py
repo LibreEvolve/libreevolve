@@ -31,6 +31,44 @@ def test_value_modes_and_deterministic_initial_ties():
     assert select_state(states, c_puct=0, value="mean") == "b"
 
 
+@pytest.mark.parametrize("value", ["max", "mean"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_sustained_tree_exploration_and_exploitation(value, reverse):
+    items = [("a", StateStats(0.5)), ("b", StateStats(0.5))]
+    if reverse:
+        items.reverse()
+    states = dict(items)
+    transcript = []
+    for reward in (1, 1, 1, 3, -3):
+        before = states.copy()
+        selected = select_state(states, c_puct=2, value=value)
+        assert states == before
+        transcript.append(selected)
+        states[selected] = states[selected].record(reward)
+
+    assert transcript == ["a", "a", "a", "b", "b"]
+    assert states["a"].visits == 3
+    assert states["b"].visits == 2
+    assert states["b"].mean_reward == 0
+    expected_final = "b" if value == "max" else "a"
+    assert select_state(states, c_puct=2, value=value) == expected_final
+
+
+def test_tree_sibling_maps_keep_exploration_visits_independent():
+    branches = {
+        "a": {"a1": StateStats(0.5), "a2": StateStats(0.5)},
+        "b": {"b1": StateStats(0.5), "b2": StateStats(0.5)},
+    }
+    untouched_branch = branches["b"].copy()
+    selected = select_state(branches["a"], c_puct=2)
+    branches["a"][selected] = branches["a"][selected].record(1)
+
+    assert sum(state.visits for state in branches["a"].values()) == 1
+    assert branches["b"] == untouched_branch
+    assert sum(state.visits for state in branches["b"].values()) == 0
+    assert select_state(branches["b"], c_puct=2) == "b1"
+
+
 def test_entropic_weights_stable_and_high_tail():
     weights = entropic_weights([0, 1, 4], temperature=1)
     assert sum(weights) == pytest.approx(1)

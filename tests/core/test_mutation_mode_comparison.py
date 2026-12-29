@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 
 import pytest
 
@@ -6,7 +7,8 @@ from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.config import Config
 from libreevolve.core.mutation_mode_selection import select_mutation_mode
 from libreevolve.problems.benchmarks.mutation_modes import (
-    ComparisonContract, MutationAttempt, MutationRun, compare_mutation_runs,
+    ComparisonContract, MutationAttempt, MutationRun, _budget_report_record,
+    compare_mutation_runs,
 )
 
 
@@ -55,6 +57,55 @@ def test_switch_counts_pairing_and_stable_order():
     assert [arm.training_fitness_change for arm in group.arms] == [1.0, 0.0, 2.0]
     assert [arm.change_vs_diff for arm in group.arms] == [0.0, -1.0, 1.0]
     assert report.to_record()["groups"][0]["seed"] == 1
+
+
+def test_budget_report_preserves_contract_once_and_reports_consumed_and_remaining():
+    items = runs()
+    record = _budget_report_record(items)
+    group = record["groups"][0]
+    assert group["contract"] == {
+        "problem": "task", "seed": 1, "initial_program_id": "program-hash",
+        "model_id": "model", "model_settings_id": "settings-hash",
+        "evaluator_id": "evaluator", "evaluator_settings_id": "evaluator-hash",
+        "llm_call_limit": 3, "evaluation_limit": 2,
+        "initial_training_fitness": 1.0,
+    }
+    assert group["arms"] == [
+        {"arm": "diff", "consumed_proposal_calls": 2, "remaining_proposal_calls": 1,
+         "consumed_evaluation_calls": 1, "remaining_evaluation_calls": 1},
+        {"arm": "full", "consumed_proposal_calls": 1, "remaining_proposal_calls": 2,
+         "consumed_evaluation_calls": 1, "remaining_evaluation_calls": 1},
+        {"arm": "adaptive", "consumed_proposal_calls": 2, "remaining_proposal_calls": 1,
+         "consumed_evaluation_calls": 1, "remaining_evaluation_calls": 1},
+    ]
+    assert json.loads(json.dumps(record)) == record
+    assert "contract" not in compare_mutation_runs(items).to_record()["groups"][0]
+
+
+def test_budget_report_zero_usage_and_distinct_seed_limits_are_ordered():
+    first = [replace(run, attempts=()) for run in runs(2)]
+    second = [replace(run, contract=replace(run.contract, llm_call_limit=7,
+                                              evaluation_limit=5), attempts=())
+              for run in runs(1)]
+    record = _budget_report_record(first + second)
+    assert [group["contract"]["seed"] for group in record["groups"]] == [1, 2]
+    assert [group["contract"]["llm_call_limit"] for group in record["groups"]] == [7, 3]
+    assert [group["contract"]["evaluation_limit"] for group in record["groups"]] == [5, 2]
+    for group in record["groups"]:
+        assert all(arm["consumed_proposal_calls"] == 0 for arm in group["arms"])
+        assert all(arm["consumed_evaluation_calls"] == 0 for arm in group["arms"])
+        assert all(arm["remaining_proposal_calls"] == group["contract"]["llm_call_limit"]
+                   for arm in group["arms"])
+        assert all(arm["remaining_evaluation_calls"] == group["contract"]["evaluation_limit"]
+                   for arm in group["arms"])
+    assert record == _budget_report_record(list(reversed(first + second)))
+
+
+def test_budget_report_rejects_mismatched_contract_before_returning_record():
+    items = runs()
+    items[1] = replace(items[1], contract=replace(items[1].contract, model_id="other"))
+    with pytest.raises(ValueError, match="model_id differs"):
+        _budget_report_record(items)
 
 
 @pytest.mark.parametrize("kind", ["missing", "duplicate", "seed", "model", "model_settings", "evaluator", "evaluator_settings", "budget", "llm_budget", "initial", "fitness"])

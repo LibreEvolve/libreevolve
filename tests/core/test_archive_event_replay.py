@@ -57,13 +57,17 @@ def _config(tmp_path: Path, **overrides) -> Config:
     return Config(**values)
 
 
-def _program(index: int, *, valid: bool = True) -> Program:
+def _program(
+    index: int, *, valid: bool = True, parent_id: str | None = None
+) -> Program:
     score = (index % 5) / 5.0
     return Program(
         id=f"cand-{index:03d}",
         code=f"x = {index}\n" + "# pad\n" * (index * 7),
         fitness=score + 0.01 * index,
         generation=1,
+        parent_id=parent_id,
+        lineage=[parent_id] if parent_id is not None else [],
         evaluation={"is_valid": valid},
         metrics={"score": score},
     )
@@ -104,6 +108,18 @@ def _archived(record: dict) -> bool:
     return record["event_type"] == "admission" and record["archive_sequence"] is not None
 
 
+@pytest.fixture
+def visit_balanced_run(tmp_path) -> tuple[ProgramDatabase, Config, Program, Program]:
+    config = _config(tmp_path, parent_selection_strategy="visit_balanced")
+    db = ProgramDatabase(config, objective_schema=OBJECTIVE_SCHEMA)
+    seed = _program(0)
+    child = _program(1, parent_id=seed.id)
+    for program in (seed, child):
+        assert db.admit(program)["admitted"] is True
+        db.log(program)
+    return db, config, seed, child
+
+
 # --- deterministic reconstruction -------------------------------------------
 
 
@@ -125,6 +141,85 @@ def test_database_replay_verifies_its_own_run(tmp_path):
     assert result["unverified_rejection_count"] == 3
     assert result["admission_stream_commitment"] == db.admission_stream_commitment()
     assert result["archive_state"] == json.loads(json.dumps(db.archive_state_snapshot()))
+
+
+def test_replay_verifies_saved_parent_visits(visit_balanced_run):
+    db, config, seed, _child = visit_balanced_run
+    expected = db.archive_state_snapshot()
+    assert expected["offspring_count_by_program_id"] == {seed.id: 1}
+    db.update_manifest_runtime(
+        {
+            "history": {
+                "archive_state": expected,
+                "archive_admission_stream_commitment": db.admission_stream_commitment(),
+            }
+        }
+    )
+
+    run_dir = Path(config.log_dir) / config.problem_name
+    result = _engine(config).replay_run_dir(run_dir)
+
+    assert result["status"] == "verified"
+    assert result["admission_event_count"] == 2
+    assert result["archive_state"]["offspring_count_by_program_id"] == {seed.id: 1}
+
+
+def test_replay_counts_a_logged_below_threshold_child(visit_balanced_run):
+    db, _config_, seed, _child = visit_balanced_run
+    low = _program(2, parent_id=seed.id)
+    assert db.admit(low, threshold=0.5)["reason"] == "below_threshold"
+    db.log(low)
+    assert db.archive_state_snapshot()["offspring_count_by_program_id"] == {seed.id: 2}
+
+    result = db.replay_archive_events()
+
+    assert result["status"] == "verified"
+    assert result["admission_event_count"] == 3
+    assert result["unverified_rejection_count"] == 0
+    assert result["archive_state"]["offspring_count_by_program_id"] == {seed.id: 2}
+
+
+def test_replay_reports_parent_visit_mismatch_for_unlogged_invalid_child(
+    visit_balanced_run,
+):
+    db, config, seed, _child = visit_balanced_run
+    invalid = _program(2, valid=False, parent_id=seed.id)
+    assert db.admit(invalid)["reason"] == "invalid_evaluation"
+    assert db.archive_state_snapshot()["offspring_count_by_program_id"] == {seed.id: 2}
+    run_dir = Path(config.log_dir) / config.problem_name
+    programs = _programs(run_dir)
+    assert invalid.id not in programs
+
+    diagnostic = _engine(config).replay(_records(run_dir), programs)
+
+    assert diagnostic["status"] == "diagnostic"
+    assert diagnostic["unverified_rejection_count"] == 1
+    assert diagnostic["archive_state"]["offspring_count_by_program_id"] == {seed.id: 1}
+    with pytest.raises(ArchiveEventReplayMismatchError) as excinfo:
+        db.replay_archive_events()
+    assert excinfo.value.code == "archive_state_mismatch"
+    assert excinfo.value.details == {
+        "path": f"$.offspring_count_by_program_id.{seed.id}",
+        "expected": 2,
+        "actual": 1,
+    }
+
+
+def test_replay_ignores_migrations_and_history_only_rows_for_parent_visits(
+    visit_balanced_run,
+):
+    db, _config_, seed, child = visit_balanced_run
+    history_only = _program(2, parent_id=seed.id)
+    db.log(history_only)
+    migrations = db.maybe_migrate(2)
+    assert any(event["program_id"] == child.id for event in migrations)
+
+    result = db.replay_archive_events()
+
+    assert result["status"] == "verified"
+    assert result["admission_event_count"] == 2
+    assert result["migration_event_count"] == len(migrations)
+    assert result["archive_state"]["offspring_count_by_program_id"] == {seed.id: 1}
 
 
 def test_replay_is_deterministic_and_leaves_inputs_untouched(tmp_path):

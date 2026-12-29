@@ -282,26 +282,54 @@ def test_unknown_parent_and_inspiration_are_reported():
     assert loose.path_to_root("G") == ("F", "G")
 
 
-def test_cycles_and_duplicates_are_rejected():
-    # Built by hand: _chain would never terminate on a parent cycle.
+def test_primary_parent_queries_reject_cycles():
     rows = [
-        {"id": "X", "generation": 1, "parent_id": "Y", "lineage": ["Y"], "fitness": 0.1,
-         "evaluation": {"is_valid": True}, "metadata": {}},
-        {"id": "Y", "generation": 1, "parent_id": "X", "lineage": ["X"], "fitness": 0.1,
-         "evaluation": {"is_valid": True}, "metadata": {}},
+        {"id": "a", "generation": 1, "parent_id": "b"},
+        {"id": "b", "generation": 1, "parent_id": "a"},
+        {"id": "winner", "generation": 2, "parent_id": "a"},
+        {"id": "seed", "generation": 0, "parent_id": None},
     ]
     with pytest.raises(PhylogenyError, match="cycle"):
         PhylogenyGraph.from_history_rows(rows)
     loose = PhylogenyGraph.from_history_rows(rows, strict=False)
     assert {issue.code for issue in loose.issues} == {"cycle"}
+    for query in (loose.path_to_root, loose.depth, loose.ancestor_progression):
+        with pytest.raises(PhylogenyError, match="cycle"):
+            query("winner")
+    assert loose.path_to_root("seed") == ("seed",)
+    assert loose.depth("seed") == 0
+    assert [step["program_id"] for step in loose.ancestor_progression("seed")] == ["seed"]
+
+
+def test_duplicate_ids_are_rejected():
     with pytest.raises(PhylogenyError, match="duplicate"):
         PhylogenyGraph.from_history_rows(_rows() + _rows()[:1])
-    inspiration_cycle = _rows()
-    inspiration_cycle[1]["metadata"][PROPOSAL_LINEAGE_METADATA_KEY]["inspirations"] = [
+
+
+def test_mixed_parent_and_inspiration_cycle_is_rejected():
+    rows = _rows()
+    rows[1]["metadata"][PROPOSAL_LINEAGE_METADATA_KEY]["inspirations"] = [
         {"program_id": "E", "order": 0, "role": "inspiration", "prompt_visible": None}
     ]
     with pytest.raises(PhylogenyError, match="cycle"):
-        PhylogenyGraph.from_history_rows(inspiration_cycle)
+        PhylogenyGraph.from_history_rows(rows)
+
+
+def test_inspiration_cycle_preserves_primary_parent_queries():
+    rows = _rows([
+        ("seed", 0, None, 0.1, True, [], None),
+        ("a", 1, "seed", 0.2, True, ["b"], None),
+        ("b", 1, "seed", 0.3, True, ["a"], None),
+    ])
+    with pytest.raises(PhylogenyError, match="cycle"):
+        PhylogenyGraph.from_history_rows(rows)
+    loose = PhylogenyGraph.from_history_rows(rows, strict=False)
+    assert {issue.code for issue in loose.issues} == {"cycle"}
+    assert loose.path_to_root("a") == ("seed", "a")
+    assert loose.depth("b") == 1
+    assert [step["program_id"] for step in loose.ancestor_progression("b")] == [
+        "seed", "b",
+    ]
 
 
 def test_old_rows_without_lineage_records_load_with_same_edges():

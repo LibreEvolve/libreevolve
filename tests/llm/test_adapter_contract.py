@@ -319,6 +319,25 @@ def test_missing_usage_stays_unknown_never_zero():
     assert response.to_provider_response_metadata()["usage"] is None
 
 
+def test_fake_generation_metadata_omits_conflicting_total():
+    response = run_generation(
+        FakeChatCompletions(
+            {
+                "choices": [{"message": {"content": "a"}, "finish_reason": "stop"}],
+                "usage": {
+                    "input_tokens": 4,
+                    "output_tokens": 2,
+                    "total_tokens": 6,
+                    "totalTokenCount": 9,
+                },
+            }
+        ),
+        _request(),
+    )
+    metadata = json.loads(json.dumps(response.to_provider_response_metadata()))
+    assert metadata["usage"] == {"input_tokens": 4, "output_tokens": 2}
+
+
 def test_partial_usage_keeps_unreported_counters_unknown():
     usage = normalize_token_usage({"completion_tokens": 7})
     assert usage == TokenUsage(input_tokens=None, output_tokens=7, total_tokens=None)
@@ -335,6 +354,47 @@ def test_reported_zero_is_kept_as_zero():
         "output_tokens": 0,
         "total_tokens": 0,
     }
+
+
+@pytest.mark.parametrize(
+    "make_payload", [dict, SimpleNamespace], ids=["mapping", "sdk"]
+)
+@pytest.mark.parametrize(
+    "total_aliases, expected_total",
+    [
+        pytest.param({}, 6, id="absent"),
+        pytest.param(
+            {"total_tokens": None, "total_token_count": None, "totalTokenCount": None},
+            6,
+            id="all-null",
+        ),
+        pytest.param(
+            {"total_tokens": None, "totalTokenCount": 9}, 9, id="null-and-valid"
+        ),
+        pytest.param({"total_tokens": 9, "totalTokenCount": 9}, 9, id="equal"),
+        pytest.param({"total_tokens": 6, "totalTokenCount": 9}, None, id="conflicting"),
+        pytest.param({"total_token_count": -1}, None, id="negative"),
+        pytest.param({"totalTokenCount": True}, None, id="boolean"),
+        pytest.param({"total_tokens": 6.0}, None, id="float"),
+        pytest.param(
+            {"total_tokens": 6, "totalTokenCount": "6"}, None, id="valid-and-string"
+        ),
+        pytest.param({"total_tokens": 5}, None, id="too-small"),
+        pytest.param({"total_tokens": 0}, None, id="zero-too-small"),
+    ],
+)
+def test_total_aliases_with_components(make_payload, total_aliases, expected_total):
+    raw = make_payload(input_tokens=4, output_tokens=2, **total_aliases)
+    assert normalize_token_usage(raw) == TokenUsage(4, 2, expected_total)
+
+
+@pytest.mark.parametrize(
+    "make_payload", [dict, SimpleNamespace], ids=["mapping", "sdk"]
+)
+def test_explicit_zero_total_with_missing_components(make_payload):
+    usage = normalize_token_usage(make_payload(total_tokens=0))
+    assert usage == TokenUsage(total_tokens=0)
+    assert usage.to_provider_usage() == {"total_tokens": 0}
 
 
 @pytest.mark.parametrize(

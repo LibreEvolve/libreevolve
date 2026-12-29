@@ -1,5 +1,6 @@
 """Offline arithmetic reference and indexed observation checks."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 
 from libreevolve.problems.benchmarks.verilog_rtl_harness import (
     ArithmeticSpec,
+    _summarize_observations,
     compare_observations,
     generate_vectors,
 )
@@ -38,6 +40,89 @@ def test_complete_truth_table_and_reordered_observations():
     ]
     result = compare_observations(vectors, reversed(observations(vectors)))
     assert result.passed and result.checked == 16 and result.missing == 0
+
+
+@pytest.mark.parametrize(("limit", "coverage"), [(64, "exhaustive"), (48, "sampled")])
+def test_shift_add_mac_rejects_missing_partial_product_offline(limit, coverage):
+    vectors = generate_vectors(ArithmeticSpec("multiply_accumulate", 2, 3), max_vectors=limit)
+    correct, faulty, errors = [], [], []
+    for case in vectors.cases:
+        a, b, addend = case.inputs
+        # Exactly 24 of 64 inputs activate the omitted term, so any 48 include errors.
+        if a != 0 and b >= 2:
+            errors.append(case.index)
+        low = a if b & 1 else 0
+        high = a << 1 if b & 2 else 0
+        correct.append((case.index, f"{(low + high + addend) & 7:03b}"))
+        faulty.append((case.index, f"{(low + addend) & 7:03b}"))
+
+    assert compare_observations(vectors, correct).passed
+    summary = _summarize_observations(vectors, faulty, executable_lookup=lambda _: None)
+    result = summary["comparison"]
+    assert not result["passed"]
+    assert result["coverage"] == coverage and result["checked"] == limit
+    assert result["mismatched"] == len(errors) > 0
+    assert result["examples"][0] == {"index": errors[0], "reason": "mismatch"}
+
+
+def test_summary_reports_missing_tools_and_preserves_exhaustive_comparison():
+    vectors = generate_vectors(ArithmeticSpec("multiply", 2, 4))
+    calls = []
+
+    def lookup(name):
+        calls.append(name)
+        return None
+
+    summary = _summarize_observations(vectors, observations(vectors), executable_lookup=lookup)
+    assert calls == ["yosys", "iverilog"]
+    assert summary["comparison"]["passed"]
+    assert summary["comparison"]["checked"] == 16
+    assert summary["comparison"]["coverage"] == "exhaustive"
+    assert summary["tools"] == {
+        "yosys": {"status": "unavailable"},
+        "iverilog": {"status": "unavailable"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("available", "expected"),
+    [
+        ("yosys", {"yosys": "found", "iverilog": "unavailable"}),
+        ("iverilog", {"yosys": "unavailable", "iverilog": "found"}),
+        ("both", {"yosys": "found", "iverilog": "found"}),
+    ],
+)
+def test_summary_reports_each_tool_lookup_independently(available, expected):
+    vectors = generate_vectors(ArithmeticSpec("multiply", 2, 4))
+    names = {"yosys", "iverilog"} if available == "both" else {available}
+    summary = _summarize_observations(
+        vectors,
+        observations(vectors),
+        executable_lookup=lambda name: f"/ignored/{name}" if name in names else None,
+    )
+    assert {name: value["status"] for name, value in summary["tools"].items()} == expected
+    assert all(set(value) == {"status"} for value in summary["tools"].values())
+
+
+def test_summary_hides_lookup_errors_and_keeps_mismatch_with_tools_found():
+    vectors = generate_vectors(ArithmeticSpec("multiply", 2, 4))
+    data = observations(vectors)
+    data[7] = (7, data[7][1] ^ 1)
+
+    def lookup(name):
+        if name == "yosys":
+            raise OSError("private lookup detail")
+        return "/ignored/iverilog"
+
+    summary = _summarize_observations(vectors, data, executable_lookup=lookup)
+    assert summary["tools"] == {
+        "yosys": {"status": "lookup_error"},
+        "iverilog": {"status": "found"},
+    }
+    assert summary["comparison"]["mismatched"] == 1
+    assert summary["comparison"]["examples"][0] == {"index": 7, "reason": "mismatch"}
+    encoded = json.dumps(summary, allow_nan=False)
+    assert json.loads(encoded) == summary
 
 
 def test_overflow_and_carry_are_modulo_explicit_output_width():
@@ -82,6 +167,11 @@ def test_sampling_is_deterministic_unique_and_honest():
     assert len({v.inputs for v in first.cases}) == 40
     result = compare_observations(first, observations(first))
     assert result.passed and result.coverage == "sampled" and result.checked == 40
+    summary = _summarize_observations(
+        first, observations(first), executable_lookup=lambda _name: None
+    )
+    assert summary["comparison"]["coverage"] == "sampled"
+    assert summary["comparison"]["checked"] == 40
 
 
 @pytest.mark.parametrize("args", [

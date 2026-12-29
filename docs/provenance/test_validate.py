@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from urllib.parse import quote
 from validate import validate
@@ -15,7 +16,6 @@ class GraphTests(unittest.TestCase):
         self.graph = json.loads((HERE / 'example.json').read_text())
 
     def run_graph(self, graph):
-        import tempfile
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'graph.json'
             path.write_text(json.dumps(graph))
@@ -96,6 +96,84 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('locator required', result.stderr)
         self.assertIn('invalid classification', result.stderr)
+
+    def add_interpretation(self, ident):
+        self.graph['records'].append({
+            'id': ident, 'kind': 'interpretation', 'description': 'Fictional branch',
+            'classification': 'inference', 'parent': 'source-example',
+        })
+
+    def test_relations_accept_both_kinds_and_leave_trace_paths_unchanged(self):
+        self.add_interpretation('interpretation-other')
+        baseline = self.run_graph(self.graph)
+        self.assertEqual(baseline.returncode, 0)
+        with_relations = copy.deepcopy(self.graph)
+        with_relations['relations'] = [
+            {'kind': 'duplicate', 'left': 'interpretation-example',
+             'right': 'interpretation-other', 'disposition': 'Retain one account.'},
+            {'kind': 'contradiction', 'left': 'interpretation-other',
+             'right': 'interpretation-example', 'disposition': 'Record the uncertainty.'},
+        ]
+        self.assertEqual(validate(with_relations), [])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'graph.json'
+            path.write_text(json.dumps(self.graph))
+            baseline_trace = subprocess.run(
+                [sys.executable, str(HERE / 'trace.py'), str(path)],
+                capture_output=True, text=True)
+            path.write_text(json.dumps(with_relations))
+            relation_trace = subprocess.run(
+                [sys.executable, str(HERE / 'trace.py'), str(path)],
+                capture_output=True, text=True)
+        self.assertEqual(baseline_trace.returncode, 0)
+        self.assertEqual(relation_trace.returncode, 0)
+        self.assertEqual(relation_trace.stdout, baseline_trace.stdout)
+
+    def test_reversed_duplicate_pair_rejected(self):
+        self.add_interpretation('interpretation-other')
+        self.graph['relations'] = [
+            {'kind': 'duplicate', 'left': 'interpretation-example',
+             'right': 'interpretation-other', 'disposition': 'Keep both.'},
+            {'kind': 'duplicate', 'left': 'interpretation-other',
+             'right': 'interpretation-example', 'disposition': 'Review later.'},
+        ]
+        self.assertEqual(validate(self.graph), ['relation 1: repeated pair'])
+
+    def test_relations_report_multiple_malformed_fields_in_array_order(self):
+        self.graph['relations'] = [
+            {'kind': 'unknown', 'left': [], 'right': 'absent', 'disposition': ' '},
+            {'kind': 'duplicate', 'left': 'interpretation-example',
+             'right': 'interpretation-example', 'disposition': 'Self link.'},
+            {'kind': 'contradiction', 'left': 'interpretation-example',
+             'right': 'source-example', 'disposition': 'Review source separately.'},
+        ]
+        self.assertEqual(validate(self.graph), [
+            'relation 0: invalid kind',
+            'relation 0: invalid left interpretation',
+            'relation 0: invalid right interpretation',
+            'relation 0: disposition required',
+            'relation 1: self-link',
+            'relation 2: invalid right interpretation',
+        ])
+
+    def test_dangling_right_endpoint_has_no_cli_stdout(self):
+        self.graph['relations'] = [{
+            'kind': 'duplicate', 'left': 'interpretation-example',
+            'right': 'missing-interpretation', 'disposition': 'Review later.',
+        }]
+        expected = ['relation 0: invalid right interpretation']
+        self.assertEqual(validate(self.graph), expected)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'graph.json'
+            path.write_text(json.dumps(self.graph))
+            for script in ('validate.py', 'trace.py'):
+                with self.subTest(script=script):
+                    result = subprocess.run(
+                        [sys.executable, str(HERE / script), str(path)],
+                        capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, '')
+                    self.assertEqual(result.stderr.splitlines(), expected)
 
 
 if __name__ == '__main__':

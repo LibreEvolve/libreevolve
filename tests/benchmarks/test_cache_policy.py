@@ -2,8 +2,9 @@
 
 import pytest
 
+from libreevolve.problems.benchmarks.cache_policy import simulator
 from libreevolve.problems.benchmarks.cache_policy.simulator import (
-    CacheConfig, Decision, LRU, simulate,
+    CacheConfig, Decision, LRU, Way, simulate,
 )
 
 
@@ -24,18 +25,47 @@ def test_independent_sets_and_fresh_runs():
         assert (result.hits, result.misses, result.evictions) == expected
 
 
+@pytest.mark.parametrize('set_count', [16, 4096])
+def test_way_construction_scales_with_touched_sets(monkeypatch, set_count):
+    config = CacheConfig(set_count, 2, 1, 1)
+    constructed = 0
+
+    def count_way(valid, tag, state):
+        nonlocal constructed
+        constructed += 1
+        return Way(valid, tag, state)
+
+    monkeypatch.setattr(simulator, 'Way', count_way)
+    assert simulate([], config, LRU()) == simulator.Result(0, 0, 0)
+    assert constructed == 0
+
+    last_set = set_count - 1
+    trace = [0, last_set, 0, last_set]
+    assert simulate(trace, config, LRU()) == simulator.Result(2, 2, 0)
+    # Allow one initial snapshot per touched set and one replacement per access.
+    assert constructed <= config.ways * (2 + len(trace))
+
+
+def test_sparse_sets_keep_conflicts_local_across_fresh_runs():
+    config = CacheConfig(4096, 2, 1, 1)
+    trace = [0, 4095, 4096, 8192, 4095, 4096, 0]
+    policy = LRU()
+    for _ in range(2):
+        assert simulate(trace, config, policy) == simulator.Result(2, 5, 2)
+
+
 def test_policy_sees_only_current_set_and_access():
     seen = []
     def policy(access, ways):
         seen.append((access, ways))
         return Decision(access.hit_way if access.hit_way is not None else
                         next((i for i, w in enumerate(ways) if not w.valid), 0),
-                        (0, 0))
+                        (1, 0))
     simulate([0, 1, 2], CacheConfig(2, 2, 1, 2), policy)
     assert [a.set_index for a, _ in seen] == [0, 1, 0]
     assert [a.tag for a, _ in seen] == [0, 0, 1]
-    assert [w.valid for w in seen[1][1]] == [False, False]
-    assert [w.tag for w in seen[2][1]] == [0, None]
+    assert seen[0][1] == seen[1][1] == (Way(False, None, 0), Way(False, None, 0))
+    assert seen[2][1] == (Way(True, 0, 1), Way(False, None, 0))
 
 
 @pytest.mark.parametrize('decision', [

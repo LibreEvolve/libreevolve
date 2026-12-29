@@ -15,6 +15,7 @@ import yaml
 
 from libreevolve.core.candidate import extract_evolve_skeleton
 from libreevolve.core.yaml_utils import safe_load_unique
+from libreevolve.problems.problem_spec import ObjectiveSpec
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,7 @@ def _expects_path(tree: ast.Module) -> bool:
 
 
 def inspect_layout(root: str | Path, *, metrics: Mapping[str, str]) -> ConversionPlan:
-    """Inspect source without executing it; require explicit metric directions.
+    """Inspect source without executing it and validate explicit metric mappings.
 
     Only a single top-level initial_program*.py, evaluator.py and config.yaml
     are recognized. Config is validated then discarded, including credentials.
@@ -88,9 +89,12 @@ def inspect_layout(root: str | Path, *, metrics: Mapping[str, str]) -> Conversio
         raise ValueError("input root must be a directory, not a link")
     if not isinstance(metrics, Mapping) or not metrics:
         raise ValueError("explicit metric mappings are required")
-    for name, direction in metrics.items():
-        if not isinstance(name, str) or not name.strip() or name == "is_valid" or direction not in ("maximize", "minimize"):
-            raise ValueError("invalid metric mapping")
+    metric_items = tuple(metrics.items())
+    try:
+        for name, direction in metric_items:
+            ObjectiveSpec.from_mapping({"name": name, "direction": direction})
+    except ValueError:
+        raise ValueError("invalid metric mapping") from None
     seeds = sorted(root.glob("initial_program*.py"))
     if len(seeds) != 1:
         raise ValueError("expected exactly one initial_program*.py")
@@ -111,5 +115,5 @@ def inspect_layout(root: str | Path, *, metrics: Mapping[str, str]) -> Conversio
         seed=Path(seed_name), evaluator=Path("evaluator.py"), config=Path("config.yaml"),
         expects_candidate_path=expects_path,
         marker_action="preserve" if skeleton else "add",
-        metrics=tuple(metrics.items()),
+        metrics=metric_items,
     )

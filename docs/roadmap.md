@@ -638,10 +638,15 @@ offline tests and the "Available today" lists are updated.
   the [artifact contract](run-artifacts.md). The offline
   `tools/benchmark_bundle.py` library serializes explicit problem identities
   and validated run records after paired fairness checks, separating held-out
-  scores and effects from run identities and recording artifact hashes. It
-  does not ingest run directories or publish bundles. In its CSV files, text
-  beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe gets
-  one leading apostrophe; remove that first apostrophe to recover the text.
+  scores and effects from run identities and recording artifact hashes.
+  The `heldout_paired_comparisons` section of `summary.json` uses the same
+  rows as `paired_stats.csv`, with `null` for an unavailable permutation
+  p-value or non-finite derived statistic; CSV uses empty cells and Markdown
+  shows "not computed" for unavailable values it displays. The Markdown report
+  shows metric direction alongside paired effects.
+  It does not ingest run directories or publish bundles. In its CSV files,
+  text beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe
+  gets one leading apostrophe; remove that first apostrophe to recover the text.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.

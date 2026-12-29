@@ -83,3 +83,32 @@ def test_unplotted_series_still_has_its_panel_svg(manifest):
     assert any(series["plotted"] is False for series in panel["series"])
     assert _artifact(manifest, panel["artifact"])["kind"] == "panel_svg"
 
+
+
+def test_two_panels_cannot_share_one_svg_through_dot_alias(tmp_path):
+    manifest = ex.write_figure8_exhibits(_results(), tmp_path)
+    first, second = manifest["panels"]
+    original = _artifact(manifest, first["artifact"])
+    replacement = _artifact(manifest, second["artifact"])
+    (tmp_path / second["artifact"]).unlink()
+    replacement.update(original)
+    replacement["path"] = second["artifact"] = "./" + first["artifact"]
+
+    assert ex.verify_exhibit_artifacts(manifest, tmp_path)["ok"]
+    assert ex.validate_figure8_exhibit(manifest) == [
+        "duplicate_artifact_path", "duplicate_panel_artifact",
+    ]
+
+
+def test_membership_and_kind_checks_use_relative_paths(manifest):
+    curves = _artifact(manifest, ex.CURVES_NAME)
+    curves["path"] = "./" + ex.CURVES_NAME
+    panel = manifest["panels"][0]
+    panel["artifact"] = "./" + panel["artifact"]
+    assert ex.validate_figure8_exhibit(manifest) == []
+
+    curves["kind"] = "summary_markdown"
+    panel["artifact"] = ex.CURVES_NAME
+    assert ex.validate_figure8_exhibit(manifest) == [
+        "artifact_kind_mismatch", "orphan_panel_svg", "panel_artifact_kind_mismatch",
+    ]

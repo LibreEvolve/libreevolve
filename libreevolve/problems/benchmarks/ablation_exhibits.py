@@ -401,9 +401,8 @@ def validate_figure8_exhibit(manifest: object) -> list[str]:
     if manifest.get("source_parity_verified") is not False:
         issues.append("parity_claimed")
     artifacts = manifest.get("artifacts")
-    paths: set[str] = set()
-    seen_paths: set[str] = set()
-    artifact_kinds: dict[str, str] = {}
+    unsafe_paths: set[str] = set()
+    artifact_kinds: dict[Path, str | None] = {}
     if not isinstance(artifacts, list) or not artifacts:
         issues.append("invalid_artifacts")
     else:
@@ -414,17 +413,18 @@ def validate_figure8_exhibit(manifest: object) -> list[str]:
             kind = artifact.get("kind")
             if kind not in ARTIFACT_KINDS:
                 issues.append("invalid_artifact_kind")
-            path = artifact.get("path")
-            if isinstance(path, str):
-                if path in seen_paths:
-                    issues.append("duplicate_artifact_path")
-                seen_paths.add(path)
-            if safe_relative_path(path) is None:
+            raw_path = artifact.get("path")
+            path = safe_relative_path(raw_path)
+            if path is None:
                 issues.append("unsafe_artifact_path")
+                if isinstance(raw_path, str):
+                    if raw_path in unsafe_paths:
+                        issues.append("duplicate_artifact_path")
+                    unsafe_paths.add(raw_path)
             else:
-                paths.add(path)
-                if isinstance(kind, str) and kind in ARTIFACT_KINDS:
-                    artifact_kinds[path] = kind
+                if path in artifact_kinds:
+                    issues.append("duplicate_artifact_path")
+                artifact_kinds[path] = kind if kind in ARTIFACT_KINDS else None
             if not isinstance(artifact.get("sha256"), str) or not _SHA256_RE.fullmatch(artifact["sha256"]):
                 issues.append("invalid_artifact_sha256")
             size = artifact.get("bytes")
@@ -432,18 +432,18 @@ def validate_figure8_exhibit(manifest: object) -> list[str]:
                 issues.append("invalid_artifact_bytes")
 
     expected_artifacts = (
-        (CURVES_NAME, "curve_table_csv", "missing_curve_table"),
-        (SUMMARY_NAME, "summary_markdown", "missing_summary"),
+        (Path(CURVES_NAME), "curve_table_csv", "missing_curve_table"),
+        (Path(SUMMARY_NAME), "summary_markdown", "missing_summary"),
     )
     for path, kind, missing_code in expected_artifacts:
-        if path not in paths:
+        if path not in artifact_kinds:
             issues.append(missing_code)
         elif artifact_kinds.get(path) != kind:
             issues.append("artifact_kind_mismatch")
 
     panels = manifest.get("panels")
     panel_ids: set[str] = set()
-    panel_references: list[str] = []
+    panel_references: list[Path] = []
     if not isinstance(panels, list) or not panels:
         issues.append("invalid_panels")
     else:
@@ -459,8 +459,8 @@ def validate_figure8_exhibit(manifest: object) -> list[str]:
             else:
                 panel_ids.add(panel_id)
 
-            panel_path = panel.get("artifact")
-            if safe_relative_path(panel_path) is None or panel_path not in paths:
+            panel_path = safe_relative_path(panel.get("artifact"))
+            if panel_path is None or panel_path not in artifact_kinds:
                 issues.append("panel_artifact_missing")
             else:
                 panel_references.append(panel_path)

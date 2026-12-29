@@ -745,7 +745,11 @@ def test_population_roadmap_lists_standalone_tools():
     assert "epsilon-lexicase selection" in lexicase
     assert "not yet wired into parent selection" in lexicase
     assert "training evidence" in novelty and "not wired" in novelty
-    assert "not connected to mutation execution" in graph and "archive sampling" in graph
+    graph_scope = " ".join(graph.split())
+    assert "standalone `population/mcgs.py`" in graph_scope
+    assert "not connected to mutation execution or archive sampling" in graph_scope
+    assert "optional `MCGSPlugin` observer" in graph_scope
+    assert "does not change prompts or scores" in graph_scope
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():

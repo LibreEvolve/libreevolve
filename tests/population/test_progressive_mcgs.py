@@ -2,7 +2,13 @@ import math
 
 import pytest
 
-from libreevolve.population.mcgs import MCGSGraph, entropy_exploration
+from libreevolve.core.config import Config
+from libreevolve.core.loop import evolve
+from libreevolve.llm.ensemble import LLMEnsemble
+from libreevolve.plugins.mcgs_plugin import MCGSPlugin
+from libreevolve.population.mcgs import Edge, MCGSGraph, entropy_exploration
+from libreevolve.population.program import Program
+from libreevolve.problems.loader import Problem
 
 
 def diamond():
@@ -144,3 +150,85 @@ def test_invalid_schedule_and_leaf():
     for spent, budget in ((-1, 10), (11, 10), (0, 0), (float("nan"), 1)):
         with pytest.raises(ValueError):
             entropy_exploration(spent, budget)
+
+
+def test_mcgs_plugin_observes_real_loop_without_steering_it(tmp_path, monkeypatch):
+    class OfflineBackend:
+        name = "offline"
+
+        def generate(self, prompt, **kwargs):
+            return "<<<SEARCH\nx=1\n===\nx=2\n>>>REPLACE"
+
+    monkeypatch.setattr(
+        "libreevolve.core.loop.build_llm", lambda *args, **kwargs: LLMEnsemble([OfflineBackend()])
+    )
+    validator = tmp_path / "validate.py"
+    validator.write_text(
+        "def evaluate(code):\n"
+        "    return {'score': 0.8 if 'x=2' in code else 0.2, 'is_valid': True}\n",
+        encoding="utf-8",
+    )
+    problem = Problem(
+        name="mcgs", task_description="Improve x.", problem_dir=tmp_path,
+        metrics=[{"name": "score", "primary": True, "bounds": [0.0, 1.0]}],
+        primary_metric="score", primary_bounds=(0.0, 1.0), validate_path=validator,
+        initial_programs=["x=1\n", "x=1\ny=3\n"],
+    )
+    config = Config(
+        max_generations=1, seed=11, n_islands=2, num_inspirations=1,
+        mutation_mode="diff", log_dir=str(tmp_path / "runs"), problem_name="mcgs",
+    )
+    plugin = MCGSPlugin()
+    best = evolve(problem, config, plugins=[plugin])
+
+    assert best.fitness == pytest.approx(0.8)
+    assert best.metadata["plugin_scores"]["final_score"] == best.fitness
+    assert best.metadata["plugin_context"][0]["included"] is False
+    selection = best.metadata["inspiration_selection"]
+    inspiration, = selection["metric_diversity"]["visible_program_ids"]
+    assert inspiration != best.parent_id
+    graph = plugin.graph
+    assert graph.incoming(best.id) == (
+        Edge(best.parent_id, best.id, "expansion"),
+        Edge(inspiration, best.id, "reference", "inspiration_selection.metric_diversity.visible_program_ids"),
+    )
+    assert graph.stats(best.parent_id).visits == graph.stats(best.id).visits == 1
+    assert graph.stats(best.id).mean_reward == best.fitness
+    assert graph.stats(inspiration).visits == 0
+    assert graph.select_child(inspiration, 0, 1) is None
+    assert graph.select_child(best.parent_id, 0, 1) == best.id
+
+    plugin.on_run_start(None)
+    assert plugin.graph.edges == ()
+    with pytest.raises(KeyError):
+        plugin.graph.stats(best.id)
+
+
+def test_mcgs_plugin_credits_only_lineage_and_visible_references_are_not_rewards():
+    plugin = MCGSPlugin()
+    plugin.on_run_start(None)
+    left = Program(id="left", parent_id="seed", evaluation={"is_valid": True})
+    right = Program(id="right", parent_id="seed", evaluation={"is_valid": True})
+    child = Program(
+        id="child", parent_id="left", lineage=["seed", "left"], evaluation={"is_valid": True},
+        metadata={"inspiration_selection": {
+            "selected_program_ids": ["right", "hidden"],
+            "metric_diversity": {"visible_program_ids": ["right"]},
+        }},
+    )
+    for program, score in ((left, 0.2), (right, 0.4), (child, 0.8)):
+        assert plugin.on_candidate_evaluated(program, score) == score
+    graph = plugin.graph
+    assert graph.stats("seed").visits == 3
+    assert graph.stats("left").mean_reward == pytest.approx(0.5)
+    assert graph.stats("right").visits == 1
+    assert {edge.source for edge in graph.incoming("child")} == {"left", "right"}
+    assert graph.select_child("right", 0, 1) is None
+
+
+@pytest.mark.parametrize("valid,score", [(False, 0.5), (True, -0.2), (True, 1.1)])
+def test_mcgs_plugin_leaves_invalid_or_out_of_domain_scores_alone(valid, score):
+    plugin = MCGSPlugin()
+    program = Program(id="child", parent_id="seed", evaluation={"is_valid": valid})
+    assert plugin.on_candidate_evaluated(program, score) == score
+    assert plugin.graph.edges == ()

@@ -176,9 +176,9 @@ def test_live_budget_reads_complete_events_until_manifest_has_counters(tmp_path)
     assert startup.consumed["generations_completed"] == 1
     assert "runtime_seconds" not in startup.consumed
     output = render_snapshot(startup)
-    assert "Budget consumed (controller events):" in output
-    assert "generations_completed: 1 / 10" in output
-    assert "runtime_seconds: unknown / unknown" in output
+    assert "Budget consumed (controller events; current segment only):" in output
+    assert "generations_completed: 1\n" in output
+    assert "runtime_seconds: unknown" in output
 
     append(journal, budget_event(
         2, "candidate_evaluation", elapsed_sec=0.25,
@@ -227,6 +227,38 @@ def test_live_budget_reads_complete_events_until_manifest_has_counters(tmp_path)
     assert "controller events" not in output
     assert "generations_completed: 3 / 10" in output
     assert "runtime_seconds: 4 / unknown" in output
+
+
+def test_resumed_journal_is_segment_only_until_manifest_is_final(tmp_path):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"config": {"max_generations": 10, "max_evaluations": 20}}))
+    journal = tmp_path / "controller_budget_events.jsonl"
+    append(journal, budget_event(0, "generation_started"))
+    append(journal, budget_event(1, "generation_completed"))
+    append(journal, budget_event(2, "candidate_evaluation", elapsed_sec=0.25, accounting={}))
+    reader = WatchReader(tmp_path)
+
+    # Four earlier generations and prior evaluations are absent from this journal.
+    segment = reader.snapshot()
+    assert segment.consumed["generations_completed"] == 1
+    assert segment.consumed["evaluations"] == 1
+    assert segment.limits == {}
+    output = render_snapshot(segment)
+    assert "current segment only" in output
+    assert "generations_completed: 1\n" in output
+    assert "evaluations: 1\n" in output
+    assert " / " not in output.split("Budget consumed", 1)[1]
+    assert reader.snapshot() == segment
+
+    manifest.write_text(json.dumps({"runtime": {
+        "consumed": {"generations_completed": 5, "evaluations": 9},
+        "limits": {"max_generations": 10, "max_evaluations": 20}}}))
+    final = reader.snapshot()
+    assert final.budget_source == "manifest"
+    output = render_snapshot(final)
+    assert "current segment only" not in output
+    assert "generations_completed: 5 / 10" in output
+    assert "evaluations: 9 / 20" in output
 
 
 @pytest.mark.parametrize("sequence", [1, True])

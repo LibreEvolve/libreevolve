@@ -80,6 +80,11 @@ class _Stream:
 
 @dataclass
 class WatchSnapshot:
+    """Budget counters from controller events cover only the current segment.
+
+    Limits are omitted for those counters because a resumed run may have
+    consumed budget before the current journal began.
+    """
     history_count: int
     valid_count: int
     island_best: dict[int, float]
@@ -140,6 +145,8 @@ class WatchReader:
         config = config if isinstance(config, dict) else {}
         limits = runtime.get("limits")
         limits = limits if isinstance(limits, dict) else config
+        if budget_source == "controller events":
+            limits = {}
         history, calls, archive = (streams[name] for name in
                                    ("history.jsonl", "llm_calls.jsonl", "archive_events.jsonl"))
         result = WatchSnapshot(history.history_count, history.valid_count,
@@ -263,16 +270,18 @@ def render_snapshot(snapshot: WatchSnapshot) -> str:
     tokens = "unknown" if snapshot.tokens_reported is None else _safe(snapshot.tokens_reported)
     lines.append(f"Reported tokens: {tokens}; calls with unknown tokens: {snapshot.calls_without_tokens}")
     controller_events = snapshot.budget_source == "controller events"
-    source = "controller events" if controller_events else "recorded"
+    source = "controller events; current segment only" if controller_events else "recorded"
     lines.append(f"Budget consumed ({source}):")
     if not snapshot.consumed:
         lines.append("  unknown")
     for key, value in sorted(snapshot.consumed.items())[:20]:
         limit_key = "max_generations" if key == "generations_completed" else "max_" + key
         maximum = snapshot.limits.get(limit_key)
-        lines.append(f"  {_safe(key)}: {_safe(value)} / {_safe(maximum) if maximum is not None else 'unknown'}")
+        if controller_events:
+            lines.append(f"  {_safe(key)}: {_safe(value)}")
+        else:
+            lines.append(f"  {_safe(key)}: {_safe(value)} / {_safe(maximum) if maximum is not None else 'unknown'}")
     if controller_events:
-        maximum = snapshot.limits.get("max_runtime_seconds")
-        lines.append(f"  runtime_seconds: unknown / {_safe(maximum) if maximum is not None else 'unknown'}")
+        lines.append("  runtime_seconds: unknown")
     lines.append("Streams: " + ", ".join(f"{_safe(k)}={_safe(v)}" for k, v in snapshot.stream_status.items()))
     return "\n".join(lines)

@@ -2392,7 +2392,10 @@ def _plugin_version_record(
     candidates: list[tuple[str, object]] = []
     missing = object()
     class_version = inspect.getattr_static(cls, "__version__", missing)
-    if class_version is not missing and hasattr(type(class_version), "__get__"):
+    instance_dict = getattr(plugin, "__dict__", {})
+    if isinstance(instance_dict, dict) and "__version__" in instance_dict:
+        candidates.append(("instance", instance_dict["__version__"]))
+    elif class_version is not missing and hasattr(type(class_version), "__get__"):
         # Slots and properties belong to instances, even when inherited.
         try:
             instance_version = getattr(plugin, "__version__", missing)
@@ -2402,9 +2405,6 @@ def _plugin_version_record(
         if instance_version is not missing and instance_version is not class_version:
             candidates.append(("instance", instance_version))
     else:
-        instance_dict = getattr(plugin, "__dict__", {})
-        if isinstance(instance_dict, dict) and "__version__" in instance_dict:
-            candidates.append(("instance", instance_dict["__version__"]))
         if class_version is not missing:
             candidates.append(("class", class_version))
     module = sys.modules.get(module_name)

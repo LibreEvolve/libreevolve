@@ -297,6 +297,25 @@ def test_failing_version_property_uses_fallbacks(monkeypatch, error):
     assert plugin_identity_record(Plugin(), 0)["version"] == {"status": "missing"}
 
 
+@pytest.mark.parametrize("raises", [True, False])
+def test_instance_version_precedes_data_descriptor(monkeypatch, raises):
+    class Plugin(PluginBase):
+        @property
+        def __version__(self):
+            if raises:
+                raise RuntimeError("unavailable")
+            return "descriptor-version"
+
+    entry = EntryPoint("example", Plugin, "1.0", "example:Plugin")
+    monkeypatch.setattr(registry.metadata, "entry_points", lambda: EntryPoints([entry]))
+    monkeypatch.setattr(sys.modules[__name__], "__version__", "module-version", raising=False)
+    [plugin] = load_plugins([spec()])
+    plugin.__dict__["__version__"] = "instance-version"
+    assert plugin_identity_record(plugin, 0)["version"] == {
+        "status": "present", "source": "instance", "value": "instance-version",
+    }
+
+
 def test_missing_package_version_does_not_claim_an_empty_version(monkeypatch):
     class Plugin(PluginBase):
         pass

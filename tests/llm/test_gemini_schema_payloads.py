@@ -178,6 +178,31 @@ def test_unsupported_schema_is_rejected_before_provider_call():
     assert models.calls == []
 
 
+@pytest.mark.parametrize("invalid_input", ["schema", "prompt"])
+def test_invalid_request_clears_previous_call_metadata(invalid_input):
+    backend, models = _backend(
+        _TemporaryProviderError("temporary"),
+        _response("success"),
+        provider_max_retries=1,
+        retry_backoff_sec=0,
+    )
+    assert backend.generate("first") == "success"
+    assert backend.provider_response_metadata["usage"]["total_tokens"] == 7
+    assert backend.provider_response_metadata["adapter_retry"]["attempts"] == 2
+
+    with pytest.raises(ValueError):
+        if invalid_input == "schema":
+            backend.generate(
+                "next",
+                response_json_schema={"type": "object", "properties": {}, "additionalProperties": True},
+            )
+        else:
+            backend.generate("")
+
+    assert len(models.calls) == 2
+    assert backend.provider_response_metadata == {}
+
+
 def test_retry_reuses_an_unchanged_schema_configuration():
     backend, models = _backend(
         _TemporaryProviderError("temporary"),

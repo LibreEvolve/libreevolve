@@ -290,6 +290,7 @@ class GeminiBackend:
         return f"{GEMINI_BACKEND_TYPE}/{self._model}"
 
     def generate(self, prompt: str, **kwargs: object) -> str:
+        self._provider_response_metadata = {}
         prompt = validate_llm_prompt(prompt)
         role = kwargs.get("role", "mutation")
         if not isinstance(role, str):
@@ -297,7 +298,6 @@ class GeminiBackend:
         raw_schema = kwargs.get("response_json_schema")
         schema = validate_schema(raw_schema) if raw_schema is not None else None
         config = self._generate_config(role, raw_schema if schema is not None else None)
-        self._provider_response_metadata = {}
         failures: list[dict] = []
         attempts_allowed = self._provider_max_retries + 1
         for attempt in range(attempts_allowed):

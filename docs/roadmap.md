@@ -596,6 +596,10 @@ offline tests and the "Available today" lists are updated.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.
+- Available today: `tools/scheduling_surface_plot.py` renders a supplied square
+  grid of finite scheduling priorities as a static SVG heatmap and ASCII preview.
+  Columns increase with CPU residual and rows with memory residual. The renderer
+  does not load or run candidates.
 - Planned: lineage views, dashboards and cross-run comparison that read the
   same artifacts.
 

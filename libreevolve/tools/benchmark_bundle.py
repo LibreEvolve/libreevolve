@@ -15,6 +15,7 @@ import hashlib
 import html
 import io
 import json
+import math
 import operator
 import string
 
@@ -76,7 +77,8 @@ def build_bundle(
     are raw held-out observations; effects use the report's higher-is-better
     orientation. The heldout_paired_comparisons in summary.json mirror
     paired_stats.csv. An exact test that exceeds the pair limit has a null
-    permutation p-value.
+    permutation p-value. Non-finite derived statistics are unavailable: JSON
+    uses null, CSV uses an empty cell, and Markdown says "not computed".
     CSV text beginning, after whitespace, with =, +, -, @, or an apostrophe
     is prefixed with an apostrophe. Remove one leading apostrophe from a CSV
     text field to recover the original value.
@@ -124,7 +126,13 @@ def build_bundle(
                 'metric_direction': report.metric_direction,
                 **report.effect.to_record(),
             }
-            stats_rows.append({field: stats[field] for field in stat_fields})
+            row = {field: stats[field] for field in stat_fields}
+            for field, value in row.items():
+                if isinstance(value, float) and not math.isfinite(value):
+                    row[field] = None
+            if row['ci_low'] is None or row['ci_high'] is None:
+                row['ci_excludes_zero'] = None
+            stats_rows.append(row)
         for run in problem_runs:
             run_rows.append({'problem': problem, 'arm': run.arm, 'seed': run.seed})
             holdout_rows.append({

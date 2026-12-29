@@ -588,10 +588,12 @@ offline tests and the "Available today" lists are updated.
   scores and effects from run identities and recording artifact hashes.
   The `heldout_paired_comparisons` section of `summary.json` uses the same
   rows as `paired_stats.csv`, with `null` for an unavailable permutation
-  p-value. The Markdown report shows metric direction alongside paired effects.
+  p-value or non-finite derived statistic; CSV uses empty cells and Markdown
+  shows "not computed" for unavailable values it displays. The Markdown report
+  shows metric direction alongside paired effects.
   It does not ingest run directories or publish bundles. In its CSV files,
   text beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe
-  gets one leading apostrophe. Remove that apostrophe to recover the text.
+  gets one leading apostrophe; remove that first apostrophe to recover the text.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.

@@ -14,6 +14,7 @@ from libreevolve.problems.benchmarks.scientific_report import (
     UnfairComparisonError, require_fair_comparison,
 )
 from libreevolve.tools.benchmark_bundle import _csv_bytes, build_bundle
+from libreevolve.tools import benchmark_bundle
 
 
 def records():
@@ -35,6 +36,42 @@ def records():
 
 def rows(bundle, name):
     return list(csv.DictReader(io.StringIO(bundle[name].decode('utf-8'))))
+
+
+@pytest.mark.parametrize('sign', [1, -1])
+def test_overflowing_derived_effect_is_unavailable_in_both_formats(sign):
+    data = [
+        (problem, replace(run, score=(run.seed * 1e-150 if run.arm == 'base'
+                                      else sign * 1e170)))
+        for problem, run in records() if problem == 'p1' and run.arm != 'third'
+    ]
+    bundle = build_bundle(data, baseline_arm='base', bootstrap_resamples=100)
+    comparison, = json.loads(bundle['summary.json'])['heldout_paired_comparisons']
+    stats, = rows(bundle, 'paired_stats.csv')
+    assert comparison['hedges_g_av'] is None
+    assert stats['hedges_g_av'] == ''
+    assert comparison['mean_difference'] == sign * 1e170
+    assert float(stats['mean_difference']) == comparison['mean_difference']
+    manifest = json.loads(bundle['bundle_manifest.json'])
+    assert manifest['files']['summary.json'] == hashlib.sha256(bundle['summary.json']).hexdigest()
+    assert manifest['files']['paired_stats.csv'] == hashlib.sha256(bundle['paired_stats.csv']).hexdigest()
+
+
+def test_nonfinite_interval_does_not_claim_to_exclude_zero(monkeypatch):
+    def report_with_unavailable_values(*args, **kwargs):
+        report = require_fair_comparison(*args, **kwargs)
+        return replace(report, effect=replace(report.effect, ci_low=float('nan'),
+                                              cohens_dz=float('inf')))
+
+    monkeypatch.setattr(benchmark_bundle, 'require_fair_comparison', report_with_unavailable_values)
+    data = [(p, r) for p, r in records() if p == 'p1' and r.arm != 'third']
+    bundle = build_bundle(data, baseline_arm='base', bootstrap_resamples=100)
+    comparison, = json.loads(bundle['summary.json'])['heldout_paired_comparisons']
+    stats, = rows(bundle, 'paired_stats.csv')
+    for field in ('ci_low', 'ci_excludes_zero', 'cohens_dz'):
+        assert comparison[field] is None
+        assert stats[field] == ''
+    assert 'not computed' in bundle['report.md'].decode()
 
 
 def test_deterministic_bundle_inventory_and_paired_statistics():

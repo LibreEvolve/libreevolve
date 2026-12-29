@@ -6,7 +6,9 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from libreevolve.core.prompt_guards import HoldoutLeakGuard
-from libreevolve.plugins.coral_kb import CoralKB, NoteDraft
+from libreevolve.plugins.coral_kb import (
+    CoralKB, NoteDraft, _restore_snapshot, _serialize_snapshot,
+)
 
 
 def draft(program="p1", island=1, title="Fast search", insight="Cache sorted prefixes"):
@@ -223,3 +225,62 @@ def test_snapshots_during_publication():
         if snapshot:
             assert len(set(snapshot[0].attributions)) == len(snapshot[0].attributions)
     assert len(kb.snapshot()[0].attributions) == 50
+
+
+def test_snapshot_json_round_trip_preserves_fifo_and_peer_retrieval():
+    kb = CoralKB(capacity=2, max_note_chars=100, max_attributions=2)
+    first = draft("p1", 1, "Fast search", "Cache sorted prefixes")
+    shared = draft("p2", 2, "Fast search", "Cache sorted prefixes")
+    second = draft("p3", 3, "Batch merge", "Reuse sorted runs")
+    assert kb.publish(first) and kb.publish(shared) and kb.publish(second)
+    snapshot = kb.snapshot()
+    payload = _serialize_snapshot(snapshot)
+    assert _serialize_snapshot(snapshot) == payload
+
+    restored = _restore_snapshot(
+        payload, capacity=2, max_note_chars=100, max_attributions=2,
+        admission_evidence={
+            ("p1", 1): first.admission,
+            ("p2", 2): shared.admission,
+            ("p3", 3): second.admission,
+        },
+    )
+    assert restored.snapshot() == snapshot
+    assert _serialize_snapshot(restored.snapshot()) == payload
+    budget = sum(note.token_cost for note in snapshot)
+    assert restored.retrieve("sorted reuse", island_id=9, token_limit=budget) == \
+        kb.retrieve("sorted reuse", island_id=9, token_limit=budget)
+
+    assert restored.publish(draft("p4", 4, "Fresh index", "Build a sorted map"))
+    assert [note.title for note in restored.snapshot()] == ["Batch merge", "Fresh index"]
+
+
+def test_snapshot_json_restore_rejects_entire_invalid_payload():
+    import json
+
+    first = draft("p1", 1, "Fast search", "Cache sorted prefixes")
+    shared = draft("p2", 2, "Fast search", "Cache sorted prefixes")
+    kb = CoralKB(capacity=2, max_note_chars=100, max_attributions=2)
+    assert kb.publish(first) and kb.publish(shared)
+    payload = _serialize_snapshot(kb.snapshot())
+    evidence = {("p1", 1): first.admission, ("p2", 2): shared.admission}
+    cases = [
+        (payload, {}, 2, 2, None),
+        (payload, evidence, 2, 2,
+         HoldoutLeakGuard.from_partition(None, labels=("sorted prefixes",))),
+    ]
+    excessive = json.loads(payload)
+    excessive[0]["attributions"].append(["p3", 3])
+    cases.append((json.dumps(excessive).encode(), evidence, 2, 2, None))
+    bad_final = json.loads(payload)
+    bad_final.append({"title": "Batch merge", "insight": "Reuse sorted runs",
+                      "attributions": [["p3", 3]]})
+    cases.append((json.dumps(bad_final).encode(), evidence, 2, 2, None))
+
+    for data, supplied, capacity, max_attributions, guard in cases:
+        with pytest.raises(ValueError):
+            _restore_snapshot(
+                data, capacity=capacity, max_note_chars=100,
+                max_attributions=max_attributions, holdout_guard=guard,
+                admission_evidence=supplied,
+            )

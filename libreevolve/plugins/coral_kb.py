@@ -102,6 +102,109 @@ def _terms(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9_]+", text.casefold()))
 
 
+def _serialize_snapshot(snapshot: tuple[Note, ...], *, max_bytes: int = 1_000_000) -> bytes:
+    """Encode one immutable snapshot as bounded canonical JSON bytes."""
+    if not isinstance(snapshot, tuple) or not _positive(max_bytes):
+        raise ValueError("invalid snapshot or byte limit")
+    records = []
+    seen = set()
+    for note in snapshot:
+        if (not isinstance(note, Note) or not isinstance(note.title, str)
+                or not isinstance(note.insight, str) or not isinstance(note.attributions, tuple)):
+            raise ValueError("invalid note")
+        if (not note.title or not note.insight or _safe_text(note.title) != note.title
+                or _safe_text(note.insight) != note.insight
+                or _cross_field_match(note.title, note.insight)):
+            raise ValueError("note text is not sanitized")
+        key = _key(note.title, note.insight)
+        if key in seen or not note.attributions:
+            raise ValueError("duplicate or unattributed note")
+        seen.add(key)
+        if any(not isinstance(a, Attribution) for a in note.attributions):
+            raise ValueError("invalid attribution")
+        attributions = tuple(sorted(note.attributions))
+        if (len(set(attributions)) != len(attributions)
+                or any(not isinstance(a.program_id, str) or not a.program_id.strip()
+                       or len(a.program_id) > 128 or type(a.island_id) is not int
+                       or not 0 <= a.island_id <= 2**63 - 1 for a in attributions)):
+            raise ValueError("duplicate attribution")
+        records.append({
+            "title": note.title,
+            "insight": note.insight,
+            "attributions": [[a.program_id, a.island_id] for a in attributions],
+        })
+    encoded = json.dumps(records, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > max_bytes:
+        raise ValueError("snapshot exceeds byte limit")
+    return encoded
+
+
+def _restore_snapshot(
+    data: bytes, *, capacity: int, max_note_chars: int, max_attributions: int,
+    admission_evidence: Mapping[tuple[str, int], Mapping[str, object]],
+    holdout_guard: HoldoutLeakGuard | None = None, max_bytes: int = 1_000_000,
+) -> CoralKB:
+    """Restore a whole snapshot after revalidating each attribution's evidence."""
+    if (not isinstance(data, bytes) or not _positive(max_bytes) or len(data) > max_bytes
+            or not all(_positive(v) for v in (capacity, max_note_chars, max_attributions))
+            or not isinstance(admission_evidence, Mapping)):
+        raise ValueError("invalid snapshot input or limits")
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON object key")
+            result[key] = value
+        return result
+
+    try:
+        records = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("malformed snapshot JSON") from exc
+    if not isinstance(records, list) or len(records) > capacity:
+        raise ValueError("invalid snapshot record list")
+
+    restored = CoralKB(capacity=capacity, max_note_chars=max_note_chars,
+                       max_attributions=max_attributions, holdout_guard=holdout_guard)
+    seen_notes = set()
+    for record in records:
+        if (not isinstance(record, dict) or set(record) != {"title", "insight", "attributions"}
+                or not isinstance(record["title"], str) or not isinstance(record["insight"], str)
+                or not isinstance(record["attributions"], list) or not record["attributions"]
+                or len(record["attributions"]) > max_attributions):
+            raise ValueError("invalid snapshot note")
+        key = _key(record["title"], record["insight"])
+        if key in seen_notes:
+            raise ValueError("duplicate snapshot note")
+        seen_notes.add(key)
+        attributions = []
+        for raw in record["attributions"]:
+            if (not isinstance(raw, list) or len(raw) != 2 or not isinstance(raw[0], str)
+                    or type(raw[1]) is not int or not raw[0].strip() or len(raw[0]) > 128
+                    or not 0 <= raw[1] <= 2**63 - 1):
+                raise ValueError("invalid snapshot attribution")
+            attribution = Attribution(raw[0], raw[1])
+            if attributions and attribution <= attributions[-1]:
+                raise ValueError("attributions must be unique and sorted")
+            attributions.append(attribution)
+        for attribution in attributions:
+            evidence = admission_evidence.get((attribution.program_id, attribution.island_id))
+            draft = NoteDraft(
+                program_id=attribution.program_id, island_id=attribution.island_id,
+                title=record["title"], insight=record["insight"], partition="training",
+                admission=evidence if isinstance(evidence, Mapping) else {},
+            )
+            if not restored.publish(draft):
+                raise ValueError("snapshot attribution failed publication validation")
+            published = restored.snapshot()[-1]
+            if published.title != record["title"] or published.insight != record["insight"]:
+                raise ValueError("snapshot text is not already sanitized")
+    if _serialize_snapshot(restored.snapshot(), max_bytes=max_bytes) != data:
+        raise ValueError("snapshot is not canonical JSON")
+    return restored
+
+
 class CoralKB:
     """Bounded FIFO store with atomic writes and immutable reader snapshots."""
 

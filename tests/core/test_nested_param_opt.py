@@ -196,6 +196,21 @@ def test_rejects_numeric_subclasses_with_misleading_repr(base):
         rewrite_parameters(workspace(source), {"x": Misleading(1)})
 
 
+@pytest.mark.parametrize("base", [int, float])
+def test_rejects_numeric_subclasses_that_compare_equal_to_builtin_types(base):
+    class EqualToBase(type):
+        def __eq__(cls, other):
+            return other is base
+
+    class Misleading(base, metaclass=EqualToBase):
+        def __repr__(self):
+            return "2\t"
+
+    source = "# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 3)\nx=1\n# EVOLVE-BLOCK-END\n"
+    with pytest.raises(ValueError, match="finite numeric"):
+        rewrite_parameters(workspace(source), {"x": Misleading(2)})
+
+
 def test_rewrite_checks_rescanned_value_against_request(monkeypatch):
     source = "# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 3)\nx=1\n# EVOLVE-BLOCK-END\n"
     real_scan = nested_param_opt._scan_file

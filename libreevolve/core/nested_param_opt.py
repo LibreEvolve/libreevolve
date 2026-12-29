@@ -270,8 +270,8 @@ def rewrite_parameters(
         # Each edit uses original offsets, so applying a span twice can erase adjacent text.
         if name in requested:
             raise ValueError(f"duplicate update for {name}")
-        if type(raw) not in (int, float) or (
-            isinstance(raw, float) and not math.isfinite(raw)
+        if (type(raw) is not int and type(raw) is not float) or (
+            type(raw) is float and not math.isfinite(raw)
         ):
             raise ValueError(f"updated value for {name} must be finite numeric")
         value = raw

@@ -130,6 +130,7 @@ def test_interrupted_entry_closes_started_workers(monkeypatch):
     async def delayed_enter(self):
         result = await original_enter(self)
         workers_started.set()
+        # Keep entry in progress after workers start, as an async entry may do.
         await asyncio.sleep(0.1)
         entry_finished.set()
         return result

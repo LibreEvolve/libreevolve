@@ -100,6 +100,8 @@ def build_ablation_results(sources: Sequence[ResultSource], *,
     if not sources:
         raise AblationResultsError("at least one source report is required")
     target_ids = [s.target_id for s in sources]
+    if any(not isinstance(target_id, str) for target_id in target_ids):
+        raise AblationResultsError("target_id must be a string")
     if len(set(target_ids)) != len(target_ids):
         raise AblationResultsError("each target may appear in only one source")
     built = [_build_source(source, registry) for source in sources]
@@ -161,7 +163,8 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
     max_calls, max_evals, seeds = (budget.get("max_llm_calls"), budget.get("max_evaluations"),
                                    budget.get("seeds"))
     if type(max_calls) is not int or type(max_evals) is not int or max_calls < 1 or max_evals < 1 \
-            or not isinstance(seeds, list) or not seeds or any(type(s) is not int for s in seeds):
+            or not isinstance(seeds, list) or not seeds or any(type(s) is not int for s in seeds) \
+            or len(seeds) != len(set(seeds)):
         raise AblationResultsError(f"source for {source.target_id} has malformed budget_verification")
     raw_runs = report.get("runs")
     if not isinstance(raw_runs, list):
@@ -169,12 +172,27 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
     evidence = recompute_runner_evidence(report)
     arms = report.get("arms") if isinstance(report.get("arms"), Mapping) else {}
     executed = {name for name, arm in arms.items() if isinstance(arm, Mapping) and arm.get("executed")}
+    duplicate_identities: set[tuple[str, str, int]] = set()
+    identity_counts: dict[tuple[str, str, int], int] = {}
+    for raw in raw_runs:
+        if not isinstance(raw, Mapping) or raw.get("status") != _runner.STATUS_COMPLETED:
+            continue
+        arm, seed = raw.get("arm"), raw.get("seed")
+        try:
+            variant_id = registry.variant_for_arm(arm).variant_id if isinstance(arm, str) else None
+        except AblationRegistryError:
+            variant_id = None
+        if variant_id is not None and arm in executed and type(seed) is int and seed in seeds:
+            key = (variant_id, source.target_id, seed)
+            identity_counts[key] = identity_counts.get(key, 0) + 1
+    duplicate_identities = {key for key, count in identity_counts.items() if count > 1}
     runs: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
     for raw in raw_runs:
         if not isinstance(raw, Mapping):
             raise AblationResultsError(f"source for {source.target_id} has a non-object run")
-        run = _run_receipt(raw, source.target_id, registry, executed, set(seeds), max_calls, max_evals)
+        run = _run_receipt(raw, source.target_id, registry, executed, set(seeds), max_calls, max_evals,
+                           duplicate_identities)
         runs.append(run)
         if run["status"] == _runner.STATUS_COMPLETED:
             records.extend(_fraction_records(run, raw.get("best_so_far"), max_evals))
@@ -233,7 +251,8 @@ def _variant_for_arm(registry: AblationRegistry, arm: str):
 
 
 def _run_receipt(raw: Mapping[str, Any], target_id: str, registry: AblationRegistry,
-                 executed: set[str], seeds: set[int], max_calls: int, max_evals: int) -> dict[str, Any]:
+                 executed: set[str], seeds: set[int], max_calls: int, max_evals: int,
+                 duplicate_identities: set[tuple[str, str, int]] | None = None) -> dict[str, Any]:
     arm = raw.get("arm")
     try:
         variant = registry.variant_for_arm(arm) if isinstance(arm, str) else None
@@ -250,7 +269,10 @@ def _run_receipt(raw: Mapping[str, Any], target_id: str, registry: AblationRegis
     best = raw.get("best_public_score")
     if status != _runner.STATUS_INVALID:
         # Re-check the receipt; the runner already did, but a saved file can be edited.
-        if variant is None or arm not in executed or raw.get("seed") not in seeds:
+        seed = raw.get("seed")
+        if variant is None or arm not in executed or type(seed) is not int or seed not in seeds:
+            status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_UNEXPECTED
+        elif (variant.variant_id, target_id, seed) in (duplicate_identities or set()):
             status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_UNEXPECTED
         elif any(type(v) is not int or v < 0 for v in counts.values()):
             status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_INVALID_COUNT
@@ -384,18 +406,37 @@ def validate_ablation_results(record: object, *,
     if record.get("source_parity_verified") is not False:
         issue("parity_claimed", "source_parity_verified must be false")
     targets = record.get("targets") if isinstance(record.get("targets"), list) else []
-    target_ids = {t.get("target_id") for t in targets if isinstance(t, Mapping)}
-    if not targets or len(target_ids) != len(targets):
+    target_values = [t.get("target_id") for t in targets if isinstance(t, Mapping)]
+    target_ids = {value for value in target_values if isinstance(value, str)}
+    if not targets or len(target_ids) != len(targets) or len(target_ids) != len(target_values):
         issue("invalid_targets", "targets must be a non-empty list of distinct target ids")
     sources = record.get("sources") if isinstance(record.get("sources"), list) else []
-    limits = {s.get("target_id"): s.get("max_evaluations") for s in sources if isinstance(s, Mapping)}
-    if set(limits) != target_ids:
+    source_maps = [s for s in sources if isinstance(s, Mapping)]
+    limits: dict[str, Any] = {}
+    declared_seeds: dict[str, set[int]] = {}
+    duplicate_sources = False
+    for source in source_maps:
+        source_target = source.get("target_id")
+        if not isinstance(source_target, str):
+            duplicate_sources = True
+            continue
+        if source_target in limits:
+            duplicate_sources = True
+        limits[source_target] = source.get("max_evaluations")
+        source_seeds = source.get("seeds")
+        if not isinstance(source_seeds, list) or not source_seeds or any(type(seed) is not int for seed in source_seeds) \
+                or len(source_seeds) != len(set(source_seeds)):
+            issue("invalid_source_seeds", "each source needs distinct integer seeds")
+            declared_seeds[source_target] = set()
+        else:
+            declared_seeds[source_target] = set(source_seeds)
+    if duplicate_sources or set(limits) != target_ids or len(source_maps) != len(target_ids):
         issue("invalid_sources", "every target needs exactly one source")
     variant_ids = set(registry.variant_ids)
     runs = record.get("runs") if isinstance(record.get("runs"), list) else []
     records = record.get("records") if isinstance(record.get("records"), list) else []
     _validate_evidence(record.get("evidence"), sources, runs, records, issue)
-    completed = set()
+    completed: set[tuple[str, str, int]] = set()
     for run in runs:
         if not isinstance(run, Mapping):
             issue("invalid_run", "run must be an object")
@@ -405,24 +446,39 @@ def validate_ablation_results(record: object, *,
         if run.get("status") == _runner.STATUS_INVALID and not run.get("invalid_reason"):
             issue("missing_invalid_reason", "an invalid run needs a typed invalid_reason")
         if run.get("status") == _runner.STATUS_COMPLETED:
-            if run.get("variant_id") not in variant_ids or run.get("target_id") not in target_ids:
+            variant_id, target_id, seed = run.get("variant_id"), run.get("target_id"), run.get("seed")
+            if not isinstance(variant_id, str) or variant_id not in variant_ids or not isinstance(target_id, str) \
+                    or target_id not in target_ids:
                 issue("invalid_run_identity", "completed run needs a registered variant and declared target")
-            completed.add((run.get("variant_id"), run.get("target_id"), run.get("seed")))
+            if type(seed) is not int or seed not in declared_seeds.get(target_id, set()):
+                issue("invalid_run_seed", "completed run seed must be a declared integer seed for its target")
+            if isinstance(variant_id, str) and isinstance(target_id, str) and type(seed) is int:
+                identity = (variant_id, target_id, seed)
+                if identity in completed:
+                    issue("duplicate_completed_run", "completed variant/target/seed identities must be unique")
+                completed.add(identity)
     seen = set()
     for row in records:
         if not isinstance(row, Mapping):
             issue("invalid_record", "record must be an object")
             continue
-        key = (row.get("variant_id"), row.get("target_id"), row.get("seed"))
-        if key not in completed:
+        variant_id, target_id, seed = row.get("variant_id"), row.get("target_id"), row.get("seed")
+        valid_identity = isinstance(variant_id, str) and isinstance(target_id, str) and type(seed) is int
+        key = (variant_id, target_id, seed) if valid_identity else None
+        if not valid_identity:
+            issue("invalid_record_identity", "fraction row needs string variant/target ids and an integer seed")
+        if key is None or key not in completed:
             issue("record_without_completed_run", "every record must come from a completed run")
+        if type(seed) is int and seed not in declared_seeds.get(target_id, set()):
+            issue("invalid_record_seed", "fraction row seed must be declared for its target")
         fraction = row.get("budget_fraction")
         if not any(_close(fraction, f) for f in BUDGET_FRACTIONS):
             issue("invalid_budget_fraction", "budget_fraction must be a declared fraction")
-        full_key = (*key, fraction)
-        if full_key in seen:
-            issue("duplicate_record", "duplicate variant/target/seed/fraction record")
-        seen.add(full_key)
+        if key is not None and _finite(fraction):
+            full_key = (*key, float(fraction))
+            if full_key in seen:
+                issue("duplicate_record", "duplicate variant/target/seed/fraction record")
+            seen.add(full_key)
         score = row.get("score")
         if score is not None and not _finite(score):
             issue("invalid_score", "score must be finite or null")
@@ -468,7 +524,8 @@ def _validate_evidence(evidence: object, sources: Sequence[Any], runs: Sequence[
         issue("invalid_evidence", "evidence labels must be booleans")
         return
     source_maps = [s for s in sources if isinstance(s, Mapping)]
-    if {s.get("offline_fixture") for s in source_maps} != {offline}:
+    source_offline = [s.get("offline_fixture") for s in source_maps]
+    if any(value is not offline for value in source_offline):
         issue("mixed_evidence_sources", "every source must share the record's offline_fixture label")
     any_genuine_run = any(isinstance(r, Mapping) and r.get("genuine_model_run") is True for r in runs)
     if offline and (live or genuine or any_genuine_run):

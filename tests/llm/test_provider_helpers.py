@@ -32,7 +32,7 @@ def test_key_precedence_and_source() -> None:
 
 def test_invalid_explicit_key_does_not_fall_back_to_environment() -> None:
     with pytest.raises(GeminiConfigurationError, match="api_key must be a non-empty string"):
-        GeminiBackend("gemini-flash", api_key="  ", environ={"GEMINI_API_KEY": "unused"})
+        GeminiBackend("gemini-flash", api_key="  ", environ={"GEMINI_API_KEY": "unused"})  # pragma: allowlist secret
 
 
 def test_backoff_is_exact_unless_given_a_run_local_rng() -> None:

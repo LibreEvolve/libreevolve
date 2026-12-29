@@ -4,7 +4,8 @@ from dataclasses import replace
 import pytest
 
 from libreevolve.problems.benchmarks.scientific_report import (
-    ArmRunRecord, ComparisonSpec, ComputeBudget, ComputeUsage, UnfairComparisonError,
+    ArmRunRecord, ComparisonSpec, ComputeBudget, ComputeUsage, ScientificReportError,
+    UnfairComparisonError,
 )
 from libreevolve.tools.sample_efficiency_compare import Sample, compare_sample_efficiency
 
@@ -63,6 +64,48 @@ def test_minimization_and_completion_order():
     shuffled = {key: list(reversed(samples)) for key, samples in trajectories.items()}
     assert compare_sample_efficiency(list(reversed(runs)), SPEC, shuffled, [-1, -2]) == expected
     assert expected['targets'][1]['arms']['evolution']['target_hit_sample_index'] == {0: 2, 1: 2, 2: 3}
+
+
+@pytest.mark.parametrize('arm', ['baseline', 'evolution'])
+@pytest.mark.parametrize(('seed', 'alias'), [(0, False), (1, 1.0)])
+def test_trajectory_seed_aliases_are_rejected(arm, seed, alias):
+    runs, trajectories = fixture()
+    original = (arm, seed)
+    samples = trajectories.pop(original)
+    trajectories[(arm, alias)] = samples
+
+    with pytest.raises(ScientificReportError):
+        compare_sample_efficiency(runs, SPEC, trajectories, [1])
+
+
+@pytest.mark.parametrize('bad_key', [
+    (), ('baseline',), ('baseline', 0, 'extra'), (None, 0), ('baseline', '0'),
+])
+def test_malformed_trajectory_key_shape_is_rejected(bad_key):
+    runs, trajectories = fixture()
+    trajectories.pop(('baseline', 0))
+    trajectories[bad_key] = [Sample(i, 0) for i in range(1, 5)]
+
+    with pytest.raises(ScientificReportError):
+        compare_sample_efficiency(runs, SPEC, trajectories, [1])
+
+
+def test_fairness_error_precedes_malformed_trajectory_keys():
+    runs, _ = fixture()
+    runs = [replace(r, evaluator_id='different') if r.arm == 'evolution' else r for r in runs]
+
+    with pytest.raises(UnfairComparisonError):
+        compare_sample_efficiency(runs, SPEC, {('baseline', False): []}, [1])
+
+
+def test_valid_reversed_trajectory_inputs_preserve_accounting():
+    runs, trajectories = fixture()
+    reversed_inputs = dict(reversed(list(trajectories.items())))
+    report = compare_sample_efficiency(list(reversed(runs)), SPEC, reversed_inputs, [1])
+    baseline = report['targets'][0]['arms']['baseline']
+
+    assert baseline['target_hit_sample_index'] == {0: 2, 1: 2, 2: None}
+    assert baseline['area_under_attainment_curve'] == pytest.approx(0.5)
 
 
 def test_large_finite_scores_do_not_require_summary_statistics():

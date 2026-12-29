@@ -11,6 +11,9 @@ from libreevolve.cli_benchmarks import scaffold_problem
 from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.problems.benchmarks.discrepancy import star_discrepancy
 from libreevolve.problems.examples.low_discrepancy_seq import validate
+from libreevolve.problems.examples.low_discrepancy_seq._star_discrepancy import (
+    star_discrepancy as example_discrepancy,
+)
 from libreevolve.problems.examples.low_discrepancy_seq.initial_programs.seed import solve
 from libreevolve.problems.loader import load_problem
 
@@ -44,6 +47,19 @@ def test_known_values():
     assert star_discrepancy(grid) == Fraction(7, 16)
     assert star_discrepancy([(0, 0)]) == 1
     assert isinstance(star_discrepancy(grid), Fraction)
+
+
+def test_standalone_implementation_matches_example_companion():
+    # The standalone utility owns its implementation; the companion is copied
+    # into scaffolded tasks, which may run without the installed package.
+    assert star_discrepancy.__module__ == "libreevolve.problems.benchmarks.discrepancy"
+    points = [(0, Fraction(1, 3)), (Fraction(1, 2), 0), (0, 0)]
+    assert star_discrepancy(iter(points)) == example_discrepancy(iter(points))
+    for scorer in (star_discrepancy, example_discrepancy):
+        with pytest.raises(ValueError):
+            scorer([])
+        with pytest.raises(TypeError):
+            scorer([(0.5, 0)])
 
 
 def test_numpy_integer_fraction_parts():

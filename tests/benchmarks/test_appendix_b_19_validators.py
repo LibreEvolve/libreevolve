@@ -1,16 +1,24 @@
 """Offline checks for row-bound Appendix B construction dispatch."""
 
+from fractions import Fraction
+from itertools import product
+
+import numpy as np
 import pytest
 
 from libreevolve.problems.benchmarks.appendix_b_registry import load_appendix_b_registry
 from libreevolve.problems.benchmarks.appendix_b_validators import (
     CircleWitness,
+    DistanceRatioWitness,
     HeilbronnWitness,
     KissingWitness,
     coverage,
     verify_witness,
 )
-from libreevolve.problems.benchmarks.combinatorial_geometry import baseline_heilbronn
+from libreevolve.problems.benchmarks.combinatorial_geometry import (
+    baseline_heilbronn,
+    verify_distance_ratio,
+)
 from libreevolve.problems.benchmarks.geometry_validators import (
     cross_polytope_kissing,
     grid_circle_packing,
@@ -23,6 +31,7 @@ def test_exhaustive_coverage_and_shortfall():
     assert (report.requested, report.rows, report.families, report.shortfall) == (19, 17, 13, 2)
     assert report.registry_digest == registry.digest
     assert set(report.supported_ids) == {
+        "b8_n16_d2_ratio_sq", "b8_n14_d3_ratio_sq",
         "b9_n11_min_area", "b10_n13_min_area", "b10_n14_min_area",
         "b11_d11_lower", "b12_n26_sum_radii", "b12_n32_sum_radii",
     }
@@ -45,6 +54,49 @@ def test_unknown_id_and_paper_value_are_not_verified():
     assert verify_witness("missing", None).status == "unknown_row"
     assert verify_witness("b12_n26_sum_radii", "2.635").status == "invalid_witness"
     assert verify_witness("b11_d11_lower", 593).status == "invalid_witness"
+
+
+@pytest.mark.parametrize("row_id,points,expected", [
+    # Square grid: squared distances range from 1 to 18.
+    ("b8_n16_d2_ratio_sq", list(product(range(4), repeat=2)), Fraction(18)),
+    # Cube corners plus six axis points: nearest corner-axis distance squared
+    # is 3; opposite axis points are 4 units apart.
+    ("b8_n14_d3_ratio_sq", list(product((-1, 1), repeat=3)) + [
+        (2, 0, 0), (-2, 0, 0), (0, 2, 0), (0, -2, 0), (0, 0, 2), (0, 0, -2),
+    ], Fraction(16, 3)),
+])
+def test_distance_ratio_checks_coordinates_not_paper_values(
+    row_id: str, points: list[tuple[int, ...]], expected: Fraction,
+) -> None:
+    row = load_appendix_b_registry().row(row_id)
+    result = verify_witness(row_id, DistanceRatioWitness(points))
+    assert result.status == "valid_witness" and result.value == expected
+    assert verify_witness(row_id, row.reported.value).status == "invalid_witness"
+
+    # Both controls miss the rounded targets. A valid construction is not
+    # evidence for either target, even when the count and dimension match.
+    params = dict(row.parameters)
+    assert verify_distance_ratio(points, claimed_bound=expected, **params).valid
+    for target in (row.prior, row.reported):
+        checked = verify_distance_ratio(points, claimed_bound=target.value, **params)
+        assert not checked.valid and checked.exact_value == expected
+        assert checked.claimed_bound == Fraction(target.value)
+    for bad in (points[:-1], [p + (0,) for p in points], points[:-1] + [points[0]]):
+        invalid = verify_witness(row_id, DistanceRatioWitness(bad))
+        assert invalid.status == "invalid_witness" and invalid.value is None
+
+
+def test_distance_ratio_scales_numpy_backed_fraction_exactly() -> None:
+    row_id = "b8_n16_d2_ratio_sq"
+    points = [(0, Fraction(i, 4)) for i in range(15)]
+    y = Fraction(15, 4)
+    native = verify_witness(row_id, DistanceRatioWitness([*points, (2**62, y)]))
+    fixed_width = Fraction(np.int64(2**62))
+    result = verify_witness(row_id, DistanceRatioWitness([*points, (fixed_width, y)]))
+
+    # Scaling by four gives a farthest offset of (2**64, 15) and unit minimum.
+    assert native.status == "valid_witness" and native.value == 2**128 + 225
+    assert result == native
 
 
 @pytest.mark.parametrize("row_id,n,domain", [
@@ -130,6 +182,14 @@ def _guarded_items(item, limit):
     for _ in range(limit):
         yield item
     pytest.fail("read past the first excess item")
+
+
+@pytest.mark.parametrize("row_id,n,d", [("b8_n16_d2_ratio_sq", 16, 2), ("b8_n14_d3_ratio_sq", 14, 3)])
+def test_distance_ratio_bounds_iterable_reads(row_id: str, n: int, d: int) -> None:
+    oversized = DistanceRatioWitness(_guarded_items((0,) * d, n + 1))
+    result = verify_witness(row_id, oversized)
+    assert result.status == "invalid_witness" and result.value is None
+    assert any(f"at most {n} points" in issue for issue in result.issues)
 
 
 @pytest.mark.parametrize("points", [

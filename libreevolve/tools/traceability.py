@@ -47,9 +47,13 @@ def validate_traceability(
 
     A cited task must match a complete source-to-test path in ``evidence``.
     An engineering assumption may replace its source claim, but still needs a
-    declared component and acceptance test on a validated path. All findings
-    are based only on the supplied records.
+    declared component linked through an issue to a named acceptance test in
+    the valid graph. Malformed task records raise ValueError. All findings are
+    based only on the supplied records.
     """
+    for index, task in enumerate(tasks):
+        if not isinstance(task, PlannedTask):
+            raise ValueError(f"task at index {index}: expected PlannedTask")
     errors: set[str] = set()
     task_counts = Counter(
         task.task_id for task in tasks
@@ -88,15 +92,41 @@ def validate_traceability(
     path_keys = {
         (path.finding, path.component, path.test) for path in paths
     }
-    component_test_keys = {
-        (path.component, path.test) for path in paths
-    }
-    components = {path.component for path in paths}
-    test_ids = {path.test for path in paths}
+    path_component_tests = {(path.component, path.test) for path in paths}
+    path_components = {path.component for path in paths}
+    path_tests = {path.test for path in paths}
+    # Only use the raw inventories and edges after the entire graph validates.
+    # Draft findings do not produce source paths, but their downstream links
+    # can still support an engineering assumption.
+    if not validated_evidence.diagnostics:
+        declared_components = {component.id for component in evidence.components}
+        declared_tests = {test.id for test in evidence.tests}
+        issues = {issue.id for issue in evidence.issues}
+        issue_tests: dict[str, set[str]] = {}
+        for edge in evidence.edges:
+            if edge.source in issues and edge.target in declared_tests:
+                issue_tests.setdefault(edge.source, set()).add(edge.target)
+        assumption_keys = {
+            (edge.source, test)
+            for edge in evidence.edges if edge.source in declared_components
+            for test in issue_tests.get(edge.target, ())
+        }
+    else:
+        declared_components, declared_tests, assumption_keys = set(), set(), set()
 
     resolved_paths: list[tuple[str, str, str, str, str]] = []
     assumptions: list[tuple[str, str]] = []
     for task_id, task in by_id.items():
+        has_claim = isinstance(task.claim_id, str) and bool(task.claim_id.strip())
+        has_assumption = isinstance(task.assumption, str) and bool(task.assumption.strip())
+        if has_claim or not has_assumption:
+            component_test_keys = path_component_tests
+            components = path_components
+            test_ids = path_tests
+        else:
+            component_test_keys = assumption_keys
+            components = declared_components
+            test_ids = declared_tests
         if not isinstance(task.component_id, str) or not task.component_id.strip():
             errors.add(f"{task_id}: component identifier is required")
             continue
@@ -107,8 +137,6 @@ def validate_traceability(
         elif task.acceptance_test_id not in test_ids:
             errors.add(f"{task_id}: acceptance test {task.acceptance_test_id} does not resolve")
 
-        has_claim = isinstance(task.claim_id, str) and bool(task.claim_id.strip())
-        has_assumption = isinstance(task.assumption, str) and bool(task.assumption.strip())
         if not has_claim and not has_assumption:
             errors.add(f"{task_id}: requires a source claim or nonempty engineering assumption")
             continue

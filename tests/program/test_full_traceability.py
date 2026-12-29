@@ -1,5 +1,9 @@
 """Offline checks joining planned work, dependencies, and evidence paths."""
 
+from dataclasses import replace
+
+import pytest
+
 from libreevolve.tools.provenance_graph import (
     Component,
     Edge,
@@ -48,6 +52,31 @@ def test_valid_mixed_plan_resolves_citations_assumptions_and_tests():
     assert result.dependency_order == ("task-source", "task-assumption")
     assert result.evidence_paths == (("task-source", "source-a", "claim-a", "component-a", "test-a"),)
     assert result.assumptions == (("task-assumption", "Engineering choice: keep the adapter offline."),)
+
+
+def test_assumption_uses_draft_finding_links_but_citation_requires_promotion():
+    graph = inventory()
+    graph = replace(graph, findings=(Finding("claim-a", True), Finding("claim-b", False)))
+    source = PlannedTask("source", (), "component-a", "claim-a", None, "test-a")
+    assumed = PlannedTask("assumed", ("source",), "component-b", None, "choice", "test-b")
+
+    result = validate_traceability((source, assumed), graph)
+    assert result.valid
+    assert result.assumptions == (("assumed", "choice"),)
+    assert result.evidence_paths == (("source", "source-a", "claim-a", "component-a", "test-a"),)
+
+    cited = replace(assumed, claim_id="claim-b", assumption=None)
+    assert not validate_traceability((source, cited), graph).valid
+    unrelated = replace(assumed, acceptance_test_id="test-a")
+    assert "assumed: acceptance test test-a is not linked to component component-b" in (
+        validate_traceability((source, unrelated), graph).diagnostics
+    )
+
+
+def test_malformed_task_beside_valid_task_is_rejected():
+    task = PlannedTask("valid", (), "component-a", "claim-a", None, "test-a")
+    with pytest.raises(ValueError, match="task at index 1: expected PlannedTask"):
+        validate_traceability((task, {"task_id": "unchecked"}), inventory())
 
 
 def test_missing_citation_or_assumption_is_task_scoped():

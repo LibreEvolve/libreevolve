@@ -101,7 +101,6 @@ def read_steering(
         raise TypeError("guard must be a HoldoutLeakGuard")
     if isinstance(known_lineages, (str, UserString)):
         raise TypeError("known_lineages must be a collection of lineage IDs, not a string")
-    known = frozenset(known_lineages)
     try:
         with open(path, "rb") as stream:
             content = stream.read(MAX_STEERING_BYTES + 1)
@@ -111,6 +110,7 @@ def read_steering(
         return SteeringRead(SteeringStatus.REJECTED, previous, "read_error")
     if len(content) > MAX_STEERING_BYTES:
         return SteeringRead(SteeringStatus.REJECTED, previous, "size_limit")
+    known = frozenset(known_lineages)
     try:
         document = json.loads(content.decode("utf-8"), object_pairs_hook=_object,
                               parse_constant=_invalid_constant)

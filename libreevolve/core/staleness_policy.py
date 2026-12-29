@@ -6,6 +6,7 @@ recommendation: the controller must capture a new snapshot, dispatch work,
 account for it and eventually decide admission. Nothing here mutates archives.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 import math
@@ -83,3 +84,34 @@ def decide_staleness(
     elif lag and policy is StalenessPolicy.REBASE_IF_DOMINATED and dominated is True:
         action = StalenessAction.REQUEST_FRESH
     return StalenessDecision(lag, dominated, action)
+
+
+def offline_staleness_report(
+    comparisons: Iterable[tuple[ArchiveSnapshot, ArchiveSnapshot]],
+    policy: StalenessPolicy | str,
+) -> dict[str, object]:
+    """Summarize dispatch/completion pairs without performing controller work.
+
+    Rows preserve input order. ``request_fresh`` totals count recommendations;
+    they do not mean that a fresh request was dispatched or admitted.
+    """
+    selected_policy = StalenessPolicy(policy)
+    totals = {action.value: 0 for action in StalenessAction}
+    rows = []
+    for base, completion in comparisons:
+        decision = decide_staleness(base, completion, selected_policy)
+        score = base.best_fitness
+        if isinstance(score, float):
+            score = float(score)
+        rows.append(
+            {
+                "base_archive_epoch": base.epoch,
+                "base_best_fitness": score,
+                "completion_epoch": completion.epoch,
+                "staleness_lag": decision.lag,
+                "dominated": decision.dominated,
+                "action": decision.action.value,
+            }
+        )
+        totals[decision.action.value] += 1
+    return {"rows": rows, "totals_by_action": totals}

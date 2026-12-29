@@ -44,6 +44,7 @@ on `main`.
   Bundled example tasks: `bin_packing`, `scheduling_vector_bp`, `circle_packing`,
   `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`),
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
+  `resilient_routing_opt` (synthetic multi-commodity routing and failover),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
   and the `candidate_runner` examples
@@ -528,7 +529,10 @@ offline tests and the "Available today" lists are updated.
   packaging remain planned.
 - Available today: `problems/benchmarks/resilient_routing.py` provides a bounded
   synthetic routing evaluator with failure sampling and an equal-cost baseline.
-  It does not include a training task or held-out topology corpus.
+  The bundled `resilient_routing_opt` task scores normal peak utilization and
+  worst delivered throughput across all single-link and sampled double-link
+  failures. `evaluate_holdout` uses separate topologies for reporting only.
+  This proportional bottleneck model is not a packet simulator.
 - Available today: `problems/benchmarks/cvar_portfolio.py` provides synthetic
   correlated training and stress returns using distinct seeds, allocation
   validation and empirical CVaR scoring offline. The executable problem

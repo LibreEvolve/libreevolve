@@ -1,0 +1,19 @@
+Improve route(links, demands, failed) for small synthetic ISP networks. Each call
+is one state: normal, a single failed link, or a sampled pair of failed links.
+Links are tuples (name, u, v, capacity), undirected with shared capacity. Demands
+are tuples (name, source, target, amount). Both collections are tuples. The
+frozenset failed contains unavailable link names. Do not depend on call order.
+
+Return a list or tuple of at most 4096 (demand_name, path, amount) tuples.
+Each path is a tuple of live link names in traversal order from source to
+target, with no repeated vertex. Split traffic across paths if useful. Amounts
+must be positive finite Python ints or floats and sum exactly to each reachable
+demand (including binary float rounding). Omit disconnected demands entirely.
+Any invalid result disqualifies the policy.
+
+Maximize quality = (1 / (1 + max_utilization) + worst_throughput / 24) / 2.
+Minimize the largest normal link load/capacity across networks. Maximize the
+minimum total delivered traffic across all single failures and eight sampled
+double failures per network. Each path delivers its amount multiplied by the
+smallest capacity/load on its links, capped at 1. Both directions contribute
+to load. Each network offers 24 units of traffic.

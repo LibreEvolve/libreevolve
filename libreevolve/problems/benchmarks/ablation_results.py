@@ -34,6 +34,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -286,6 +287,38 @@ def _index_score(scored: dict[str, dict[int, _runner.RunRecord]], run: Mapping[s
         provider_models=[], best_public_score=run["best_public_score"], **usage)
 
 
+def _matches_integer_baseline(table: Mapping[str, Any],
+                              scored: Mapping[str, Mapping[int, _runner.RunRecord]]) -> bool:
+    """Try a single supplied integer baseline for the whole original v1 table."""
+    candidates: set[int] = set()
+    for variant, summary in table.items():
+        if not isinstance(summary, Mapping) or not _finite(summary.get("mean")):
+            continue
+        scores = [r.best_public_score for r in scored.get(variant, {}).values()
+                  if r.best_public_score is not None]
+        n_int = sum(type(score) is int for score in scores)
+        if not n_int:
+            continue
+        # Sum(scores) - n * mean(gains) estimates n * seed. Keep integer
+        # offsets exact until we have a candidate to test against the runs.
+        total = sum(Fraction(score) for score in scores) - len(scores) * Fraction(summary["mean"])
+        n_float = len(scores) - n_int
+        if n_float:
+            # Float scores subtracted float(seed). Remove their contribution
+            # before solving for the seed used by the integer scores.
+            try:
+                float_seed = float(total / len(scores))
+            except OverflowError:
+                continue
+            total -= n_float * Fraction(float_seed)
+        candidates.add(round(total / n_int))
+
+    # A rounded mean may hide the exact seed in one variant but reveal it
+    # in another. Accept only a candidate that reproduces every statistic.
+    return any(all(_comparison_supported(summary, variant, "seed", scored, (), seed)
+                   for variant, summary in table.items()) for seed in candidates)
+
+
 @dataclass
 class _OriginalV1Comparisons:
     """Cross-check values that the original writer omitted, within one target."""
@@ -294,11 +327,13 @@ class _OriginalV1Comparisons:
     seed_high: float = math.inf
     attempts: dict[tuple[str, int], int] = field(default_factory=dict)
 
-    def seed_matches(self, summary: Mapping[str, Any], scores: list[float]) -> bool:
+    def float_seed_matches(self, summary: Mapping[str, Any], scores: list[float]) -> bool:
         if not scores:
             return summary == _runner.summarize([])
         if not _finite(summary.get("mean")):
             return False
+        # A floating-point baseline converts integer scores before subtraction.
+        scores = [float(score) for score in scores]
         # Average offsets so a large common score cannot swamp a small gain.
         n = len(scores)
         anchor = scores[0]
@@ -364,7 +399,7 @@ def _comparison_supported(summary: object, variant: str, baseline: str,
         if baseline == "seed":
             scores = [r.best_public_score for r in arm.values() if r.best_public_score is not None]
             if original is not None:
-                return original.seed_matches(summary, scores)
+                return original.float_seed_matches(summary, scores)
             if not _finite(seed_score):
                 return False
             expected = _runner.summarize([score - seed_score for score in scores])
@@ -631,6 +666,8 @@ def validate_ablation_results(record: object, *,
         for key, table in tables.items():
             if not isinstance(key, str) or not key.startswith("vs_") or not isinstance(table, Mapping):
                 issue("unsupported_comparison", "expected a comparison table keyed by baseline")
+                continue
+            if original is not None and key == "vs_seed" and _matches_integer_baseline(table, scored):
                 continue
             for variant, summary in table.items():
                 if not _comparison_supported(summary, variant, key[3:], scored,

@@ -430,6 +430,7 @@ def test_original_v1_results_render_figure8(tmp_path):
     (100000000.0, [100000000.1] * 3),
     (0.1, [100000000.1, 100000000.2, 100000001.4]),
     (0.0, [100000000.0, 100000000.00000001]),
+    (float(10**18), [10**18 + 34, 10**18 + 65, 10**18 + 65]),
 ])
 def test_original_v1_large_scores_render_figure8(tmp_path, monkeypatch, start, finals):
     monkeypatch.setattr(fx, "SEEDS", tuple(range(1, len(finals) + 1)))
@@ -455,6 +456,51 @@ def test_original_v1_large_scores_render_figure8(tmp_path, monkeypatch, start, f
         assert "unsupported_comparison" in _codes(original)
 
 
+@pytest.mark.parametrize("baseline", [10**18, 10**18 + 17])
+def test_original_v1_integer_gains_render_figure8(tmp_path, monkeypatch, baseline):
+    monkeypatch.setattr(fx, "SEEDS", (1, 2))
+
+    def integer_scores(run):
+        offset = 0 if run.arm == "full" else 10
+        run.best_public_score = baseline + offset + run.seed
+        run.best_so_far = [0] * (fx.MAX_EVALS - 1) + [run.best_public_score]
+
+    report = fx.runner_report(mutate=integer_scores, seed_public_score=baseline)
+    original = _original_v1(report)
+    path = res.write_ablation_results(original, tmp_path / "results.json")
+    loaded = res.load_ablation_results(path)
+    table = loaded["comparisons"]["target"]["vs_seed"]
+    assert table["full_system"] == ar.summarize([1, 2])
+    assert table["no_evolution"] == ar.summarize([11, 12])
+    manifest = exhibits.write_figure8_exhibits(loaded, tmp_path)
+    assert exhibits.verify_exhibit_artifacts(manifest, tmp_path)["ok"]
+
+    for field in ("mean", "std", "ci95_low", "ci95_high"):
+        table["full_system"][field] += 0.001
+        assert "unsupported_comparison" in _codes(loaded), field
+        table["full_system"] = ar.summarize([1, 2])
+
+    # Internally consistent statistics, but the implied baseline is off by one.
+    table["full_system"] = ar.summarize([2, 3])
+    assert "unsupported_comparison" in _codes(loaded)
+
+
+def test_original_v1_integer_baseline_with_mixed_score_types(monkeypatch):
+    monkeypatch.setattr(fx, "SEEDS", (1, 2))
+    baseline = 10**18 + 17
+
+    def mixed_scores(run):
+        run.best_public_score = baseline + 1 if run.seed == 1 else float(baseline + 128)
+        run.best_so_far = [0] * (fx.MAX_EVALS - 1) + [run.best_public_score]
+
+    original = _original_v1(fx.runner_report(mutate=mixed_scores, seed_public_score=baseline))
+    table = original["comparisons"]["target"]["vs_seed"]
+    assert table["full_system"] == ar.summarize([1, 128])
+    assert res.validate_ablation_results(original).ok
+    table["full_system"] = ar.summarize([2, 128])
+    assert "unsupported_comparison" in _codes(original)
+
+
 def test_original_v1_common_baseline_with_nearly_cancelling_gains(monkeypatch):
     monkeypatch.setattr(fx, "SEEDS", (1, 2))
     baseline = 50000000.0
@@ -463,13 +509,7 @@ def test_original_v1_common_baseline_with_nearly_cancelling_gains(monkeypatch):
         run.best_public_score = [100000000.1, 0.1][run.seed - 1] if run.arm == "full" else baseline
         run.best_so_far = [0.0] * (fx.MAX_EVALS - 1) + [run.best_public_score]
 
-    report = fx.runner_report(mutate=mixed_scores)
-    report["seed_public_score_source"] = "supplied"
-    report["seed_public_score"] = baseline
-    for arm in report["comparisons"]["vs_seed"]:
-        report["comparisons"]["vs_seed"][arm] = ar.summarize([
-            run["best_public_score"] - baseline for run in report["runs"] if run["arm"] == arm
-        ])
+    report = fx.runner_report(mutate=mixed_scores, seed_public_score=baseline)
     original = _original_v1(report)
     table = original["comparisons"]["target"]["vs_seed"]
     assert table["full_system"]["mean"] == pytest.approx(0.1)

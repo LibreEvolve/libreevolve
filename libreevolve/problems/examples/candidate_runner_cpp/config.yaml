@@ -39,7 +39,7 @@ candidate_build_systems:
       - "{toolchain}"
       - --version
     dependency_lock_sha256:
-      toolchain.lock: c7bfbee1144fc40b337840c9f5aeb08f963a58f6d912d7b982ba69ab64633c8a
+      toolchain.lock: c7bfbee1144fc40b337840c9f5aeb08f963a58f6d912d7b982ba69ab64633c8a  # pragma: allowlist secret
     execution_status: executable_local_subprocess
     notes: Resolves a host C++ compiler and records its identity; compiler versions are not pinned.
 eval_stages:

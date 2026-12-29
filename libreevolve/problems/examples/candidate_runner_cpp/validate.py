@@ -11,6 +11,7 @@ else:
     from libreevolve.core.candidate import normalize_candidate_path
 
 _LOCK = "toolchain.lock"
+_LOCK_SHA256 = "c7bfbee1144fc40b337840c9f5aeb08f963a58f6d912d7b982ba69ab64633c8a"  # pragma: allowlist secret
 
 
 # Exact decimal arithmetic: a huge but finite output (for example 310 nines)
@@ -53,6 +54,7 @@ def _locks_match(execution: dict) -> bool:
             or entry.get("status") != "match"
             or not isinstance(expected, str)
             or re.fullmatch(r"[0-9a-f]{64}", expected) is None
+            or (path == _LOCK and expected != _LOCK_SHA256)
             or actual != expected
         ):
             return False
@@ -67,17 +69,27 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
     execution = stage.get("candidate_runner")
     if not isinstance(execution, dict):
         return {"score": 0.0, "is_valid": False}
+    build = execution.get("build")
     runner = execution.get("runner")
     toolchain = execution.get("toolchain")
     environment = execution.get("execution_environment")
-    if not all(isinstance(item, dict) for item in (runner, toolchain, environment)):
+    if not all(isinstance(item, dict) for item in (build, runner, toolchain, environment)):
         return {"score": 0.0, "is_valid": False}
+    selected = toolchain.get("selected")
     if (
         execution.get("status") != "completed"
         or execution.get("language_runner") != "cpp"
         or execution.get("build_system") != "cpp_compiler"
         or environment.get("type") != "host_subprocess_v1"
-        or not isinstance(toolchain.get("selected"), dict)
+        or not isinstance(selected, dict)
+        or any(not isinstance(selected.get(key), str) or not selected[key].strip()
+               for key in ("candidate", "executable_basename", "version_output_sha256", "executable_sha256"))
+        or any(re.fullmatch(r"[0-9a-f]{64}", selected[key]) is None
+               for key in ("version_output_sha256", "executable_sha256"))
+        or type(build.get("returncode")) is not int
+        or build.get("returncode") != 0
+        or build.get("timed_out") is not False
+        or build.get("spawn_error") is not None
         or not _locks_match(execution)
         or type(runner.get("returncode")) is not int
         or runner.get("returncode") != 0

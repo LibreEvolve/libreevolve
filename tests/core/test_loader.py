@@ -1875,6 +1875,8 @@ _EXAMPLES_ROOT = Path(__file__).resolve().parents[2] / "libreevolve" / "problems
 
 _RUNNER_EXAMPLES = frozenset({
     "candidate_runner_c",
+    "candidate_runner_cpp",
+    "candidate_runner_rust",
     "candidate_runner_expression",
     "candidate_runner_python_oci",
 })

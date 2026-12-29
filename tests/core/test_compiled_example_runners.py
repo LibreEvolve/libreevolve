@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import copy
+import hashlib
+import subprocess
 import os
 from pathlib import Path
 import shutil
@@ -11,7 +14,7 @@ import sys
 import pytest
 import yaml
 
-from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.evaluator import _validator_env
 from libreevolve.core.candidate_runner import (
     CandidateRunnerExecutor,
     ProcessOutcome,
@@ -47,6 +50,10 @@ def _executor(config, process_runner, which):
     )
 
 
+def config_allowlist(problem):
+    return yaml.safe_load((problem.problem_dir / "config.yaml").read_text(encoding="utf-8")).get("validator_env_allowlist", [])
+
+
 def _run(executor, problem, stage, root, env=None):
     workspace = problem.initial_workspaces[0]
     return executor.execute(
@@ -54,18 +61,20 @@ def _run(executor, problem, stage, root, env=None):
         stage,
         root,
         timeout_sec=20,
-        env=dict(os.environ if env is None else env),
+        env=_validator_env(config_allowlist(problem) if env is None else env),
     )
 
 
 @pytest.mark.parametrize("language", ["cpp", "rust"])
 def test_compiled_example_config_pipeline_scores_injected_success_and_rejects_build_failure(
-    tmp_path, language
+    tmp_path, language, monkeypatch
 ):
     _, problem, config, stage, validator = _example(language)
     calls = []
+    monkeypatch.setenv("COMPILED_EXAMPLE_SENTINEL", "private-value")
 
     def fake_process(argv, cwd, timeout_sec, env):
+        assert "COMPILED_EXAMPLE_SENTINEL" not in env
         calls.append(tuple(argv))
         if argv[-1] == "--version":
             return ProcessOutcome(0, "local fake compiler 1\n", "")
@@ -121,7 +130,20 @@ def test_compiled_example_config_pipeline_scores_injected_success_and_rejects_bu
     non_integer = dict(record)
     non_integer["runner"] = {**record["runner"], "stdout": "42.0\n"}
     assert validator.evaluate("", "", {"candidate_runner": non_integer})["is_valid"] is False
-    assert calls
+    assert len(calls) == 3  # probe, build, and execution all use the filtered environment
+
+    contradictions = [
+        ("build", {**record["build"], "returncode": 2}),
+        ("build", {**record["build"], "timed_out": True}),
+        ("build", {**record["build"], "spawn_error": "failed"}),
+        ("toolchain", {**record["toolchain"], "selected": {}}),
+        ("toolchain", {**record["toolchain"], "selected": {**record["toolchain"]["selected"], "candidate": ""}}),
+        ("dependency_locks", [{**record["dependency_locks"][0], "expected_sha256": "0" * 64, "actual_sha256": "0" * 64}]),
+    ]
+    for key, value in contradictions:
+        malformed = copy.deepcopy(record)
+        malformed[key] = value
+        assert validator.evaluate("", "", {"candidate_runner": malformed})["is_valid"] is False
 
 
 @pytest.mark.parametrize(
@@ -138,3 +160,29 @@ def test_compiled_example_host_toolchain_builds_seed_when_available(tmp_path, la
     assert record["status"] == "completed", record["failure_detail"]
     assert validator.evaluate("", "", {"candidate_runner": record})["is_valid"] is True
     assert record["runner"]["stdout"].strip() == "36"
+
+
+@pytest.mark.parametrize("language", ["cpp", "rust"])
+def test_public_lock_pin_matches_seed_and_secret_scan_pragma(language):
+    root, _, config, _, validator = _example(language)
+    digest = hashlib.sha256((root / "initial_programs/seed_1/toolchain.lock").read_bytes()).hexdigest()
+    assert config["candidate_build_systems"][0]["dependency_lock_sha256"]["toolchain.lock"] == digest
+    assert validator._LOCK_SHA256 == digest
+    assert any(digest in line and "# pragma: allowlist secret" in line
+               for line in (root / "config.yaml").read_text().splitlines())
+
+
+def test_wheel_installs_complete_compiled_examples_and_discovers_them(tmp_path):
+    root = EXAMPLES.parents[2]
+    dist = tmp_path / "dist"
+    subprocess.run([sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(dist), str(root)], check=True, capture_output=True)
+    target = tmp_path / "installed"
+    subprocess.run([sys.executable, "-m", "pip", "install", "--no-deps", "--target", str(target), str(next(dist.glob("*.whl")))], check=True, capture_output=True)
+    installed = target / "libreevolve/problems/examples"
+    for language in ("cpp", "rust"):
+        source = EXAMPLES / f"candidate_runner_{language}"
+        for path in source.rglob("*"):
+            if path.is_file() and "__pycache__" not in path.parts:
+                assert (installed / source.name / path.relative_to(source)).read_bytes() == path.read_bytes()
+    env = dict(os.environ, PYTHONPATH=str(target))
+    subprocess.run([sys.executable, "-c", "from libreevolve.cli_benchmarks import registered_problems; from libreevolve.problems.loader import load_problem; from pathlib import Path; import libreevolve; names = registered_problems(); root = Path(libreevolve.__file__).parent / 'problems' / 'examples'; assert {'candidate_runner_cpp', 'candidate_runner_rust'} <= set(names); [load_problem(root / name) for name in ('candidate_runner_cpp', 'candidate_runner_rust')]"], cwd=tmp_path, env=env, check=True, capture_output=True)

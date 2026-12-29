@@ -3,6 +3,7 @@ import traceback
 
 import pytest
 
+from libreevolve.problems.loader import Problem
 from libreevolve.tools.import_openevolve import inspect_layout
 
 
@@ -80,10 +81,57 @@ def test_unsafe_yaml(layout, config):
         inspect(layout)
 
 
-@pytest.mark.parametrize("metrics", [{}, {"score": "unknown"}, {"is_valid": "maximize"}, {"": "maximize"}])
+@pytest.mark.parametrize("metrics", [{}, {"score": "unknown"}])
 def test_metrics_must_be_explicit(layout, metrics):
     with pytest.raises(ValueError):
         inspect(layout, metrics)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "score with spaces",
+        "score ",
+        "score-rate",
+        ".score",
+        "score.",
+        "quality..score",
+        "a.b.c.d.e.f.g.h.i",
+        "is_valid",
+    ],
+)
+def test_invalid_metric_names_are_rejected(layout, name):
+    before = {path.name: path.read_bytes() for path in layout.iterdir()}
+
+    with pytest.raises(ValueError, match="metric"):
+        inspect_layout(layout, metrics={name: "maximize"})
+
+    assert {path.name: path.read_bytes() for path in layout.iterdir()} == before
+
+
+def test_planned_metrics_keep_order_and_directions_in_problem(layout):
+    expected = (
+        ("runtime.Total_ms", "minimize"),
+        ("accuracy", "maximize"),
+        ("a.b.c.d.e.f.g.h", "maximize"),
+    )
+    plan = inspect_layout(layout, metrics=dict(expected))
+
+    assert plan.metrics == expected
+    problem = Problem(
+        name="layout",
+        task_description="Check planned metric declarations",
+        metrics=[{"name": name, "direction": direction} for name, direction in plan.metrics],
+        primary_metric=None,
+        primary_bounds=(0.0, 1.0),
+        validate_path=layout / plan.evaluator,
+        initial_programs=[],
+        problem_dir=layout,
+    )
+
+    assert tuple((metric["name"], metric["direction"]) for metric in problem.metrics) == expected
+    assert problem.primary_metric == "runtime.Total_ms"
 
 
 @pytest.mark.parametrize("name", ["initial_program.py", "config.yaml", "evaluator.py"])

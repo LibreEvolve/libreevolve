@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from fractions import Fraction
 
 import pytest
@@ -164,3 +165,22 @@ def test_subnormal_root_rounds_once_at_midpoints(lower, offset, expected):
     midpoint = Fraction(2 * lower + 1, 2**1075)
     squared = midpoint**2 + Fraction(offset, 2**2250)
     assert cascade_stats._sqrt_fraction(squared) == expected
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_lcb_z_score_overflow_near_midpoint_in_record_and_trace(sign):
+    spec = _spec(-sign * 1.9774624483485474e306)
+    decision, trace = sequential_gate(spec, [0.0, sign * 0.022])
+    record = cascade_stats.gate_record(spec, decision, trace, executed_samples=2)
+
+    assert record["statistic"] is None
+    assert record["trace"][-1]["statistic"] is None
+    assert record["decision"] == (PROMOTE if sign > 0 else REJECT)
+    assert record["p_value"] == (0.0 if sign > 0 else 1.0)
+    json.dumps(record, allow_nan=False)
+
+
+def test_root_overflow_at_binary64_midpoint():
+    midpoint_squared = Fraction(2**1024 - 2**970) ** 2
+    assert cascade_stats._sqrt_fraction(midpoint_squared - 1) == sys.float_info.max
+    assert cascade_stats._sqrt_fraction(midpoint_squared) is None

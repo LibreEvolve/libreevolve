@@ -121,6 +121,10 @@ def _sqrt_fraction(value: Fraction) -> float | None:
     elif numerator << -exponent < denominator:
         exponent -= 1
     root_exponent = exponent // 2
+    # Rounding the scaled square can hide overflow at the midpoint
+    # between the largest finite binary64 value and 2**1024.
+    if root_exponent > 1023 or (root_exponent == 1023 and value >= (2**1024 - 2**970) ** 2):
+        return None
     if root_exponent < -1022:
         # Round once in units of 2**-1074. Compare squared values at
         # the midpoint so no float conversion can turn a near tie into a tie.

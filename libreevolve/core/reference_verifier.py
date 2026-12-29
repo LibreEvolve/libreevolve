@@ -17,10 +17,12 @@ the caller first trusts it and is checked again around every step:
    ``reference_cases(fixture_root)`` and returns JSON case inputs. An empty
    list is refused (``reference_cases_empty``): zero observations are not
    evidence for verification, acceptance or export.
-4. **Candidate process.** A separate ``python -I`` process loads the
-   candidate's entry file, calls ``entrypoint(case)`` for each case and returns
-   JSON outputs. It never imports the verifier and never receives the bundle
-   path, the fixture path or the expected answers.
+4. **Candidate process.** By default a separate ``python -I`` process calls
+   ``entrypoint(case)`` for each case. For online tasks the pinned verifier
+   may define ``reference_interact(cases, workspace, entry, entrypoint)``
+   to drive a separate candidate process one observation at a time. Both
+   protocols return one JSON output per case. The candidate never imports
+   the verifier or receives bundle paths, fixture paths or expected answers.
 5. Both the original and the staged bundle are re-hashed. Any change fails
    closed with ``reference_verifier_tampered`` or ``reference_fixture_tampered``
    *before* the verifier runs again, so tampered verifier bytes are never
@@ -34,7 +36,7 @@ Every refusal is a :class:`ReferenceVerificationResult` with
 :data:`REFERENCE_VERIFIER_REASONS`. Nothing here raises for a hostile
 candidate.
 
-Honesty boundary: all three processes are local host subprocesses running as
+Honesty boundary: all processes are local host subprocesses running as
 the same user. This is **not a security sandbox**. Separate processes stop a
 candidate from editing the verifier's namespace or its result stream, and the
 hash pins *detect* on-disk tampering with the bundle. They do not *prevent* a
@@ -115,9 +117,14 @@ _VERIFIER_HARNESS = (
     "    ns = runpy.run_path(script, run_name='_libreevolve_reference_verifier')\n"
     "    if mode == 'cases':\n"
     "        value = ns['reference_cases'](root)\n"
+    "    elif mode == 'interact':\n"
+    "        value = ns['reference_interact'](**payload)\n"
     "    else:\n"
     "        value = ns['reference_score'](root, payload['cases'], payload['outputs'])\n"
-    "    text = json.dumps({'ok': True, 'value': value}, allow_nan=False)\n"
+    "    reply = {'ok': True, 'value': value}\n"
+    "    if mode == 'cases':\n"
+    "        reply['interactive'] = 'reference_interact' in ns\n"
+    "    text = json.dumps(reply, allow_nan=False)\n"
     "except BaseException as exc:\n"
     "    text = json.dumps({'ok': False, 'error': type(exc).__name__ + ': ' + str(exc)[:400]})\n"
     "out.write(text); out.flush()\n"
@@ -471,6 +478,7 @@ class _Run:
         self.primary_file: str | None = None
         self.case_count: int | None = None
         self.staged_root: Path | None = None
+        self.interactive = False
         self.candidate_digest: str | None = None
         self.checks: list[dict] = []
 
@@ -572,18 +580,37 @@ class _Run:
     def verifier_call(self, evaluator, mode, script, staged, payload, env, timeout):
         reply = self._launch(
             evaluator, [_VERIFIER_HARNESS, mode, str(script), str(staged)],
-            staged, payload, env, timeout, "verifier",
-        )
-        return reply if isinstance(reply, ReferenceVerificationResult) else reply.get("value")
-
-    def candidate_call(self, evaluator, entry, entrypoint, cwd, cases, env, timeout):
-        reply = self._launch(
-            evaluator, [_CANDIDATE_HARNESS, str(entry), entrypoint],
-            cwd, cases, env, timeout, "candidate",
+            staged, payload, env, timeout, "candidate" if mode == "interact" else "verifier",
         )
         if isinstance(reply, ReferenceVerificationResult):
             return reply
-        outputs = reply.get("outputs")
+        if mode == "cases":
+            self.interactive = reply.get("interactive") is True
+        return reply.get("value")
+
+    def candidate_call(self, evaluator, entry, entrypoint, cwd, cases, env, timeout):
+        if self.interactive:
+            # Only the pinned driver sees the full cases. Its child shares the
+            # candidate phase's process group/job and wall-clock deadline.
+            staged = self.staged_root
+            assert staged is not None
+            payload = {
+                "cases": cases, "workspace": str(cwd),
+                "entry": str(entry), "entrypoint": entrypoint,
+            }
+            outputs = self.verifier_call(
+                evaluator, "interact", staged / self.pin.verifier, staged, payload, env, timeout,
+            )
+            if isinstance(outputs, ReferenceVerificationResult):
+                return outputs
+        else:
+            reply = self._launch(
+                evaluator, [_CANDIDATE_HARNESS, str(entry), entrypoint],
+                cwd, cases, env, timeout, "candidate",
+            )
+            if isinstance(reply, ReferenceVerificationResult):
+                return reply
+            outputs = reply.get("outputs")
         if not isinstance(outputs, list) or len(outputs) != len(cases):
             return self.reject(
                 "candidate_output_malformed", "candidate must return one output per case"

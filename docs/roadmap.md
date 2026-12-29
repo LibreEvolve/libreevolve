@@ -46,6 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
+  `online_bin_covering`,
   and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
@@ -467,9 +468,12 @@ offline tests and the "Available today" lists are updated.
   The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
-- Available today: a standalone online bin-covering helper simulates causal
-  placement and reports an exact volume-bound score. It is not a registered
-  benchmark or a held-out evaluator.
+- Available today: the standalone online bin-covering helper powers the
+  registered `online_bin_covering` benchmark. Search and the pinned CLI
+  verifier call `place_item` once per arrival on uniform and Weibull streams.
+  The verifier independently replays the placements and scores covered bins
+  against the integer volume bound, not an exact offline optimum. A separate
+  held-out evaluator is available for post-search checks.
 - Available today: an internal SQLite scorer compares typed result multisets
   across three fixtures and measures query execution. Candidate packaging and
   CLI registration remain planned.

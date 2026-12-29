@@ -70,7 +70,8 @@ class BenchmarkSpec:
     ``fixture_dirs`` are directories (relative to the problem) that the
     reference verifier reads from its bundle root; they are copied into the
     pinned bundle next to the verifier. ``entrypoint`` is the function the
-    candidate process calls once per reference case.
+    candidate process calls once per reference case, or per observation for
+    interactive verifiers.
 
     Acceptance needs validity *and* quality, checked independently: the
     verifier's ``score`` must reach ``min_score`` (``>=`` when
@@ -137,6 +138,13 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
             "an exact scheme with at most the standard 64 multiplications"
             " (inverse rank >= 1/64); the <= 48 target is reported, not required"
         ),
+    ),
+    BenchmarkSpec(
+        "online_bin_covering", "online_bin_covering", "place_item",
+        "Online unit bin covering; place one uniform or Weibull arrival at a time.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="mean covered-bin ratio to the volume bound must be positive",
+        fixture_dirs=("covering_engine",),
     ),
     BenchmarkSpec(
         "sorting", "sorting", "sort_list",

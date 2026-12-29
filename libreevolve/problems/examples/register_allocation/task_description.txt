@@ -1,0 +1,9 @@
+Implement allocate(case) to minimize weighted spill cost minus copy-coalescing savings on synthetic phi-free SSA interference graphs. The validator derives each graph from a control-flow fixture.
+
+The input is a dictionary with:
+- registers: 4, 8, or 12 physical registers;
+- spill_costs: dictionary from live-range name to integer weighted definition/use cost;
+- interference: list of two-name lists whose endpoints may not share a register;
+- moves: list of dictionaries with source, target, and integer weight. A move saves its weight when both endpoints have the same physical register.
+
+Return a plain dictionary mapping every live-range name exactly once to a zero-based register index or None (spilled). Booleans are not register indices. Spilled endpoints do not earn move savings. The score improves as total cost decreases on the public training cases.

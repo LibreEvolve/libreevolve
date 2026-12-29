@@ -1,0 +1,11 @@
+metrics:
+  - name: allocation_quality
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: spill_cost
+    direction: minimize
+  - name: move_savings
+    direction: maximize
+  - name: total_cost
+    direction: minimize

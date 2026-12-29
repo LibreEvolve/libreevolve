@@ -262,6 +262,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit per-seed rank hit-rate reports.",
     ),
     _scope(
+        "register_allocation",
+        "toy",
+        "synthetic_ssa_allocation_control",
+        "Checks weighted spill and copy costs exactly on small synthetic CFGs; "
+        "the score does not measure real compiler or machine performance.",
+        "Add representative compiler IR and independent execution measurements before performance claims.",
+        "Record repeated-seed, equal-budget runs and independent held-out verification.",
+    ),
+    _scope(
         "scheduling_vector_bp",
         "benchmark",
         "synthetic_scheduling_benchmark_candidate",

@@ -367,15 +367,6 @@ def _read_records(path: Path, artifact: str, max_bytes: int) -> list[object]:
                 )
             ) from exc
         except ValueError as exc:
-            if "recursion depth" in str(exc).lower():
-                raise _ReadFailure(
-                    _finding(
-                        FINDING_ARTIFACT_UNREADABLE,
-                        artifact,
-                        pointer,
-                        "JSON nesting exceeds supported depth",
-                    )
-                ) from exc
             raise _ReadFailure(
                 _finding(FINDING_ARTIFACT_UNREADABLE, artifact, "", "invalid JSON")
             ) from exc

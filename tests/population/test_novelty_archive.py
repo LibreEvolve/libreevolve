@@ -4,6 +4,8 @@ import sys
 import pytest
 
 from libreevolve.population.novelty_archive import NoveltyArchive
+from libreevolve.population.novelty_archive import _score_structural_cohort
+from libreevolve.population.program import Program
 
 
 def point(x, y=0):
@@ -12,6 +14,26 @@ def point(x, y=0):
 
 def archive(**kwargs):
     return NoveltyArchive(descriptor_names=("x", "y"), **kwargs)
+
+
+def structural_program(program_id, code, *, files=None):
+    return Program(
+        id=program_id,
+        code=code,
+        fitness=1.0,
+        metadata={"archive_admission": {
+            "program_id": program_id,
+            "reason": "empty_cell",
+            "evaluation_is_valid": True,
+        }},
+        evaluation={"is_valid": True},
+        files=files or {"main.py": code},
+    )
+
+
+STRUCTURAL_AXES = (
+    "nesting", "branches", "loops", "comprehensions", "recursion", "vocabulary"
+)
 
 
 def test_hand_computed_distances_and_cold_start():
@@ -112,6 +134,69 @@ def test_existing_id_does_not_reenter_after_eviction_in_same_batch():
     a.score_and_insert({"y": point(0), "z": point(2)})
     a.score_and_insert({"a": point(10), "b": point(20), "z": point(2)})
     assert list(a.entries) == ["a", "b"]
+
+
+def test_structural_cohort_scores_clones_and_vocabulary_novelty_order_independently():
+    programs = [
+        structural_program("pass-a", "pass\n"),
+        structural_program("pass-b", "pass\n"),
+        structural_program("literal", "42\n"),
+    ]
+    first = NoveltyArchive(STRUCTURAL_AXES, k=1)
+    second = NoveltyArchive(STRUCTURAL_AXES, k=1)
+
+    scores = _score_structural_cohort(first, programs)
+    reversed_scores = _score_structural_cohort(second, list(reversed(programs)))
+
+    assert scores == reversed_scores == {
+        "literal": 1 / 64,
+        "pass-a": 0.0,
+        "pass-b": 0.0,
+    }
+    assert first.entries == second.entries == {"literal": (0, 0, 0, 0, 0, 1 / 64)}
+
+
+def test_structural_cohort_filters_failed_sources_before_parsing():
+    archive = NoveltyArchive(STRUCTURAL_AXES, k=1)
+    programs = [
+        structural_program("ok", "pass\n"),
+        structural_program("failed", "this is not valid python !!!\n"),
+    ]
+
+    assert _score_structural_cohort(archive, programs, {"failed"}) == {"ok": 0.0}
+    assert archive.entries == {}
+
+
+def test_structural_cohort_parse_failure_is_atomic_and_validates_inputs():
+    structural_archive = NoveltyArchive(STRUCTURAL_AXES, k=1)
+    _score_structural_cohort(
+        structural_archive,
+        [structural_program("seed", "seed_name = 1\n")],
+    )
+    before = structural_archive.entries
+
+    with pytest.raises(SyntaxError):
+        _score_structural_cohort(
+            structural_archive,
+            [
+                structural_program("candidate", "candidate_name = 2\n"),
+                structural_program("invalid", "def broken(:\n"),
+            ],
+        )
+    assert structural_archive.entries == before
+
+    with pytest.raises(ValueError, match="axes"):
+        _score_structural_cohort(NoveltyArchive(("wrong",)), [])
+
+    with pytest.raises(ValueError, match="single-file"):
+        _score_structural_cohort(
+            structural_archive,
+            [structural_program("multi", "pass\n", files={"main.py": "pass\n", "b.py": "pass\n"})],
+        )
+
+    duplicate = structural_program("duplicate", "pass\n")
+    with pytest.raises(ValueError, match="identities"):
+        _score_structural_cohort(structural_archive, [duplicate, duplicate])
 
 
 def test_huge_threshold_is_rejected():

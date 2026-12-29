@@ -6,11 +6,49 @@ must supply descriptors from training evidence; name checks cannot prove provena
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 import math
 import statistics
 
 from libreevolve.core.evidence_partition import is_held_out_metric_name
+from libreevolve.population.descriptors import ast_structural_descriptor
+from libreevolve.population.program import Program
+from libreevolve.population.resurfacing import eligible_programs
+
+_STRUCTURAL_DESCRIPTOR_NAMES = (
+    "nesting",
+    "branches",
+    "loops",
+    "comprehensions",
+    "recursion",
+    "vocabulary",
+)
+
+
+def _score_structural_cohort(
+    archive: NoveltyArchive,
+    programs: Sequence[Program],
+    failed_program_ids: Iterable[str] = (),
+) -> dict[str, float]:
+    """Score eligible single-file programs using fixed AST structure features."""
+    if archive.descriptor_names != _STRUCTURAL_DESCRIPTOR_NAMES:
+        raise ValueError("archive axes must match the fixed structural descriptor")
+
+    eligible = eligible_programs(
+        programs,
+        failed_program_ids=failed_program_ids,
+    )
+    identities = [program.id for program in eligible]
+    if len(identities) != len(set(identities)):
+        raise ValueError("eligible program identities must be unique")
+
+    cohort: dict[str, dict[str, float]] = {}
+    for program in eligible:
+        if len(program.files) > 1:
+            raise ValueError("structural descriptors require single-file programs")
+        cohort[program.id] = ast_structural_descriptor(program.code)
+
+    return archive.score_and_insert(cohort)
 
 
 class NoveltyArchive:

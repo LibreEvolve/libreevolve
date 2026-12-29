@@ -10,9 +10,9 @@ selected dtype. Fixed comparison tolerances are (rtol=1e-5, atol=1e-6) for
 binary32 and (rtol=1e-12, atol=1e-12) for binary64. These policies do not
 claim equivalence to hardware or accelerator precision behavior.
 
-Malformed shapes, unsupported dtypes, and non-finite values are rejected with
-``ValueError``. A finite, correctly shaped result that differs beyond the
-selected tolerance returns ``False``.
+Malformed shapes, unsupported dtypes, non-finite values, and reference
+overflow are rejected with ``ValueError``. A finite, correctly shaped result
+that differs beyond the selected tolerance returns ``False``.
 """
 
 import math
@@ -39,7 +39,21 @@ def _number(value: object, label: str) -> float:
     return converted
 
 
-def _binary32(value: float) -> float:
+def _binary32(value: object, label: str) -> float:
+    if isinstance(value, int) and not isinstance(value, bool):
+        # Round the integer before conversion to binary64 to avoid double rounding.
+        magnitude = abs(value)
+        shift = max(0, magnitude.bit_length() - 24)
+        if shift:
+            significand, remainder = divmod(magnitude, 1 << shift)
+            halfway = 1 << (shift - 1)
+            if remainder > halfway or (remainder == halfway and significand % 2):
+                significand += 1
+            magnitude = significand << shift
+        value = -magnitude if value < 0 else magnitude
+        if magnitude >= 2**128:
+            raise ValueError('input is outside finite binary32 range')
+    value = _number(value, label)
     try:
         return struct.unpack('!f', struct.pack('!f', value))[0]
     except OverflowError as exc:
@@ -66,6 +80,9 @@ def compare_output(case: Case, candidate_output: Sequence[Sequence[object]],
         rtol, atol = _POLICIES[dtype]
     except (KeyError, TypeError) as exc:
         raise ValueError('dtype must be binary32 or binary64') from exc
+    for dimension in (case.m, case.n, case.k):
+        if isinstance(dimension, bool) or not isinstance(dimension, int) or dimension < 0:
+            raise ValueError('case dimensions must be nonnegative integers')
     if not isinstance(candidate_output, (list, tuple)) or len(candidate_output) != case.m:
         raise ValueError('candidate output has malformed row count')
     rows = []
@@ -75,13 +92,21 @@ def compare_output(case: Case, candidate_output: Sequence[Sequence[object]],
         rows.append([_number(value, 'candidate output') for value in row])
     _check_operand_shape(case.a, case.m, case.k, 'case.a')
     _check_operand_shape(case.b, case.k, case.n, 'case.b')
-    convert = _binary32 if dtype == 'binary32' else float
-    a = [[convert(_number(case.a[i][p], 'case.a')) for p in range(case.k)] for i in range(case.m)]
-    b = [[convert(_number(case.b[p][j], 'case.b')) for j in range(case.n)] for p in range(case.k)]
+    convert = _binary32 if dtype == 'binary32' else _number
+    a = [[convert(case.a[i][p], 'case.a') for p in range(case.k)] for i in range(case.m)]
+    b = [[convert(case.b[p][j], 'case.b') for j in range(case.n)] for p in range(case.k)]
     matches = True
     for i in range(case.m):
         for j in range(case.n):
-            expected = math.fsum(a[i][p] * b[p][j] for p in range(case.k))
+            products = [a[i][p] * b[p][j] for p in range(case.k)]
+            if not all(math.isfinite(product) for product in products):
+                raise ValueError('reference contains non-finite products')
+            try:
+                expected = math.fsum(products)
+            except OverflowError as exc:
+                raise ValueError('reference accumulation overflow') from exc
+            if not math.isfinite(expected):
+                raise ValueError('reference must be finite')
             if not math.isclose(rows[i][j], expected, rel_tol=rtol, abs_tol=atol):
                 matches = False
     return matches

@@ -132,3 +132,61 @@ def test_unknown_dtype_raises():
     c = cases()[0]
     with pytest.raises(ValueError):
         compare_output(c, masked_matmul(c), dtype='float16')
+
+
+@pytest.mark.parametrize('dimension', ['m', 'n', 'k'])
+@pytest.mark.parametrize('value', [-1, True, 1.5])
+def test_invalid_case_dimensions_raise(dimension, value):
+    c = cases()[0]
+    output = [[0.0] * c.n for _ in range(c.m)]
+    with pytest.raises(ValueError, match='dimension'):
+        compare_output(replace(c, **{dimension: value}), output)
+
+
+@pytest.mark.parametrize('values, weights', [
+    ([1e308, 1e308], [1.0, 1.0]),
+    ([1e308, 0.0], [2.0, 1.0]),
+    ([1e308, -1e308], [2.0, 2.0]),
+])
+def test_nonfinite_reference_raises(values, weights):
+    c = cases()[0]
+    a = [[0.0] * c.k for _ in range(c.m)]
+    b = [[0.0] * c.n for _ in range(c.k)]
+    a[0][:2] = values
+    b[0][0], b[1][0] = weights
+    with pytest.raises(ValueError, match='reference'):
+        compare_output(replace(c, a=a, b=b), [[0.0] * c.n for _ in range(c.m)])
+
+
+@pytest.mark.parametrize('operand', ['a', 'b'])
+@pytest.mark.parametrize('sign', [1, -1])
+def test_binary32_integer_rounding_avoids_double_rounding(operand, sign):
+    c = cases()[0]
+    a = [[0] * c.k for _ in range(c.m)]
+    b = [[0] * c.n for _ in range(c.k)]
+    values = [sign * (2**54 + 2**30 + 1), sign * 2**54]
+    if operand == 'a':
+        a[0][:2] = values
+        b[0][0], b[1][0] = 1, -1
+    else:
+        b[0][0], b[1][0] = values
+        a[0][:2] = [1, -1]
+    c = replace(c, a=a, b=b)
+    zero = [[0.0] * c.n for _ in range(c.m)]
+    expected = [row[:] for row in zero]
+    expected[0][0] = sign * 2**31
+    assert compare_output(c, expected, dtype='binary32')
+    assert not compare_output(c, zero, dtype='binary32')
+
+
+def test_binary32_integer_ties_and_overflow():
+    c = cases()[0]
+    a = [[0] * c.k for _ in range(c.m)]
+    b = [[0] * c.n for _ in range(c.k)]
+    a[0][:2] = [2**54 + 2**30, 2**54]
+    b[0][0], b[1][0] = 1, -1
+    zero = [[0.0] * c.n for _ in range(c.m)]
+    assert compare_output(replace(c, a=a, b=b), zero, dtype='binary32')
+    a[0][0] = 2**128 - 2**103
+    with pytest.raises(ValueError, match='binary32'):
+        compare_output(replace(c, a=a, b=b), zero, dtype='binary32')

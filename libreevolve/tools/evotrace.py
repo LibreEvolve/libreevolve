@@ -97,6 +97,7 @@ from libreevolve.core.proposal_lineage import (
     lineage_from_history_record,
 )
 from libreevolve.population.lineage import PhylogenyGraph, PhylogenyNode
+from libreevolve.tools.constant_retuning_baseline import RetuningResult
 
 EDIT_TAXONOMY_VERSION = "libreevolve.edit_taxonomy.v1"
 EVOTRACE_REPORT_SCHEMA = "libreevolve.evotrace_report.v1"
@@ -766,6 +767,45 @@ class EvoTraceAnalysis:
     def csv(self) -> str:
         return render_csv(self.report)
 
+    def with_retuning_comparison(
+        self,
+        result: RetuningResult,
+        *,
+        evolved_score: int | float | None,
+        maximize: bool,
+    ) -> EvoTraceAnalysis:
+        """Return a copy with an explicitly requested retuning comparison.
+
+        The caller is responsible for using the same objective, data and
+        evaluation protocol for the baseline and evolved scores. Attaching a
+        comparison records the supplied values; it does not verify them.
+        Reporting only reads the completed result and never runs a candidate.
+        """
+        if not isinstance(result, RetuningResult):
+            raise TypeError("result must be a RetuningResult")
+        if type(maximize) is not bool:
+            raise TypeError("maximize must be a bool")
+        if type(result.evaluations) is not int or result.evaluations < 0:
+            raise ValueError("result.evaluations must be a non-negative integer")
+        baseline_score = _comparison_score(result.best_score, "result.best_score")
+        evolved_score = _comparison_score(evolved_score, "evolved_score")
+        exceeds = None
+        if baseline_score is not None and evolved_score is not None:
+            exceeds = evolved_score > baseline_score if maximize else evolved_score < baseline_score
+        report = copy.deepcopy(self.report)
+        report["retuning_comparison"] = {
+            "baseline_score": baseline_score if baseline_score is not None else "unavailable",
+            "evolved_score": evolved_score if evolved_score is not None else "unavailable",
+            "evaluations": result.evaluations,
+            "direction": "maximize" if maximize else "minimize",
+            "evolved_exceeds_baseline": exceeds,
+            "comparability_note": (
+                "Caller must use the same objective, data, and evaluation protocol; "
+                "this was not verified."
+            ),
+        }
+        return EvoTraceAnalysis(report=report, edges=self.edges, oscillation=self.oscillation)
+
 
 def analyze_run(run_dir: str | Path) -> EvoTraceAnalysis:
     """Classify every parent-to-child edit of a saved run and summarize them."""
@@ -1050,6 +1090,16 @@ def _fmt_score(value: float) -> str:
     return text[1:] if text.startswith("-") and float(text) == 0.0 else text
 
 
+def _comparison_score(value: object, name: str) -> int | float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number or None")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number or None")
+    return value
+
+
 def _build_report(
     programs: Mapping[str, _Program],
     edges: Sequence[dict],
@@ -1281,6 +1331,16 @@ def render_markdown(report: Mapping[str, object]) -> str:
         f"({share // 100}.{share % 100:02d}%); {cycling['oscillating_lines']} "
         f"re-deleted after reintroduction; {cycling['reversion_edges']} reversion edges.\n"
     )
+    comparison = report.get("retuning_comparison")
+    if isinstance(comparison, Mapping):
+        verdict = comparison["evolved_exceeds_baseline"]
+        verdict_text = "unavailable" if verdict is None else ("yes" if verdict else "no")
+        out.write("\n## Constant retuning comparison\n\n")
+        out.write(f"Baseline score: {comparison['baseline_score']}. ")
+        out.write(f"Evolved score: {comparison['evolved_score']}. ")
+        out.write(f"Evaluations: {comparison['evaluations']}. ")
+        out.write(f"Comparison: strictly exceeds baseline: {verdict_text}.\n\n")
+        out.write(f"{comparison['comparability_note']}\n")
     issues = report.get("issues")
     if isinstance(issues, list) and issues:
         out.write(f"\nIssues: {len(issues)} (see the JSON report).\n")

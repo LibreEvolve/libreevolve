@@ -356,6 +356,36 @@ def test_wrong_row_width_fails() -> None:
     assert "expected 4" in result.issues[0]
 
 
+def test_malformed_factor_containers_return_verdict() -> None:
+    class UnreadableList(list):
+        def __iter__(self):
+            raise AssertionError("invalid factors must be rejected before copying")
+
+    unit = naive_witness(1, 1, 1)
+    record = unit.to_record("Z")
+    assert verify_witness(_replace(unit, u=[[1]]), "Z").valid
+    assert verify_witness_record({**record, "u": ((1,),)}).valid
+
+    malformed = (None, 1, {0: 1}, "1", b"\x01", bytearray(b"\x01"), memoryview(b"\x01"))
+    cases = [{factor: value} for factor in ("u", "v", "w") for value in malformed]
+    cases += [{factor: [value]} for factor in ("u", "v", "w") for value in malformed]
+    cases += [
+        {"n": MAX_DIMENSION + 1, "u": UnreadableList([[1]])},
+        {"rank": trw.MAX_RANK + 1, "u": UnreadableList([[1]])},
+        {"u": UnreadableList([[1], [1]])},
+        {"u": [UnreadableList([1, 1])]},
+    ]
+    for changes in cases:
+        direct = verify_witness(_replace(unit, **changes), "Z")
+        recorded = verify_witness_record({**record, **changes})
+        for result in (direct, recorded):
+            assert result.valid is False, changes
+            assert result.field == "Z"
+            assert result.mismatch_count == 0
+            assert result.first_mismatch is None
+            assert result.issues
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -426,6 +456,20 @@ def test_record_rank_tamper_fails_closed() -> None:
     assert summary["issues"]
 
 
+def test_witness_version_requires_exact_integer() -> None:
+    record = laderman_witness().to_record("Z")
+    assert verify_witness_record(record).valid
+    for version in (True, 1.0, Fraction(1), "1", None):
+        result = verify_witness_record({**record, "version": version})
+        assert result.valid is False, version
+        assert result.shape is None
+        assert result.claimed_rank is None
+        assert result.factor_count is None
+        assert result.mismatch_count == 0
+        assert result.first_mismatch is None
+        assert "version" in result.issues[0]
+
+
 @pytest.mark.parametrize(
     "mutate, message",
     [
@@ -434,8 +478,8 @@ def test_record_rank_tamper_fails_closed() -> None:
         (lambda r: r.update(extra=1), "unknown keys"),
         (lambda r: r.pop("w"), "missing"),
         (lambda r: r.update(field="F7"), "field must be"),
-        (lambda r: r.update(u="not rows"), "list of coefficient lists"),
-        (lambda r: r.update(v=[1, 2, 3]), "list of coefficient lists"),
+        (lambda r: r.update(u="not rows"), "u must be a list of rows"),
+        (lambda r: r.update(v=[1] * r["rank"]), "v[0] must be a list of coefficients"),
     ],
 )
 def test_record_structure_errors_fail_closed(mutate, message: str) -> None:

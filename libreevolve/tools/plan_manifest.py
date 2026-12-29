@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 
@@ -20,7 +21,7 @@ def _names(value, label):
 
 
 def validate(plan):
-    """Reject malformed declarations and references to undeclared names."""
+    """Reject malformed declarations, undeclared references, and parent cycles."""
     _object(plan, ('fields', 'nodes', 'views', 'edges'), 'plan')
     fields = _names(plan['fields'], 'fields')
     nodes = _names(plan['nodes'], 'nodes')
@@ -36,6 +37,7 @@ def validate(plan):
         if _names(view['fields'], 'view fields') - fields:
             raise ValueError(f'view {name!r} references undeclared fields')
     seen = set()
+    parent_graph = TopologicalSorter()
     for edge in plan['edges']:
         _object(edge, ('kind', 'source', 'target'), 'edge')
         kind, source, target = edge['kind'], edge['source'], edge['target']
@@ -47,6 +49,12 @@ def validate(plan):
         if key in seen:
             raise ValueError('duplicate edge')
         seen.add(key)
+        if kind == 'parent':
+            parent_graph.add(source, target)
+    try:
+        parent_graph.prepare()
+    except CycleError:
+        raise ValueError('parent edges contain a cycle') from None
 
 
 def _unique_pairs(pairs):

@@ -125,13 +125,13 @@ class SteppingStonePolicy:
         if (
             not isinstance(self.roles, tuple)
             or not self.roles
+            or any(not isinstance(role, str) or role not in RESURFACE_ROLES for role in self.roles)
             or len(set(self.roles)) != len(self.roles)
-            or any(role not in RESURFACE_ROLES for role in self.roles)
         ):
             raise SteppingStoneError(
                 f"stepping-stone roles must be a non-empty subset of {list(RESURFACE_ROLES)}"
             )
-        if self.selection not in SELECTION_MODES:
+        if not isinstance(self.selection, str) or self.selection not in SELECTION_MODES:
             raise SteppingStoneError(
                 f"stepping-stone selection must be one of {list(SELECTION_MODES)}"
             )
@@ -178,6 +178,8 @@ class SteppingStonePolicy:
             return cls()
         if not isinstance(mapping, Mapping):
             raise SteppingStoneError("stepping-stone policy must be a mapping")
+        if any(not isinstance(key, str) for key in mapping):
+            raise SteppingStoneError("stepping-stone policy keys must be strings")
         unknown = set(mapping) - _POLICY_FIELDS
         if unknown:
             raise SteppingStoneError(
@@ -356,6 +358,7 @@ class SteppingStoneResurfacer:
             )
         if role not in RESURFACE_ROLES:
             raise SteppingStoneError(f"stepping-stone role must be one of {list(RESURFACE_ROLES)}")
+        _require_int(current_generation, "current_generation", minimum=0)
         base = {
             "role": role,
             "current_generation": current_generation,
@@ -530,10 +533,13 @@ def _require_int(value: object, name: str, *, minimum: int) -> int:
 
 
 def _require_finite(value: object, name: str) -> float:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(float(value))
-    ):
-        raise SteppingStoneError(f"stepping-stone {name} must be a finite number")
-    return float(value)
+    message = f"stepping-stone {name} must be a finite number"
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise SteppingStoneError(message)
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise SteppingStoneError(message) from exc
+    if not math.isfinite(number):
+        raise SteppingStoneError(message)
+    return number

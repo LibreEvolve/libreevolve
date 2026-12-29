@@ -1,0 +1,9 @@
+metrics:
+  - name: mean_spt_ratio
+    direction: maximize
+    primary: true
+    bounds: [0.0, 10.0]
+  - name: mean_fifo_ratio
+    direction: maximize
+    primary: false
+    bounds: [0.0, 10.0]

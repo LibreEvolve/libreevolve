@@ -373,7 +373,8 @@ def test_roadmap_keeps_standalone_benchmarks():
     ntt = next(item for item in entries if "FHE NTT scheduling microbenchmark" in item)
     assert job_shop != ntt
     assert "FIFO/SPT" in job_shop
-    assert "bundled job-shop task and held-out evaluation remain planned" in job_shop
+    assert "`job_shop_scheduling`" in job_shop
+    assert "reporting-only `evaluate_holdout`" in job_shop
     dna = next(item for item in entries if "standalone DNA consensus scorer" in item)
     assert dna != job_shop
     assert "exact edit distance" in dna
@@ -618,7 +619,7 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     assert "weighted spill costs" in allocation
     assert "archive integration" in " ".join(scorer.split())
     assert "training and holdout splits" in " ".join(scorer.split())
-    assert "A bundled job-shop task and held-out evaluation remain planned" in " ".join(job_shop.split())
+    assert "seeds excluded from training scaffolds" in " ".join(job_shop.split())
     training = next(entry for entry in planned if "Kuhn poker training" in entry)
     registration = next(entry for entry in planned if "DNA consensus example" in entry)
     assert training != registration

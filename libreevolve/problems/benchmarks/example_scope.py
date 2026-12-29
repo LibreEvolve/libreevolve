@@ -235,6 +235,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Not planned: this stays a quickstart fixture.",
     ),
     _scope(
+        "job_shop_scheduling",
+        "benchmark",
+        "synthetic_job_shop_dispatch_benchmark",
+        "Integer-tick dispatch on small seeded job shops with separate reporting cases; "
+        "FIFO and SPT are heuristic baselines, not optimality certificates.",
+        "Record repeated-seed, equal-budget runs with independent schedule verification.",
+    ),
+    _scope(
         "kernel_tiling",
         "toy",
         "cpu_modeled_tile_efficiency_control",

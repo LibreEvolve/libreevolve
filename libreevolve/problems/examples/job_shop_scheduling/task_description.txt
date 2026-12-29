@@ -1,0 +1,19 @@
+Minimize the last completion tick (makespan) on synthetic 6x6 and 10x10 job
+shops. Implement a deterministic Python function:
+
+priority(op_duration, job_remaining_work, machine_load, op_index, due_time) -> float
+
+All inputs are integers. Each job visits every machine once in a fixed order.
+Each machine runs one operation at a time without preemption. All jobs are
+available at tick zero. After simultaneous completions, each idle machine
+starts its highest-priority ready operation. Ties go to the earliest ready
+operation, then the lowest job index. Return a finite real number every time.
+
+op_duration is the current operation's length. job_remaining_work includes
+that operation. machine_load is the sum of durations of unfinished operations
+on that machine, including work not yet ready. op_index starts at zero.
+due_time is twice the job's original total work, not a hard deadline.
+
+Maximize the arithmetic mean of shortest-processing-time (SPT) makespan
+divided by your makespan per instance. The SPT seed scores 1.0. The same
+ratio against FIFO (constant priority) is reported separately.

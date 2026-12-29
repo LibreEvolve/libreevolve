@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Callable, Sequence
 
+from libreevolve.tools.proxy_calibration import ScoreObservation, evaluate_proxy
+
 REPORT_SCHEMA = 'libreevolve.evaluator_equivalence_report.v1'
 # Python permits its integer-to-decimal limit to be set as low as 640 digits.
 MAX_REPORT_INTEGER = 10 ** 640 - 1
@@ -60,6 +62,30 @@ def _same_tree(source: str, original_tree: ast.Module) -> bool:
     return True
 
 
+def _docstring_variant(source: str, tree: ast.Module) -> str | None:
+    """Change one docstring's spelling, not its value or the surrounding code."""
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if ast.get_docstring(node, clean=False) is None:
+            continue
+        statement = node.body[0]
+        assert isinstance(statement, ast.Expr)
+        literal = statement.value
+        # AST columns are UTF-8 byte offsets. Append an adjacent empty literal
+        # inside any surrounding parentheses, preserving even mixed line endings.
+        line, col = literal.end_lineno, literal.end_col_offset
+        if line is None or col is None:
+            continue
+        lines = source.encode('utf-8').splitlines(keepends=True)
+        text = lines[line - 1]
+        lines[line - 1] = text[:col] + b" ''" + text[col:]
+        candidate = b''.join(lines).decode('utf-8')
+        if _same_tree(candidate, tree):
+            return candidate
+    return None
+
+
 def _evaluate(callback: Evaluator, source: str, cases: tuple[int, ...], seed: int) -> dict:
     try:
         value = callback(source, cases, seed)
@@ -82,10 +108,11 @@ def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[
                        *, seed: int) -> dict:
     """Return a JSON-compatible report for a small, explicitly supplied probe set.
 
-    Both evaluators receive the same seed on every call. Exceptions and invalid
-    scores are recorded as failures, never as score differences. Kendall tau-b
-    uses complete baseline pairs only; undefined correlations are represented by
-    None. The caller is responsible for callback isolation and case equivalence.
+    Pass seed=config.seed to use the same run seed on every call. Exceptions and
+    invalid scores are recorded as failures, never as score differences. Spearman
+    rho and Kendall tau-b use complete baseline pairs only; undefined correlations
+    are represented by None. The caller is responsible for callback isolation and
+    case equivalence. The docstring check requires an existing Python docstring.
     Integer scores and seeds must have at most 640 decimal digits; larger scores
     fail evaluation and larger seeds are rejected before callbacks run.
     """
@@ -123,6 +150,8 @@ def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[
                     ('line_endings', line_endings, probe.cases,
                      _same_tree(line_endings, original_tree) and line_endings != probe.source),
                     ('comment', comment, probe.cases, _same_tree(comment, original_tree))]
+        docstring = _docstring_variant(probe.source, original_tree)
+        variants.append(('docstring', docstring or probe.source, probe.cases, docstring is not None))
         shuffled = list(probe.cases)
         rng.shuffle(shuffled)
         if tuple(shuffled) == probe.cases and len(set(shuffled)) > 1:
@@ -170,9 +199,18 @@ def compare_evaluators(proxy: Evaluator, reference: Evaluator, probes: Sequence[
                                    'reference_scores': [a['reference']['score'], b['reference']['score']]})
     total = len(complete) * (len(complete) - 1) // 2
     denominator = math.sqrt((total - proxy_ties) * (total - reference_ties))
+    spearman = None
+    if total:
+        # Only the tie-aware correlation is relevant here, not recall or a gate.
+        spearman = evaluate_proxy(
+            [ScoreObservation(str(i), row['proxy']['score']) for i, row in enumerate(complete)],
+            [ScoreObservation(str(i), row['reference']['score']) for i, row in enumerate(complete)],
+            k=1, threshold=0,
+        ).spearman
     return {'schema': REPORT_SCHEMA, 'seed': seed, 'baselines': baselines, 'checks': checks,
             'rank': {'comparable_probes': len(complete), 'comparable_pairs': total,
                      'concordant': concordant, 'discordant': discordant,
                      'proxy_ties': proxy_ties, 'reference_ties': reference_ties,
+                     'spearman_rho': spearman,
                      'kendall_tau_b': (concordant - discordant) / denominator if denominator else None,
                      'inversions': inversions}}

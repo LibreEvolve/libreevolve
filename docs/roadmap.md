@@ -354,13 +354,16 @@ offline tests and the "Available today" lists are updated.
   Local subprocess execution is not a security sandbox. Candidates and validators
   retain access to host files and the network with the user's permissions.
 - Available today: `tools/evaluator_equivalence.py` compares trusted synthetic
-  probe scores from explicit proxy and reference callbacks, including repeat,
-  source representation and case-order checks and tie-aware rank inversions.
+  probe scores from explicit proxy and reference callbacks. Pass `seed=config.seed`
+  for repeat, line-ending, comment, docstring and case-order checks. Complete
+  baseline pairs supply tie-aware Spearman rho, Kendall tau-b and rank inversions.
   It is an offline diagnostic, not independent verification or a sandbox;
   callers must establish that case order is semantically irrelevant. Integer
   scores and seeds are limited to 640 decimal digits for JSON serialization;
   larger scores fail evaluation and larger seeds are rejected. Comment variants
   preserve all line endings and are skipped if the syntax tree changes.
+  The docstring check changes the spelling of one existing docstring without
+  changing its value or the syntax tree, and skips probes without a docstring.
 - Available today (offline utility, not wired into the evaluator):
   `core/workload_runner.py` prepares a stage-bounded inner workload allowance
   and a fresh run-local incumbent path. Before expiry, callers can capture a

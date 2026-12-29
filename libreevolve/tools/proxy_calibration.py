@@ -5,6 +5,7 @@ provide an exact as_integer_ratio(). Comparisons preserve their ordering.
 
 Observations must have unique, matching candidate IDs. Rank correlations use
 average ranks for tied scores, after orienting each objective independently.
+The diagnostic also reports Kendall tau-b, counting ties on either score axis.
 Top-k contains exactly k candidates per stage: ties at the boundary are broken
 by candidate ID in ascending lexical order. Recall is the overlap divided by k.
 At least two pairs and variation in both stages are required for correlation;
@@ -38,6 +39,7 @@ class ProxyDiagnostic:
     spearman: float | None
     top_k_recall: float
     status: Literal["insufficient_evidence", "below_threshold", "meets_threshold"]
+    kendall_tau_b: float | None = None
 
 
 @dataclass(frozen=True)
@@ -138,8 +140,9 @@ def evaluate_proxy(
 ) -> ProxyDiagnostic:
     """Compare the exact rank correlation with the supplied threshold.
 
-    The returned Spearman value is rounded for display. Use a Fraction for
-    an exact rational threshold such as 7/10.
+    The returned Spearman value is rounded for display. Kendall tau-b is an
+    additional diagnostic and does not affect threshold status. Use a Fraction
+    for an exact rational threshold such as 7/10.
     """
     _direction(proxy_direction)
     _direction(full_direction)
@@ -154,7 +157,7 @@ def evaluate_proxy(
         raise ValueError("k must be an integer between 1 and sample size")
     recall = len(_top(cheap, proxy_direction, k) & _top(expensive, full_direction, k)) / k
     if n < 2 or len(set(cheap.values())) < 2 or len(set(expensive.values())) < 2:
-        return ProxyDiagnostic(n, None, recall, "insufficient_evidence")
+        return ProxyDiagnostic(n, None, recall, "insufficient_evidence", None)
     x = _centered_ranks(cheap, proxy_direction)
     y = _centered_ranks(expensive, full_direction)
     dot = sum(x[i] * y[i] for i in cheap)
@@ -168,7 +171,27 @@ def evaluate_proxy(
     correlation = max(-1.0, min(1.0, correlation))
     meets = _meets_threshold(dot, norm_product_squared, threshold)
     status = "meets_threshold" if meets else "below_threshold"
-    return ProxyDiagnostic(n, correlation, recall, status)
+    concordant = discordant = proxy_ties = full_ties = 0
+    proxy_sign = 1 if proxy_direction == "maximize" else -1
+    full_sign = 1 if full_direction == "maximize" else -1
+    identifiers = tuple(cheap)
+    for index, left in enumerate(identifiers):
+        for right in identifiers[index + 1:]:
+            proxy_order = ((cheap[left] > cheap[right]) - (cheap[left] < cheap[right])) * proxy_sign
+            full_order = ((expensive[left] > expensive[right]) - (expensive[left] < expensive[right])) * full_sign
+            if proxy_order == 0:
+                proxy_ties += 1
+            if full_order == 0:
+                full_ties += 1
+            if proxy_order and full_order:
+                if proxy_order == full_order:
+                    concordant += 1
+                else:
+                    discordant += 1
+    total_pairs = n * (n - 1) // 2
+    tau_denominator = math.sqrt((total_pairs - proxy_ties) * (total_pairs - full_ties))
+    kendall_tau_b = (concordant - discordant) / tau_denominator if tau_denominator else None
+    return ProxyDiagnostic(n, correlation, recall, status, kendall_tau_b)
 
 
 def compare_configurations(

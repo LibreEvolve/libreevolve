@@ -6,7 +6,7 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
-from libreevolve.llm.feedback_calibration import validate_feedback_calibration_report
+from libreevolve.llm.feedback_calibration import _load_report, validate_feedback_calibration_report
 
 
 def analyze_feedback_calibration_ranks(report: object) -> dict[str, Any]:
@@ -16,18 +16,9 @@ def analyze_feedback_calibration_ranks(report: object) -> dict[str, Any]:
     validator. Excluded observations are absent from the report's scored
     records and therefore never enter these statistics.
     """
-    validation = validate_feedback_calibration_report(report)
-    if not validation.ok:
+    data, _ = _load_report(report)
+    if data is None or not validate_feedback_calibration_report(data).ok:
         raise ValueError("invalid feedback calibration report")
-    if isinstance(report, Mapping):
-        data = report
-    else:
-        # The validator accepts report paths too; use its loader to avoid a
-        # second, subtly different JSON parser.
-        from libreevolve.llm.feedback_calibration import _load_report
-
-        data, _ = _load_report(report)
-        assert data is not None
 
     records = data["records"]
     grader_names = sorted(item["name"] for item in data["graders"])

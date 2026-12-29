@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import json
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -110,3 +113,21 @@ def test_invalid_report_is_rejected() -> None:
 
     with pytest.raises(ValueError):
         analyze_feedback_calibration_ranks(invalid)
+
+
+@pytest.mark.parametrize("as_string", [False, True])
+def test_report_path_is_read_once(tmp_path: Path, as_string: bool) -> None:
+    path = tmp_path / "report.json"
+    report = make_report([("task-a", 0.1, 0.2)])
+    path.write_text(json.dumps(report), encoding="utf-8")
+
+    with patch.object(Path, "read_text", wraps=path.read_text) as read:
+        result = analyze_feedback_calibration_ranks(str(path) if as_string else path)
+
+    read.assert_called_once()
+    assert result == analyze_feedback_calibration_ranks(report)
+
+
+def test_missing_report_path_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="invalid feedback calibration report"):
+        analyze_feedback_calibration_ranks(tmp_path / "missing.json")

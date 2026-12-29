@@ -4,8 +4,9 @@ The injected proposer returns a list of {"case": str, "hint": str} objects.
 The generator receives (case, hint_or_none, probe) and returns a Boolean:
 probe is "pass", "fail", or "case". Pass/fail are scripted controls with
 known expected labels; case is the pseudo-label under measurement. Each is
-sampled twice for both conditions. Controls and repeatability filter obvious
-noise, but do not establish ground truth. Callbacks must use synthetic public
+sampled twice for both conditions. Each evaluation must yield both Boolean
+outcomes across its valid case pairs. This filters uniform batches without
+establishing ground truth. Callbacks must use synthetic public
 material only; no candidate, evaluator evidence or held-out data is passed.
 This component makes no model calls, trains nothing, and is not registered.
 """
@@ -68,6 +69,9 @@ class GZeroCoevolutionPlugin(PluginBase):
         self._proposed += len(proposals)
         if len(proposals) > self._max_cases:
             self._reject("limit", len(proposals) - self._max_cases)
+        batch_labels: set[bool] = set()
+        batch_pairs = 0
+        batch_delta = 0
         for item in proposals[:self._max_cases]:
             if (type(item) is not dict or set(item) != {"case", "hint"}
                     or not all(type(item[k]) is str and item[k].strip()
@@ -99,8 +103,16 @@ class GZeroCoevolutionPlugin(PluginBase):
             if reason:
                 self._reject(reason)
                 continue
-            self._paired += 1
-            self._delta_sum += int(labels[1]) - int(labels[0])
+            batch_labels.update(labels)
+            batch_pairs += 1
+            batch_delta += int(labels[1]) - int(labels[0])
+
+        # Gate the batch, not individual pairs: no change is a valid hint effect.
+        if len(batch_labels) == 1:
+            self._reject("trivial_batch", batch_pairs)
+        else:
+            self._paired += batch_pairs
+            self._delta_sum += batch_delta
         return score
 
     def run_artifacts_metadata(self) -> dict:

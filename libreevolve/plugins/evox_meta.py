@@ -197,7 +197,7 @@ def _replay_advice(observations: Sequence[Mapping], settings: Mapping,
                 "old": change["old"],
                 "new": change["new"],
                 "reason": change["reason"],
-                "evidence": result["evidence"],
+                "evidence": result["evidence"].copy(),
             }
             events.append(event)
             simulated[change["field"]] = change["new"]

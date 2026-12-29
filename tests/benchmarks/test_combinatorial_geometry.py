@@ -181,6 +181,27 @@ def test_baselines_are_valid_for_every_instance(instance: cg.HeilbronnInstance) 
     assert result.exact_value is not None and result.exact_value > 0
 
 
+@pytest.mark.parametrize("n,domain", [(11, "triangle"), (13, "convex_hull"), (14, "convex_hull")])
+def test_heilbronn_target_minimum_is_the_last_triple(n: int, domain: cg.HeilbronnDomain) -> None:
+    # On y=(1-x)^2 twice the area is the product of the three x differences.
+    # Only the last three points have two consecutive unit gaps before scaling.
+    scale = 2 * (n - 2)
+    xs = [F(i, scale) for i in (*range(0, scale, 2), scale - 1, scale)]
+    points = [(x, (1 - x) ** 2) for x in xs]
+    # All points are on the hull. Sum the trapezoids between the curve's
+    # chords and the line x+y=1 independently of the verifier's hull routine.
+    gaps = [1 - x - y for x, y in points]
+    area = F(1, 2) if domain == "triangle" else sum(
+        (xs[i + 1] - xs[i]) * (gaps[i] + gaps[i + 1]) / 2 for i in range(n - 1)
+    )
+    expected = F(1, scale**3) / area
+    result = verify_heilbronn(points, domain, n=n, claimed_bound=expected)
+    assert result.valid, result.issues
+    assert result.witness == (n - 3, n - 2, n - 1)
+    assert result.exact_value == expected
+    assert not verify_heilbronn(points, domain, n=n, claimed_bound=expected + F(1, 10**30)).valid
+
+
 def test_instances_cover_n_11_to_14_for_each_domain() -> None:
     assert {(i.domain, i.n) for i in HEILBRONN_INSTANCES} == {
         (d, n) for d in cg.HEILBRONN_DOMAINS for n in range(11, 15)

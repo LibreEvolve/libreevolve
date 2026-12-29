@@ -1,4 +1,6 @@
 """Offline fixture tests for the bounded granularity sweep."""
+from pathlib import Path
+
 import pytest
 
 from libreevolve.tools.granularity_sweep import ScriptedBackend, SweepSpec, run_sweep
@@ -15,6 +17,16 @@ def assert_gap_breakdowns(metrics):
     breakdown = metrics['gap_breakdown']
     assert sum(breakdown['requested_to_parsed'].values()) == metrics['gaps']['requested_to_parsed']
     assert sum(breakdown['parsed_to_accepted'].values()) == metrics['gaps']['parsed_to_accepted']
+
+
+def test_roadmap_lists_sweep_as_available_offline():
+    roadmap = (Path(__file__).resolve().parents[2] / 'docs/roadmap.md').read_text(encoding='utf-8')
+    section = roadmap.partition('### 10. Observability & Provenance')[2].partition('\n##')[0]
+    assert any(
+        entry.startswith('Available today:') and 'tools/granularity_sweep.py' in entry
+        and 'offline' in entry and 'scripted' in entry
+        for entry in section.split('\n- ')
+    )
 
 
 def test_matched_seeds_and_reproducibility():

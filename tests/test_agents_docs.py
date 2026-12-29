@@ -420,8 +420,12 @@ def test_roadmap_lists_standalone_benchmark_tools():
 
     assert (
         "standalone MOLS verifier checks Latin squares and pairwise orthogonality "
-        "exactly and reports pair coverage. A bundled MOLS task is still planned."
+        "exactly and reports pair coverage."
     ) in " ".join(section.split())
+    available = section.split("- Planned:", 1)[0]
+    assert "`latin_squares_mols`" in available
+    assert "orders 4, 5, 7 and 10" in " ".join(available.split())
+    assert "A bundled MOLS task is still planned" not in section
 
     entries = [" ".join(item.split()) for item in section.split("\n- Available today: ")[1:]]
 
@@ -1258,3 +1262,17 @@ def test_roadmap_keeps_gym_and_symbolic_regression_as_separate_entries():
     assert "injected trusted verifier" in gym[0]
     assert "negative RMSE and inverse node count" in symbolic[0]
     assert "training and holdout splits" in symbolic[0]
+
+
+def test_prompt_roadmap_keeps_inspection_and_concurrent_reward_updates():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    available = section.split("- Planned:", 1)[0]
+    entries = [" ".join(entry.split()) for entry in available.split("\n- ")]
+    inspection, = [entry for entry in entries if "libreevolve inspect-prompt" in entry]
+    rewards, = [entry for entry in entries if "workers sharing one `PromptDatabase`" in entry]
+    assert "without printing source" in inspection
+    assert "record_result(id, reward)" in rewards
+    assert "Separate instances writing the same file are not coordinated" in rewards
+    assert inspection != rewards
+    assert not re.search(r"^(?:<<<<<<< |=======$|>>>>>>> )", section, re.MULTILINE)

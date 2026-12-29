@@ -391,33 +391,45 @@ class ReproducibilityTests(unittest.TestCase):
                 self.assertNotIn(sys.prefix, result.stdout + result.stderr)
                 path.write_text(original)
 
-    def test_offline_two_builds_report_actual_bytes(self):
+    def test_offline_fixed_epoch_builds_have_identical_digests(self):
         import hashlib
         import os
+        import shutil
         import subprocess
         import sys
+        import tarfile
+
+        # Exercise the project's real backend and build the wheel from its sdist.
+        checkout = Path(__file__).resolve().parents[1]
         package = self.root / 'package'
-        package.mkdir()
-        (package / 'pyproject.toml').write_text('[build-system]\nrequires = ["setuptools", "wheel"]\nbuild-backend = "setuptools.build_meta"\n[project]\nname = "tiny-fixture"\nversion = "1.0"\n')
-        (package / 'MANIFEST.in').write_text('include tiny_fixture.py\n')
-        (package / 'tiny_fixture.py').write_text('value = 1\n')
-        env = dict(os.environ, SOURCE_DATE_EPOCH='1700000000')
+        (package / 'libreevolve').mkdir(parents=True)
+        for name in ('pyproject.toml', 'setup.py', 'MANIFEST.in', 'LICENSE', 'libreevolve/__init__.py'):
+            shutil.copyfile(checkout / name, package / name)
+        epoch = 1700000000
+        env = dict(os.environ, SOURCE_DATE_EPOCH=str(epoch), PIP_NO_INDEX='1', UV_OFFLINE='1')
         records = []
-        for name in ('build1', 'build2'):
-            output = self.root / name
-            subprocess.run([sys.executable, '-m', 'build', '--no-isolation', '--wheel', '--sdist', '--outdir', str(output), str(package)], env=env, check=True, capture_output=True)
-            records.append(collect_release_artifact_provenance(package, output))
-        result = self.compare(*records)
-        expected = []
-        for path in sorted((self.root / 'build1').iterdir()):
-            other = self.root / 'build2' / path.name
-            if path.stat().st_size != other.stat().st_size:
-                expected.append(f'{path.name}: size differs')
-            if hashlib.sha256(path.read_bytes()).digest() != hashlib.sha256(other.read_bytes()).digest():
-                expected.append(f'{path.name}: sha256 differs')
-        print('Local build comparison:', result)
-        self.assertEqual(result['differences'], expected)
-        self.assertEqual(result['match'], not expected)
+        digests = []
+        for index in (1, 2):
+            # Force different source timestamps even if the builds finish in one second.
+            mtime = epoch + 10 * index
+            os.utime(package / 'libreevolve/__init__.py', (mtime, mtime))
+            output = self.root / f'build{index}'
+            subprocess.run(
+                [sys.executable, '-m', 'build', '--no-isolation', '--outdir', str(output), str(package)],
+                env=env, check=True, capture_output=True,
+            )
+            record = collect_release_artifact_provenance(package, output)
+            self.assertIn('setup.py', record['source']['source_file_sha256'])
+            records.append(record)
+            wheel, = output.glob('*.whl')
+            sdist, = output.glob('*.tar.gz')
+            digests.append({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (wheel, sdist)})
+            self.assertEqual(int.from_bytes(sdist.read_bytes()[4:8], 'little'), epoch)
+            with tarfile.open(sdist) as archive:
+                self.assertTrue(all(member.mtime == epoch for member in archive))
+
+        self.assertEqual(digests[0], digests[1])
+        self.assertEqual(self.compare(*records, epoch=epoch), {'match': True, 'differences': []})
 
 
 if __name__ == '__main__':

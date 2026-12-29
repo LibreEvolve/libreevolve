@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from libreevolve.llm.ensemble import ProviderResponseError
@@ -100,6 +102,18 @@ def test_invalid_json_or_schema_violation_uses_provider_failure_path(content, ca
     assert metadata["adapter_retry"]["failed_attempts"] == 1
     assert "private response text" not in repr(metadata)
     assert "response_json_schema" not in repr(metadata)
+
+
+def test_cancellable_generation_sends_schema_and_checks_reply():
+    client = ChatClient(_response('{"score": 2}'))
+    backend = OllamaBackend(client=client, environ={}, retry_backoff_sec=0)
+
+    with pytest.raises(ProviderResponseError, match="schema_mismatch"):
+        backend.generate_cancellable(
+            "grade this", cancel_event=threading.Event(), response_json_schema=SCHEMA
+        )
+
+    assert client.calls[0]["format"]["required"] == ["note", "score"]
 
 
 def test_default_request_does_not_add_format():

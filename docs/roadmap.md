@@ -399,11 +399,17 @@ offline tests and the "Available today" lists are updated.
   limits (zero by default) and an optional positive open file limit. Launch
   policy checks the exact requested options before invoking the runtime; actual
   enforcement remains the container runtime and kernel's responsibility.
-- Limit: the run-wide `max_evaluator_*` work limits are soft. They stop new
-  evaluations, but they do not reserve work before each subprocess.
-- Planned: a hard per-subprocess reservation for those limits, which needs
-  the search loop to pass its remaining allowance into the evaluator. Pipeline
-  dispatch and allowance integration are also planned.
+- Available today: `EvaluatorAllowance` provides a thread-safe, run-scoped
+  reservation ledger for evaluator subprocess attempts, configured samples,
+  retries and timeout seconds. `CascadeEvaluator.evaluate()` accepts the shared
+  allowance, reserves the effective clipped timeout before each launch (also
+  for retries and default validation), and reports reservation and consumed
+  usage in extensible metadata. The run loop does not yet pass this allowance
+  into evaluator construction; that wiring remains planned.
+- Limit: callers must create the allowance at a quiescent budget boundary and
+  pass the same instance to concurrent evaluations. The allowance accounts
+  local attempt and elapsed-time limits; it does not guarantee external billing
+  or broader process isolation.
 - Planned: optional container or VM isolation. It will be described as an
   option with its own limits, never assumed to make untrusted code safe.
 

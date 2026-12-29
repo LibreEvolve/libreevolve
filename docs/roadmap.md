@@ -46,7 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
-  and the `candidate_runner` examples
+  `van_der_waerden` and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
@@ -416,6 +416,10 @@ offline tests and the "Available today" lists are updated.
   Partial warps reserve full warp resources. Address counts average across
   warps using only active lanes. The score is a simulation heuristic.
 
+- Available today: the registered `van_der_waerden` benchmark scores the sum
+  of three progression-free prefix lengths (targets 34, 177 and 26). Offline
+  `benchmark verify` requires exact integer checks on all three and a total
+  of at least 62, the periodic seed's score, not proof of optimality.
 - Available today: `problems/benchmarks/marl_coordination.py` simulates
   two-player repeated matrix games with local seeded randomness and reports
   mean team reward and cumulative external regret. It is not registered as a
@@ -444,8 +448,8 @@ offline tests and the "Available today" lists are updated.
   The standalone binary codebook verifier checks exact Hamming distances and
   optional constant weight; it is not a runnable benchmark example.
   A standalone integer van der Waerden coloring verifier checks supplied
-  two-color length-four and length-five and three-color length-three instances;
-  it does not provide a registered benchmark or search. Standalone verifiers
+  two-color length-four and length-five and three-color length-three instances.
+  Standalone verifiers
   `verify_sphere_packing` and `verify_hypergraph` check exact unit-cube sphere
   packings and bounded clique witnesses in uniform hypergraphs, respectively
   (`libreevolve/problems/benchmarks/math_67_packing_and_hypergraph.py`);

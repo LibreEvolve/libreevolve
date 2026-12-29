@@ -163,6 +163,12 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         quality_rule="every public graph must have an exact graceful labeling",
     ),
     BenchmarkSpec(
+        "van_der_waerden", "van_der_waerden", "solve",
+        "Color integer intervals without monochromatic arithmetic progressions.",
+        min_score=62.0, min_score_inclusive=True,
+        quality_rule="three valid colorings must total at least the periodic seed's 62 positions",
+    ),
+    BenchmarkSpec(
         "workspace_math", "workspace_math", "solve",
         "Multi-file workspace; every reference case must return its answer.",
         min_score=1.0, min_score_inclusive=True,

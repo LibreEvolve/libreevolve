@@ -4,7 +4,7 @@ import hashlib
 import pytest
 
 from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, CandidateWorkspace
-from libreevolve.core.database import _normalize_seed_idea_metadata
+from libreevolve.core.database import _normalize_seed_idea_metadata, validate_seed_sources
 from libreevolve.core.evaluation_operation import canonical_workspace_sha256
 from libreevolve.core.seed_policy import (
     SEED_INDEX_MODULO,
@@ -187,7 +187,7 @@ def test_expansion_initialization_aligns_accepted_variants_and_island_pins():
         pinned_seed_island(plan.program_metadata(i), 3)
         for i in range(plan.seed_count)
     ] == [0, 1, 2, 0, 1]
-    assert sources[0] == source
+    assert sources[0] == {**source, "seed_index": 0}
     assert [record["seed_idea_origin"] for record in sources] == [
         "researcher_hint",
         "simple_baseline",
@@ -213,6 +213,55 @@ def test_expansion_initialization_uses_only_seeds_before_budget_exhaustion():
     assert [workspace.code for workspace in workspaces] == ["x = 1\n", "x = 2\n"]
     assert len(sources) == plan.seed_count == 2
     assert plan.island_ids == (0, 1)
+    assert "seed_idea_origin" not in plan.source_records(sources)[0]
+    assert plan.source_records(sources)[1]["seed_idea_origin"] == "simple_baseline"
+
+
+def test_expansion_sources_validate_and_describe_each_workspace():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    source = {
+        "seed_index": 7,
+        "seed_source_kind": "file",
+        "seed_source_path": "seeds/original.py",
+        "primary_file": "main.py",
+        "files": ["main.py"],
+        "file_count": 1,
+        "seed_sha256": canonical_workspace_sha256(seed),
+        "seed_digest_status": "verified",
+    }
+    before = dict(source)
+    expansion = expand_initial_seeds(seed, 1, 1, lambda *_: Proposal(
+        "<<<FILE CREATE helper.py\ny = 2\n>>>FILE", "full"
+    ))
+    assert len(expansion.variants) == 1
+    workspaces, sources, plan = _prepare_expanded_seed_initialization(
+        seed, source, expansion, 2, "ring"
+    )
+    assert [record["seed_index"] for record in sources] == [0, 1]
+    assert sources[0]["seed_digest_status"] == "verified"
+    assert sources[1]["files"] == sorted(workspaces[1].files) == ["helper.py", "main.py"]
+    assert sources[1]["file_count"] == 2
+    assert "seed_sha256" not in sources[1]
+    assert "seed_digest_status" not in sources[1]
+    assert validate_seed_sources(plan.source_records(sources))
+    assert source == before
+
+
+@pytest.mark.parametrize("origin", ["prior_art_derived", "unknown"])
+@pytest.mark.parametrize("variant_count", [0, 1])
+def test_expansion_preserves_source_only_origins(origin, variant_count):
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    expansion = expand_initial_seeds(
+        seed, variant_count, 1, lambda *_: Proposal("x = 2\n", "full")
+    )
+    _, sources, plan = _prepare_expanded_seed_initialization(
+        seed, {"seed_idea_origin": origin}, expansion, 2, "ring"
+    )
+    applied = plan.source_records(sources)
+    assert applied[0]["seed_idea_origin"] == origin
+    if variant_count:
+        assert applied[1]["seed_idea_origin"] == "simple_baseline"
+    assert validate_seed_sources(applied)
 
 
 def test_expansion_initialization_copies_source_metadata_and_checks_original():

@@ -68,22 +68,38 @@ def _prepare_expanded_seed_initialization(
         for variant in expansion.variants
     )
     original_source = deepcopy(dict(source_metadata))
+    original_source["seed_index"] = 0
     sources = [original_source]
-    for variant in expansion.variants:
+    for index, variant in enumerate(expansion.variants, start=1):
         variant_source = deepcopy(dict(source_metadata))
+        workspace = variant.workspace
+        variant_source["seed_index"] = index
+        variant_source["primary_file"] = workspace.primary_file
+        variant_source["files"] = sorted(workspace.files)
+        variant_source["file_count"] = len(workspace.files)
+        for key in (
+            "seed_sha256", "seed_digest_status", "static_files",
+            "static_file_count", "allowed_reserved_paths",
+        ):
+            variant_source.pop(key, None)
+        if workspace.static_files:
+            variant_source["static_files"] = sorted(
+                item["path"] for item in workspace.static_files
+            )
+            variant_source["static_file_count"] = len(workspace.static_files)
+        if workspace.allowed_reserved_paths:
+            variant_source["allowed_reserved_paths"] = sorted(workspace.allowed_reserved_paths)
         variant_source["seed_idea_origin"] = variant.seed_idea_origin
         variant_source["seed_contribution_roles"] = deepcopy(
             variant.seed_contribution_roles
         )
         sources.append(variant_source)
 
-    original_origin = source_metadata.get("seed_idea_origin", "simple_baseline")
     plan = build_seed_initialization_plan(
         seed_count=len(workspaces),
         n_islands=island_count,
         topology=topology,
         assignment=SEED_INDEX_MODULO,
-        origins=[original_origin, *[variant.seed_idea_origin for variant in expansion.variants]],
     )
     return workspaces, sources, plan
 

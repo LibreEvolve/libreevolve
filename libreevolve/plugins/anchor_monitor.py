@@ -1,10 +1,10 @@
-"""Internal, static parent/child drift comparison; no execution or hooks.
+"""Static parent/child drift comparison and opt-in prompt guidance.
 
 This is a heuristic, not a security boundary. It counts syntax occurrences,
 not runtime behavior, and does not resolve shadowing or computed names. When
 any Python file fails to parse, static introduction comparison is unavailable.
-Only explicitly supplied training metric names are read. Results contain only
-fixed reason codes and counts, never paths, source, or metric names.
+The standalone comparison reads only explicitly supplied training metrics;
+the plugin uses static evidence only. No candidate code is executed here.
 """
 
 from __future__ import annotations
@@ -16,8 +16,14 @@ from fractions import Fraction
 import math
 from numbers import Real
 from typing import TYPE_CHECKING
+from weakref import ReferenceType, ref
+
+from libreevolve.plugins.base import PluginBase
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from libreevolve.core.database import ProgramDatabase
     from libreevolve.population.program import Program
 
 _MODULES = frozenset({"ctypes", "subprocess", "socket"})
@@ -120,3 +126,59 @@ def compare_drift(
                 and abs(Fraction(new) - Fraction(old)) > threshold):
             reasons["metric_spike"] += 1
     return dict(sorted(reasons.items()))
+
+
+_STATIC_INTRODUCTIONS = frozenset(
+    {f"{module}_{kind}" for module in _MODULES for kind in ("import", "call")}
+    | {f"{name}_call" for name in _DYNAMIC}
+)
+_STATIC_GUIDANCE = "Avoid introducing dynamic evaluation or system interfaces unless the task requires them."
+_BLOAT_GUIDANCE = "Keep edits focused and avoid unnecessary source growth."
+
+
+class AnchorMonitorPlugin(PluginBase):
+    """Add fixed guidance from the most recently completed generation.
+
+    Only static introductions and source growth relative to a logged parent
+    affect prompt context. Each category appears at most once, regardless of
+    proposal count. Missing parents are skipped. The hook neither changes
+    evaluator results nor writes artifacts.
+    """
+
+    def __init__(self) -> None:
+        self._db_ref: ReferenceType[ProgramDatabase] | None = None
+        self._saw_introduction = False
+        self._saw_bloat = False
+        self._context = ""
+
+    def on_run_start(self, run_dir: Path | None) -> None:
+        self._db_ref = None
+        self._saw_introduction = self._saw_bloat = False
+        self._context = ""
+
+    def on_generation_start(self, gen: int, db: ProgramDatabase | None) -> None:
+        self._db_ref = ref(db) if db is not None else None
+
+    def on_evaluated(self, program: Program, score: float) -> float:
+        db = self._db_ref() if self._db_ref is not None else None
+        if db is not None and program.parent_id is not None:
+            parent = db.logged_program(program.parent_id)
+            if parent is not None:
+                reasons = compare_drift(parent, program)
+                if not _STATIC_INTRODUCTIONS.isdisjoint(reasons):
+                    self._saw_introduction = True
+                if "source_bloat" in reasons:
+                    self._saw_bloat = True
+        return score
+
+    def on_generation_end(self, gen: int, best: Program | None) -> None:
+        lines = []
+        if self._saw_introduction:
+            lines.append(_STATIC_GUIDANCE)
+        if self._saw_bloat:
+            lines.append(_BLOAT_GUIDANCE)
+        self._context = "\n".join(("[ANCHOR GUIDANCE]", *lines)) if lines else ""
+        self._saw_introduction = self._saw_bloat = False
+
+    def build_extra_context(self, parent: Program | None, inspirations: list[Program]) -> str:
+        return self._context

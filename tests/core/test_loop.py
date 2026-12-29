@@ -24,6 +24,7 @@ from libreevolve.core.evaluation_window import (
     validate_async_evaluation_window_snapshot,
 )
 from libreevolve.core.loop import evolve
+from libreevolve.plugins.anchor_monitor import AnchorMonitorPlugin
 from libreevolve.plugins.base import PluginBase
 from libreevolve.plugins.ttt_rl import TTTRLPlugin
 from libreevolve.problems.loader import Problem
@@ -487,6 +488,25 @@ def test_plugin_context_reaches_the_prompt_and_is_recorded(tmp_path):
     assert record["schema"] == "libreevolve.plugin_prompt_context.v1"
     assert record["included"] is True
     assert record["chars"] == len("Fictional plugin hint: prefer x=2.")
+
+
+def test_anchor_guidance_reaches_next_mutation_prompt(tmp_path: Path) -> None:
+    add_static_call = '<<<SEARCH\nx=1\n===\nx=2\neval("1")\n>>>REPLACE'
+    _best, run_dir, llm, _gate = _run(
+        tmp_path,
+        _config(tmp_path, "anchor", max_generations=2, proposals_per_generation=1),
+        [add_static_call, MISS],
+        plugins=[AnchorMonitorPlugin()],
+    )
+
+    first_prompt, second_prompt = llm.prompts
+    assert "[ANCHOR GUIDANCE]" not in first_prompt
+    assert "[ANCHOR GUIDANCE]" in second_prompt
+    first_child, second_child = _generated(run_dir)
+    assert first_child["fitness"] == pytest.approx(1.0)
+    assert first_child["metadata"]["plugin_scores"]["final_score"] == pytest.approx(1.0)
+    assert not first_child["metadata"]["plugin_context"][0]["included"]
+    assert second_child["metadata"]["plugin_context"][0]["included"]
 
 
 def test_plugin_score_feeds_prompt_reward_but_never_fitness(tmp_path):

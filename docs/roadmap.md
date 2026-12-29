@@ -551,6 +551,13 @@ offline tests and the "Available today" lists are updated.
   labels with and without hints. It reports coverage and rejection counts
   and leaves evaluator scores unchanged. The hook has no registry activation
   and performs no live generation or training.
+- Available today: Python callers can pass `AnchorMonitorPlugin` to `evolve()`
+  for fixed, bounded prompt guidance when static analysis detects new uses of
+  dynamic evaluation or system interfaces, or Python source grows to at least
+  ten times the size of its logged parent. The guidance includes no candidate
+  text or metrics, changes no evaluator results, and is not a security boundary.
+  Registry activation, drift event persistence, metric alerts in the plugin,
+  and penalties are not implemented here (#697).
 - Available today: the standalone offline advisor
   `libreevolve.plugins.evox_meta.advise` reads saved training summaries and
   current settings. It uses rolling best-fitness gains and archive occupancy

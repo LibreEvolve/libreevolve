@@ -86,6 +86,63 @@ def test_parallel_retry_uses_manager_recovery(monkeypatch):
     assert instances[0].physical_dispatches == 3
 
 
+@pytest.mark.parametrize("tasks", [
+    (Task("a", 2), Task("b", 2)),
+    (Task("b", 2), Task("a", 2)),
+])
+@pytest.mark.parametrize("budget,completed,useful,makespan,lost", [
+    (2, (), 0, 4, 2),
+    (3, None, 2, 8, 1),
+    (4, None, 4, 8, 0),
+])
+def test_simultaneous_first_failures_compete_for_final_dispatch(
+    monkeypatch, tasks, budget, completed, useful, makespan, lost,
+):
+    from libreevolve.core.worker_pool import WorkerLeaseManager
+    from libreevolve.distributed import throughput_benchmark
+
+    instances = []
+
+    class ObservedManager(WorkerLeaseManager):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            instances.append(self)
+
+    monkeypatch.setattr(throughput_benchmark, "WorkerLeaseManager", ObservedManager)
+    result = compare(
+        tasks,
+        workers=2,
+        max_attempts=budget,
+        serialization=1,
+        lease_handling=1,
+        retry_ids=frozenset({"a", "b"}),
+    )
+
+    task_ids = tuple(task.candidate_id for task in tasks)
+    if completed is None:
+        completed = (task_ids[0],) if budget == 3 else task_ids
+    leased = result["leased"]
+    assert leased.completed_ids == completed
+    assert (leased.makespan, leased.useful_time, leased.wasted_time) == (makespan, useful, 4)
+    assert (leased.attempts, leased.serialization_time, leased.lease_time) == (budget, budget, budget)
+    assert result["serial"].completed_ids == task_ids[:min(budget, 2)]
+    assert result["local_async"].completed_ids == task_ids
+    assert (result["serial"].makespan, result["local_async"].makespan) == (4, 2)
+
+    if budget < 4:
+        assert all(mode.throughput is None and mode.speedup is None for mode in result.values())
+    else:
+        assert leased.throughput == pytest.approx(0.25)
+        assert leased.speedup == pytest.approx(0.5)
+
+    manager = instances[0]
+    assert manager.recoveries["worker_dead"] == 2
+    assert manager.recoveries["lease_expired"] == 0
+    assert manager.completed == len(completed)
+    assert manager.lost == lost
+    assert manager.physical_dispatches == budget
+
+
 def test_matched_partial_workload_is_comparable():
     result = compare((Task("a", 2), Task("b", 3)), workers=2, max_attempts=1)
     assert all(r.completed_ids == ("a",) for r in result.values())

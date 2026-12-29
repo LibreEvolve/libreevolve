@@ -1,11 +1,15 @@
 from dataclasses import replace
+from pathlib import Path
 from textwrap import indent
 
 import numpy as np
 import pytest
 
 from libreevolve.core.exemplar_selector import HistoricalRecord, select_exemplars
+from libreevolve.core.prompt import DEFAULT_TEMPLATE, PromptSampler
 from libreevolve.core.prompt_guards import MAX_EXAMPLE_CHARS, ExampleCopyGuard, HoldoutLeakGuard
+from libreevolve.population.program import Program
+from libreevolve.problems.loader import Problem
 
 
 def code(name, value):
@@ -153,6 +157,72 @@ def test_budget_uses_combined_counter_and_does_not_mutate_input():
     result = choose(records, budget=1, counter=lambda text: 2 if '\n' in text else 1)
     assert len(result) == 1
     assert records == snapshot and p.files == {'main.py': code('target', 0)}
+
+
+def test_selected_exemplars_reach_prompt_and_copy_guard_as_ranked_context():
+    parent_text = code('target', 0) + code('other', 0)
+    parent = record('parent', 0, parent_text)
+    first = record('first', 2, code('target', 1) + code('other', 0), 'parent')
+    second = record('second', 1, code('target', 2) + code('other', 0), 'parent')
+    unrelated = record(
+        'unrelated', 20,
+        code('target', 0) + code('other', ' + '.join(['3'] * 45)), 'parent'
+    )
+    excluded = record(
+        'excluded', 30, code('target', 'HIDDEN_LABEL_92') + code('other', 0), 'parent'
+    )
+    guard = HoldoutLeakGuard.from_partition(None, ['HIDDEN_LABEL_92'])
+    history = [parent, first, second, unrelated, excluded]
+    selected = select_exemplars(
+        {'main.py': code('target', 0)}, history,
+        token_allowance=10_000, count_tokens=len, holdout_guard=guard,
+    )
+    assert [item.child_id for item in selected] == ['first', 'second', 'unrelated']
+    two_records = '\n'.join(item.text for item in selected[:2])
+    exact = select_exemplars(
+        {'main.py': code('target', 0)}, history,
+        token_allowance=len(two_records), count_tokens=len, holdout_guard=guard,
+    )
+    assert [item.child_id for item in exact] == ['first', 'second']
+    assert '\n'.join(item.text for item in exact) == two_records
+
+    sampler = PromptSampler(holdout_guard=guard)
+    problem = Problem(
+        name='exemplar-handoff', task_description='Improve the target block.',
+        metrics=[{'name': 'score', 'primary': True, 'bounds': [0.0, 1.0]}],
+        primary_metric='score', primary_bounds=(0.0, 1.0),
+        validate_path=Path('validate.py'), initial_programs=[code('target', 0)],
+        problem_dir=Path('.'),
+    )
+    program = Program(id='current', code=code('target', 0), fitness=0.0)
+    prompt = sampler.build(program, [], problem, two_records, template=DEFAULT_TEMPLATE)
+    for exemplar in exact:
+        assert prompt.count(exemplar.text) == 1
+    assert prompt.index(exact[0].text) < prompt.index(exact[1].text)
+    assert 'unrelated' not in prompt
+    assert 'HIDDEN_LABEL_92' not in prompt
+    assert all(item.child_id != 'excluded' for item in exact)
+
+    below = select_exemplars(
+        {'main.py': code('target', 0)}, history,
+        token_allowance=len(two_records) - 1, count_tokens=len, holdout_guard=guard,
+    )
+    assert [item.child_id for item in below] == ['first']
+    below_prompt = sampler.build(
+        program, [], problem, below[0].text, template=DEFAULT_TEMPLATE,
+    )
+    assert below_prompt.count(below[0].text) == 1
+    assert exact[1].text not in below_prompt
+    assert next(item.text for item in selected if item.child_id == 'unrelated') not in below_prompt
+
+    copy_guard = ExampleCopyGuard(
+        mode='reject', examples=(*ExampleCopyGuard(mode='reject').examples,
+                                 *(example for item in exact for example in item.copy_examples)),
+    )
+    copied_second = {'main.py': code('target', 2)}
+    independent = {'main.py': code('target', 99)}
+    assert copy_guard.check(program.files, copied_second)['action'] == 'rejected'
+    assert copy_guard.check(program.files, independent) is None
 
 
 def test_parent_id_and_guard_scan_limits_are_fail_closed():

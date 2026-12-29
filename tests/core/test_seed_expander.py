@@ -217,6 +217,28 @@ def test_expansion_initialization_uses_only_seeds_before_budget_exhaustion():
     assert plan.source_records(sources)[1]["seed_idea_origin"] == "simple_baseline"
 
 
+@pytest.mark.parametrize("already_generated", [False, True])
+def test_expansion_sources_preserve_contribution_roles(already_generated):
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    roles = ["human_seed_author", "prior_art"]
+    if already_generated:
+        roles.append("automated_baseline_generator")
+    source = {"seed_contribution_roles": roles.copy()}
+    expansion = expand_initial_seeds(seed, 1, 1, lambda *_: Proposal(
+        "<<<FILE CREATE helper.py\ny = 2\n>>>FILE", "full"
+    ))
+
+    _, sources, plan = _prepare_expanded_seed_initialization(seed, source, expansion, 2, "ring")
+
+    expected = ["human_seed_author", "prior_art", "automated_baseline_generator"]
+    assert sources[1]["seed_contribution_roles"] == expected
+    original, variant = validate_seed_sources(plan.source_records(sources))
+    assert original["seed_contribution_roles"] == roles
+    assert variant["seed_contribution_roles"] == expected
+    assert source["seed_contribution_roles"] == roles
+    assert expansion.variants[0].seed_contribution_roles == ["automated_baseline_generator"]
+
+
 def test_expansion_sources_validate_and_describe_each_workspace():
     seed = CandidateWorkspace.from_code("x = 1\n")
     source = {

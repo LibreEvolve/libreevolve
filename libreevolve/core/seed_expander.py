@@ -131,9 +131,13 @@ def _prepare_expanded_seed_initialization(
         if workspace.allowed_reserved_paths:
             variant_source["allowed_reserved_paths"] = sorted(workspace.allowed_reserved_paths)
         variant_source["seed_idea_origin"] = variant.seed_idea_origin
-        variant_source["seed_contribution_roles"] = deepcopy(
-            variant.seed_contribution_roles
-        )
+        inherited_roles = variant_source.get("seed_contribution_roles", [])
+        if isinstance(inherited_roles, list):
+            roles = []
+            for role in [*inherited_roles, *variant.seed_contribution_roles]:
+                if role not in roles:
+                    roles.append(role)
+            variant_source["seed_contribution_roles"] = roles
         sources.append(variant_source)
 
     plan = build_seed_initialization_plan(

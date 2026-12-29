@@ -8,13 +8,25 @@ import pytest
 
 from libreevolve.core.evaluator import CascadeEvaluator, preflight_evaluator_contracts
 from libreevolve.problems.examples.quantum_syndrome_decoder import validate
+from libreevolve.problems.examples.quantum_syndrome_decoder import quantum_checks
 from libreevolve.problems.loader import load_problem
+from libreevolve.problems.benchmarks import quantum_decoder
 from libreevolve.problems.benchmarks.quantum_decoder import (
     make_code,
     sample_pauli_errors,
     syndrome,
     verify_recovery,
 )
+
+
+def test_public_checker_is_a_package_facade_for_the_companion_implementation():
+    assert Path(quantum_decoder.__file__).name == "__init__.py"
+    assert set(quantum_decoder.__all__) == {
+        "BinaryCode", "RecoveryResult", "make_code", "sample_pauli_errors",
+        "syndrome", "verify_recovery",
+    }
+    for name in quantum_decoder.__all__:
+        assert getattr(quantum_decoder, name) is getattr(quantum_checks, name)
 
 
 @pytest.mark.parametrize("family,distance", [("repetition", 3), ("repetition", 5),

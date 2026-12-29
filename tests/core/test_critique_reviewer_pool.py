@@ -213,6 +213,34 @@ def test_review_improvement_preserves_negative_and_zero(original_score, selected
     assert f"improvement_delta={expected}" in caplog.text
 
 
+@pytest.mark.parametrize("selected_score", [0.9999999, 1.0000001, 1.0])
+def test_review_improvement_preserves_small_deltas_and_ties(selected_score, caplog):
+    result = ReviewResult("changed", ("a",), (ReviewerOutcome("a", 0.1, "accepted"),))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    _log_review_improvement("before", result, original_score=1.0, selected_score=selected_score)
+
+    logged_delta = float(caplog.records[0].getMessage().split("improvement_delta=")[1])
+    expected = selected_score - 1.0
+    assert (logged_delta > 0) == (expected > 0)
+    assert (logged_delta < 0) == (expected < 0)
+    if expected:
+        assert logged_delta == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("scores", [(-1e308, 1e308), (1e308, -1e308),
+                                    (-(10**308), 10**308)])
+def test_review_improvement_rejects_overflow_before_any_logs(scores, caplog):
+    result = ReviewResult("changed", ("b",), (
+        ReviewerOutcome("a", 0.1, "accepted"), ReviewerOutcome("b", 0.1, "accepted"),
+    ))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    with pytest.raises(ValueError, match="delta"):
+        _log_review_improvement("before", result, original_score=scores[0], selected_score=scores[1])
+    assert not caplog.records
+
+
 def test_review_improvement_does_not_log_best_ranked_preferences(caplog):
     async def first(_):
         return "first revision"
@@ -230,7 +258,7 @@ def test_review_improvement_does_not_log_best_ranked_preferences(caplog):
 
 @pytest.mark.parametrize("scores", [
     (None, None), (2, None), (None, 5), (True, 5), (2, False),
-    (float("nan"), 5), (2, float("inf")),
+    (float("nan"), 5), (2, float("inf")), (10**400, 5),
 ])
 def test_review_improvement_requires_valid_paired_scores_before_logging(scores, caplog):
     async def call(_):

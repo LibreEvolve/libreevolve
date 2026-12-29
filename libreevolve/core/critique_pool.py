@@ -84,11 +84,14 @@ def _log_review_improvement(
         raise ValueError("original and review result are required")
     if (original_score is None) != (selected_score is None):
         raise ValueError("scores must be provided as a pair")
-    if original_score is not None and any(
-        isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score)
-        for score in (original_score, selected_score)
-    ):
-        raise ValueError("scores must be finite numbers")
+    try:
+        if original_score is not None and any(
+            isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score)
+            for score in (original_score, selected_score)
+        ):
+            raise ValueError("scores must be finite numbers")
+    except OverflowError as exc:
+        raise ValueError("scores must be finite numbers") from exc
 
     identities: set[str] = set()
     for outcome in result.outcomes:
@@ -108,14 +111,22 @@ def _log_review_improvement(
     has_change = isinstance(result.proposal, str) and result.proposal != original
     delta = (selected_score - original_score
              if original_score is not None and has_change else None)
+    try:
+        if delta is not None and not math.isfinite(delta):
+            raise ValueError("score delta must be finite")
+    except OverflowError as exc:
+        raise ValueError("score delta must be finite") from exc
+    delta_text = None if delta is None else f"{delta:.6f}"
+    if delta and float(delta_text) == 0:
+        delta_text = f"{delta:.6e}"
     for outcome in result.outcomes:
-        attributed_delta = delta if outcome.identity in selected else None
+        attributed_delta = delta_text if outcome.identity in selected else None
         logger.info(
             "critique improvement reviewer=%s status=%s selected=%s improvement_delta=%s",
             outcome.identity,
             outcome.status,
             str(outcome.identity in selected).lower(),
-            "None" if attributed_delta is None else f"{attributed_delta:.6f}",
+            "None" if attributed_delta is None else attributed_delta,
         )
 
 

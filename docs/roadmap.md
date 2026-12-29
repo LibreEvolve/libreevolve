@@ -409,6 +409,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `problems/benchmarks/compiler_ir_harness.py` checks seeded
+  simulator inputs before timing complete pass sequences offline. Sampled
+  checks do not prove equivalence, and simulator timings do not measure native
+  compiler performance.
 - Available today: `problems/benchmarks/cuda_ptx_occupancy.py` simulates launch
   resource limits, warp occupancy, lane-address bank conflicts and global
   segments, and checks claimed tile index coverage against a CPU reference.

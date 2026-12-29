@@ -1,6 +1,6 @@
 """Offline correctness gates and deterministic timing for compiler pass sequences."""
 
-import hashlib
+from dataclasses import replace
 import sys
 
 import pytest
@@ -62,7 +62,10 @@ def test_real_offline_smoke_reports_identity_and_separates_cycle_counts():
     assert len(result.samples_seconds) == 2
     assert all(sample >= 0 for sample in result.samples_seconds)
     assert result.mean_seconds == sum(result.samples_seconds) / 2
-    assert result.graph_digest == hashlib.sha256(repr(graph).encode()).hexdigest()
+    assert len(result.graph_digest) == 64
+    assert result.graph_digest == run_benchmark(
+        graph, (), cases=1, warmups=0, repetitions=1
+    ).graph_digest
     assert result.pass_names == tuple(f"{p.__module__}.{p.__qualname__}" for p in PASSES)
     assert result.python_version == sys.version
     assert len(result.simulator_digest) == 64
@@ -131,10 +134,60 @@ def test_rejects_invalid_run_bounds(kwargs):
         run_benchmark(smoke_graph(), (), **kwargs)
 
 
-@pytest.mark.parametrize("ticks", [[1, 0], [0, float("nan")], [0, float("inf")]])
-def test_invalid_clock_intervals_are_not_accepted(ticks):
+@pytest.mark.parametrize("ticks", [[1, 0], [0, float("nan")], [0, float("inf")],
+                                   [-1e308, 1e308]])
+@pytest.mark.parametrize("warmups", [0, 1])
+def test_invalid_clock_intervals_are_not_accepted(ticks, warmups):
     with pytest.raises(ValueError, match="clock"):
         run_benchmark(
-            smoke_graph(), (), seed=0, cases=1, warmups=0, repetitions=1,
+            smoke_graph(), (), seed=0, cases=1, warmups=warmups, repetitions=1,
             clock=TickClock(ticks),
         )
+
+
+def test_large_finite_samples_have_finite_summaries():
+    result = run_benchmark(smoke_graph(), (), cases=1, warmups=0, repetitions=2,
+                           clock=TickClock([0, 1e308, 0, 1e308]))
+    assert result.mean_seconds == 1e308
+    assert result.median_seconds == 1e308
+
+
+@pytest.mark.parametrize("warmups", [0, 1])
+def test_stateful_pass_cannot_change_graph_after_verification(warmups):
+    calls = 0
+
+    def changing(graph):
+        nonlocal calls
+        calls += 1
+        return graph if calls == 1 else replace(graph, outputs=("copy", "out"))
+
+    clock = TickClock([0, 1])
+    with pytest.raises(ValueError, match="different from the verified graph"):
+        run_benchmark(smoke_graph(), (changing,), cases=1, warmups=warmups,
+                      repetitions=1, clock=clock)
+    assert clock.calls == 2
+
+
+def test_large_integer_mismatch_and_graph_digest():
+    huge = 10**5000
+    graph = Graph(inputs=(), index="i", iterations=1,
+                  preheader=(Instruction("out", "const", value=huge),),
+                  body=(), outputs=("out",))
+
+    def wrong(candidate):
+        return replace(candidate, preheader=(Instruction("out", "const", value=0),))
+
+    with pytest.raises(EquivalenceMismatch) as caught:
+        run_benchmark(graph, (wrong,), seed=-huge, cases=1, warmups=0, repetitions=1)
+    assert caught.value.reference == (huge,)
+    assert caught.value.transformed == (0,)
+    assert caught.value.seed == -huge
+    assert "integer with" in str(caught.value)
+
+    def digest(candidate):
+        return run_benchmark(candidate, (), cases=1, warmups=0, repetitions=1,
+                             clock=TickClock([0, 1])).graph_digest
+
+    assert digest(graph) == digest(graph)
+    assert digest(graph) != digest(replace(
+        graph, preheader=(Instruction("out", "const", value=-huge),)))

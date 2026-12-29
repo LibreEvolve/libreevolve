@@ -24,6 +24,22 @@ _MAX_WARMUPS = 100
 _MAX_REPETITIONS = 1_000
 
 
+def _display_int(value: int) -> str:
+    if value.bit_length() > 1024:
+        return f"<{'negative ' if value < 0 else ''}integer with {value.bit_length()} bits>"
+    return str(value)
+
+
+def _graph_digest(graph: Graph) -> str:
+    def nodes(region):
+        return tuple((node.name, node.op, node.args,
+                      None if node.value is None else hex(node.value)) for node in region)
+
+    identity = (graph.inputs, graph.index, hex(graph.iterations), nodes(graph.preheader),
+                nodes(graph.body), graph.outputs)
+    return hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
+
+
 class EquivalenceMismatch(AssertionError):
     """A seeded input where a pass sequence changed the graph's output."""
 
@@ -44,8 +60,10 @@ class EquivalenceMismatch(AssertionError):
         # Mismatches happen before a timing loop starts, so no sample is accepted.
         self.samples_seconds: tuple[float, ...] = ()
         super().__init__(
-            f"pass sequence mismatch at case {case_index} (seed {seed}): "
-            f"inputs={self.inputs!r}, reference={reference!r}, transformed={transformed!r}"
+            f"pass sequence mismatch at case {case_index} (seed {_display_int(seed)}): "
+            f"inputs={{{', '.join(f'{name!r}: {_display_int(value)}' for name, value in inputs.items())}}}, "
+            f"reference=({', '.join(map(_display_int, reference))}), "
+            f"transformed=({', '.join(map(_display_int, transformed))})"
         )
 
 
@@ -129,24 +147,40 @@ def run_benchmark(
     samples: list[float] = []
     for run_index in range(warmups + repetitions):
         start = clock()
-        apply_passes()
+        run_graph = apply_passes()
         end = clock()
-        if (type(start) not in (int, float) or type(end) not in (int, float)
-                or not math.isfinite(start) or not math.isfinite(end) or end < start):
+        try:
+            valid = (type(start) in (int, float) and type(end) in (int, float)
+                     and math.isfinite(start) and math.isfinite(end) and end >= start)
+            duration = float(end - start) if valid else float("nan")
+        except OverflowError:
+            duration = float("nan")
+        if not math.isfinite(duration):
             raise ValueError("clock returned an invalid interval")
+        if run_graph != transformed:
+            raise ValueError("pass sequence returned a graph different from the verified graph")
         if run_index >= warmups:
-            samples.append(float(end - start))
+            samples.append(duration)
 
     simulator_path = Path(__file__).with_name("compiler_passes") / "ir_sim.py"
     simulator_digest = hashlib.sha256(simulator_path.read_bytes()).hexdigest()
-    graph_digest = hashlib.sha256(repr(graph).encode("utf-8")).hexdigest()
+    graph_digest = _graph_digest(graph)
     sample_tuple = tuple(samples)
+    ordered = sorted(samples)
+    middle = len(ordered) // 2
+    median = ordered[middle] if len(ordered) % 2 else (
+        ordered[middle - 1] + (ordered[middle] - ordered[middle - 1]) / 2
+    )
+    try:
+        mean = statistics.fmean(samples)
+    except OverflowError:
+        mean = math.fsum(sample / len(samples) for sample in samples)
     return BenchmarkResult(
         seed=seed,
         checked_cases=cases,
         samples_seconds=sample_tuple,
-        mean_seconds=statistics.fmean(sample_tuple),
-        median_seconds=statistics.median(sample_tuple),
+        mean_seconds=mean,
+        median_seconds=median,
         min_seconds=min(sample_tuple),
         max_seconds=max(sample_tuple),
         graph_digest=graph_digest,

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -143,6 +145,49 @@ def test_regular_file_to_symlink_is_rejected(tmp_path: Path) -> None:
         assert result.source_identity.get("error", {}).get("errno") != 0
     finally:
         outside.unlink(missing_ok=True)
+
+
+def test_windows_selection_distinguishes_directories_links_and_file_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "outputs").mkdir()
+    (tmp_path / "junction").mkdir()
+    (tmp_path / "junction" / "unseen.txt").touch()
+    (tmp_path / "report.txt").touch()
+    (tmp_path / "unreadable.txt").touch()
+    directory_flag = source_identity._WINDOWS_FILE_ATTRIBUTE_DIRECTORY
+    attributes = {
+        "outputs": directory_flag,
+        "junction": directory_flag | source_identity._WINDOWS_FILE_ATTRIBUTE_REPARSE_POINT,
+        "report.txt": 0,
+        "unreadable.txt": 0,
+    }
+
+    def snapshot(path: Path, *, directory: bool) -> dict[str, bool]:
+        if directory:
+            return {"directory": True}
+        if path.name == "report.txt":
+            return {"regular_file": True}
+        # A file-only CreateFileW open would also fail for a directory.
+        raise PermissionError
+
+    scandir = Mock(wraps=os.scandir)
+    monkeypatch.setattr(source_identity, "os", SimpleNamespace(name="nt", scandir=scandir))
+    monkeypatch.setattr(
+        source_identity, "_windows_path_attributes", lambda path: attributes[path.name]
+    )
+    monkeypatch.setattr(source_identity, "_windows_snapshot_path", snapshot)
+
+    selected, skipped = source_identity.select_artifact_sources(tmp_path, ["*"], max_entries=4)
+
+    root = tmp_path.resolve()
+    assert scandir.call_args_list == [call(root), call(root / "outputs")]
+    assert [item.relative_path for item in selected] == ["report.txt"]
+    assert {item["path"]: item["reason"] for item in skipped} == {
+        "outputs": "not_file",
+        "junction": "link_not_followed",
+        "unreadable.txt": "stat_error",
+    }
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows reparse-point test")

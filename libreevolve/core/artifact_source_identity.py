@@ -633,8 +633,14 @@ def _iter_candidate_paths(root: Path, max_entries: int | None) -> Iterator[Path]
                 paths.append(Path(entry.path))
                 entries.append(entry)
         for entry in entries:
-            if entry.is_dir(follow_symlinks=False):
-                pending.append(Path(entry.path))
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            child = Path(entry.path)
+            # Windows junctions can look like directories even without following
+            # symlinks. Keep the entry in paths for skip accounting, but never scan it.
+            if os.name == "nt" and _windows_path_is_reparse_point(child):
+                continue
+            pending.append(child)
     yield from sorted(paths, key=lambda path: path.relative_to(root).parts)
 
 
@@ -764,8 +770,9 @@ def select_artifact_sources(
             continue
         if any(_glob_matches(relative_path, pattern) for pattern in exclude_patterns):
             continue
+        attributes = _windows_path_attributes(path) if os.name == "nt" else None
         if path.is_symlink() or (
-            os.name == "nt" and _windows_path_is_reparse_point(path)
+            attributes is not None and attributes & _WINDOWS_FILE_ATTRIBUTE_REPARSE_POINT
         ):
             skipped.append(_skip_record(relative_path, "link_not_followed"))
             continue
@@ -776,6 +783,10 @@ def select_artifact_sources(
             continue
         if resolved != root and root not in resolved.parents:
             skipped.append(_skip_record(relative_path, "path_escape"))
+            continue
+        # CreateFileW without backup semantics cannot open directories as files.
+        if attributes is not None and attributes & _WINDOWS_FILE_ATTRIBUTE_DIRECTORY:
+            skipped.append(_skip_record(relative_path, "not_file"))
             continue
         try:
             if os.name == "nt":

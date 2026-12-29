@@ -335,7 +335,10 @@ offline tests and the "Available today" lists are updated.
   cold POSIX child counters are process-wide, can include concurrent children
   and only reveal RSS when the high-water mark increases. Warm `wait4` readings
   describe a single child. Unavailable readings are null, and Windows job
-  commit is not reported as RSS.
+  commit is not reported as RSS. Restricted-host and OCI candidate commands
+  have unavailable CPU and RSS measurements: the attempt profile reports
+  those fields as null even if the scorer was measured, and marks the missing
+  candidate measurements in `measurement` and `attribution`.
 
 - Available today: `core/proof_obligations.py` checks standalone declarative
   linear integer obligations over bounded domains using exact interval bounds

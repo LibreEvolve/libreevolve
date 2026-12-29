@@ -292,3 +292,64 @@ def test_unbudgeted_profile_scope_is_reset_on_cancellation(tmp_path, monkeypatch
     with pytest.raises(KeyboardInterrupt, match="cancelled"):
         runner.evaluate("x = 1", None)
     assert evaluator._ATTEMPT_RESOURCE_SCOPE.get() is None
+
+
+@pytest.mark.parametrize("environment", ["host_restricted_v1", "oci_container_v1"])
+@pytest.mark.parametrize("failure", [None, "build", "runner"])
+def test_candidate_runner_profiles_mark_unmeasured_commands(tmp_path, monkeypatch, environment, failure):
+    from libreevolve.core import candidate_runner as cr
+    from libreevolve.core.sandbox_oci import OciRunResult, OciRuntime
+
+    problem = _problem(tmp_path)
+    calls = []
+
+    def outcome(command):
+        kind = command[0]
+        calls.append(kind)
+        return 1 if kind == failure else 0
+
+    def restricted(command, **kwargs):
+        code = outcome(command)
+        return SimpleNamespace(returncode=code, stdout="", stderr="", timed_out=False,
+                               elapsed_sec=0.01, spawn_error=None, isolation={},
+                               failure_reason=None)
+
+    class FakeOci:
+        def __init__(self, config):
+            pass
+
+        def runtime(self):
+            return OciRuntime(name="fake", executable="fake", rootless=True, version="fake")
+
+        def run(self, root, command, *, timeout_sec):
+            return OciRunResult(outcome(command), "", "", tuple(command), "fake")
+
+    monkeypatch.setattr(cr, "launch_restricted", restricted)
+    monkeypatch.setattr(cr, "_default_oci_runner_factory", lambda config: FakeOci(config))
+    # The executor's default argument is bound at definition time.
+    monkeypatch.setattr(cr, "OciCandidateRunner", FakeOci)
+    monkeypatch.setattr(cr, "authorize_host_command", lambda *args, **kwargs: None)
+    monkeypatch.setattr(evaluator, "_children_rusage", lambda: (1.0, 1.0, 4096))
+    monkeypatch.setattr(evaluator, "_query_windows_job_usage", lambda job: {})
+    declaration = {"type": environment}
+    if environment == "oci_container_v1":
+        declaration.update(image="example.invalid/image@sha256:" + "a" * 64,
+                           runtime_candidates=["podman"])
+    stage = {"name": "run", "mode": "candidate_runner", "language_runner": "python",
+             "build_system": "build", "timeout_sec": 10}
+    language = {"language": "python", "file_patterns": ["*.py"],
+                "runner_command": ["runner"], "execution_status": cr.CANDIDATE_RUNNER_EXECUTION_STATUS}
+    build = {"name": "build", "build_files": ["*.py"], "build_command": ["build"],
+             "artifact_patterns": [], "execution_environment": declaration,
+             "execution_status": cr.CANDIDATE_RUNNER_EXECUTION_STATUS}
+    runner = evaluator.CascadeEvaluator(problem, stages=[stage],
+                                       candidate_language_runners=[language],
+                                       candidate_build_systems=[build])
+    result = runner.evaluate("x = 1", None)
+    assert calls == (["build"] if failure == "build" else ["build", "runner"])
+    assert result.is_valid == (failure is None)
+    profile = result.metadata["attempts"][0]["profiling_metrics"]
+    assert profile["wall_sec"] > 0
+    assert "candidate_process_unmeasured" in profile["measurement"]
+    assert "candidate_measurements_unavailable" in profile["attribution"]
+    assert profile["cpu_user_sec"] is profile["cpu_system_sec"] is profile["peak_rss_kb"] is None

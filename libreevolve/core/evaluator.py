@@ -2777,12 +2777,14 @@ class CascadeEvaluator:
         started = time.perf_counter()
         with _evaluator_temporary_directory() as tmp:
             root = _canonical_evaluator_temp_path(tmp) / "candidate"
+            scope = _ATTEMPT_RESOURCE_SCOPE.get()
             execution = self._candidate_runner.execute(
                 workspace,
                 stage_context.get("config") or {},
                 root,
                 timeout_sec=timeout_sec,
                 env=_validator_env(self._validator_env_allowlist),
+                on_unmeasured_process=(scope.record_unmeasured_candidate if scope else None),
             )
             if not execution.ok:
                 return self._candidate_runner_failure(
@@ -4257,6 +4259,10 @@ class _AttemptResourceScope:
     allocation: EvaluatorResourceAllocation | None
     process_usage: list[dict] = field(default_factory=list)
 
+    def record_unmeasured_candidate(self) -> None:
+        self.record({"measurement": "candidate_process_unmeasured",
+                     "attribution": "candidate_measurements_unavailable"})
+
     def record(self, observation: dict) -> None:
         # Windows job commit is not resident memory. Only convert RSS readings.
         peak = observation.get("peak_memory_bytes")
@@ -4277,11 +4283,15 @@ class _AttemptResourceScope:
         attributions = {
             item["attribution"] for item in self.process_usage if "attribution" in item
         }
+        candidate_unmeasured = any(
+            item["measurement"] == "candidate_process_unmeasured"
+            for item in self.process_usage
+        )
         return {
             "wall_sec": usage.elapsed_sec,
-            "cpu_user_sec": usage.cpu_user_sec,
-            "cpu_system_sec": usage.cpu_system_sec,
-            "peak_rss_kb": max(peaks, default=None),
+            "cpu_user_sec": None if candidate_unmeasured else usage.cpu_user_sec,
+            "cpu_system_sec": None if candidate_unmeasured else usage.cpu_system_sec,
+            "peak_rss_kb": None if candidate_unmeasured else max(peaks, default=None),
             "measurement": usage.measurement,
             "attribution": "+".join(sorted(attributions)) or None,
         }

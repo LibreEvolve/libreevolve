@@ -11,6 +11,8 @@ Figure 8 panel coverage.
 Comparisons affected by a receipt rejected here are omitted, since the
 runner's saved statistics still include that receipt. A derived seed baseline
 also makes all seed comparisons dependent on every completed receipt.
+Saved pairs require a scored completion on both sides for each paired seed.
+Seed baseline counts must match the arm's retained scores.
 
 This is a new record family. It does not change any of the frozen cross-tier
 contracts in ``docs/adr/alphaevolve_data_contracts.md``; it only reads runner
@@ -191,6 +193,7 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
     duplicate_identities = {key for key, count in identity_counts.items() if count > 1}
     runs: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
+    scored: dict[str, set[int]] = {}
     rejected_arms: set[str] = set()
     rejected_completed = False
     for raw in raw_runs:
@@ -204,6 +207,8 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
             if isinstance(raw.get("arm"), str):
                 rejected_arms.add(raw["arm"])
         if run["status"] == _runner.STATUS_COMPLETED:
+            if run["best_public_score"] is not None:
+                scored.setdefault(run["variant_id"], set()).add(run["seed"])
             records.extend(_fraction_records(run, raw.get("best_so_far"), max_evals))
     original_evidence = recompute_runner_evidence(report)
     evidence = recompute_runner_evidence({
@@ -230,11 +235,15 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
         if baseline_arm in rejected_arms or (baseline_arm == "seed" and rejected_completed
                 and report.get("seed_public_score_source") != "supplied"):
             continue
-        comparisons[f"vs_{baseline}"] = {
-            _variant_for_arm(registry, arm).variant_id: _runner._json_safe(summary)
-            for arm, summary in sorted(table.items())
-            if arm not in rejected_arms
-        }
+        retained = {}
+        for arm, summary in sorted(table.items()):
+            if arm in rejected_arms:
+                continue
+            variant_id = _variant_for_arm(registry, arm).variant_id
+            if _comparison_supported(summary, variant_id, baseline, scored):
+                retained[variant_id] = _runner._json_safe(summary)
+        if retained:
+            comparisons[f"vs_{baseline}"] = retained
     return {
         "target": {
             "target_id": source.target_id,
@@ -262,6 +271,21 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
         "gaps": gaps,
         "comparisons": comparisons,
     }
+
+
+def _comparison_supported(summary: object, variant: str, baseline: str,
+                          scored: Mapping[str, set[int]]) -> bool:
+    if not isinstance(summary, Mapping) or type(summary.get("n")) is not int:
+        return False
+    arm_seeds = scored.get(variant, set())
+    if baseline == "seed":
+        return summary["n"] == len(arm_seeds)
+    # Unequal spend can exclude a seed even when both runs scored.
+    pairs = summary.get("paired_seeds")
+    baseline_seeds = scored.get(baseline, set())
+    return (isinstance(pairs, list) and summary["n"] == len(pairs)
+            and all(type(seed) is int and seed in arm_seeds and seed in baseline_seeds for seed in pairs)
+            and len(set(pairs)) == len(pairs))
 
 
 def _variant_for_arm(registry: AblationRegistry, arm: str):
@@ -459,6 +483,7 @@ def validate_ablation_results(record: object, *,
     runs = record.get("runs") if isinstance(record.get("runs"), list) else []
     records = record.get("records") if isinstance(record.get("records"), list) else []
     _validate_evidence(record.get("evidence"), sources, runs, records, issue)
+    scored_by_target: dict[str, dict[str, set[int]]] = {}
     completed: set[tuple[str, str, int]] = set()
     for run in runs:
         if not isinstance(run, Mapping):
@@ -481,6 +506,23 @@ def validate_ablation_results(record: object, *,
                 if identity in completed:
                     issue("duplicate_completed_run", "completed variant/target/seed identities must be unique")
                 completed.add(identity)
+                if _finite(run.get("best_public_score")):
+                    scored = scored_by_target.setdefault(target_id, {})
+                    scored.setdefault(variant_id, set()).add(seed)
+    comparisons = record.get("comparisons", {})
+    for target_id in target_ids:
+        tables = comparisons.get(target_id, {}) if isinstance(comparisons, Mapping) else None
+        if not isinstance(tables, Mapping):
+            issue("unsupported_comparison", "target comparisons must be an object")
+            continue
+        scored = scored_by_target.get(target_id, {})
+        for key, table in tables.items():
+            if not isinstance(key, str) or not key.startswith("vs_") or not isinstance(table, Mapping):
+                issue("unsupported_comparison", "expected a comparison table keyed by baseline")
+                continue
+            for variant, summary in table.items():
+                if not _comparison_supported(summary, variant, key[3:], scored):
+                    issue("unsupported_comparison", f"{target_id} {variant} {key} lacks matching scored runs")
     seen = set()
     for row in records:
         if not isinstance(row, Mapping):

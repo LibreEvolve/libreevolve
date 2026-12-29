@@ -225,3 +225,71 @@ def test_unhashable_saved_target_returns_validation_issue(section, code):
     record = _record()
     record[section][0]["target_id"] = []
     assert code in _codes(record)
+
+
+def test_moved_completion_removes_stale_pairs_and_supplied_seed_counts():
+    report = fx.runner_report()
+    report["seed_public_score_source"] = "supplied"
+    moved = next(run for run in report["runs"] if run["arm"] == "full" and run["seed"] == 1)
+    moved["arm"] = "no_meta_prompt"
+    record = _record(report)
+    assert sum(run["status"] == ar.STATUS_INVALID for run in record["runs"]) == 2
+    comparisons = record["comparisons"]["target"]
+    assert "vs_full_system" not in comparisons
+    assert "full_system" not in comparisons["vs_no_evolution"]
+    assert "full_system" not in comparisons["vs_seed"]
+    assert comparisons["vs_no_evolution"]["small_base_llm_only"]["n"] == 3
+    assert comparisons["vs_seed"]["no_evolution"]["n"] == 3
+    assert res.validate_ablation_results(record).ok
+
+
+@pytest.mark.parametrize("table", ["vs_full_system", "vs_no_evolution", "vs_seed"])
+def test_saved_comparisons_require_scored_completions(table):
+    def remove_score(run):
+        if run.arm == "full" and run.seed == 1:
+            run.best_public_score = None
+            run.best_so_far = [None] * run.evaluations_used
+
+    report = fx.runner_report(mutate=remove_score)
+    # The unscored run prevents deriving a baseline. Supply the fixture's initial score.
+    report["seed_public_score_source"] = "supplied"
+    report["seed_public_score"] = 0.25
+    report["comparisons"]["vs_seed"] = {
+        "full": ar.summarize([run["best_public_score"] - 0.25 for run in report["runs"]
+                              if run["arm"] == "full" and run["best_public_score"] is not None])
+    }
+    record = res.build_ablation_results([
+        res.ResultSource("matrix", MATRIX, report),
+        res.ResultSource("kissing", KISSING, fx.runner_report()),
+    ])
+    comparisons = record["comparisons"]
+    assert comparisons["matrix"]["vs_full_system"]["no_evolution"]["paired_seeds"] == [2, 3]
+    assert comparisons["matrix"]["vs_seed"]["full_system"]["n"] == 2
+    assert res.validate_ablation_results(record).ok
+    comparisons["matrix"][table] = comparisons["kissing"][table]
+    assert "unsupported_comparison" in _codes(record)
+
+
+def test_unequal_spend_exclusion_preserves_supported_pairs():
+    def spend_less(run):
+        if run.arm == "full" and run.seed == 1:
+            run.llm_calls_used -= 1
+            run.provider_attempts_used -= 1
+            run.provider_responses -= 1
+
+    record = _record(fx.runner_report(mutate=spend_less))
+    summary = record["comparisons"]["target"]["vs_full_system"]["no_evolution"]
+    assert summary["paired_seeds"] == [2, 3]
+    assert summary["excluded"] == [{"seed": 1, "reason": ar.REASON_UNEQUAL_ACTUAL_SPEND}]
+    assert res.validate_ablation_results(record).ok
+
+
+@pytest.mark.parametrize("pairs, count", [
+    ([1, 1, 2], 3), ([True, 2, 3], 3), ([[], 2, 3], 3), ([1, 2, 99], 3), ([1, 2, 3], 2),
+])
+def test_invalid_saved_pair_identities_and_counts_are_omitted(pairs, count):
+    report = fx.runner_report()
+    report["comparisons"]["vs_full"]["no_evolution"].update(paired_seeds=pairs, n=count)
+    table = _record(report)["comparisons"]["target"]["vs_full_system"]
+    assert "no_evolution" not in table
+    assert table["small_base_llm_only"]["n"] == 3

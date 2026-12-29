@@ -118,9 +118,10 @@ def evolve_run_fingerprint(
 ) -> str:
     """Return the identity a checkpoint and a resuming ``evolve`` call share.
 
-    It covers every config field except :data:`RESUME_LOCATION_CONFIG_FIELDS`,
-    the seed workspaces and the evaluator contract, so a resume with a changed
-    search setting, seed or evaluator is refused.
+    It covers config fields except :data:`RESUME_LOCATION_CONFIG_FIELDS` and
+    the two unset resurfacing names, plus the seed workspaces and evaluator
+    contract, so a resume with a changed search setting, seed or evaluator is
+    refused.
     """
 
     if not dataclasses.is_dataclass(config) or isinstance(config, type):
@@ -130,6 +131,11 @@ def evolve_run_fingerprint(
         for field in dataclasses.fields(config)
         if field.name not in RESUME_LOCATION_CONFIG_FIELDS
     }
+    # These optional fields did not exist in older v1 checkpoints. Preserve
+    # their identity when both retain the original behaviour.
+    if record.get("resurface_feedback_name") is None and record.get("resurface_descriptor_name") is None:
+        record.pop("resurface_feedback_name", None)
+        record.pop("resurface_descriptor_name", None)
     return _canonical_sha256(
         {
             "schema": EVOLVE_RESUME_FINGERPRINT_SCHEMA,

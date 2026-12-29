@@ -661,6 +661,19 @@ class ProgramDatabase:
         if self._retain_candidate_workspaces:
             store_candidate_workspace(self._run_dir, program)
 
+    def restore_failed_program_ids(self, records: tuple[dict, ...]) -> None:
+        """Carry checkpoint-covered failures into this run and later resumes.
+
+        Failure memory and repetition counts still start fresh on resume.
+        """
+        for record in records:
+            program_id = record["program_id"]
+            append_strict_jsonl(
+                self._failures, record, quarantine_path=self._failure_quarantine,
+                quarantine_snapshot_retention_mode=self._quarantine_snapshot_retention_mode,
+            )
+            self._failed_program_ids.add(program_id)
+
     def log_failure(
         self,
         program: Program,

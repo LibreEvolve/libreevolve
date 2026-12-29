@@ -973,6 +973,7 @@ def evolve(
                     # step: migration is deterministic given the archive.
                     if db.maybe_migrate(program.generation):
                         migration_rounds_replayed += 1
+            db.restore_failed_program_ids(resume_from.failure_records)
             recent_failures = [
                 copy.deepcopy(record) for record in resume_from.failure_records
             ][-_MAX_FAILURES:]

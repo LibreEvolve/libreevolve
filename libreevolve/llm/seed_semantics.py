@@ -113,8 +113,11 @@ def probe_repeated_call_reproducibility(
             )
     else:
         attribute = "sampling_parameters" if provider == "openai" else "request_parameters"
-        parameters = validate_request_parameters_telemetry(getattr(backend, attribute), attribute)
-        request_seed = parameters.get("seed")
+        parameters = getattr(backend, attribute)
+        if "seed" in parameters:
+            request_seed = validate_request_parameters_telemetry(
+                {"seed": parameters["seed"]}, attribute
+            )["seed"]
         if seed is not None and request_seed != seed:
             raise ValueError("configure the backend with the requested seed before probing")
 

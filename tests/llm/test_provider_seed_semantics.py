@@ -165,3 +165,23 @@ def test_invalid_or_unconfigured_seed_fails_before_calls(
     with pytest.raises(ValueError, match="seed|n_repeats"):
         probe_repeated_call_reproducibility(OpenAIBackend(), "test", **kwargs)
     assert not offline_providers.requests["openai"]
+
+
+@pytest.mark.parametrize("provider", ["ollama", "gemini"])
+@pytest.mark.parametrize("assert_seed", [None, 19])
+def test_probe_ignores_unrelated_telemetry_limits(
+    offline_providers: ProviderFakes, provider: str, assert_seed: int | None,
+) -> None:
+    stop = "x" * 201
+    if provider == "ollama":
+        backend = OllamaBackend(seed=19, stop=[stop])
+        stop_field = "options"
+    else:
+        backend = GeminiBackend("gemini-2.5-flash", seed=19, stop=[stop])
+        stop_field = "config"
+    result = probe_repeated_call_reproducibility(backend, "test", n_repeats=2, seed=assert_seed)
+    assert result.request_seed == 19
+    requests = offline_providers.requests[provider]
+    assert len(requests) == 2
+    assert all(stop in request[stop_field].values() or [stop] in request[stop_field].values()
+               for request in requests)

@@ -37,7 +37,9 @@ from libreevolve.core.path_utils import is_path_link, linked_existing_ancestor
 from libreevolve.core.yaml_utils import redacted_yaml_error, safe_load_unique
 from libreevolve.problems.abstractions import (
     ArtifactIdentity,
+    CandidateAbstractionSpec,
     ConstructorRole,
+    bind_problem_seeds,
     workspace_sha256,
 )
 from libreevolve.problems.context_loader import CONTEXT_DIRNAME, load_context_files
@@ -694,8 +696,13 @@ class Problem:
     # normalized form ``core.candidate_runner`` validates and executes.
     candidate_language_runners: list[dict] = field(default_factory=list)
     candidate_build_systems: list[dict] = field(default_factory=list)
+    abstraction_spec: CandidateAbstractionSpec | None = None
 
     def __post_init__(self) -> None:
+        if self.abstraction_spec is not None and not isinstance(
+            self.abstraction_spec, CandidateAbstractionSpec
+        ):
+            raise ValueError("abstraction_spec must be a CandidateAbstractionSpec or None")
         configured_primary_bounds = self.primary_bounds
         metrics, primary_metric, primary_bounds = _normalize_metric_schema(
             self.metrics,
@@ -1134,6 +1141,7 @@ def load_problem(problem_dir: str | Path) -> Problem:
     fitness_aggregation = parse_fitness_aggregation(
         raw.get("fitness_aggregation"), metrics, primary_metric, d
     )
+    abstraction_spec = _load_abstraction_spec(d)
     validate_path = d / "validate.py"
     problem_config = _problem_config_mapping(d)
     eval_stages = None if problem_config is None else problem_config.get("eval_stages")
@@ -1174,7 +1182,7 @@ def load_problem(problem_dir: str | Path) -> Problem:
     context_files, context_sources, context_policy = load_context_files(
         d, held_out=held_out, task_description=task
     )
-    return Problem(name=d.name, task_description=task, metrics=metrics,
+    problem = Problem(name=d.name, task_description=task, metrics=metrics,
                    primary_metric=primary_metric,
                    primary_bounds=primary_bounds,
                    validate_path=validate_path, initial_programs=seeds,
@@ -1192,7 +1200,34 @@ def load_problem(problem_dir: str | Path) -> Problem:
                    fitness_aggregation=fitness_aggregation,
                    candidate_language_runners=language_runners,
                    candidate_build_systems=build_systems,
+                   abstraction_spec=abstraction_spec,
                    )
+    if abstraction_spec is not None:
+        try:
+            bind_problem_seeds(abstraction_spec, problem)
+        except (ValueError, TypeError) as exc:
+            detail = redact_sensitive_text(str(exc))[:512]
+            raise ValueError(f"abstraction.yaml: seed binding failed: {detail}") from None
+    return problem
+
+
+def _load_abstraction_spec(problem_dir: Path) -> CandidateAbstractionSpec | None:
+    path = problem_dir / "abstraction.yaml"
+    if not _problem_file_exists_or_is_invalid(path):
+        return None
+    _require_problem_file(path, "abstraction.yaml")
+    text = _read_problem_text(path)
+    try:
+        raw = safe_load_unique(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(
+            f"abstraction.yaml: invalid YAML: {redacted_yaml_error(exc)[:512]}"
+        ) from None
+    try:
+        return CandidateAbstractionSpec.from_mapping(raw)
+    except (ValueError, TypeError) as exc:
+        detail = redact_sensitive_text(str(exc))[:512]
+        raise ValueError(f"abstraction.yaml: invalid declaration: {detail}") from None
 
 
 def _build_problem_spec(

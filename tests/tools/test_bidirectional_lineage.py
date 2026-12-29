@@ -1,11 +1,25 @@
-"""Offline attribution over fictional, already validated evidence."""
+"""Offline attribution over fictional lineage and archive evidence."""
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
-from libreevolve.tools.bidirectional_lineage import analyze_bidirectional_lineage
+from libreevolve.core.archive_event_replay import ArchiveEventReplayEngine
+from libreevolve.core.config import Config
+from libreevolve.core.database import ProgramDatabase
 from libreevolve.core.proposal_lineage import RunLineage
+from libreevolve.population.program import Program
+from libreevolve.tools.bidirectional_lineage import analyze_bidirectional_lineage
+
+
+OBJECTIVE_SCHEMA = {
+    "metrics": [{"name": "score", "direction": "maximize", "primary": True,
+                 "bounds": [0.0, 1.0]}],
+    "primary_metric": "score",
+    "primary_bounds": [0.0, 1.0],
+    "metric_count": 1,
+}
 
 
 def row(pid, parent, score, *, valid=True, mode=None, backend=None, inspirations=()):
@@ -119,16 +133,9 @@ def test_failed_ids_empty_history_ties_and_missing_score():
 
 
 def test_real_archive_replay_counts_only_retained_elites(tmp_path):
-    from libreevolve.core.config import Config
-    from libreevolve.core.database import ProgramDatabase
-    from libreevolve.population.program import Program
-
     config = Config(log_dir=str(tmp_path), problem_name="attribution", n_islands=1,
                     elite_archive_size=1, map_elites_bins=1)
-    schema = {"metrics": [{"name": "score", "direction": "maximize", "primary": True,
-                            "bounds": [0.0, 1.0]}], "primary_metric": "score",
-              "primary_bounds": [0.0, 1.0], "metric_count": 1}
-    db = ProgramDatabase(config, objective_schema=schema)
+    db = ProgramDatabase(config, objective_schema=OBJECTIVE_SCHEMA)
     for pid, parent, fitness in [("seed", None, 0.1), ("old", "seed", 0.3),
                                  ("new", "old", 0.8)]:
         program = Program(id=pid, parent_id=parent, generation=0 if parent is None else 1,
@@ -144,6 +151,52 @@ def test_real_archive_replay_counts_only_retained_elites(tmp_path):
     assert nodes["seed"]["descendant_count"] == 2
     assert nodes["seed"]["elite_descendant_count"] == 1
     assert nodes["old"]["elite_descendant_count"] == 1
+
+
+def test_saved_multi_island_evidence_ranks_stepping_stone_first(tmp_path: Path) -> None:
+    config = Config(log_dir=str(tmp_path), problem_name="attribution", n_islands=3,
+                    elite_archive_size=1, map_elites_bins=1)
+    db = ProgramDatabase(config, objective_schema=OBJECTIVE_SCHEMA)
+    # Each breakthrough replaces one of the first three admissions, which
+    # occupy separate islands. The high-scoring dead end stays in history.
+    candidates = [
+        ("stone", None, 0.1),
+        ("other-root", None, 0.7),
+        ("dead-end", "other-root", 0.85),
+        ("first", "stone", 0.3),
+        ("second", "stone", 0.8),
+        ("third", "stone", 0.95),
+    ]
+    for index, (pid, parent, score) in enumerate(candidates):
+        program = Program(id=pid, parent_id=parent, generation=int(parent is not None),
+                          code=f"variant = {index}\n", fitness=score, metrics={"score": score},
+                          evaluation={"is_valid": True})
+        db.admit(program)
+        db.log(program)
+    db.update_manifest_runtime({"history": {
+        "archive_state": db.archive_state_snapshot(),
+        "archive_admission_stream_commitment": db.admission_stream_commitment(),
+    }})
+
+    run_dir = tmp_path / config.problem_name
+    history = [json.loads(line) for line in (run_dir / "history.jsonl").read_text(
+        encoding="utf-8"
+    ).splitlines()]
+    replay = ArchiveEventReplayEngine(config, metric_order=["score"]).replay_run_dir(run_dir)
+    assert replay["status"] == "verified"
+    result = analyze_bidirectional_lineage(history, replay)
+    nodes = {item["program_id"]: item for item in result["programs"]}
+    stone = nodes.pop("stone")
+    assert stone["descendant_count"] == stone["elite_descendant_count"] == 3
+    assert stone["max_progeny_gain"] == pytest.approx(0.85)
+    assert nodes["dead-end"]["elite_descendant_count"] == 0
+    assert nodes["dead-end"]["max_progeny_gain"] is None
+    assert all(stone["elite_descendant_count"] > item["elite_descendant_count"]
+               for item in nodes.values())
+    assert all(stone["max_progeny_gain"] > item["max_progeny_gain"]
+               for item in nodes.values() if item["max_progeny_gain"] is not None)
+    assert result["winning_path"] == ["stone", "third"]
+    assert result == analyze_bidirectional_lineage(list(reversed(history)), replay)
 
 
 def test_gain_overflow_is_rejected():

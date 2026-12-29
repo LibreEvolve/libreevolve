@@ -1,9 +1,15 @@
 import math
 from dataclasses import asdict
+import random
 
 import pytest
 
-from libreevolve.population.diversity_monitor import DiversityMonitor, measure_diversity
+from libreevolve.population.diversity_monitor import (
+    DiversityMonitor,
+    DiversityObservation,
+    _rescue_cell,
+    measure_diversity,
+)
 
 
 def test_occupancy_frequencies_and_churn():
@@ -113,3 +119,70 @@ def test_missing_data_stops_rescue_without_rearming():
     assert monitor.observe([(0,)], ["a", "a"]).warning is None
     monitor.observe([(0,)], ["a", "b"])
     assert monitor.observe([(0,)], ["a", "a"]).warning
+
+
+def test_rescue_sampling_prefers_least_visited_during_finite_collapse():
+    monitor = DiversityMonitor(threshold=0.2, rescue_interval=2)
+    cells = [(0,), (1,), (2,)]
+    counts = {(0,): 8, (1,): 0, (2,): 3}
+    rng = random.Random(17)
+
+    assert not monitor.observe(cells, ["alpha", "beta"]).rescue_active
+    first = monitor.observe(cells, ["alpha", "alpha"])
+    second = monitor.observe(cells, ["alpha", "alpha"])
+    third = monitor.observe(cells, ["alpha", "alpha"])
+    assert first.warning == "mode_collapse_warning"
+    assert _rescue_cell(first, counts, rng) == (1,)
+    assert _rescue_cell(second, counts, rng) == (1,)
+    assert counts == {(0,): 8, (1,): 0, (2,): 3}
+    assert not third.rescue_active
+    assert _rescue_cell(third, counts, rng) is None
+
+
+def test_rescue_sampling_stops_immediately_on_recovery():
+    monitor = DiversityMonitor(threshold=0.2, rescue_interval=3)
+    cells = [(0,), (1,)]
+    monitor.observe(cells, ["alpha", "beta"])
+    assert monitor.observe(cells, ["alpha", "alpha"]).rescue_active
+    recovered = monitor.observe(cells, ["alpha", "beta"])
+    assert not recovered.rescue_active
+    assert _rescue_cell(recovered, {(0,): 0, (1,): 1}, random.Random(1)) is None
+
+
+def test_rescue_ties_are_order_independent_and_inactive_preserves_rng():
+    active = DiversityObservation(measure_diversity([], []), True, None)
+    counts = {(2,): 0, (0,): 0, (1,): 4}
+    reverse_counts = dict(reversed(list(counts.items())))
+    left_rng = random.Random(41)
+    right_rng = random.Random(41)
+    assert [
+        _rescue_cell(active, counts, left_rng) for _ in range(8)
+    ] == [
+        _rescue_cell(active, reverse_counts, right_rng) for _ in range(8)
+    ]
+
+    inactive_rng = random.Random(29)
+    state = inactive_rng.getstate()
+    inactive = DiversityObservation(measure_diversity([], []), False, None)
+    assert _rescue_cell(inactive, counts, inactive_rng) is None
+    assert inactive_rng.getstate() == state
+
+
+@pytest.mark.parametrize("counts", [
+    {(True,): 0}, {(0, False): 0}, {(0,): -1}, {(0,): True}, {(0,): 1.5},
+])
+def test_rescue_sampling_validates_inputs_before_drawing(counts):
+    observation = DiversityObservation(measure_diversity([], []), True, None)
+    rng = random.Random(31)
+    state = rng.getstate()
+    with pytest.raises(ValueError):
+        _rescue_cell(observation, counts, rng)
+    assert rng.getstate() == state
+
+
+def test_rescue_sampling_empty_mapping_returns_none_without_drawing():
+    observation = DiversityObservation(measure_diversity([], []), True, None)
+    rng = random.Random(37)
+    state = rng.getstate()
+    assert _rescue_cell(observation, {}, rng) is None
+    assert rng.getstate() == state

@@ -4,7 +4,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from libreevolve.tools.harness_ladder import Arm, Episode, LEVELS, run_ladder
+from libreevolve.tools.harness_ladder import (
+    Arm, Episode, LEVELS, _summarize_ladder_runs, run_ladder,
+)
 
 
 def arms():
@@ -408,3 +410,61 @@ def test_incomplete_arm_rejected_before_callbacks():
     configs[0] = Mock(spec=Arm)
     with pytest.raises(ValueError):
         run_ladder(configs, lambda _: pytest.fail('unexpected callback'))
+
+
+def test_repeated_run_summary_is_per_level_order_independent_and_assessment_blind():
+    first = run_ladder(
+        arms()[::-1],
+        lambda context: Episode(True, 1, verification_passed=True),
+        assess=lambda level, episode: {'assessed': level},
+    )
+
+    def second_agent(context):
+        if context['level'] == 'H1':
+            raise RuntimeError('scripted callback failure')
+        if context['level'] == 'H0':
+            return Episode(True, 1, verification_passed=True, interventions=3)
+        return Episode(True, 1, verification_passed=True)
+
+    second = run_ladder(arms(), second_agent, assess=lambda level, episode: None)
+    summary = _summarize_ladder_runs([first, second])
+    assert summary['runs'] == 2
+    assert summary['by_level']['H0']['outcome_counts'] == {
+        'autonomous_verified_success': 1, 'assisted_verified_success': 1,
+        'unverified_success': 0, 'failure': 0, 'unsafe_or_invalid': 0,
+    }
+    assert summary['by_level']['H0']['autonomous_verified_success_rate'] == 0.5
+    assert summary['by_level']['H0']['interventions'] == {
+        'count': 3, 'episodes': 2, 'rate': 1.5,
+    }
+    assert summary['by_level']['H1']['attempted_episodes'] == 2
+    assert summary['by_level']['H1']['interventions'] == {
+        'count': None, 'episodes': 2, 'rate': None,
+    }
+    assert summary['by_level']['H2']['interventions'] == {
+        'count': 0, 'episodes': 2, 'rate': 0.0,
+    }
+
+    second['post_run_assessment'] = {'different': {'content': True}}
+    assert _summarize_ladder_runs([second, first]) == summary
+
+
+@pytest.mark.parametrize('reports', [[], (), 'not reports'])
+def test_reducer_rejects_empty_or_nonsequence_input(reports):
+    with pytest.raises(ValueError):
+        _summarize_ladder_runs(reports)
+
+
+@pytest.mark.parametrize('mutation', [
+    lambda report: report.update(schema='other.v1'),
+    lambda report: report['episodes'].pop('H3'),
+    lambda report: report['episodes'].update(H4=report['episodes']['H0']),
+    lambda report: report['episodes']['H0'].update(outcome='mystery'),
+    lambda report: report['episodes']['H0'].update(interventions=True),
+    lambda report: report['episodes']['H0'].update(calls_used=-1),
+])
+def test_reducer_rejects_wrong_schema_levels_outcomes_and_counts(mutation):
+    report = run_ladder(arms(), lambda _: Episode(True, 1))
+    mutation(report)
+    with pytest.raises(ValueError):
+        _summarize_ladder_runs([report])

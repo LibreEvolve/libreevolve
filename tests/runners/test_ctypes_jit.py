@@ -105,6 +105,57 @@ def test_policy_allowlist_and_timeout_cap(tmp_path):
             pass
 
 
+@pytest.mark.skipif(os.name != "posix", reason="native compilation requires POSIX")
+@pytest.mark.parametrize("timeout, child_timeout, expected", [
+    (10**400, None, 30.0),
+    (31, None, 30.0),
+    (31, 0.25, 0.25),
+    (0.125, 0.25, 0.125),
+])
+def test_effective_compile_timeout(tmp_path, timeout, child_timeout, expected):
+    observed = []
+
+    def launch(argv, cwd, actual_timeout, env):
+        observed.append(actual_timeout)
+        return ProcessOutcome(1, "", "")
+
+    policy = {} if child_timeout is None else {"child_timeout_sec": child_timeout}
+    with pytest.raises(NativeCompileError, match="failed"):
+        with compile_kernel("x", "f", [], ctypes.c_int, compiler=sys.executable,
+                            timeout=timeout, policy=policy, scratch_parent=tmp_path,
+                            process_runner=launch):
+            pass
+    assert observed == [expected]
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="native compilation requires POSIX")
+@pytest.mark.parametrize("timeout, policy", [
+    (True, None),
+    (0, None),
+    (-0.1, None),
+    (float("nan"), None),
+    (float("inf"), None),
+    (1, {"child_timeout_sec": float("nan")}),
+])
+def test_invalid_compile_timeout_precedes_lookup_and_launch(
+    tmp_path, monkeypatch, timeout, policy
+):
+    def lookup(*args, **kwargs):
+        pytest.fail("invalid timeout reached compiler lookup")
+
+    def launch(*args):
+        pytest.fail("invalid timeout reached compiler launch")
+
+    monkeypatch.setattr(native.shutil, "which", lookup)
+    with pytest.raises(ValueError):
+        with compile_kernel("x", "f", [], ctypes.c_int, timeout=timeout,
+                            policy=policy, scratch_parent=tmp_path,
+                            process_runner=launch):
+            pass
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.skipif(os.name != "posix" or shutil.which("gcc") is None, reason="gcc required")
 def test_dot_product_in_disposable_worker(tmp_path):
     code = '''
@@ -199,6 +250,8 @@ def test_posix_cases_are_skipped_on_windows(monkeypatch):
         "test_failures_redacted_and_cleaned",
         "test_missing_symbol_and_success_cleanup",
         "test_policy_allowlist_and_timeout_cap",
+        "test_effective_compile_timeout",
+        "test_invalid_compile_timeout_precedes_lookup_and_launch",
         "test_allowlist_denies_before_launch",
         "test_cleanup_on_worker_error_and_load_failure",
         "test_concurrent_invocations_have_distinct_scratch",

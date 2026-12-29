@@ -462,8 +462,9 @@ offline tests and the "Available today" lists are updated.
   optimality.
   A standalone radial Fourier verifier checks strict positivity at the origin
   and half-line signs for bounded rational Laguerre coefficients in dimensions
-  4, 8 and 24. Root isolation can be inconclusive when the subdivision budget
-  is exhausted. The verifier supplies no density score or registered benchmark.
+  4, 8 and 24. Root isolation can be inconclusive when it reaches the
+  subdivision budget or the bit limit for Sturm remainder arithmetic.
+  The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
 - Available today: a standalone online bin-covering helper simulates causal

@@ -1,4 +1,5 @@
 from dataclasses import FrozenInstanceError
+import json
 
 import pytest
 import numpy as np
@@ -8,6 +9,7 @@ from libreevolve.core.staleness_policy import (
     StalenessAction,
     StalenessPolicy,
     decide_staleness,
+    offline_staleness_report,
 )
 
 
@@ -111,6 +113,71 @@ def test_reverse_completions_are_deterministic_and_countable():
         assert sum(d.action is StalenessAction.DROP for d in decisions) == actions.count(StalenessAction.DROP)
         assert decisions == [decide_staleness(base, current, policy) for current in completions]
     assert base == ArchiveSnapshot(0, 1.0)
+
+
+def test_offline_report_uses_each_dispatch_completion_pair():
+    pairs = [
+        (ArchiveSnapshot(2, 1.0), ArchiveSnapshot(3, 2.0)),
+        (ArchiveSnapshot(0, 2.0), ArchiveSnapshot(3, 2.0)),
+        (ArchiveSnapshot(3, None), ArchiveSnapshot(3, 2.0)),
+    ]
+    expected_rows = [
+        {
+            "base_archive_epoch": 2,
+            "base_best_fitness": 1.0,
+            "completion_epoch": 3,
+            "staleness_lag": 1,
+            "dominated": True,
+            "action": "request_fresh",
+        },
+        {
+            "base_archive_epoch": 0,
+            "base_best_fitness": 2.0,
+            "completion_epoch": 3,
+            "staleness_lag": 3,
+            "dominated": False,
+            "action": "admit",
+        },
+        {
+            "base_archive_epoch": 3,
+            "base_best_fitness": None,
+            "completion_epoch": 3,
+            "staleness_lag": 0,
+            "dominated": None,
+            "action": "admit",
+        },
+    ]
+
+    report = offline_staleness_report(pairs, StalenessPolicy.REBASE_IF_DOMINATED)
+
+    assert report == {
+        "rows": expected_rows,
+        "totals_by_action": {"admit": 2, "drop": 0, "request_fresh": 1},
+    }
+    assert json.loads(json.dumps(report, allow_nan=False)) == report
+    assert offline_staleness_report(pairs, StalenessPolicy.DROP_STALE)[
+        "totals_by_action"
+    ] == {"admit": 1, "drop": 2, "request_fresh": 0}
+    assert offline_staleness_report(pairs, StalenessPolicy.ADMIT_ALWAYS)[
+        "totals_by_action"
+    ] == {"admit": 3, "drop": 0, "request_fresh": 0}
+
+
+def test_offline_report_empty_input_has_zero_totals():
+    assert offline_staleness_report([], StalenessPolicy.ADMIT_ALWAYS) == {
+        "rows": [],
+        "totals_by_action": {"admit": 0, "drop": 0, "request_fresh": 0},
+    }
+
+
+def test_offline_report_rejects_invalid_policy_and_backward_epoch():
+    with pytest.raises(ValueError):
+        offline_staleness_report([], "unknown")
+    with pytest.raises(ValueError):
+        offline_staleness_report(
+            [(ArchiveSnapshot(2, 1.0), ArchiveSnapshot(1, 2.0))],
+            StalenessPolicy.ADMIT_ALWAYS,
+        )
 
 
 @pytest.mark.parametrize("epoch", [-1, True, 1.5, '1', None])

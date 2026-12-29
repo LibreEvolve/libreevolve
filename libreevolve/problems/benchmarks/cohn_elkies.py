@@ -11,6 +11,7 @@ from fractions import Fraction
 
 Polynomial = tuple[Fraction, ...]
 Rational = int | Fraction
+_MAX_STURM_BITS = 8192
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,10 @@ class SignVerification:
 
     status: str
     reason: str
+
+
+class _SturmBudgetExhausted(Exception):
+    """A rational used in a Sturm remainder exceeded the bit budget."""
 
 
 def _trim(p: Sequence[Fraction]) -> Polynomial:
@@ -32,13 +37,26 @@ def _derivative(p: Polynomial) -> Polynomial:
     return _trim([i * p[i] for i in range(1, len(p))] or [Fraction(0)])
 
 
+def _check_sturm_bits(value: Fraction) -> Fraction:
+    if (value.numerator.bit_length() > _MAX_STURM_BITS
+            or value.denominator.bit_length() > _MAX_STURM_BITS):
+        raise _SturmBudgetExhausted
+    return value
+
+
 def _remainder(p: Polynomial, q: Polynomial) -> Polynomial:
+    # Check inputs and each result so every Fraction operation has bounded
+    # operands, even when a later subtraction would cancel an oversized term.
+    for coefficient in (*p, *q):
+        _check_sturm_bits(coefficient)
     remainder = list(_trim(p))
     while len(remainder) >= len(q) and any(remainder):
-        factor = remainder[-1] / q[-1]
+        factor = _check_sturm_bits(remainder[-1] / q[-1])
         shift = len(remainder) - len(q)
         for i, value in enumerate(q):
-            remainder[i + shift] -= factor * value
+            term = _check_sturm_bits(factor * value)
+            index = i + shift
+            remainder[index] = _check_sturm_bits(remainder[index] - term)
         remainder = list(_trim(remainder))
     return tuple(remainder)
 
@@ -75,13 +93,16 @@ def _nonnegative_on_halfline(
     p = _trim(polynomial)
     if not any(p):
         return "valid"
-    if p[-1] < 0 or _evaluate(p, start) < 0:
+    if p[-1] < 0 or _side_sign(p, start, 1) < 0:
         return "invalid"
     if len(p) == 1:
         return "valid"
     sturm = [p, _derivative(p)]
     while any(sturm[-1]):
-        remainder = _remainder(sturm[-2], sturm[-1])
+        try:
+            remainder = _remainder(sturm[-2], sturm[-1])
+        except _SturmBudgetExhausted:
+            return "inconclusive"
         if not any(remainder):
             break
         sturm.append(tuple(-v for v in remainder))
@@ -153,7 +174,10 @@ def verify_signs(
 
     Coefficients and cutoff must be exact bounded ints or Fractions; at most
     33 coefficients are accepted. The cutoff is x = 2*pi*r0**2. Subdivision
-    is bounded independently for each polynomial; exhaustion is inconclusive.
+    is bounded independently for each polynomial. Each reduced numerator and
+    denominator used in Sturm remainder arithmetic, including intermediate
+    terms, is limited to 8192 bits. Exhaustion is inconclusive unless a sign
+    violation is established.
     """
     if type(dimension) is not int or dimension not in (4, 8, 24):
         return SignVerification("invalid", "unsupported dimension")
@@ -174,12 +198,12 @@ def verify_signs(
     normal, fourier = _laguerre_factors(normalized, dimension)
     if normal[0] <= 0 or fourier[0] <= 0:
         return SignVerification("invalid", "both values at the origin must be positive")
-    results = (
-        _nonnegative_on_halfline(tuple(-c for c in normal), start, max_intervals),
-        _nonnegative_on_halfline(fourier, Fraction(0), max_intervals),
-    )
-    if "invalid" in results:
-        return SignVerification("invalid", "a required polynomial sign fails")
-    if "inconclusive" in results:
+    inconclusive = False
+    for polynomial, left in ((tuple(-c for c in normal), start), (fourier, Fraction(0))):
+        status = _nonnegative_on_halfline(polynomial, left, max_intervals)
+        if status == "invalid":
+            return SignVerification("invalid", "a required polynomial sign fails")
+        inconclusive = inconclusive or status == "inconclusive"
+    if inconclusive:
         return SignVerification("inconclusive", "root isolation budget exhausted")
     return SignVerification("valid", "both half-line signs certified")

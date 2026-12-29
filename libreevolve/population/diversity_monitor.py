@@ -25,8 +25,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations, islice
 import math
+import random
 import re
-from typing import Iterable
+from typing import Iterable, Mapping
 
 
 Cell = tuple[int, ...]
@@ -47,6 +48,28 @@ class DiversityObservation:
     metrics: DiversityMetrics
     rescue_active: bool
     warning: str | None
+
+
+def _rescue_cell(
+    observation: DiversityObservation,
+    prior_visits: Mapping[Cell, int],
+    rng: random.Random,
+) -> Cell | None:
+    """Choose a least-visited eligible cell during an active rescue window."""
+    entries = tuple(prior_visits.items())
+    for cell, count in entries:
+        if not isinstance(cell, tuple) or not all(
+            isinstance(axis, int) and not isinstance(axis, bool) for axis in cell
+        ):
+            raise ValueError("cell coordinates must be tuples of integers")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError("prior visit counts must be nonnegative integers")
+    if not observation.rescue_active or not entries:
+        return None
+
+    least_visits = min(count for _, count in entries)
+    candidates = sorted(cell for cell, count in entries if count == least_visits)
+    return rng.choice(candidates)
 
 
 def _positive_int(value: int, name: str) -> None:

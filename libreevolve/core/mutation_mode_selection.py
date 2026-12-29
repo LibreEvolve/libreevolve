@@ -1,6 +1,6 @@
 """Per-proposal mutation-mode selection, including ``mutation_mode: adaptive``.
 
-A run-wide ``diff`` or ``full`` mode is passed through unchanged.  ``adaptive``
+Run-wide edit modes, including ``ast_evolve_block_diff``, pass through. ``adaptive``
 chooses per parent: an explicit ``adaptive_mutation_task_preference`` wins;
 otherwise a short single-file workspace (within the configured char/file/
 EVOLVE-block limits) gets a full rewrite and anything larger gets
@@ -17,11 +17,12 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Protocol
 
-from libreevolve.core.candidate import CandidateWorkspace, extract_evolve_blocks
+from libreevolve.core.candidate import MUTATION_MODES, CandidateWorkspace, extract_evolve_blocks
+from libreevolve.core.diff import AST_EVOLVE_BLOCK_DIFF
 
 MUTATION_MODE_SELECTION_SCHEMA = "libreevolve.mutation_mode_selection.v1"
 ADAPTIVE_MUTATION_POLICY_SCHEMA = "libreevolve.adaptive_mutation_mode_policy.v1"
-_EDIT_MODES = frozenset({"diff", "full"})
+_ADAPTIVE_EDIT_MODES = frozenset({"diff", "full"})
 _NON_FORMAT_FAILURES = frozenset({"llm_mutation_failed"})
 
 
@@ -37,7 +38,7 @@ class AdaptiveMutationSettings(Protocol):
 def failure_selected_mutation_mode(failure: Mapping[str, object]) -> object:
     """Return the edit mode a persisted failure record was generated with."""
     selection = failure.get("mutation_mode_selection")
-    if isinstance(selection, Mapping) and selection.get("selected_mode") in _EDIT_MODES:
+    if isinstance(selection, Mapping) and selection.get("selected_mode") in MUTATION_MODES:
         return selection.get("selected_mode")
     return failure.get("mutation_mode")
 
@@ -48,18 +49,21 @@ def select_mutation_mode(
     parent_id: str,
     recent_failures: Sequence[Mapping[str, object]],
 ) -> tuple[str, dict]:
-    """Return ``(edit_mode, selection_record)``; ``edit_mode`` is diff or full."""
+    """Return the effective edit mode and a replayable selection record."""
     configured = settings.mutation_mode
     if configured != "adaptive":
-        if configured not in _EDIT_MODES:
+        if configured not in MUTATION_MODES:
             raise ValueError(f"unsupported mutation_mode {configured!r}")
-        return configured, {
+        record = {
             "schema": MUTATION_MODE_SELECTION_SCHEMA,
             "configured_mode": configured,
             "selected_mode": configured,
             "effective_mode": configured,
             "selection_reason": "configured_run_wide_mode",
         }
+        if configured == AST_EVOLVE_BLOCK_DIFF:
+            record["operator_family"] = AST_EVOLVE_BLOCK_DIFF
+        return configured, record
 
     text_char_count = sum(len(content) for content in workspace.files.values())
     evolve_block_count = sum(
@@ -79,7 +83,7 @@ def select_mutation_mode(
         and evolve_block_count <= settings.adaptive_mutation_full_max_evolve_blocks
     )
     preference = settings.adaptive_mutation_task_preference
-    if preference in _EDIT_MODES:
+    if preference in _ADAPTIVE_EDIT_MODES:
         selected, reason = preference, "explicit_task_preference"
     elif full_shape_eligible:
         selected, reason = "full", "short_single_workspace_full_rewrite"

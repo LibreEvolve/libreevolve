@@ -327,6 +327,15 @@ offline tests and the "Available today" lists are updated.
 - Available today: SEARCH/REPLACE diff and full-rewrite mutation modes over
   `EVOLVE-BLOCK` regions, with strict parsing (`core/diff.py`,
   `core/string_edit_parser.py`, `core/candidate.py`).
+- Available today (#667): opt in with `mutation_mode: ast_evolve_block_diff`.
+  Wrap SEARCH/REPLACE hunks in one `<<<BLOCK name` / `>>>BLOCK` section
+  per existing `.py` file (`block_0` for the first unnamed region). Each
+  SEARCH must match exactly once in the target, counting overlapping matches.
+  Before and after the edit, the target must contain only complete Python
+  statements in one suite, comments and whitespace. The surrounding AST and
+  fixed text must stay unchanged. AST rejections record source, line and node
+  type when available in `mutation_mode_selection`. No topology edits or
+  fallback to unrestricted diff; this is a structural check, not runtime validation.
 - Available today (operator only, not yet wired into the loop): a
   CodeEvolve-style semantic crossover operator (`core/mutation_operators.py`,
   `crossover_probability`, default 0.0) that picks a seeded, distant second

@@ -72,6 +72,7 @@ _INSTALLED_PACKAGE_WHEEL_MAX_TAGS = 50
 _INSTALLED_PACKAGE_SOURCE_MAX_CHARS = 100_000
 _INSTALLED_PACKAGE_DIRECT_URL_MAX_KEYS = 50
 _NUMERICAL_RUNTIME_CONFIG_MAX_CHARS = 4_000
+_PYTHON_COMPILER_MAX_CHARS = 240
 _PIP_FREEZE_TIMEOUT_SECONDS = 10.0
 _PIP_FREEZE_MAX_LINES = 5_000
 _PIP_FREEZE_MAX_LINE_CHARS = 1_000
@@ -201,11 +202,26 @@ def runtime_environment_provenance(project_root: Path | None = None) -> dict:
     llm_provider_sdks = _llm_provider_sdk_provenance()
     accelerator_runtime = _accelerator_runtime_provenance()
 
+    try:
+        python_compiler = platform.python_compiler()
+    except Exception:
+        python_compiler = "unavailable"
+    else:
+        if not isinstance(python_compiler, str) or not python_compiler.strip():
+            python_compiler = "unavailable"
+        else:
+            normalized_compiler = unicodedata.normalize("NFC", python_compiler.strip())
+            escaped_compiler = _escape_unsafe_display_chars(normalized_compiler)
+            python_compiler = _truncate_python_compiler(
+                redact_sensitive_text(escaped_compiler)
+            )
+
     return {
         "python": {
             "version": platform.python_version(),
             "implementation": platform.python_implementation(),
             "version_info": list(sys.version_info[:5]),
+            "compiler": python_compiler,
         },
         "platform": {
             "system": platform.system(),
@@ -235,6 +251,13 @@ def runtime_environment_provenance(project_root: Path | None = None) -> dict:
         "llm_provider_sdks": llm_provider_sdks,
         "accelerator_runtime": accelerator_runtime,
     }
+
+
+def _truncate_python_compiler(value: str) -> str:
+    if len(value) <= _PYTHON_COMPILER_MAX_CHARS:
+        return value
+    suffix = "...<truncated>"
+    return value[: _PYTHON_COMPILER_MAX_CHARS - len(suffix)] + suffix
 
 
 def _package_pyproject_record(path: Path, root: Path) -> dict:

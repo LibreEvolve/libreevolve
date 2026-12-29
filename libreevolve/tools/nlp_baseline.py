@@ -1,7 +1,7 @@
 """Offline, elapsed-time-bounded circle-packing comparator.
 
-``run_circle_packing`` returns JSON-compatible run rows keyed by arm and seed,
-using the ablation runner's ``best_public_score`` convention. Each start is a
+``run_circle_packing`` returns JSON-compatible run rows keyed by arm and seed;
+its ``best_public_score`` is the raw sum of radii. Each start is a
 seeded perturbation of the bundled 26-circle seed after the first start. The elapsed budget
 covers all starts and verification after the solver imports; it is cooperative,
 not a hard process timeout. A native solver call or verification can overrun it.
@@ -14,10 +14,12 @@ import importlib.util
 import math
 import time
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Callable
 
 from libreevolve.problems.examples.circle_packing import validate
 from libreevolve.problems.examples.circle_packing.initial_programs.seed import solve
+from libreevolve.problems.loader import load_problem
 
 
 class _Deadline(Exception):
@@ -145,6 +147,8 @@ def _compare_matched_budget_circle_packing(comparison_rows: Sequence[Mapping]) -
     use the ablation runner's ``elapsed_sec`` field. Elapsed-time matching is
     cooperative and does not guarantee equal actual runtime. A missing
     incumbent is represented by a null score and yields a null difference.
+    Both paired scores use normalized runner fitness; the standalone solver
+    report retains its raw sum of radii.
     """
     if (not isinstance(comparison_rows, Sequence)
             or isinstance(comparison_rows, (str, bytes, bytearray))
@@ -182,11 +186,14 @@ def _compare_matched_budget_circle_packing(comparison_rows: Sequence[Mapping]) -
         seeds.add(seed)
         validated.append((seed, float(elapsed), float(score) if score is not None else None))
 
+    problem = load_problem(Path(validate.__file__).parent)
     paired_rows = []
     for seed, requested_budget, comparison_score in sorted(validated):
         report = run_circle_packing(seed=seed, budget_seconds=requested_budget, max_starts=1)
         baseline = report['runs'][0]
         baseline_score = baseline['best_public_score']
+        if baseline_score is not None:
+            baseline_score = problem.normalize_metric('sum_radii', baseline_score)
         difference = (comparison_score - baseline_score
                       if comparison_score is not None and baseline_score is not None else None)
         paired_rows.append({

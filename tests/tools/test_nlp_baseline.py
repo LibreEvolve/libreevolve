@@ -257,22 +257,22 @@ def test_matched_budget_comparator_pairs_sorted_seeds_and_keeps_missing_incumben
     monkeypatch.setattr(baseline, 'run_circle_packing', fake_run)
     rows = baseline._compare_matched_budget_circle_packing([
         {'arm': 'synthetic', 'seed': 9, 'status': 'completed',
-         'best_public_score': 1.9, 'elapsed_sec': 3.5},
+         'best_public_score': 1.9 / 3, 'elapsed_sec': 3.5},
         {'arm': 'synthetic', 'seed': 2, 'status': 'completed',
-         'best_public_score': 2.25, 'elapsed_sec': 1.25},
+         'best_public_score': 2.25 / 3, 'elapsed_sec': 1.25},
     ])
 
     assert calls == [(2, 1.25, 1), (9, 3.5, 1)]
     assert rows[0] == {
         'arm': 'synthetic', 'seed': 2, 'requested_budget_seconds': 1.25,
         'actual_solver_seconds': 0.8, 'status': 'completed',
-        'comparison_public_score': 2.25, 'baseline_public_score': 2.0,
-        'comparison_minus_baseline': pytest.approx(0.25),
+        'comparison_public_score': 2.25 / 3, 'baseline_public_score': pytest.approx(2.0 / 3),
+        'comparison_minus_baseline': pytest.approx(0.25 / 3),
     }
     assert rows[1] == {
         'arm': 'synthetic', 'seed': 9, 'requested_budget_seconds': 3.5,
         'actual_solver_seconds': 1.7, 'status': 'budget_exhausted',
-        'comparison_public_score': 1.9, 'baseline_public_score': None,
+        'comparison_public_score': 1.9 / 3, 'baseline_public_score': None,
         'comparison_minus_baseline': None,
     }
 
@@ -309,8 +309,21 @@ def test_matched_budget_comparator_keeps_missing_comparison_incumbent(monkeypatc
 
     assert calls == [{'seed': 1, 'budget_seconds': 1.0, 'max_starts': 1}]
     assert rows[0]['comparison_public_score'] is None
-    assert rows[0]['baseline_public_score'] == baseline_score
+    assert rows[0]['baseline_public_score'] == (pytest.approx(baseline_score / 3)
+                                                 if baseline_score is not None else None)
     assert rows[0]['comparison_minus_baseline'] is None
+
+
+def test_matched_budget_comparator_equal_raw_packing_scores_tie(monkeypatch):
+    monkeypatch.setattr(baseline, 'run_circle_packing', lambda **kwargs: {'runs': [{
+        'elapsed_seconds': 0.5, 'status': 'completed', 'best_public_score': 2.08,
+    }]})
+    row, = baseline._compare_matched_budget_circle_packing([{
+        'arm': 'synthetic', 'seed': 1, 'status': 'completed',
+        'best_public_score': 2.08 / 3, 'elapsed_sec': 1.0,
+    }])
+    assert row['baseline_public_score'] == pytest.approx(2.08 / 3)
+    assert row['comparison_minus_baseline'] == pytest.approx(0.0)
 
 
 def test_matched_budget_comparator_rejects_missing_score_field(monkeypatch):

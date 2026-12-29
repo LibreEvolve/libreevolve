@@ -117,6 +117,22 @@ offline tests and the "Available today" lists are updated.
   reports insufficient evidence separately from pruning. Callers must establish
   data provenance; the pool is not connected to the runtime or a model.
 
+- Available today (engineering preview): `core/curriculum.py` runs sequential
+  `best_program` searches with `run_curriculum(problem, phases, base_run_dir,
+  base_config=...)`. Each `CurriculumPhaseSpec` overrides the same base `Config`
+  (default `Config()`), with independent limits and a fresh run directory.
+  Each phase gets a fresh `run_id` unless the phase supplies its own. Duplicate
+  IDs are rejected before execution. `curriculum_manifest.json` pairs each
+  verified `run_id` with `best_program_id` so an unchanged winner can be traced
+  to separate evaluations.
+  The runner checks the winner's validator binding and workspace bytes, then
+  re-evaluates that workspace as the next phase's sole seed under strict seed
+  validation. It does not carry over scores, prompts or archive state.
+  `curriculum_manifest.json` links verified phases and records training fitness
+  deltas and summed local budget counters, not a shared cap or billing estimate.
+  A partial manifest covers only the verified prefix. Offline tests use a fake
+  LLM and a local validator. `top_k_archive` and `best_construction` are planned;
+  `prepare_curriculum` accepts those modes but the runner rejects them up front.
 - Available today: `core/exploration_schedule.py` provides standalone,
   deterministic constant, linear decay, cosine annealing and plateau boost
   exploration policies with offline tests. The loop and run artifacts do not

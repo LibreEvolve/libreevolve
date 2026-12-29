@@ -7,8 +7,9 @@ propagate. This helper does not assign islands or decide evaluator validity.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, Mapping
 
 from libreevolve.core.candidate import (
     MUTATION_MODES,
@@ -17,6 +18,11 @@ from libreevolve.core.candidate import (
     workspace_tree_sha256,
 )
 from libreevolve.core.evaluation_operation import canonical_workspace_sha256
+from libreevolve.core.seed_policy import (
+    SEED_INDEX_MODULO,
+    SeedInitializationPlan,
+    build_seed_initialization_plan,
+)
 
 
 @dataclass(frozen=True)
@@ -43,6 +49,43 @@ class SeedExpansionResult:
     attempts: int
     rejections: dict[str, int]
     stop_reason: Literal["batch_full", "attempt_limit", "budget_exhausted"]
+
+
+def _prepare_expanded_seed_initialization(
+    original: CandidateWorkspace,
+    source_metadata: Mapping[str, object],
+    expansion: SeedExpansionResult,
+    island_count: int,
+    topology: str,
+) -> tuple[list[CandidateWorkspace], list[dict[str, object]], SeedInitializationPlan]:
+    """Align an unchanged original and accepted variants with a modulo island plan."""
+    if canonical_workspace_sha256(original) != expansion.seed_digest:
+        raise ValueError("original workspace does not match expansion result seed digest")
+
+    workspaces = [CandidateWorkspace.from_dict(original.to_dict())]
+    workspaces.extend(
+        CandidateWorkspace.from_dict(variant.workspace.to_dict())
+        for variant in expansion.variants
+    )
+    original_source = deepcopy(dict(source_metadata))
+    sources = [original_source]
+    for variant in expansion.variants:
+        variant_source = deepcopy(dict(source_metadata))
+        variant_source["seed_idea_origin"] = variant.seed_idea_origin
+        variant_source["seed_contribution_roles"] = deepcopy(
+            variant.seed_contribution_roles
+        )
+        sources.append(variant_source)
+
+    original_origin = source_metadata.get("seed_idea_origin", "simple_baseline")
+    plan = build_seed_initialization_plan(
+        seed_count=len(workspaces),
+        n_islands=island_count,
+        topology=topology,
+        assignment=SEED_INDEX_MODULO,
+        origins=[original_origin, *[variant.seed_idea_origin for variant in expansion.variants]],
+    )
+    return workspaces, sources, plan
 
 
 def _content_key(workspace: CandidateWorkspace) -> tuple[str, str]:

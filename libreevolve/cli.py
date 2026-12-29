@@ -1,11 +1,16 @@
 from __future__ import annotations
 import dataclasses, hashlib, json
+import signal
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from types import FrameType
 import click
 from libreevolve.core.best_artifacts import writes_best_py
 from libreevolve.cli_config_options import config_profile_options
 from libreevolve.core.jsonl import StrictJsonlError, load_strict_json_object
-from libreevolve.core.loop import evolve
+from libreevolve.core.loop import RunCancelledError, evolve, run_cancel_signal
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core import run_inspection as _run_inspection
 from libreevolve.core.run_inspection import RunInspectionError
@@ -200,6 +205,42 @@ def _load_cli_plugins(prepared: _PreparedRun):
     return load_plugins(prepared.plugin_specs, run_dir=prepared.run_dir)
 
 
+@contextmanager
+def _run_signals() -> Iterator[None]:
+    """Defer interruption to the controller, including during artifact writes."""
+    if threading.current_thread() is not threading.main_thread():
+        # Embedded CLI invocations cannot install process signal handlers.
+        yield
+        return
+
+    pending: int | None = None
+
+    def request_cancel(signum: int, _frame: FrameType | None) -> None:
+        nonlocal pending
+        if pending is None:
+            pending = signum
+
+    token = run_cancel_signal.set(lambda: pending)
+    previous = {}
+    try:
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            # A native handler (reported as None) cannot be restored by Python.
+            if signal.getsignal(signum) is not None:
+                previous[signum] = signal.signal(signum, request_cancel)
+        try:
+            yield
+        except BaseException as failure:
+            if pending is not None and not isinstance(failure, RunCancelledError):
+                cancelled = RunCancelledError(pending)
+                cancelled.add_note(f"Setup or controller failed: {type(failure).__name__}")
+                raise cancelled from failure
+            raise
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        run_cancel_signal.reset(token)
+
+
 def _execute_evolve(prepared: _PreparedRun, *, progress: bool, **evolve_kwargs):
     """Run ``evolve`` with cancellation, failure and export handling shared by
     ``run`` and ``resume``. Returns the best program."""
@@ -212,17 +253,19 @@ def _execute_evolve(prepared: _PreparedRun, *, progress: bool, **evolve_kwargs):
 
     run_dir = prepared.run_dir
     try:
-        with observe_progress(run_dir, progress):
+        # Only evolve polls for cancellation; restore handlers before progress joins.
+        with observe_progress(run_dir, progress), _run_signals():
             # Pass only non-default options, so a plain run calls
             # evolve(problem, config) exactly as before #254.
             best = evolve(prepared.problem, prepared.config, **{
                 key: value for key, value in evolve_kwargs.items()
                 if value is not None and value is not False
             })
-    except KeyboardInterrupt:
-        click.echo(f"Cancelled. Inspect saved state in {run_dir}; "
+    except KeyboardInterrupt as exc:
+        click.echo(f"Cancelled. Any available state may be in {run_dir}; "
                    "the latest work may be incomplete.", err=True)
-        raise click.exceptions.Exit(130)
+        signum = exc.signum if isinstance(exc, RunCancelledError) else signal.SIGINT
+        raise click.exceptions.Exit(128 + signum) from exc
     except Exception as exc:
         message = redact_sensitive_text(str(exc))[:1000]
         raise click.ClickException(

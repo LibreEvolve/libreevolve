@@ -9,11 +9,13 @@ on the main thread in submission order.
 """
 from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 import copy
 import hashlib
 import json
 import math
 import random
+import signal
 import stat as stat_module
 import unicodedata
 from pathlib import Path
@@ -538,6 +540,21 @@ def _apply_explicit_context_retention_to_prompt(
     return retained_prompt
 
 
+# Only CLI runs install a signal source. Embedded callers keep their own
+# handlers, and concurrent controllers do not share cancellation state.
+run_cancel_signal: ContextVar[Callable[[], int | None]] = ContextVar(
+    "run_cancel_signal", default=lambda: None
+)
+
+
+class RunCancelledError(KeyboardInterrupt):
+    """A termination request observed at a safe controller boundary."""
+
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
+        super().__init__(f"Run cancelled by {signal.Signals(signum).name}")
+
+
 def evolve(
     problem: Problem,
     config: Config,
@@ -592,6 +609,7 @@ def evolve(
     value when larger (never summing), carries the prior runtime forward, and
     records ``runtime.runtime_restore``. Without it nothing changes.
     """
+    pending_signal = run_cancel_signal.get()
     config.validate()
     if runtime_restore is not None:
         if not isinstance(runtime_restore, RuntimeRestorePlan):
@@ -702,6 +720,7 @@ def evolve(
     validator_boundary_validation: dict | None = None
     lookahead: CrossGenerationLookahead | None = None
     controller_telemetry: dict | None = None
+    settle_cancelled_work = None
 
     try:
         evaluator = CascadeEvaluator(
@@ -818,7 +837,7 @@ def evolve(
             seed_entries if resume_from is None else ()
         ):
             phase = "seed_evaluation"
-            if budget.check_before_evaluation():
+            if pending_signal() is not None or budget.check_before_evaluation():
                 break
             seed_source = seed_plan.source_record(seed_index, seed_source)
             seed_candidate_id = _deterministic_seed_candidate_id(
@@ -1343,6 +1362,66 @@ def evolve(
                     )
                 _admit_prepared_candidate(prepared, result, capture)
 
+        def _write_checkpoint(generations: int) -> None:
+            assert checkpoint_recorder is not None
+            checkpoint_recorder.write(
+                generations_completed=generations,
+                rng=run_rng,
+                budget=budget,
+                scheduler_state=_llm_scheduler_state(llm),
+            )
+
+        # Resume cannot replay unfinished seeds, even if a budget stop takes
+        # the controller all the way to final export before cancellation.
+        seeds_complete = len(seed_validations) == len(seed_entries)
+
+        def settle_cancelled_work(cancelled: BaseException) -> bool:
+            """Settle ordered work despite individual failures, without looping on a stuck head."""
+            clean = True
+            if lookahead is not None:
+                while lookahead.pending_count:
+                    before = lookahead.pending_count
+                    try:
+                        _admit_lookahead_items(lookahead.drain_all())
+                    except BaseException as failure:
+                        clean = False
+                        _note_abort_finalization_failure(cancelled, failure)
+                        if lookahead.pending_count >= before:
+                            break
+            if evaluation_window is not None:
+                while evaluation_window.pending_count:
+                    before = evaluation_window.pending_count
+                    try:
+                        _drain_evaluation_window()
+                    except BaseException as failure:
+                        clean = False
+                        _note_abort_finalization_failure(cancelled, failure)
+                        if evaluation_window.pending_count >= before:
+                            break
+            return clean
+
+        def _check_cancelled(boundary: int | None = None) -> None:
+            signum = pending_signal()
+            if signum is None:
+                return
+            cancelled = RunCancelledError(signum)
+            clean = settle_cancelled_work(cancelled)
+            try:
+                # Never checkpoint a partial or failed generation.
+                if (
+                    clean
+                    and seeds_complete
+                    and boundary is not None
+                    and checkpoint_recorder is not None
+                    and checkpoint_recorder.record["last_generations_completed"] != boundary
+                ):
+                    _write_checkpoint(boundary)
+            except BaseException as failure:
+                _note_abort_finalization_failure(cancelled, failure)
+            raise cancelled
+
+        if not seeds_complete:
+            _check_cancelled()
         lookahead_window = effective_generation_window(config)
         if lookahead_window > 1:
             lookahead = CrossGenerationLookahead(
@@ -1377,10 +1456,12 @@ def evolve(
             0 if resume_from is None else resume_from.start_step,
             config.max_generations * proposal_count,
         ):
-            if budget.stop_reason is not None:
-                break
             gen = proposal_loop_index // proposal_count
             proposal_index = proposal_loop_index % proposal_count
+            boundary = gen if proposal_index == 0 else None
+            _check_cancelled(boundary)
+            if budget.stop_reason is not None:
+                break
             candidate_generation = gen + 1
             if lookahead is not None:
                 if proposal_index == 0:
@@ -1402,16 +1483,13 @@ def evolve(
                 # generation samples parents, and work in flight never
                 # overshoots max_evaluations.
                 _drain_evaluation_window()
+            _check_cancelled(boundary)
             if checkpoint_recorder is not None and proposal_index == 0:
                 # Every earlier step is admitted here, before this generation
                 # draws from the run RNG.
                 phase = f"generation:{gen}:controller_checkpoint"
-                checkpoint_recorder.write(
-                    generations_completed=gen,
-                    rng=run_rng,
-                    budget=budget,
-                    scheduler_state=_llm_scheduler_state(llm),
-                )
+                _write_checkpoint(gen)
+                _check_cancelled()
             phase = f"generation:{gen}:budget_check"
             if proposal_index == 0 and budget.check_before_generation():
                 break
@@ -1419,6 +1497,7 @@ def evolve(
                 break
             if budget.check_before_llm_call(role="mutation"):
                 break
+            boundary = None  # From the first RNG draw until the next full barrier.
             phase = f"generation:{gen}:parent_selection"
             if config.parent_selection_strategy == "mixed":
                 strategy = "explore" if run_rng.random() < config.explore_ratio else "exploit"
@@ -1447,6 +1526,7 @@ def evolve(
                         llm = build_llm(config)
                         _attach_llm_call_logger(llm, db)
                     meta_llm = llm
+                    _check_cancelled()
                     try:
                         meta_prompt_controller.run(
                             gen,
@@ -1648,12 +1728,15 @@ def evolve(
                 _attach_llm_call_logger(llm, db)
             candidate_llm_call_start = _llm_call_count(llm)
             phase = f"generation:{gen}:llm_mutation"
+            _check_cancelled()
             if checkpoint_recorder is not None:
                 checkpoint_recorder.intents.record_llm_request(
                     step=proposal_loop_index,
                     role="mutation",
                     reserved_calls=_reserved_llm_request_calls(llm, budget),
                 )
+                # Cancellation during persistence leaves the intent reserved for resume.
+                _check_cancelled()
             try:
                 diff, backend_idx = _generate_with_budget(
                     llm,
@@ -1869,6 +1952,7 @@ def evolve(
                 prompt_guard_record=prompt_guard_record,
                 novelty_verdict=novelty_verdict,
             )
+            _check_cancelled()
             if lookahead is not None:
                 phase = f"generation:{gen}:lookahead_submit"
                 begun = _begin_prepared_candidate_evaluation(
@@ -1934,7 +2018,11 @@ def evolve(
                 metric_specs=problem.metrics,
             )
             _admit_prepared_candidate(prepared, result, capture)
+        else:
+            # No next iteration will publish the last generation's checkpoint.
+            boundary = config.max_generations
 
+        _check_cancelled(boundary)
         if lookahead is not None:
             _admit_lookahead_items(lookahead.drain_all())
             lookahead.close()
@@ -1944,6 +2032,7 @@ def evolve(
             phase = "async_evaluation_window_close"
             evaluation_window.close()
             orchestration["async_evaluation_window"] = evaluation_window.snapshot()
+        _check_cancelled(boundary)
         best = None if "initial_program_validity" in orchestration else db.best()
         for plugin in active_plugins:
             phase = "plugin_on_run_end"
@@ -1963,6 +2052,7 @@ def evolve(
                 "Validator boundary artifact validation failed "
                 f"({issue['code']} in {location})"
             )
+        _check_cancelled(boundary)
         _write_completed_runtime(
             db,
             config,
@@ -1977,8 +2067,31 @@ def evolve(
             controller_telemetry=controller_telemetry,
             orchestration=orchestration,
         )
+        # A request during export or manifest persistence supersedes completion.
+        _check_cancelled(boundary)
         return best
-    except BaseException as exc:
+    except BaseException as failure:
+        exc = failure
+
+        def observe_cancellation() -> bool:
+            nonlocal exc
+            signum = pending_signal()
+            if signum is None or isinstance(exc, RunCancelledError):
+                return False
+            cancelled = RunCancelledError(signum)
+            _note_abort_finalization_failure(cancelled, exc)
+            for note in getattr(exc, "__notes__", ()):
+                cancelled.add_note(note)
+            exc = cancelled
+            return True
+
+        observe_cancellation()
+        # A signal may arrive while a worker is still running. Keep submitted
+        # results collectable until they have been settled, even if the first
+        # failure preceded the signal. Never checkpoint this failed barrier.
+        if settle_cancelled_work is not None:
+            settle_cancelled_work(exc)
+        observe_cancellation()
         if evaluation_window is not None:
             try:
                 evaluation_window.close(cancel_pending=True)
@@ -2002,24 +2115,32 @@ def evolve(
                 controller_telemetry = lookahead.telemetry()
             except BaseException as telemetry_exc:
                 _note_abort_finalization_failure(exc, telemetry_exc)
-        try:
-            _write_aborted_runtime(
-                db,
-                config,
-                budget,
-                run_dir,
-                phase,
-                exc,
-                validator_boundary_validation=validator_boundary_validation,
-                llm=llm,
-                run_rng=run_rng,
-                rng_resume_status=rng_resume_status,
-                llm_scheduler_resume_status=llm_scheduler_resume_status,
-                controller_telemetry=controller_telemetry,
-                orchestration=orchestration,
-            )
-        except BaseException as finalize_exc:
-            _note_abort_finalization_failure(exc, finalize_exc)
+        observe_cancellation()
+        while True:
+            try:
+                _write_aborted_runtime(
+                    db,
+                    config,
+                    budget,
+                    run_dir,
+                    phase,
+                    exc,
+                    validator_boundary_validation=validator_boundary_validation,
+                    llm=llm,
+                    run_rng=run_rng,
+                    rng_resume_status=rng_resume_status,
+                    llm_scheduler_resume_status=llm_scheduler_resume_status,
+                    controller_telemetry=controller_telemetry,
+                    orchestration=orchestration,
+                )
+            except BaseException as finalize_exc:
+                _note_abort_finalization_failure(exc, finalize_exc)
+            # A signal during export or manifest persistence supersedes the
+            # failure record already written. Rewrite once with its reason.
+            if not observe_cancellation():
+                break
+        if exc is not failure:
+            raise exc from None
         raise
 
 

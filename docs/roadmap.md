@@ -46,14 +46,12 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
+  `consistent_hashing_lb` (bounded shard routing with a standalone synthetic simulator),
   and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
-- `consistent_hashing_lb` is a standalone synthetic simulator for weighted shard
-  routing. It measures p99 load imbalance and key remapping as nodes join or
-  leave. CLI registration and held-out evaluation remain planned.
 - `erdos_szekeres_points`: standalone bounded exact lattice polygon verifier, not a registered benchmark or search task.
 - The `unit_distance_graph` standalone verifier checks approximate finite
   unit-distance graphs with bounded coloring search. Its benchmark registration remains planned.
@@ -425,6 +423,10 @@ offline tests and the "Available today" lists are updated.
   tensor witness records and claims and exports a standalone exact verifier
   bundle. Saved-run witness discovery and CLI integration remain planned.
 
+- Available today: `consistent_hashing_lb` bundles a consistent-ring seed and
+  CLI verification of shard assignments under synthetic Zipf traffic. The
+  simulator enforces node capacity and measures p99 load imbalance and key
+  remapping on joins and departures. Separate held-out traces are for reporting only.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   A bounded standalone Hadamard verifier checks integer signs, exact

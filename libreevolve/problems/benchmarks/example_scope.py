@@ -208,6 +208,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Certify results against the Appendix B target registry before any comparison.",
     ),
     _scope(
+        "consistent_hashing_lb",
+        "toy",
+        "synthetic_zipf_shard_routing",
+        "Simulates weighted shard placement on four or five nodes with fixed synthetic "
+        "traces and hard capacity limits; it does not measure distributed system performance.",
+        "Compare routing baselines on larger clusters and representative workloads.",
+        "Record repeated-seed results and independent held-out evidence.",
+    ),
+    _scope(
         "embedded_evaluate_math",
         "smoke",
         "embedded_entrypoint_fixture",

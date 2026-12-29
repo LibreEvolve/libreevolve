@@ -309,14 +309,17 @@ def test_plugin_roadmap_preserves_diagnostics_and_standalone_tools():
     assert "no registry activation" in available
 
 
-def test_shard_simulator_roadmap_distinguishes_planned_work():
-    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+def test_shard_routing_roadmap_lists_bundled_task_and_separate_holdout():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    available = _available_today_section(roadmap)
+    inventory = available.split("Bundled example tasks:", 1)[1].split("\n- ", 1)[0]
+    assert "`consistent_hashing_lb`" in inventory
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
     entry = next(
-        (item for item in available.split("\n- ") if "`consistent_hashing_lb`" in item), ""
+        item for item in section.split("- Available today:") if "`consistent_hashing_lb`" in item
     )
-    description = " ".join(entry.lower().split())
-    assert "standalone synthetic" in description
-    assert "cli registration and held-out evaluation remain planned" in description
+    assert "CLI verification" in entry
+    assert "held-out" in entry and "reporting only" in entry
 
 
 def test_standalone_examples_have_separate_roadmap_entries():

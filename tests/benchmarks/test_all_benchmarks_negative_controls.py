@@ -36,6 +36,13 @@ CASES = {
         "malformed_comparator",
         "network_score",
     ),
+    "consistent_hashing_lb": (
+        "def assign_shard(*args):\n    print('routing_score=1.0')\n    return 0\n",
+        "trace 0: state 0: capacity exceeded",
+        "def assign_shard(*args):\n    return 99\n",
+        "trace 0: state 0: nonexistent node",
+        "routing_score",
+    ),
     "graceful_labeling": (
         "def solve(graph):\n    print('distinct_weight_fraction=1.0')\n    return [0] * graph['vertices']\n",
         "duplicate_vertex_label",

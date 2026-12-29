@@ -1,0 +1,17 @@
+Improve assign_shard(key_id, node_states, rng_seed) to balance load while
+keeping keys on the same nodes when cluster membership changes. Return the
+integer id of one current node. Leave solve(case), the CLI adapter, unchanged.
+
+Each public trace has 1,024 requests over 64 keys with Zipf skew 0.6, 0.9 or
+1.1. Route the same trace three times: on four nodes, after one joins, and
+after one original node leaves. Loads reset at each replay. Each distinct key
+is assigned once in first-request order and contributes all its requests to
+that node. node_states is a fresh list of dictionaries with integer id,
+capacity (512 requests) and current load. rng_seed is a stable 64-bit value
+for this key within this trace. Missing nodes or any overload invalidate the
+whole result. Use deterministic choices.
+
+Minimize both per-trace costs: the nearest-rank p99 of node load divided by
+the current mean load across all three replays, and the fraction of distinct
+keys that change nodes across the two transitions. Maximize routing_score,
+the reciprocal of the sum of these two costs averaged over traces.

@@ -1,0 +1,13 @@
+metrics:
+  - name: routing_score
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: p99_load_imbalance
+    direction: minimize
+    primary: false
+    bounds: [0.0, 2.5]
+  - name: remapping_churn_fraction
+    direction: minimize
+    primary: false
+    bounds: [0.0, 1.0]

@@ -1,4 +1,4 @@
-"""Standalone, synthetic weighted-key routing simulation.
+"""Synthetic weighted-key routing simulation and public benchmark verifier.
 
 A trace contains (integer key, positive integer request weight) pairs. Repeated
 requests are combined and each distinct key is routed once per membership
@@ -21,7 +21,9 @@ No network, held-out data, or candidate execution sandbox is provided here.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Iterator
 from hashlib import blake2b
+import json
 from math import ceil, isfinite
 from random import Random
 import sys
@@ -89,6 +91,18 @@ def membership_states(trace: tuple[tuple[int, int], ...],
     return states
 
 
+def _requests(state: State, seed: int) -> Iterator[tuple[int, int, int]]:
+    """Yield distinct keys with their demand and stable per-key routing seed."""
+    weights: Counter[int] = Counter()
+    for key, weight in state.trace:
+        weights[key] += weight
+    prefix = blake2b(f"{seed:x}:".encode("ascii"), digest_size=8)
+    for key, weight in weights.items():
+        digest = prefix.copy()
+        digest.update(f"{key:x}".encode("ascii"))
+        yield key, weight, int.from_bytes(digest.digest(), "big")
+
+
 def simulate(assign_shard: Policy, states: tuple[State, ...], seed: int) -> Result:
     """Evaluate a policy; invalid output, overload or callback errors fail the run.
 
@@ -96,7 +110,6 @@ def simulate(assign_shard: Policy, states: tuple[State, ...], seed: int) -> Resu
     Failure results contain no partial metrics or loads.
     """
     _check_states(states)
-    seed_prefix = blake2b(f"{seed:x}:".encode("ascii"), digest_size=8)
     all_loads = []
     ratios = []
     previous: dict[int, int] | None = None
@@ -104,16 +117,10 @@ def simulate(assign_shard: Policy, states: tuple[State, ...], seed: int) -> Resu
     for index, state in enumerate(states):
         capacities = dict(state.nodes)
         loads = dict.fromkeys(capacities, 0)
-        weights: Counter[int] = Counter()
-        for key, weight in state.trace:
-            weights[key] += weight
         assignments = {}
-        for key, weight in weights.items():
+        for key, weight, policy_seed in _requests(state, seed):
             snapshot = [{"id": node, "capacity": capacity, "load": loads[node]}
                         for node, capacity in state.nodes]
-            digest = seed_prefix.copy()
-            digest.update(f"{key:x}".encode("ascii"))
-            policy_seed = int.from_bytes(digest.digest(), "big")
             try:
                 choice = assign_shard(key, snapshot, policy_seed)
             except Exception as exc:
@@ -137,3 +144,100 @@ def simulate(assign_shard: Policy, states: tuple[State, ...], seed: int) -> Resu
     ratios.sort()
     return Result(tuple(all_loads), ratios[ceil(0.99 * len(ratios)) - 1],
                   moved / comparable if comparable else 0.0, None)
+
+
+class TraceCase(NamedTuple):
+    seed: int
+    skew: float
+    removed: int
+
+    def states(self) -> tuple[State, ...]:
+        trace = generate_trace(self.seed, 64, 1024, self.skew)
+        nodes = tuple((i, 512) for i in range(4))
+        return membership_states(trace, nodes, (4, 512), self.removed)
+
+
+TRAINING = (TraceCase(17, 0.6, 0), TraceCase(29, 0.9, 2), TraceCase(43, 1.1, 3))
+Verdict = dict[str, object]
+
+
+def _invalid(reason: str) -> Verdict:
+    return {
+        "is_valid": False, "routing_score": 0.0, "p99_load_imbalance": 0.0,
+        "remapping_churn_fraction": 0.0, "outputs": {"reason": reason},
+    }
+
+
+def score_policy(policy: Policy, cases: Iterable[TraceCase]) -> Verdict:
+    """Give each independent trace equal weight; never count cross-trace churn."""
+    imbalance = churn = 0.0
+    count = 0
+    for case in cases:
+        result = simulate(policy, case.states(), case.seed)
+        if result.error is not None:
+            return _invalid(f"trace {count}: {result.error}")
+        imbalance += result.p99_load_imbalance
+        churn += result.remapping_churn_fraction
+        count += 1
+    if not count:
+        return _invalid("no traces")
+    return {
+        "is_valid": True,
+        "routing_score": count / (imbalance + churn),
+        "p99_load_imbalance": imbalance / count,
+        "remapping_churn_fraction": churn / count,
+        "outputs": {"reason": None, "trace_count": count},
+    }
+
+
+def evaluate(code: str) -> Verdict:
+    """Search evaluates the callback directly, on public traces only."""
+    namespace: dict[str, object] = {"__name__": "_libreevolve_candidate"}
+    try:
+        exec(compile(code, "<candidate>", "exec"), namespace)
+    except Exception as exc:
+        return _invalid(f"candidate load failed: {type(exc).__name__}")
+    policy = namespace.get("assign_shard")
+    if not callable(policy):
+        return _invalid("missing assign_shard")
+    return score_policy(policy, TRAINING)
+
+
+ReferenceCase = dict[str, list[list[int]]]
+
+
+def reference_cases(root: str) -> list[ReferenceCase]:
+    """One JSON input per public trace for the single-argument CLI adapter."""
+    cases = []
+    for case in TRAINING:
+        states = case.states()
+        cases.append({
+            "memberships": [[node for node, _ in state.nodes] for state in states],
+            "nodes": [list(node) for node in states[1].nodes],  # includes the new node
+            "requests": [list(row) for row in _requests(states[0], case.seed)],
+        })
+    return cases
+
+
+def reference_score(root: str, cases: list[ReferenceCase], outputs: list[object]) -> Verdict:
+    """Recompute loads and churn from node-id witnesses, never candidate metrics."""
+    expected = reference_cases(root)
+    # JSON distinguishes boolean and floating-point IDs from equal integers.
+    if (
+        cases != expected
+        or json.dumps(cases, sort_keys=True) != json.dumps(expected, sort_keys=True)
+        or type(outputs) is not list
+        or len(outputs) != len(expected)
+    ):
+        return {"is_valid": False, "score": 0.0, "reason": "unexpected reference inputs"}
+    choices: list[object] = []
+    for case, row in zip(expected, outputs, strict=True):
+        if type(row) is not list or len(row) != len(case["memberships"]) * len(case["requests"]):
+            return {"is_valid": False, "score": 0.0, "reason": "wrong assignment count"}
+        choices.extend(row)
+    # Replay in the original trace, membership and first-appearance order.
+    ids = iter(choices)
+    verdict = score_policy(lambda key, nodes, seed: next(ids), TRAINING)
+    return {"is_valid": verdict["is_valid"], "score": verdict["routing_score"],
+            "p99_load_imbalance": verdict["p99_load_imbalance"],
+            "remapping_churn_fraction": verdict["remapping_churn_fraction"]}

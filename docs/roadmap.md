@@ -185,6 +185,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: direct Anthropic backend callers can opt into ephemeral
   caching for an exact supplied prompt prefix. This is tested with a fake SDK;
   prompt boundary discovery and configuration integration remain planned.
+- Available today: Gemini and Ollama share SDK-free HTTP retry classification,
+  secret redaction and capped exponential backoff in `llm/provider_helpers.py`.
+  Gemini also uses its ordered environment-key lookup. Both adapters keep
+  their exact retry delays; helper callers can opt into full jitter by passing
+  a run-local random generator. Verification is offline only.
 - Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
   in `llm/bandit_policies.py` are tested offline; they are not registered as
   ensemble strategies.

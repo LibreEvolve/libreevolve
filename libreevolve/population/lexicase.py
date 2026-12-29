@@ -13,6 +13,7 @@ import math
 from numbers import Integral, Real
 import random
 from statistics import median
+from typing import Literal
 
 from libreevolve.core.evidence_partition import is_held_out_metric_name
 from libreevolve.population.map_elites import _selection_key
@@ -42,13 +43,15 @@ def _public_names(names: Sequence[str]) -> list[str]:
     return public
 
 
-def select_lexicase_parent(
+def _select_lexicase_parent(
     programs: Sequence[Program],
     metric_order: Sequence[str],
     rng: random.Random,
     epsilon: float | None = None,
+    *,
+    source: Literal["auto", "metrics", "case_scores"] = "auto",
 ) -> Program:
-    """Select a parent using a caller-owned RNG and stable identity tie-breaks.
+    """Select a parent from an explicit source using caller-owned RNG state.
 
     The caller supplies eligible programs. All public cases must be present and
     finite for every program; invalid inputs raise ValueError before shuffling.
@@ -56,6 +59,8 @@ def select_lexicase_parent(
     Integer selection scores and fitness must fit the float tie-break key.
     Equal final selection keys favor the lexicographically smallest program id.
     """
+    if source not in ("auto", "metrics", "case_scores"):
+        raise ValueError("lexicase source must be auto, metrics, or case_scores")
     tolerance = None if epsilon is None else _number(epsilon)
     if tolerance is not None and tolerance < 0:
         raise ValueError("epsilon must be non-negative")
@@ -67,39 +72,44 @@ def select_lexicase_parent(
     orders = _public_names(list(metric_order))
     missing = object()
     sources = []
+    # Unlike case comparisons, MAP-Elites tie-breaks convert integers to float.
     for p in pool:
-        # Unlike case comparisons, MAP-Elites tie-breaks convert integers to float.
         for value in (p.metadata.get("selection_score"), p.fitness):
             if isinstance(value, int):
                 try:
                     float(value)
                 except OverflowError as exc:
                     raise ValueError("lexicase tie-break score exceeds float range") from exc
-        metadata = p.evaluation.get("metadata", {})
-        if not isinstance(metadata, Mapping):
-            raise ValueError("evaluation metadata must be a mapping")
-        sources.append(metadata.get("case_scores", missing))
-    has_cases = [source is not missing for source in sources]
-    if any(has_cases) and not all(has_cases):
+    if source != "metrics":
+        for p in pool:
+            metadata = p.evaluation.get("metadata", {})
+            if not isinstance(metadata, Mapping):
+                raise ValueError("evaluation metadata must be a mapping")
+            sources.append(metadata.get("case_scores", missing))
+    has_cases = [value is not missing for value in sources]
+    use_cases = source == "case_scores" or (source == "auto" and all(has_cases))
+    if source == "auto" and any(has_cases) and not all(has_cases):
         raise ValueError("case scores must be supplied for every program")
     vectors: list[list[Fraction]] = []
-    if all(has_cases):
+    if use_cases:
+        if not all(has_cases):
+            raise ValueError("case scores must be supplied for every program")
         first = sources[0]
         if isinstance(first, Mapping):
             names = sorted(_public_names(list(first)))
-            for source in sources:
+            for case_source in sources:
                 if (
-                    not isinstance(source, Mapping)
-                    or sorted(_public_names(list(source))) != names
+                    not isinstance(case_source, Mapping)
+                    or sorted(_public_names(list(case_source))) != names
                 ):
                     raise ValueError("case score names must match")
-                vectors.append([_number(source[name]) for name in names])
+                vectors.append([_number(case_source[name]) for name in names])
         elif isinstance(first, (list, tuple)):
             names = list(range(len(first)))
-            for source in sources:
-                if not isinstance(source, (list, tuple)) or len(source) != len(names):
+            for case_source in sources:
+                if not isinstance(case_source, (list, tuple)) or len(case_source) != len(names):
                     raise ValueError("case score vectors must have equal lengths")
-                vectors.append([_number(value) for value in source])
+                vectors.append([_number(value) for value in case_source])
         else:
             raise ValueError("case scores must be a mapping or sequence")
     else:
@@ -135,4 +145,16 @@ def select_lexicase_parent(
     return min(
         (pool[index] for index in survivors if _selection_key(pool[index]) == best_key),
         key=lambda p: p.id,
+    )
+
+
+def select_lexicase_parent(
+    programs: Sequence[Program],
+    metric_order: Sequence[str],
+    rng: random.Random,
+    epsilon: float | None = None,
+) -> Program:
+    """Select using case scores when universally present, otherwise metrics."""
+    return _select_lexicase_parent(
+        programs, metric_order, rng, epsilon, source="auto"
     )

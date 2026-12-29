@@ -3,7 +3,7 @@ import weakref
 import numpy as np
 import pytest
 
-from libreevolve.runners.accelerator_kernel import measure_kernel
+from libreevolve.runners.accelerator_kernel import _random_edge_shapes, measure_kernel
 
 
 class Clock:
@@ -12,6 +12,98 @@ class Clock:
 
     def __call__(self):
         return self.now
+
+
+def test_random_edge_shapes_are_ordered_reproducible_and_independent():
+    shapes = _random_edge_shapes(7)
+    assert len(shapes) == 8
+    assert len(set(shapes)) == 8
+    widths = [shapes[index][1] for index in range(0, 8, 4)]
+    assert len(set(widths)) == 2
+    assert all(width in (4, 8, 12, 16) for width in widths)
+    assert shapes == tuple(
+        shape
+        for width in widths
+        for shape in ((1, width), (width, 1), (width - 1, width + 1), (width + 1, width - 1))
+    )
+    assert _random_edge_shapes(7) == shapes
+    assert len({_random_edge_shapes(seed) for seed in range(12)}) > 1
+
+    np.random.seed(1234)
+    before = np.random.get_state()
+    first = _random_edge_shapes(91)
+    after = np.random.get_state()
+    second = _random_edge_shapes(91)
+    assert first == second
+    assert all(np.array_equal(left, right) for left, right in zip(before[1:], after[1:]))
+    assert before[0] == after[0]
+    assert before[2:] == after[2:]
+
+
+def test_random_edge_shapes_measure_with_synthetic_reference():
+    shapes = _random_edge_shapes(7)
+    clock = Clock()
+
+    def complete(result):
+        clock.now += 1_000
+        return result
+
+    timings = measure_kernel(
+        lambda x: x * 2,
+        lambda x: x * 2,
+        shapes=shapes,
+        warmups=1,
+        repeats=3,
+        complete=complete,
+        clock_ns=clock,
+    )
+    assert tuple(timing.shape for timing in timings) == shapes
+    assert all(timing.samples_us == (1, 1, 1) for timing in timings)
+    assert all(timing.median_us == 1 and timing.p90_us == 1 for timing in timings)
+
+
+def test_deferred_numpy_kernel_checks_both_tolerances_on_uneven_tail():
+    shapes = _random_edge_shapes(7)
+    uneven = shapes[-1]
+    clock = Clock()
+
+    def kernel(x):
+        # Model deferred work without importing a device runtime.
+        def materialize():
+            result = np.rint(x)
+            if x.shape == uneven:
+                # Integer outputs and binary fractions make the boundary exact.
+                result[-1, :] += 1 / 64 + np.abs(result[-1, :]) / 32
+            return result
+
+        return materialize
+
+    def check(rtol, atol):
+        return measure_kernel(
+            kernel, np.rint, shapes=shapes, seed=7, warmups=1, repeats=1,
+            rtol=rtol, atol=atol, complete=lambda pending: pending(), clock_ns=clock,
+        )
+
+    assert tuple(case.shape for case in check(1 / 32, 1 / 64)) == shapes
+    for rtol, atol in ((0, 1 / 64), (1 / 32, 0)):
+        with pytest.raises(ValueError) as error:
+            check(rtol, atol)
+        assert f"result mismatch for {uneven}" in str(error.value)
+
+
+def test_random_edge_shape_mismatch_names_case():
+    shapes = _random_edge_shapes(7)
+    wide_uneven = next(shape for shape in shapes if shape[1] == shape[0] + 2)
+
+    def drops_last_column(x):
+        if x.shape == wide_uneven:
+            return x[:, :-1]
+        return x
+
+    with pytest.raises(ValueError) as error:
+        measure_kernel(drops_last_column, lambda x: x, shapes=shapes,
+                       warmups=1, repeats=3)
+    assert f"result shape mismatch for {wide_uneven}" in str(error.value)
 
 
 def test_completion_is_timed_and_warmups_excluded():

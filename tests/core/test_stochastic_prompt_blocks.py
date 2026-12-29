@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,6 +18,7 @@ from libreevolve.core.controller_checkpoint import (
 )
 from libreevolve.core.evolve_resume import load_evolve_resume_bundle
 from libreevolve.core.loop import evolve
+from libreevolve.core.prompt_variants import verify_selection_record
 from tests.core.test_loop import TO_2, _FakeLLM, _problem, _rows
 
 
@@ -35,7 +37,7 @@ class _ScriptedBackend(_FakeLLM):
         return super().generate(prompt, role)
 
 
-def _setup(tmp_path, *, marked=True, options=True):
+def _setup(tmp_path, *, marked=True, options=True, profile_path=None):
     problem = _problem(tmp_path)
     file_text = "FILE ALTERNATIVE: use a heap."
     inline_text = "INLINE ALTERNATIVE: use a list."
@@ -63,14 +65,13 @@ def _setup(tmp_path, *, marked=True, options=True):
                 {"text": inline_text, "weight": 1},
             ]
         }
-    (problem.problem_dir / "config.yaml").write_text(
-        yaml.safe_dump(config_data), encoding="utf-8"
-    )
+    config_path = profile_path or problem.problem_dir / "config.yaml"
+    config_path.write_text(yaml.safe_dump(config_data), encoding="utf-8")
     return problem, (file_text, inline_text), digest
 
 
-def _config(problem, tmp_path, name):
-    config = _build_config(problem, log_dir=str(tmp_path / "runs"))
+def _config(problem, tmp_path, name, profile_path=None):
+    config = _build_config(problem, log_dir=str(tmp_path / "runs"), profile_path=profile_path)
     config.problem_name = name
     return config
 
@@ -85,13 +86,35 @@ def _generated(run_dir):
     return [row for row in _rows(run_dir, "history.jsonl") if row["generation"] > 0]
 
 
-def test_weighted_choices_and_provenance_survive_controller_resume(tmp_path):
-    problem, choices, digest = _setup(tmp_path)
+def _assert_no_prompt_content(record, choices):
+    encoded = json.dumps(record)
+    assert not any(text in encoded for text in (*choices, "[[prompt:hint]]"))
+
+
+def _check_manifest(run_dir, profile_path, choices):
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    if profile_path is not None:
+        raw = profile_path.read_bytes()
+        config_source = manifest["provenance"]["config"]
+        assert config_source["status"] == "absent"  # No problem config fallback.
+        profile = config_source["profile"]
+        _assert_no_prompt_content(profile, choices)
+        assert profile["path"] == profile_path.name
+        assert profile["bytes"] == len(raw)
+        assert profile["sha256"] == hashlib.sha256(raw).hexdigest()
+    return manifest["runtime"]
+
+
+@pytest.mark.parametrize("profile_only", [False, True], ids=["problem-config", "profile-only"])
+def test_weighted_choices_and_provenance_survive_controller_resume(tmp_path, profile_only):
+    profile_path = tmp_path / "weighted.yaml" if profile_only else None
+    problem, choices, digest = _setup(tmp_path, profile_path=profile_path)
     reference = _ScriptedBackend()
-    reference_dir = _run(problem, _config(problem, tmp_path, "reference"), reference)
+    reference_config = _config(problem, tmp_path, "reference", profile_path)
+    reference_dir = _run(problem, reference_config, reference)
 
     source = _ScriptedBackend(interrupt_at=4)
-    source_config = _config(problem, tmp_path, "source")
+    source_config = _config(problem, tmp_path, "source", profile_path)
     with pytest.raises(_Interrupted):
         _run(problem, source_config, source)
     source_dir = Path(source_config.log_dir) / source_config.problem_name
@@ -101,23 +124,41 @@ def test_weighted_choices_and_provenance_survive_controller_resume(tmp_path):
     assert bundle.start_step == 4
 
     resumed = _ScriptedBackend()
-    resumed_dir = _run(
-        problem, _config(problem, tmp_path, "resumed"), resumed, resume_from=bundle
-    )
+    resumed_config = _config(problem, tmp_path, "resumed", profile_path)
+    resumed_dir = _run(problem, resumed_config, resumed, resume_from=bundle)
+
+    reference_runtime = _check_manifest(reference_dir, profile_path, choices)
+    _check_manifest(source_dir, profile_path, choices)
+    runtime = _check_manifest(resumed_dir, profile_path, choices)
+    replay = runtime["evolve_resume"]
+    _assert_no_prompt_content(replay, choices)
+    assert replay["run_fingerprint"] == bundle.run_fingerprint
+    assert replay["start_step"] == bundle.start_step
+    assert "run_rng" in replay["restored_surfaces"]
+    assert runtime["rng"]["resume_status"] == "snapshot_restored_into_evolve"
+    assert runtime["rng"]["state_sha256"] == reference_runtime["rng"]["state_sha256"]
+
     reference_rows = _generated(reference_dir)
     resumed_rows = _generated(resumed_dir)
     assert len(reference_rows) == len(resumed_rows) == len(reference.prompts) == 10
     assert len(resumed.prompts) == 6
 
+    # Keep template selection fixed: checkpoint replay restores the format RNG,
+    # not the prompt database's bandit statistics.
+    (template,) = resumed_config.prompt_variants
+    prompt_id = "prompt-seed-0-" + hashlib.sha256(template.encode()).hexdigest()[:16]
     selected = set()
     for index, (expected, actual) in enumerate(zip(reference_rows, resumed_rows)):
         expected_meta, actual_meta = expected["metadata"], actual["metadata"]
         assert actual["generation"] == expected["generation"] == index // 2 + 1
-        assert actual_meta["prompt_program_id"] == expected_meta["prompt_program_id"]
+        assert actual_meta["prompt_program_id"] == expected_meta["prompt_program_id"] == prompt_id
         ref_diagnostics = expected_meta["prompt_diagnostics"]
         diagnostics = actual_meta["prompt_diagnostics"]
+        _assert_no_prompt_content(ref_diagnostics, choices)
+        _assert_no_prompt_content(diagnostics, choices)
         assert diagnostics["stochastic_formatting"] == ref_diagnostics["stochastic_formatting"]
         (selection,) = diagnostics["stochastic_formatting"]["selections"]
+        verify_selection_record(selection, resumed_config.prompt_format_options)
         choice = selection["choice_index"]
         selected.add(choice)
         assert selection["name"] == "hint"
@@ -135,14 +176,15 @@ def test_weighted_choices_and_provenance_survive_controller_resume(tmp_path):
         else:
             assert "source_path" not in selection and "source_sha256" not in selection
         prompt = (
-            reference.prompts[index]
+            source.prompts[index]
             if index < bundle.start_step
             else resumed.prompts[index - bundle.start_step]
         )
-        assert prompt.count(choices[choice]) == 2
-        assert choices[1 - choice] not in prompt
-        assert diagnostics["prompt_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
-        assert prompt == reference.prompts[index]
+        counts = tuple(prompt.count(text) for text in choices)
+        assert counts[choice] == 2 and counts[1 - choice] == 0
+        prompt_hash = hashlib.sha256(prompt.encode()).hexdigest()
+        assert diagnostics["prompt_sha256"] == ref_diagnostics["prompt_sha256"] == prompt_hash
+        assert prompt_hash == hashlib.sha256(reference.prompts[index].encode()).hexdigest()
     assert selected == {0, 1}
 
 

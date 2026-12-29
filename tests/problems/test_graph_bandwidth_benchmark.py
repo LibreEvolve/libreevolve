@@ -1,5 +1,7 @@
 """Offline checks for exact graph-layout scores and the CM baseline."""
 
+from collections import UserList
+
 import pytest
 
 from libreevolve.problems.benchmarks.graph_layout import cuthill_mckee, score_layout
@@ -12,11 +14,30 @@ def grid(size):
             if nr < size and nc < size]
 
 
-def test_exact_path_and_positions():
+def test_cuthill_mckee_path():
     edges = [(0, 1), (1, 2), (2, 3)]
-    assert score_layout(4, edges, [0, 1, 2, 3]) == (1, 3)
-    assert score_layout(4, edges, [2, 0, 3, 1]) == (3, 5)
     assert cuthill_mckee(4, edges) == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "vertices,expected",
+    [
+        pytest.param(range(4), (1, 3), id="identity"),
+        pytest.param((2, 0, 3, 1), (3, 5), id="permuted"),
+        pytest.param(range(0), (0, 0), id="empty"),
+    ],
+)
+@pytest.mark.parametrize("sequence_type", [list, tuple, UserList])
+def test_score_ordering_sequences(vertices, expected, sequence_type):
+    n = len(vertices)
+    edges = [(vertex, vertex + 1) for vertex in range(n - 1)]
+    assert score_layout(n, edges, sequence_type(vertices)) == expected
+
+
+@pytest.mark.parametrize("n,expected", [(4, (1, 3)), (0, (0, 0))])
+def test_score_range_order(n, expected):
+    edges = [(vertex, vertex + 1) for vertex in range(n - 1)]
+    assert score_layout(n, edges, range(n)) == expected
 
 
 def test_grid_and_shuffled_grid():
@@ -34,7 +55,6 @@ def test_components_isolates_duplicates_and_loops():
     edges = [(2, 3), (3, 2), (3, 3), (4, 5)]
     assert cuthill_mckee(7, edges) == [0, 1, 6, 2, 3, 4, 5]
     assert score_layout(7, edges, [0, 1, 6, 2, 3, 4, 5]) == (1, 2)
-    assert score_layout(0, [], []) == (0, 0)
     assert cuthill_mckee(0, []) == []
 
 
@@ -43,10 +63,37 @@ def test_degree_and_identity_ties():
     assert cuthill_mckee(6, edges) == [5, 3, 1, 4, 0, 2]
 
 
-@pytest.mark.parametrize("order", [[0, 1], [0, 1, 1], [0, 1, 3], [-1, 0, 1],
-                                    [0, 1, True], [0, 1, 2.0], "012", None])
-def test_reject_bad_orders(order):
-    with pytest.raises((TypeError, ValueError)):
+@pytest.mark.parametrize("sequence_type", [list, UserList])
+@pytest.mark.parametrize(
+    "vertices,error",
+    [
+        ([0, 1], ValueError),
+        ([0, 1, 1], ValueError),
+        ([0, 1, 3], ValueError),
+        ([-1, 0, 1], ValueError),
+        ([0, 1, True], TypeError),
+        ([0, 1, 2.0], TypeError),
+    ],
+)
+def test_reject_invalid_permutations(vertices, error, sequence_type):
+    with pytest.raises(error):
+        score_layout(3, [(0, 1)], sequence_type(vertices))
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        "012",
+        b"\x00\x01\x02",
+        bytearray([0, 1, 2]),
+        {0, 1, 2},
+        {0: 0, 1: 1, 2: 2},
+        iter(range(3)),
+        None,
+    ],
+)
+def test_reject_unsupported_ordering_types(order):
+    with pytest.raises(TypeError):
         score_layout(3, [(0, 1)], order)
 
 

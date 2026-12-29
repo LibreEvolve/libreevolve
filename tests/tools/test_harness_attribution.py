@@ -1,4 +1,5 @@
 """Offline attribution over declared, matched observations."""
+import json
 from copy import deepcopy
 
 import pytest
@@ -148,3 +149,97 @@ def test_public_contract_exposes_input_and_nullable_output_types():
     assert get_type_hints(Cell)["prompt_loaded"] == bool | None
     assert get_type_hints(ObservationRate)["rate"] == float | None
     assert get_type_hints(ReportMetadata)["ceiling_compression_candidates"] == list[str] | None
+
+
+@pytest.mark.parametrize("axis", ["anchor_evolvers", "anchor_task_agents"])
+def test_json_colliding_anchor_spellings_are_rejected(matrix, axis):
+    valid_spelling, surrogate_spelling = "🧪", "\ud83e\uddea"
+    if axis == "anchor_evolvers":
+        matrix[axis] = [valid_spelling, surrogate_spelling]
+        source_cells = matrix["cells"]
+        matrix["cells"] = [
+            {**cell, "evolver": evolver}
+            for evolver in matrix[axis]
+            for cell in source_cells if cell["evolver"] == "e1"
+        ]
+    else:
+        matrix[axis] = [valid_spelling, surrogate_spelling]
+        matrix["baselines"] = {
+            valid_spelling: {"id": "base-valid", "score": 0.1},
+            surrogate_spelling: {"id": "base-surrogate", "score": 0.1},
+        }
+        matrix["cells"] = [
+            {"evolver": evolver, "task_agent": agent, "baseline_id": baseline_id, "score": score}
+            for evolver in matrix["anchor_evolvers"]
+            for agent, baseline_id, score in [
+                (valid_spelling, "base-valid", 0.2),
+                (surrogate_spelling, "base-surrogate", 0.3),
+            ]
+        ]
+    with pytest.raises(ValueError, match="surrogate"):
+        build_report(matrix)
+
+
+@pytest.mark.parametrize("identity", ["\ud800", "\ud83e\uddea"])
+@pytest.mark.parametrize("location", ["baseline_key", "baseline_id", "cell_evolver", "cell_agent", "cell_baseline_id"])
+def test_surrogate_code_points_are_rejected_at_identity_boundaries(matrix, identity, location):
+    if location == "baseline_key":
+        matrix["baselines"][identity] = matrix["baselines"].pop("a")
+    elif location == "baseline_id":
+        matrix["baselines"]["a"]["id"] = identity
+        matrix["cells"][0]["baseline_id"] = identity
+    elif location == "cell_evolver":
+        matrix["cells"][0]["evolver"] = identity
+    elif location == "cell_agent":
+        matrix["cells"][0]["task_agent"] = identity
+    else:
+        matrix["cells"][0]["baseline_id"] = identity
+    with pytest.raises(ValueError, match="surrogate"):
+        build_report(matrix)
+
+
+@pytest.mark.parametrize("ensure_ascii", [True, False])
+def test_valid_multilingual_anchors_survive_json_round_trip(matrix, ensure_ascii):
+    matrix["anchor_evolvers"] = ["evoluteur-雪", "🧪-разработчик"]
+    matrix["anchor_task_agents"] = ["агент-é", "猫-agent", "agente-🧭"]
+    matrix["baselines"] = {
+        agent: {"id": f"base-{agent}", "score": score}
+        for agent, score in zip(matrix["anchor_task_agents"], [0.1, 0.5, 0.95])
+    }
+    matrix["cells"] = [
+        {
+            **cell,
+            "evolver": evolver,
+            "task_agent": agent,
+            "baseline_id": matrix["baselines"][agent]["id"],
+            "score": score,
+        }
+        for cell, (evolver, agent, score) in zip(
+            matrix["cells"],
+            [
+                (matrix["anchor_evolvers"][0], matrix["anchor_task_agents"][0], 0.3),
+                (matrix["anchor_evolvers"][0], matrix["anchor_task_agents"][1], 0.6),
+                (matrix["anchor_evolvers"][0], matrix["anchor_task_agents"][2], 0.95),
+                (matrix["anchor_evolvers"][1], matrix["anchor_task_agents"][0], 0.0),
+                (matrix["anchor_evolvers"][1], matrix["anchor_task_agents"][1], 0.8),
+                (matrix["anchor_evolvers"][1], matrix["anchor_task_agents"][2], 1.0),
+            ],
+        )
+    ]
+    expected = build_report(matrix)
+    round_tripped = json.loads(json.dumps(expected, ensure_ascii=ensure_ascii))
+    assert round_tripped == expected
+    assert round_tripped["delta_grid"] == expected["delta_grid"]
+    assert round_tripped["delta_grid"][matrix["anchor_evolvers"][0]] == pytest.approx(
+        dict(zip(matrix["anchor_task_agents"], [0.2, 0.1, 0.0]))
+    )
+    assert round_tripped["delta_grid"][matrix["anchor_evolvers"][1]] == pytest.approx(
+        dict(zip(matrix["anchor_task_agents"], [-0.1, 0.3, 0.05]))
+    )
+    assert round_tripped["harness_updating_mean"] == pytest.approx(
+        {matrix["anchor_evolvers"][0]: 0.1, matrix["anchor_evolvers"][1]: 1 / 12}
+    )
+    assert round_tripped["harness_benefit_max"] == pytest.approx(
+        dict(zip(matrix["anchor_task_agents"], [0.2, 0.3, 0.05]))
+    )
+    assert round_tripped["metadata"]["ceiling_compression_candidates"] == [matrix["anchor_task_agents"][2]]

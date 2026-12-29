@@ -23,6 +23,7 @@ def test_standalone_tools_have_separate_roadmap_entries() -> None:
     assert not any(line.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for line in lines)
     for name in (
         "`libreevolve.tools.nlp_baseline.run_circle_packing` runs",
+        "the standalone `verify_nikodym`",
         "a standalone offline Ramsey verifier",
         "the offline Kuhn poker oracle",
         "`problems/benchmarks/vehicle_routing.py`",
@@ -59,3 +60,17 @@ def test_circle_packing_and_register_allocation_survive_merge() -> None:
     assert "<<<<<<<" not in circle + allocation
     assert ">>>>>>>" not in circle + allocation
     assert "=======" not in circle + allocation
+
+
+def test_compiler_timing_and_nikodym_descriptions_survive_merge() -> None:
+    path = Path(__file__).resolve().parents[2] / "docs" / "roadmap.md"
+    roadmap = path.read_text(encoding="utf-8")
+    assert not any(line.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for line in roadmap.splitlines())
+    entries = [" ".join(entry.split()) for entry in roadmap.split("- Available today: ")]
+    compiler = next(entry for entry in entries if entry.startswith("`problems/benchmarks/compiler_ir_harness.py`"))
+    nikodym = next(entry for entry in entries if entry.startswith("the standalone `verify_nikodym`"))
+    assert "checks seeded simulator inputs before timing complete pass sequences offline" in compiler
+    assert "do not prove equivalence" in compiler
+    assert "do not measure native compiler performance" in compiler
+    assert "over small prime fields within enumeration limits" in nikodym
+    assert "does not support extension fields or certify optimality" in nikodym

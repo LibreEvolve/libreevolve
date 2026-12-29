@@ -224,6 +224,79 @@ def test_role_scoped_scheduler_state_replays_with_seed() -> None:
     assert first.reward_state_fingerprint == second.reward_state_fingerprint
 
 
+@pytest.mark.parametrize("strategy", ["ucb1", "throughput_depth", "sliding_ucb"])
+def test_role_scoped_exploration_diverges_on_equal_role_histories(strategy: str) -> None:
+    ensemble = make_ensemble(
+        make_backends(2),
+        strategy=strategy,
+        role_scheduler_scope="role_scoped",
+        reward_accounted_roles=("mutation", "feedback"),
+        role_explore_coeffs={"mutation": 1.2, "feedback": 0.3},
+    )
+    for role in ("mutation", "feedback"):
+        for expected, reward in [(0, 1.0), (1, 0.75), (0, 1.0)]:
+            _, idx = ensemble.generate("warm up", role=role)
+            assert idx == expected
+            call = ensemble.last_call
+            assert call is not None
+            ensemble.record_reward(idx, reward, call["id"])
+
+    for role, expected, coefficient in [("mutation", 1, 1.2), ("feedback", 0, 0.3)]:
+        _, idx = ensemble.generate("choose an arm", role=role)
+        assert idx == expected
+        call = ensemble.last_call
+        assert call is not None
+        assert call["scheduler_policy"]["explore_coeff"] == coefficient
+
+
+@pytest.mark.parametrize("scope,expected", [("shared", 0), ("role_scoped", 1)])
+def test_role_coefficient_respects_scope_and_reward_accounting(scope: str, expected: int) -> None:
+    coefficients = {"feedback": 1.2}
+    ensemble = make_ensemble(
+        make_backends(2),
+        explore_coeff=0.3,
+        role_scheduler_scope=scope,
+        role_explore_coeffs=coefficients,
+    )
+    coefficients["feedback"] = 0.0  # caller mutation must not change the policy
+    for reward in (1.0, 0.75, 1.0):
+        _, idx = ensemble.generate("warm up", role="mutation")
+        call = ensemble.last_call
+        assert call is not None
+        ensemble.record_reward(idx, reward, call["id"])
+
+    before = ensemble.reward_state_fingerprint
+    for role, index, coefficient in [
+        ("feedback", expected, 1.2 if scope == "role_scoped" else 0.3),
+        ("feedback:review", 0, 0.3),
+    ]:
+        assert ensemble.generate("choose an arm", role=role)[1] == index
+        call = ensemble.last_call
+        assert call is not None
+        assert call["scheduler_policy"]["explore_coeff"] == coefficient
+        assert call["scheduler_accounting"] == "telemetry_only"
+    assert ensemble.reward_state_fingerprint == before
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        {1: 0.3},
+        {"invalid role": 0.3},
+        {"feedback": -1},
+        {"feedback": True},
+        {"feedback": "0.3"},
+        {"feedback": float("nan")},
+        {"feedback": float("inf")},
+        {"feedback": 10**400},
+    ],
+)
+def test_invalid_role_exploration_overrides_are_rejected(value: object) -> None:
+    with pytest.raises(ValueError, match="role_explore_coeffs"):
+        make_ensemble(make_backends(), role_explore_coeffs=value)
+
+
 def test_fingerprint_tracks_selection_state_not_call_ids() -> None:
     plain = make_ensemble(make_backends(), selection_seed=3)
     namespaced = make_ensemble(make_backends(), selection_seed=3)

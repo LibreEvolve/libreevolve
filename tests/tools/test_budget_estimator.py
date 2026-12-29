@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 
 import pytest
 
@@ -62,6 +63,166 @@ def test_hand_calculated_metered_scenarios():
     assert expected["elapsed_seconds"] == 4
     assert result["scenarios"]["worst"]["proposals"] == 4
     assert result["kind"] == "analytical_projection"
+
+
+def test_large_price_is_scaled_without_overflow():
+    result = estimate(
+        Config(max_generations=1, proposals_per_generation=1),
+        seed_tokens=1,
+        context_tokens=0,
+        seed_count=1,
+        roles={"mutation": RoleAssumptions(1, 0, 0)},
+        pricing=Pricing("metered", 1e308, 0),
+        evaluation_seconds=0,
+    )
+
+    worst = result["scenarios"]["worst"]
+    assert worst["calls"] == {"mutation": 1}
+    assert worst["prompt_tokens"] == 2
+    assert worst["cost_usd"] == pytest.approx(2e302)
+    assert json.loads(json.dumps(result, allow_nan=False)) == result
+
+
+@pytest.mark.parametrize("input_price,expected_cost", [(0.0, 0.0), (1e-200, 1e194)])
+def test_large_token_counts_remain_exact(input_price, expected_cost):
+    token_count = 10**400
+    result = estimate(
+        Config(max_generations=1, proposals_per_generation=1),
+        seed_tokens=token_count,
+        context_tokens=1,
+        seed_count=1,
+        roles={"mutation": RoleAssumptions(2, token_count, 0)},
+        pricing=Pricing("metered", input_price, 0.0),
+        evaluation_seconds=0,
+    )
+
+    worst = result["scenarios"]["worst"]
+    assert worst["prompt_tokens"] == token_count + 3
+    assert worst["completion_tokens"] == token_count
+    assert worst["cost_usd"] == pytest.approx(expected_cost, abs=0)
+    assert json.loads(json.dumps(result, allow_nan=False)) == result
+
+
+def test_zero_evaluation_duration_with_large_seed_count():
+    seed_count = 10**400
+    result = estimate(
+        Config(max_evaluations=seed_count, max_llm_calls=0),
+        seed_tokens=0,
+        context_tokens=0,
+        seed_count=seed_count,
+        roles={"mutation": RoleAssumptions()},
+        evaluation_seconds=0.0,
+    )
+
+    assert all(scenario["elapsed_seconds"] == 0 for scenario in result["scenarios"].values())
+    assert json.loads(json.dumps(result, allow_nan=False)) == result
+
+
+@pytest.mark.parametrize("optional_role", ["critique", "feedback"])
+@pytest.mark.parametrize("cap", ["global", "role"])
+def test_large_requested_role_count_respects_call_cap(optional_role, cap):
+    scope = "feedback:*" if optional_role == "feedback" else optional_role
+    global_cap = 3 if cap == "global" else 10
+    result = estimate(
+        Config(
+            max_generations=1,
+            proposals_per_generation=1,
+            max_llm_calls=global_cap,
+            max_llm_provider_attempts=global_cap,
+            llm_role_call_limits={scope: 2} if cap == "role" else {},
+        ),
+        seed_tokens=0,
+        context_tokens=0,
+        seed_count=0,
+        roles={
+            "mutation": RoleAssumptions(1, 1, 0),
+            optional_role: RoleAssumptions(1, 1, 0, calls_per_proposal=10**400),
+        },
+        pricing=Pricing("metered", 0, 0),
+        evaluation_seconds=0,
+    )
+
+    worst = result["scenarios"]["worst"]
+    assert worst["calls"] == {"mutation": 1, optional_role: 2}
+    assert worst["prompt_tokens"] == worst["completion_tokens"] == 3
+    assert worst["elapsed_seconds"] == 0
+    assert json.loads(json.dumps(result, allow_nan=False)) == result
+
+
+@pytest.mark.parametrize(
+    "prompt_tokens,completion_tokens",
+    [(2_000_000, 0), (1_000_000, 1_000_000)],
+)
+def test_cost_above_finite_range_is_rejected(prompt_tokens, completion_tokens):
+    with pytest.raises(ValueError, match=r"\bcost_usd\b"):
+        estimate(
+            Config(max_generations=1, proposals_per_generation=1),
+            seed_tokens=0,
+            context_tokens=0,
+            seed_count=1,
+            roles={"mutation": RoleAssumptions(prompt_tokens, completion_tokens, 0)},
+            pricing=Pricing("metered", 1e308, 1e308),
+            evaluation_seconds=0,
+        )
+
+
+@pytest.mark.parametrize("call_seconds,evaluation_seconds", [(1e308, 0), (5e307, 5e307)])
+def test_elapsed_total_above_finite_range_is_rejected(call_seconds, evaluation_seconds):
+    with pytest.raises(ValueError, match=r"\belapsed_seconds\b"):
+        estimate(
+            Config(max_generations=2, proposals_per_generation=1),
+            seed_tokens=0,
+            context_tokens=0,
+            seed_count=0,
+            roles={"mutation": RoleAssumptions(1, 1, call_seconds)},
+            evaluation_seconds=evaluation_seconds,
+        )
+
+
+def test_missing_timing_keeps_elapsed_unknown_with_large_known_duration():
+    result = estimate(
+        Config(max_generations=2, proposals_per_generation=1),
+        seed_tokens=0,
+        context_tokens=0,
+        seed_count=0,
+        roles={
+            "mutation": RoleAssumptions(0, 0, 1e308),
+            "critique": RoleAssumptions(0, 0),
+        },
+        evaluation_seconds=0,
+    )
+
+    worst = result["scenarios"]["worst"]
+    assert worst["calls"] == {"mutation": 2, "critique": 1}
+    assert worst["elapsed_seconds"] is None
+    assert "critique.seconds" in worst["missing_inputs"]
+    assert json.loads(json.dumps(result, allow_nan=False)) == result
+
+
+def test_unresolved_feedback_keeps_large_totals_unknown():
+    result = estimate(
+        Config(
+            max_generations=1,
+            proposals_per_generation=1,
+            llm_role_call_limits={"feedback:grader": 0},
+        ),
+        seed_tokens=0,
+        context_tokens=0,
+        seed_count=1,
+        roles={
+            "mutation": RoleAssumptions(2_000_000, 0, 1e308),
+            "feedback": RoleAssumptions(0, 0, 0),
+        },
+        pricing=Pricing("metered", 1e308, 0),
+        evaluation_seconds=5e307,
+    )
+
+    worst = result["scenarios"]["worst"]
+    assert worst["calls"] == {"mutation": None, "feedback": None}
+    assert worst["elapsed_seconds"] is None
+    assert worst["cost_usd"] is None
+    assert "feedback_labels" in worst["missing_inputs"]
+    assert json.loads(json.dumps(result, allow_nan=False)) == result
 
 
 def test_missing_prices_and_assumptions_are_not_zero():

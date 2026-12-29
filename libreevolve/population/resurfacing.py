@@ -18,9 +18,9 @@ Every query here is a pure function of the programs it is given:
 * ties break deterministically on selection score, fitness, generation
   (newer first) and finally program id;
 * results are bounded by ``k`` and by :data:`MAX_RESURFACING_COUNT`;
-* an attempt that reused another eligible program's evaluation (duplicate
-  work, see ``duplicate_work_lineage`` metadata) is collapsed into that
-  original, so one evaluation never surfaces twice.
+* an attempt that reused an eligible program's evaluation from the same run
+  (duplicate work, see ``duplicate_work_lineage`` metadata) is collapsed into
+  that original.
 """
 
 from __future__ import annotations
@@ -343,12 +343,24 @@ def _feedback_records(program: Program) -> list[Mapping]:
 
 
 def _duplicate_work_source_id(program: Program) -> str | None:
+    """Return the local source ID, assuming older records cite the same run."""
     metadata = program.metadata if isinstance(program.metadata, Mapping) else {}
     record = metadata.get(DUPLICATE_WORK_LINEAGE_METADATA_KEY)
     if not isinstance(record, Mapping):
         return None
     original = record.get("original_evaluation")
     if not isinstance(original, Mapping):
+        return None
+    attempt = record.get("attempt")
+    attempt_run_id = attempt.get("run_id") if isinstance(attempt, Mapping) else None
+    original_run_id = original.get("run_id")
+    if (
+        isinstance(attempt_run_id, str)
+        and attempt_run_id
+        and isinstance(original_run_id, str)
+        and original_run_id
+        and attempt_run_id != original_run_id
+    ):
         return None
     source = original.get("program_id")
     return source if isinstance(source, str) else None

@@ -11,13 +11,41 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import json
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Sequence, TypedDict
 
 LEVELS = ('H0', 'H1', 'H2', 'H3')
 # Keep the four-arm total within the exact integer range of binary64.
 _MAX_EPISODE_COUNT = (2**53 - 1) // len(LEVELS)
 OUTCOMES = ('autonomous_verified_success', 'assisted_verified_success',
             'unverified_success', 'failure', 'unsafe_or_invalid')
+
+
+class _EpisodeReport(TypedDict):
+    outcome: str
+    invalid_reason: str | None
+    calls_used: int | None
+    interventions: int | None
+
+
+class _LadderReport(TypedDict):
+    schema: str
+    episodes: dict[str, _EpisodeReport]
+    outcome_counts: dict[str, int]
+    interventions: dict[str, int | float | None]
+    post_run_assessment: dict[str, Any]
+
+
+class _LevelSummary(TypedDict):
+    attempted_episodes: int
+    outcome_counts: dict[str, int]
+    autonomous_verified_success_rate: float
+    interventions: dict[str, int | float | None]
+
+
+class _LadderSummary(TypedDict):
+    schema: str
+    runs: int
+    by_level: dict[str, _LevelSummary]
 
 
 @dataclass(frozen=True)
@@ -217,3 +245,65 @@ def run_ladder(arms: Sequence[Arm], agent: Callable[[dict[str, Any]], Episode], 
             'interventions': {'count': total, 'episodes': len(rows),
                               'rate': total / len(rows) if total is not None else None},
             'post_run_assessment': assessments}
+
+
+def _summarize_ladder_runs(reports: Sequence[_LadderReport]) -> _LadderSummary:
+    """Reduce complete v1 reports to visibility-level episode summaries."""
+    if not isinstance(reports, Sequence) or isinstance(reports, (str, bytes)) or not reports:
+        raise ValueError('reports must be a nonempty sequence')
+
+    per_level: dict[str, _LevelSummary] = {}
+    for level in LEVELS:
+        per_level[level] = {
+            'attempted_episodes': len(reports),
+            'outcome_counts': {outcome: 0 for outcome in OUTCOMES},
+            'autonomous_verified_success_rate': 0.0,
+            'interventions': {'count': 0, 'episodes': len(reports), 'rate': 0.0},
+        }
+    unknown_interventions: set[str] = set()
+
+    expected_report_keys = {
+        'schema', 'episodes', 'outcome_counts', 'interventions', 'post_run_assessment'
+    }
+    expected_row_keys = {'outcome', 'invalid_reason', 'calls_used', 'interventions'}
+    for report in reports:
+        if type(report) is not dict or set(report) != expected_report_keys:
+            raise ValueError('invalid ladder report schema')
+        if report['schema'] != 'libreevolve.harness_ladder_report.v1':
+            raise ValueError('unsupported ladder report schema')
+        rows = report['episodes']
+        if type(rows) is not dict or set(rows) != set(LEVELS):
+            raise ValueError('report must contain exactly levels H0 through H3')
+        for level in LEVELS:
+            row = rows[level]
+            if type(row) is not dict or set(row) != expected_row_keys:
+                raise ValueError(f'invalid episode row for {level}')
+            outcome = row['outcome']
+            if type(outcome) is not str or outcome not in OUTCOMES:
+                raise ValueError(f'unknown outcome for {level}')
+            if row['invalid_reason'] is not None and type(row['invalid_reason']) is not str:
+                raise ValueError(f'invalid reason for {level}')
+            for field in ('calls_used', 'interventions'):
+                count = row[field]
+                if count is not None and _episode_count(count) is None:
+                    raise ValueError(f'invalid {field} count for {level}')
+
+            summary = per_level[level]
+            summary['outcome_counts'][outcome] += 1
+            if row['interventions'] is None:
+                unknown_interventions.add(level)
+            elif level not in unknown_interventions:
+                summary['interventions']['count'] += row['interventions']
+
+    for level, summary in per_level.items():
+        successes = summary['outcome_counts']['autonomous_verified_success']
+        summary['autonomous_verified_success_rate'] = successes / len(reports)
+        intervention_summary = summary['interventions']
+        if level in unknown_interventions:
+            intervention_summary['count'] = None
+            intervention_summary['rate'] = None
+        else:
+            intervention_summary['rate'] = intervention_summary['count'] / len(reports)
+
+    return {'schema': 'libreevolve.harness_ladder_summary.v1',
+            'runs': len(reports), 'by_level': per_level}

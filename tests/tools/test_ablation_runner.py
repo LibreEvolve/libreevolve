@@ -106,6 +106,7 @@ def test_unknown_config_field_is_refused():
 @pytest.mark.parametrize('bad', [
     dict(seeds=()), dict(seeds=(1, 1)), dict(seeds=[1]), dict(max_llm_calls=0),
     dict(max_evaluations=1), dict(arms=('full', 'full')), dict(arms=('bogus',)),
+    dict(arms=(['full'],)), dict(arms=({'name': 'full'},)), dict(arms=(True,)),
     dict(allow_non_local_providers=1),
 ])
 def test_spec_validation_fails_closed(bad):
@@ -536,3 +537,31 @@ def test_plan_only_cli_runs_nothing(tmp_path, capsys, monkeypatch):
     bad = tmp_path / 'bad.json'
     bad.write_text(json.dumps({'kind': 'nope'}), encoding='utf-8')
     assert ar.main([str(bad), '--problem', str(problem_dir), '--output-dir', str(tmp_path)]) == 1
+
+
+@pytest.mark.parametrize('arms', [
+    pytest.param([['full']], id='list'),
+    pytest.param([{'name': 'full'}], id='object'),
+    pytest.param([True], id='boolean'),
+    pytest.param(['bogus'], id='unknown-name'),
+    pytest.param(['full', 'full'], id='duplicate'),
+])
+def test_plan_only_rejects_malformed_arm_declarations(tmp_path, capsys, monkeypatch, arms):
+    def unexpected_problem_load(_path):
+        pytest.fail('malformed arms reached problem loading')
+
+    monkeypatch.setattr('libreevolve.problems.loader.load_problem', unexpected_problem_load)
+    spec = _spec().to_json()
+    spec_path = tmp_path / 'spec.json'
+    spec_path.write_text(json.dumps({**spec, 'arms': arms}), encoding='utf-8')
+    output_dir = tmp_path / 'output'
+
+    assert ar.main([str(spec_path), '--problem', str(tmp_path / 'problem'),
+                    '--output-dir', str(output_dir), '--plan-only']) == 1
+    captured = capsys.readouterr()
+    assert 'ablation runner refused: arms must be distinct names' in captured.err
+    assert captured.out == ''
+    assert not output_dir.exists()
+
+    ordered_arms = ['no_evolution', 'full']
+    assert ar.parse_spec({**spec, 'arms': ordered_arms}).arms == tuple(ordered_arms)

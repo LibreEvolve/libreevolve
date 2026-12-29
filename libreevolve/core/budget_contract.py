@@ -1038,7 +1038,10 @@ def _role_scope_consumed(
 def _validate_non_negative_number(value: object, field: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{field} must be a finite non-negative number")
-    numeric = float(value)
+    try:
+        numeric = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{field} must be a finite non-negative number") from exc
     if not math.isfinite(numeric) or numeric < 0.0:
         raise ValueError(f"{field} must be a finite non-negative number")
     return numeric

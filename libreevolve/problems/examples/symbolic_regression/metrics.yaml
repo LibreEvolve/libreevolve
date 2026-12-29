@@ -1,0 +1,9 @@
+metrics:
+  - name: neg_rmse
+    direction: maximize
+    primary: true
+    bounds: [-10.0, 0.0]
+  - name: simplicity
+    direction: maximize
+    primary: false
+    bounds: [0.0, 1.0]

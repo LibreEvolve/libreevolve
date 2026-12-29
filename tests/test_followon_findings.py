@@ -22,10 +22,10 @@ LOCATORS = {
     ("arXiv:2506.13131v1", "§2.1"): "S2.SS1",
 }
 EXPECTED = {
-    "search-mode": {"§1.3", "§2"},
-    "generalizer-mode": {"§1.4", "§2"},
-    "numerical-evaluation": {"§4", "Problem 6.6"},
-    "comparison-limits": {"§3", "§6"},
+    "search-mode": ("author_reported", {"§1.3", "§2"}),
+    "generalizer-mode": ("author_reported", {"§1.4", "§2"}),
+    "numerical-evaluation": ("author_reported", {"§4", "Problem 6.6"}),
+    "comparison-limits": ("inference", {"§3", "§6"}),
 }
 
 
@@ -39,7 +39,8 @@ def validate(data, catalog):
     for item in findings:
         for field in ("claim", "assumptions", "unresolved_checks"):
             assert isinstance(item[field], str) and item[field].strip()
-        assert item["evidence"] in {"author_reported", "inference"}
+        evidence, required_followon = EXPECTED[item["id"]]
+        assert item["evidence"] == evidence
         assert item["reproduction"] == "not_reproduced"
         citations = item["citations"]
         assert citations
@@ -54,7 +55,7 @@ def validate(data, catalog):
             assert citation["url"].split("/html/")[1].split("#")[0] == citation["source"].split(":")[1]
             assert citation["url"].split("#")[1] == LOCATORS[(citation["source"], citation["locator"])]
         followon = {c["locator"] for c in citations if c["source"] == "arXiv:2511.02864v3"}
-        assert EXPECTED[item["id"]] <= followon
+        assert required_followon <= followon
         for link in item["catalog_links"]:
             problem = problems[link["id"]]
             assert link["problem"] == problem["paper"]["problem"]
@@ -68,7 +69,8 @@ def validate(data, catalog):
         else:
             assert not item["catalog_links"]
         if item["id"] == "comparison-limits":
-            assert any(c["source"] == "arXiv:2506.13131v1" for c in citations)
+            original = {c["locator"] for c in citations if c["source"] == "arXiv:2506.13131v1"}
+            assert {"§3.2", "§2.1"} <= original
 
 
 @pytest.fixture
@@ -78,6 +80,34 @@ def records():
 
 def test_findings_and_catalog_are_consistent(records):
     validate(*records)
+
+
+@pytest.mark.parametrize(
+    ("source", "locator"),
+    [
+        ("arXiv:2511.02864v3", "§3"),
+        ("arXiv:2511.02864v3", "§6"),
+        ("arXiv:2506.13131v1", "§3.2"),
+        ("arXiv:2506.13131v1", "§2.1"),
+    ],
+)
+def test_rejects_missing_comparison_reference(records, source, locator):
+    data, catalog = records
+    comparison = next(f for f in data["findings"] if f["id"] == "comparison-limits")
+    comparison["citations"] = [
+        c for c in comparison["citations"] if (c["source"], c["locator"]) != (source, locator)
+    ]
+    with pytest.raises(AssertionError):
+        validate(data, catalog)
+
+
+@pytest.mark.parametrize("finding_id", EXPECTED)
+def test_rejects_reclassified_evidence(records, finding_id):
+    data, catalog = records
+    finding = next(f for f in data["findings"] if f["id"] == finding_id)
+    finding["evidence"] = "author_reported" if finding["evidence"] == "inference" else "inference"
+    with pytest.raises(AssertionError):
+        validate(data, catalog)
 
 
 def test_records_are_read_as_utf8_under_cp1252_default(monkeypatch, request):

@@ -3,6 +3,8 @@
 Keep the returned metadata in a trusted location: a digest detects mismatch,
 not provenance. Publication uses a same-directory hard link so an existing
 path (including a symlink) is never replaced, even under concurrent writers.
+Scratch-file cleanup is best effort and can leave a temporary file for
+inspection.
 """
 
 from dataclasses import dataclass
@@ -11,7 +13,7 @@ import os
 from pathlib import Path
 import tempfile
 import zlib
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from collections.abc import Iterator
 from typing import BinaryIO
 
@@ -35,7 +37,8 @@ def _publication(destination: Path) -> Iterator[BinaryIO]:
             yield output
         os.link(name, destination)
     finally:
-        os.unlink(name)
+        with suppress(OSError):
+            os.unlink(name)
 
 
 def pack_checkpoint(source: str | os.PathLike[str], destination: str | os.PathLike[str]) -> CheckpointInfo:

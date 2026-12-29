@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
-from .vehicle_routing import Route, RoutingMap, TourResult, check_tours
+from .vehicle_routing import Route, RoutingMap, TourResult, _distance, check_tours
 
 
 @dataclass(frozen=True)
@@ -128,7 +128,7 @@ def nearest_neighbor(case: RoutingMap) -> tuple[Route, ...]:
     """Build a complete feasible tour by repeatedly taking the nearest next stop.
 
     Candidate moves append a customer to a used route or start it on an unused
-    vehicle. The smallest feasible added distance wins, with customer and
+    vehicle. The smallest feasible next-leg distance wins, with customer and
     vehicle tuple order breaking ties.
     """
     check_tours(case, [])
@@ -151,8 +151,19 @@ def nearest_neighbor(case: RoutingMap) -> tuple[Route, ...]:
                     options.append(option)
         if not options:
             raise ValueError("nearest neighbor has no feasible complete insertion")
-        chosen = min(options, key=lambda option: (option.delta, option.customer_index,
-                                                  option.vehicle_index, option.position))
+        customers = {customer.id: customer for customer in case.customers}
+        depots = {depot.id: depot for depot in case.depots}
+        current_routes = {route.vehicle_id: route for route in routes}
+
+        def next_leg(option: _Insertion):
+            vehicle = case.vehicles[option.vehicle_index]
+            route = current_routes.get(vehicle.id)
+            origin = customers[route.stops[-1]] if route else depots[vehicle.depot_id]
+            destination = case.customers[option.customer_index]
+            return (_distance(origin.x, origin.y, destination.x, destination.y),
+                    option.customer_index, option.vehicle_index, option.position)
+
+        chosen = min(options, key=next_leg)
         routes = chosen.routes
         pending.remove(chosen.customer_index)
     routes = _ordered(routes, case)

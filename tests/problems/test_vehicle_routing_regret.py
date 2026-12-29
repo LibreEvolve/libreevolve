@@ -90,3 +90,18 @@ def test_insertions_use_checker_waiting_and_time_windows():
         regret_insertion(too_late)
     with pytest.raises(ValueError, match="feasible|insertion|complete"):
         nearest_neighbor(too_late)
+
+
+def test_nearest_neighbor_uses_next_leg_not_round_trip_increase():
+    case = RoutingMap(
+        (Depot("d", 0, 0),),
+        (Customer("a", 5, 0, 1, 0, 100, 0),
+         Customer("b", 8, 0, 1, 0, 8, 0),
+         Customer("c", 4, 4, 1, 0, 100, 0)),
+        (Vehicle("v", "d", 3),),
+    )
+    routes = nearest_neighbor(case)
+    assert routes == (Route("v", "d", ("a", "b", "c")),)
+    result = check_tours(case, routes)
+    assert result.valid
+    assert result.routes[0].stops[1].service_start == 8

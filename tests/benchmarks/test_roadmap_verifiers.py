@@ -44,7 +44,10 @@ def test_circle_packing_and_vehicle_routing_descriptions_survive_merge() -> None
     assert "cooperative elapsed-time budget" in circle
     assert "detects SCIP availability" in circle
     assert "capacity, time windows and one visit per customer" in routing
-    assert "Search, scoring and holdout maps remain planned" in routing
+    routing = " ".join(routing.split())
+    assert "builds deterministic regret-insertion and nearest-neighbor tours" in routing
+    assert "compares complete feasible results by distance and fleet count" in routing
+    assert "Example packaging, candidate evaluation and holdout maps remain planned" in routing
 
 
 def test_circle_packing_and_register_allocation_survive_merge() -> None:

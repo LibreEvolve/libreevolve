@@ -557,7 +557,9 @@ offline tests and the "Available today" lists are updated.
   current settings. It uses rolling best-fitness gains and archive occupancy
   entropy to return bounded policy proposals with reasons and supporting
   evidence. It does not apply or persist changes or validate them against
-  live models.
+  live models. The internal `_replay_advice` helper simulates these proposals
+  across generations and returns a separate evidence snapshot for each changed
+  field without writing to the run manifest or history.
 - Available today: an explicit, standalone TTT-Discover-inspired state selector
   and entropic reward weighting helper (`libreevolve/plugins/ttt_discover.py`).
   These helpers do not register a plugin, alter default sampling, train a model,

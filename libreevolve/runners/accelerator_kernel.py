@@ -29,6 +29,17 @@ class KernelTiming:
     p90_us: float
 
 
+def _random_edge_shapes(seed: int) -> tuple[tuple[int, int], ...]:
+    """Return two reproducible sets of small two-dimensional edge shapes."""
+    rng = np.random.default_rng(seed)
+    widths = (int(width) for width in rng.choice((4, 8, 12, 16), size=2, replace=False))
+    return tuple(
+        shape
+        for width in widths
+        for shape in ((1, width), (width, 1), (width - 1, width + 1), (width + 1, width - 1))
+    )
+
+
 def _results_match(
     actual: NDArray[Any], expected: NDArray[Any], rtol: float, atol: float
 ) -> bool:

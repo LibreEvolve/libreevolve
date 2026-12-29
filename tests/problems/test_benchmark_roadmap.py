@@ -13,7 +13,7 @@ def test_math_benchmark_roadmap_keeps_standalone_utilities():
     assert "standalone binary codebook verifier checks exact Hamming distances" in section
     assert "optional constant weight; it is not a runnable benchmark example" in section
     assert "standalone integer van der Waerden coloring verifier" in section
-    assert "it does not provide a registered benchmark or search" in section
+    assert "registered `van_der_waerden` benchmark" in section
     assert "problems/benchmarks/vehicle_routing.py" in section
     assert "problems/benchmarks/binpacking_distributions.py" in section
     assert "offline FHE NTT scheduling microbenchmark" in section

@@ -26,7 +26,7 @@ def test_roadmap_preserves_standalone_benchmark_descriptions():
     assert 'standalone binary codebook verifier checks exact Hamming distances' in text
     assert 'optional constant weight; it is not a runnable benchmark example' in text
     assert 'standalone integer van der Waerden coloring verifier' in text
-    assert 'it does not provide a registered benchmark or search' in text
+    assert 'registered `van_der_waerden` benchmark' in text
 
 
 def test_layered_permutations_against_brute_force():

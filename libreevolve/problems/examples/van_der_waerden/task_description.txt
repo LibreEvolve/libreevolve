@@ -1,0 +1,9 @@
+Implement solve(case) returning a nonempty list of plain integer colors in
+0..case["colors"]-1 for positions 1 through N, with N <= case["target"].
+Forbid every monochromatic arithmetic progression of case["k"] terms:
+a, a+d, ..., a+(k-1)d for all positive a and d ending at or before N.
+
+Maximize the sum of valid lengths over (colors, k, target) = (2, 4, 34),
+(2, 5, 177), (3, 3, 26). Shorter prefixes are allowed. A single invalid
+coloring invalidates the entire submission. The periodic seed totals 62;
+try changing block patterns or extending prefixes with backtracking.

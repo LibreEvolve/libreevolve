@@ -297,6 +297,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit hardening reports and certification artifacts.",
     ),
     _scope(
+        "van_der_waerden",
+        "benchmark",
+        "bounded_rediscovery_benchmark_candidate",
+        "Exact progression checks on three public prefix-coloring tasks. Matching the "
+        "periodic baseline does not establish optimality or paper comparability.",
+        "Compare repeated equal-budget runs against stronger constructive baselines.",
+        "Record independent verification artifacts for each reported witness.",
+    ),
+    _scope(
         "workspace_math",
         "smoke",
         "workspace_packaging_fixture",

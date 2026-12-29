@@ -492,7 +492,7 @@ def test_benchmark_roadmap_retains_merged_verifier_descriptions():
     assert "standalone binary codebook verifier" in section
     assert "optional constant weight; it is not a runnable benchmark example" in section
     assert "standalone integer van der Waerden coloring verifier" in section
-    assert "does not provide a registered benchmark or search" in section
+    assert "registered `van_der_waerden` benchmark" in section
     assert "problems/benchmarks/graph_layout.py" in section
 
 

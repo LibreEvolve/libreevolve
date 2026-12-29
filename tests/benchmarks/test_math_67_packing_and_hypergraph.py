@@ -7,7 +7,10 @@ import numpy as np
 
 from libreevolve.problems.benchmarks.math_67_packing_and_hypergraph import (
     MAX_ENUMERATION_WORK,
+    MAX_DISCS,
+    MAX_POLYGON_VERTICES,
     MAX_SPHERES,
+    verify_disc_packing,
     verify_hypergraph,
     verify_sphere_packing,
 )
@@ -42,6 +45,56 @@ def test_tiny_overlap_and_boundary_escape():
             center[axis] = position
             result = verify_sphere_packing([(center, F(1, 4))])
             assert not result.valid and result.radius_sum is None
+
+
+def test_disc_packing_triangle_both_windings_and_tiny_escape():
+    triangle = [(0, 0), (4, 0), (0, 3)]
+    discs = [((1, 1), 1)]
+    result = verify_disc_packing(triangle, discs)
+    assert result.valid and result.radius_sum == F(1)
+    assert verify_disc_packing(list(reversed(triangle)), discs).radius_sum == F(1)
+
+    eps = F(1, 10**30)
+    moved = [((1 + eps, 1), 1)]
+    result = verify_disc_packing(triangle, moved)
+    assert not result.valid and result.radius_sum is None
+
+
+def test_disc_packing_square_exact_sum_and_tiny_overlap():
+    square = [(0, 0), (1, 0), (1, 1), (0, 1)]
+    discs = [((F(1, 4), F(1, 2)), F(1, 4)),
+             ((F(5, 8), F(1, 2)), F(1, 8))]
+    result = verify_disc_packing(square, discs)
+    assert result.valid and result.radius_sum == F(3, 8)
+
+    overlap = [discs[0], ((F(5, 8) - F(1, 10**30), F(1, 2)), F(1, 8))]
+    result = verify_disc_packing(square, overlap)
+    assert not result.valid and result.radius_sum is None
+
+
+@pytest.mark.parametrize("vertices", [
+    [(0, 0), (1, 0), (1, 0), (0, 1)],
+    [(0, 0), (1, 0), (2, 0), (0, 1)],
+    [(0, 0), (2, 0), (1, 1), (2, 2), (0, 2)],
+    [(0, 0), (2, 2), (0, 2), (2, 0)],
+    [(0, 3), (2, -3), (-3, 1), (3, 1), (-2, -3)],
+    [(0, 0), (1, 0), (0, 1), (0, 0)],
+])
+def test_disc_packing_rejects_malformed_polygons(vertices):
+    with pytest.raises(ValueError):
+        verify_disc_packing(vertices, [])
+
+
+def test_disc_packing_rejects_malformed_discs_and_bounds():
+    square = [(0, 0), (1, 0), (1, 1), (0, 1)]
+    for discs in ([((0, 0), 0)], [((0.5, 0), F(1, 4))],
+                  [((True, 0), F(1, 4))], [((0, 0, 0), F(1, 4))]):
+        with pytest.raises(ValueError):
+            verify_disc_packing(square, discs)
+    with pytest.raises(ValueError):
+        verify_disc_packing([(i, i * i) for i in range(MAX_POLYGON_VERTICES + 1)], [])
+    with pytest.raises(ValueError):
+        verify_disc_packing(square, [((F(1, 2), F(1, 2)), F(1, 8))] * (MAX_DISCS + 1))
 
 
 @pytest.mark.parametrize("spheres", [

@@ -2,7 +2,8 @@
 
 Each proposal is an edit against a fresh copy of the original seed. The callback
 returns None when its budget is exhausted; cancellation and callback failures
-propagate. This helper does not assign islands or decide evaluator validity.
+propagate. Expansion does not decide evaluator validity; the separate planning
+helper assigns the resulting seeds to islands.
 """
 from __future__ import annotations
 
@@ -18,6 +19,11 @@ from libreevolve.core.candidate import (
     workspace_tree_sha256,
 )
 from libreevolve.core.evaluation_operation import canonical_workspace_sha256
+from libreevolve.core.database import (
+    _MAX_CONTEXT_PROVENANCE_STRING_CHARS,
+    validate_seed_source_record,
+)
+from libreevolve.core.jsonl import StrictJsonlError
 from libreevolve.core.seed_policy import (
     SEED_INDEX_MODULO,
     SeedInitializationPlan,
@@ -49,6 +55,37 @@ class SeedExpansionResult:
     attempts: int
     rejections: dict[str, int]
     stop_reason: Literal["batch_full", "attempt_limit", "budget_exhausted"]
+
+
+def _fit_source_inventory(index: int, source: dict[str, object]) -> None:
+    """Drop optional inventories only when the normalized record is too large."""
+    def oversized() -> bool:
+        try:
+            validate_seed_source_record(index, source)
+        except StrictJsonlError as exc:
+            if str(exc) == (f"seed_sources[{index}] JSON exceeds "
+                            f"{_MAX_CONTEXT_PROVENANCE_STRING_CHARS} chars"):
+                return True
+            # Other source validation remains the responsibility of the caller.
+            return False
+        return False
+
+    for paths, count in (("files", "file_count"), ("static_files", "static_file_count")):
+        if not oversized():
+            return
+        if paths in source:
+            source.setdefault(count, len(source[paths]))
+            del source[paths]
+    if oversized() and "allowed_reserved_paths" in source:
+        # Only the remaining primary file can require a reserved-path exception.
+        primary = source.get("primary_file")
+        source["allowed_reserved_paths"] = [
+            path for path in source["allowed_reserved_paths"] if path == primary
+        ]
+    if oversized():
+        raise StrictJsonlError(
+            f"seed_sources[{index}] JSON exceeds {_MAX_CONTEXT_PROVENANCE_STRING_CHARS} chars"
+        )
 
 
 def _prepare_expanded_seed_initialization(
@@ -101,6 +138,8 @@ def _prepare_expanded_seed_initialization(
         topology=topology,
         assignment=SEED_INDEX_MODULO,
     )
+    for index, source in enumerate(sources):
+        _fit_source_inventory(index, source)
     return workspaces, sources, plan
 
 

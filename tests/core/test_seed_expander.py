@@ -247,6 +247,63 @@ def test_expansion_sources_validate_and_describe_each_workspace():
     assert source == before
 
 
+def test_expansion_sources_fit_with_large_file_inventory():
+    files = {"main.py": "x = 1\n", **{
+        f"module_number_{i:03}.py": "pass\n" for i in range(170)
+    }}
+    seed = CandidateWorkspace(files)
+    source = {"seed_source_kind": "workspace", "primary_file": "main.py",
+              "files": sorted(files), "file_count": len(files)}
+    expansion = expand_initial_seeds(seed, 1, 1, lambda *_: Proposal("x = 2\n", "full"))
+    _, sources, plan = _prepare_expanded_seed_initialization(seed, source, expansion, 2, "ring")
+    original, variant = validate_seed_sources(plan.source_records(sources))
+    assert original["files"] == sorted(files)
+    assert "files" not in variant
+    assert variant["file_count"] == 171
+    assert variant["seed_idea_origin"] == "simple_baseline"
+    assert variant["seed_contribution_roles"] == ["automated_baseline_generator"]
+    assert source["files"] == sorted(files)
+
+
+def test_expansion_sources_trim_multiple_inventories_and_keep_counts():
+    files = {"main.py": "x = 1\n", **{
+        f"module_{i:03}_{'a' * 50}.py": "pass\n" for i in range(80)
+    }}
+    static = [{
+        "path": f"asset_{i:03}_{'b' * 50}.bin", "kind": "binary",
+        "sha256": hashlib.sha256(b"old").hexdigest(), "bytes": 3,
+        "source_kind": "direct_workspace_record", "mutation_policy": "llm_editable",
+        "content_b64": "b2xk",
+    } for i in range(80)]
+    seed = CandidateWorkspace(files, static_files=static)
+    source = {"files": sorted(files), "static_files": [item["path"] for item in static]}
+    expansion = expand_initial_seeds(seed, 1, 1, lambda *_: Proposal("x = 2\n", "full"))
+    _, sources, plan = _prepare_expanded_seed_initialization(seed, source, expansion, 2, "ring")
+    records = validate_seed_sources(plan.source_records(sources))
+    for record in records:
+        assert "files" not in record and "static_files" not in record
+        assert record["file_count"] == 81
+        assert record["static_file_count"] == 80
+    assert records[1]["seed_idea_origin"] == "simple_baseline"
+    assert len(source["files"]) == 81 and len(source["static_files"]) == 80
+
+
+def test_expansion_sources_keep_required_reserved_primary_when_inventory_is_large():
+    allowed = {".entry.py", *(f".reserved_{i:03}_{'a' * 50}" for i in range(80))}
+    seed = CandidateWorkspace({".entry.py": "x = 1\n"}, primary_file=".entry.py",
+                              allowed_reserved_paths=allowed)
+    source = {"primary_file": ".entry.py", "files": [".entry.py"],
+              "allowed_reserved_paths": sorted(allowed)}
+    expansion = expand_initial_seeds(seed, 1, 1, lambda *_: Proposal("x = 2\n", "full"))
+    _, sources, plan = _prepare_expanded_seed_initialization(seed, source, expansion, 2, "ring")
+    records = validate_seed_sources(plan.source_records(sources))
+    for record in records:
+        assert record["allowed_reserved_paths"] == [".entry.py"]
+        assert record["primary_file"] == ".entry.py"
+        assert record["file_count"] == 1
+    assert len(source["allowed_reserved_paths"]) == 81
+
+
 @pytest.mark.parametrize("origin", ["prior_art_derived", "unknown"])
 @pytest.mark.parametrize("variant_count", [0, 1])
 def test_expansion_preserves_source_only_origins(origin, variant_count):

@@ -1182,7 +1182,15 @@ class ComputeBudget:
 
 def validate_compute_budget_snapshot(snapshot: object) -> dict[str, Any]:
     """Strictly validate and defensively copy a compute-budget snapshot."""
-    return _validate_compute_budget_snapshot(snapshot)
+    try:
+        return _validate_compute_budget_snapshot(snapshot)
+    except ComputeBudgetSnapshotError:
+        raise
+    except ComputeBudgetError as exc:
+        # The lower-level value constructors are also used for live operations
+        # and report ComputeBudgetError. At this boundary the same invalid
+        # value came from persisted data, so expose the snapshot-specific type.
+        raise ComputeBudgetSnapshotError(str(exc)) from exc
 
 
 def _validate_compute_budget_snapshot(snapshot: object) -> dict[str, Any]:
@@ -1208,7 +1216,10 @@ def _validate_compute_budget_snapshot(snapshot: object) -> dict[str, Any]:
         data["clock_domain"], "compute budget snapshot.clock_domain"
     )
     clock_source = data["clock_source"]
-    if clock_source not in {"system_monotonic", "custom"}:
+    if not isinstance(clock_source, str) or clock_source not in {
+        "system_monotonic",
+        "custom",
+    }:
         raise ComputeBudgetSnapshotError(
             "compute budget snapshot.clock_source is unsupported"
         )
@@ -1359,7 +1370,7 @@ def _validate_leases(value: object) -> list[dict[str, Any]]:
         seen.add(lease_id)
         candidate_id = _safe_label(data["candidate_id"], f"leases[{index}].candidate_id")
         state = data["state"]
-        if state not in LEASE_STATES:
+        if not isinstance(state, str) or state not in LEASE_STATES:
             raise ComputeBudgetSnapshotError(f"leases[{index}].state is unsupported")
         shard_count = _positive_int(data["shard_count"], f"leases[{index}].shard_count")
         shard_index = _non_negative_int(data["shard_index"], f"leases[{index}].shard_index")
@@ -1373,6 +1384,20 @@ def _validate_leases(value: object) -> list[dict[str, Any]]:
             or not isinstance(shard_seed, (int, str))
         ):
             raise ComputeBudgetSnapshotError(f"leases[{index}].shard_seed is invalid")
+        # Identity construction converts these values to decimal text, which can
+        # fail for integers exceeding Python's configured digit limit.
+        for name, value in (
+            ("shard_index", shard_index),
+            ("shard_count", shard_count),
+            ("shard_seed", shard_seed),
+        ):
+            if isinstance(value, int):
+                try:
+                    str(value)
+                except ValueError as exc:
+                    raise ComputeBudgetSnapshotError(
+                        f"leases[{index}].{name} is too large to form a shard identity"
+                    ) from exc
         shard_identity = _shard_identity(candidate_id, shard_index, shard_count, shard_seed)
         if data["shard_identity"] != shard_identity:
             raise ComputeBudgetSnapshotError(f"leases[{index}].shard_identity is inconsistent")
@@ -1489,12 +1514,12 @@ def _validate_events(value: object) -> list[dict[str, Any]]:
                 "compute budget events must have contiguous sequence numbers"
             )
         kind = data["kind"]
-        if kind not in EVENT_KINDS:
+        if not isinstance(kind, str) or kind not in EVENT_KINDS:
             raise ComputeBudgetSnapshotError(f"events[{index}].kind is unsupported")
         lease_id = _safe_label(data["lease_id"], f"events[{index}].lease_id")
         candidate_id = _safe_label(data["candidate_id"], f"events[{index}].candidate_id")
         state = data["state"]
-        if state not in LEASE_STATES:
+        if not isinstance(state, str) or state not in LEASE_STATES:
             raise ComputeBudgetSnapshotError(f"events[{index}].state is unsupported")
         expected_details = detail_fields[kind]
         provided_details = set(data) - base
@@ -2133,7 +2158,12 @@ def _positive_int(value: object, field: str) -> int:
 def _non_negative_number(value: object, field: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ComputeBudgetError(f"{field} must be a finite non-negative number")
-    number = float(value)
+    try:
+        number = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ComputeBudgetError(
+            f"{field} must be a finite non-negative number"
+        ) from exc
     if not math.isfinite(number) or number < 0.0:
         raise ComputeBudgetError(f"{field} must be a finite non-negative number")
     return number

@@ -83,15 +83,14 @@ OPTIONS = ("--metric-archive", "loss", "--lineage", "precise", "--failures")
 def test_text_shows_current_cells_all_failure_buckets_and_non_best_chain(saved: Path) -> None:
     result = _show(saved, *OPTIONS)
     assert result.exit_code == 0, result.output
-    assert "Metric archive: loss (2 cells)" in result.output
+    assert "Metric archive: loss (2 cells; placement unverified)" in result.output
     assert "island=0 cell=(0, 0, 0) program=precise normalized=0.9" in result.output
     assert "island=1 cell=(0, 0, 0) program=fast normalized=0.3" in result.output
     assert "program=root normalized=" not in result.output
     assert "Parent chain:   root -> fast -> precise" in result.output
     assert "total=7; repeated_records=1" in result.output
     assert 'reason="invalid_evaluation" count=7' in result.output
-    assert 'error="bad" count=2' in result.output
-    assert 'error="z" count=1' in result.output
+    assert 'error="error" count=7' in result.output
     assert "private mutation" not in result.output
 
 
@@ -102,13 +101,13 @@ def test_json_is_opt_in_does_not_change_selection_or_include_source(saved: Path)
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data.pop("lineage") == ["root", "fast", "precise"]
-    assert data.pop("metric_archive") == {"metric": "loss", "elites": [
+    assert data.pop("metric_archive") == {"metric": "loss", "placement_verified": False, "elites": [
         {"island_id": 0, "cell": [0, 0, 0], "program_id": "precise", "normalized_value": 0.9},
         {"island_id": 1, "cell": [0, 0, 0], "program_id": "fast", "normalized_value": 0.3},
     ]}
     assert data.pop("failures") == {
         "total": 7, "repeated_records": 1, "admission_reasons": {"invalid_evaluation": 7},
-        "errors": {"bad": 2, "b": 1, "c": 1, "d": 1, "e": 1, "z": 1},
+        "errors": {"error": 7},
     }
     assert data == json.loads(default.output)
     assert data["best"]["id"] == "fast"
@@ -145,7 +144,7 @@ def test_failures_without_a_winner_shows_counts_not_rejected_source(rejected_onl
     assert "no_valid_programs" in result.output
     assert "total=1; repeated_records=0" in result.output
     assert 'reason="invalid_evaluation" count=1' in result.output
-    assert 'error="seed_failed" count=1' in result.output
+    assert 'error="error" count=1' in result.output
     assert "none (no archive-retained valid programs)" in result.output
     assert "Best fitness" not in result.output and "rejected source" not in result.output
 
@@ -159,7 +158,7 @@ def test_failures_json_without_a_winner_has_no_best_even_with_full_source(reject
     assert data["workspace"] is None and data["source"] is None
     assert data["failures"] == {
         "total": 1, "repeated_records": 0, "admission_reasons": {"invalid_evaluation": 1},
-        "errors": {"seed_failed": 1},
+        "errors": {"error": 1},
     }
     assert "rejected source" not in result.output
 
@@ -307,3 +306,37 @@ def test_lineage_never_presents_a_broken_chain_as_complete(
     _legacy(tmp_path, parent)
     result = _show(tmp_path, "--lineage", target)
     assert result.exit_code == 1 and expected in result.output
+
+
+@pytest.mark.parametrize("options", [("--failures",), ("--failures", "--json"),
+                                   ("--failures", "--json", "--full-source")])
+def test_failure_labels_never_include_rejected_source(rejected_only: Path, options: tuple[str, ...]) -> None:
+    path = rejected_only / "failure_history.jsonl"
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    records[0]["error"] = "Traceback: raise AssertionError('rejected source')"
+    records[0]["admission_reason"] = "raise AssertionError('rejected source')"
+    path.write_text("\n".join(map(json.dumps, records)) + "\n")
+    result = _show(rejected_only, *options)
+    assert result.exit_code == 0, result.output
+    assert "rejected source" not in result.output
+    assert "AssertionError" not in result.output
+    assert "other" in result.output and "error" in result.output
+
+
+def test_in_range_wrong_metric_cell_is_reported_unverified(saved: Path) -> None:
+    path = saved / "manifest.json"
+    manifest = json.loads(path.read_text())
+    islands = manifest["runtime"]["history"]["archive_state"]["archive_contents"]["islands"]
+    for island in islands:
+        island["archive"]["bins"] = 2
+    cells = next(row for row in islands[0]["archive"]["metric_cell_archives"]
+                 if row["metric"] == "loss")["cells"]
+    cells[0]["cell"] = [1, 0, 0]
+    path.write_text(json.dumps(manifest))
+    result = _show(saved, "--metric-archive", "loss")
+    assert result.exit_code == 0, result.output
+    assert "placement unverified" in result.output
+    assert "cell=(1, 0, 0)" in result.output
+    result = _show(saved, "--metric-archive", "loss", "--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["metric_archive"]["placement_verified"] is False

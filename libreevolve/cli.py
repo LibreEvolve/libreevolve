@@ -660,6 +660,7 @@ def show(
         if inspection.metric_elites is not None:
             summary["metric_archive"] = {
                 "metric": metric_archive,
+                "placement_verified": False,
                 "elites": [dataclasses.asdict(row) for row in inspection.metric_elites],
             }
         if inspection.ancestor_chain is not None:
@@ -697,7 +698,7 @@ def show(
             f"{json.dumps(inspection.metrics, sort_keys=True, allow_nan=False)}"
         )
     if inspection.metric_elites is not None:
-        click.echo(f"Metric archive: {metric_archive} ({len(inspection.metric_elites)} cells)")
+        click.echo(f"Metric archive: {metric_archive} ({len(inspection.metric_elites)} cells; placement unverified)")
         for elite in inspection.metric_elites:
             click.echo(
                 f"  island={elite.island_id} cell={elite.cell} program={elite.program_id} "

@@ -80,8 +80,10 @@ on `main`.
   the hash-pinned reference verifier (completed runs only; not a sandbox).
 - Offline `libreevolve show RUN` drill-downs (#416), combinable with `--json`:
   `--metric-archive NAME` lists saved MAP-Elites cells by island with normalized
-  values checked against admitted, valid history rows. `--failures` counts all
-  recorded admission-reason and error buckets, distinguishing a missing stream
+  values checked against admitted, valid history rows. Cell placement is unverified,
+  including after migration; the snapshot is not replayed. `--failures` counts
+  fixed admission-reason categories and error presence without printing saved error
+  text, distinguishing a missing stream
   from zero failures. If the archive retained no valid program, `--failures`
   still reports counts without showing rejected source (`best` is `null` in JSON).
   After a strict seed stop, `--failures` can show a retained valid seed for

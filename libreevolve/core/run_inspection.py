@@ -1449,8 +1449,19 @@ def _failure_counts(run_dir: Path) -> FailureCounts | None:
     errors: dict[str, int] = {}
     repeated_records = 0
     for record in records:
-        _increment_bucket(admission_reasons, record.get("admission_reason"))
-        _increment_bucket(errors, record.get("error"))
+        reason = record.get("admission_reason")
+        safe_reasons = {
+            "invalid_evaluation", "below_threshold", "non_finite_fitness",
+            "missing_fixed_descriptor", "not_improving_cell",
+            STRICT_SEED_REJECTION_REASON,
+        }
+        reason_label = reason if isinstance(reason, str) and reason in safe_reasons else (
+            "<none>" if not reason else "other"
+        )
+        error = record.get("error")
+        error_label = "error" if isinstance(error, str) and error else "<none>"
+        _increment_bucket(admission_reasons, reason_label)
+        _increment_bucket(errors, error_label)
         repetition_count = record.get("repetition_count")
         if (
             isinstance(repetition_count, int)

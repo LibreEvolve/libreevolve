@@ -98,9 +98,10 @@ def test_interruption_propagates_without_state_or_log(tmp_path, error):
 
 
 @pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested-group"])
-def test_explicitly_wrapped_cancellation_propagates_without_state_or_log(tmp_path, nested):
+@pytest.mark.parametrize("cancel_type", [CancelledError, asyncio.CancelledError], ids=["futures", "asyncio"])
+def test_explicitly_wrapped_cancellation_propagates_without_state_or_log(tmp_path, nested, cancel_type):
     boundary = PluginFailureBoundary([object()], policy="isolate", max_failures=1, run_dir=tmp_path)
-    cancellation = CancelledError("stopped")
+    cancellation = cancel_type("stopped")
     wrapper = RuntimeError("hook interrupted")
     error: Exception = wrapper
     if nested:

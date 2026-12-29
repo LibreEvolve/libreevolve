@@ -1,5 +1,6 @@
 """Cancellation checks for callbacks whose ordinary failures can be isolated."""
 
+import asyncio
 from concurrent.futures import CancelledError
 
 from libreevolve.llm.adapter_contract import ProviderAdapterError, ProviderErrorKind
@@ -9,6 +10,7 @@ from libreevolve.llm.live_cancellation import ProviderCallCancelled
 from libreevolve.llm.ollama import OllamaCallCancelledError
 
 _CANCELLATIONS = (
+    asyncio.CancelledError,
     CancelledError,
     CodexCancelledError,
     ProviderCallCancelled,

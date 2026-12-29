@@ -109,6 +109,19 @@ def test_verifier_propagates_provider_and_grouped_cancellation(tmp_path, error):
         assert caught.value is error
 
 
+def test_verifier_propagates_explicitly_wrapped_asyncio_cancellation(tmp_path):
+    wrapper = RuntimeError('verification interrupted')
+
+    def interrupted(data):
+        raise wrapper from asyncio.CancelledError()
+
+    with prepare_workload('ml_training', 3, 20, tmp_path, clock=Clock()) as run:
+        run.incumbent_artifact_path.write_bytes(b'1')
+        with pytest.raises(RuntimeError) as caught:
+            run.capture(witness(b'1', 1), interrupted)
+        assert caught.value is wrapper
+
+
 def test_capture_expiring_during_verification_is_not_accepted(tmp_path):
     clock = Clock()
     run = prepare_workload('inner_search', 1, 20, tmp_path, clock=clock)

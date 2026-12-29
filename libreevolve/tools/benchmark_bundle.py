@@ -15,6 +15,7 @@ import hashlib
 import html
 import io
 import json
+import math
 import operator
 import string
 
@@ -74,7 +75,10 @@ def build_bundle(
     is paired with that baseline by seed and audited before any bytes are
     returned. The inventory covers all other artifacts, not itself. CSV scores
     are raw held-out observations; effects use the report's higher-is-better
-    orientation. A null permutation p-value means the exact test was too large.
+    orientation. The heldout_paired_comparisons in summary.json mirror
+    paired_stats.csv. An exact test that exceeds the pair limit has a null
+    permutation p-value. Non-finite derived statistics are unavailable: JSON
+    uses null, CSV uses an empty cell, and Markdown says "not computed".
     CSV text beginning, after whitespace, with =, +, -, @, or an apostrophe
     is prefixed with an apostrophe. Remove one leading apostrophe from a CSV
     text field to recover the original value.
@@ -91,6 +95,13 @@ def build_bundle(
     if not grouped:
         raise ValueError("at least one problem is required")
 
+    stat_fields = (
+        'problem', 'score_scope', 'baseline_arm', 'treatment_arm', 'metric', 'metric_direction',
+        'pairs', 'mean_difference', 'ci_low', 'ci_high', 'ci_method',
+        'confidence_level', 'bootstrap_resamples', 'bootstrap_seed', 'ci_excludes_zero',
+        'difference_std', 'cohens_dz', 'hedges_g_av', 'cliffs_delta', 'wins',
+        'ties', 'losses', 'exact_sign_flip_p_value',
+    )
     run_rows: list[dict[str, object]] = []
     holdout_rows: list[dict[str, object]] = []
     stats_rows: list[dict[str, object]] = []
@@ -109,12 +120,19 @@ def build_bundle(
         for arm in treatments:
             report = require_fair_comparison(problem_runs, replace(template, treatment_arm=arm))
             assert report.effect is not None
-            stats_rows.append({
+            stats = {
                 'problem': problem, 'score_scope': 'heldout', 'baseline_arm': baseline_arm,
                 'treatment_arm': arm, 'metric': report.metric,
                 'metric_direction': report.metric_direction,
                 **report.effect.to_record(),
-            })
+            }
+            row = {field: stats[field] for field in stat_fields}
+            for field, value in row.items():
+                if isinstance(value, float) and not math.isfinite(value):
+                    row[field] = None
+            if row['ci_low'] is None or row['ci_high'] is None:
+                row['ci_excludes_zero'] = None
+            stats_rows.append(row)
         for run in problem_runs:
             run_rows.append({'problem': problem, 'arm': run.arm, 'seed': run.seed})
             holdout_rows.append({
@@ -124,29 +142,28 @@ def build_bundle(
             })
         summaries.append({'problem': problem, 'arms': arms, 'run_count': len(problem_runs)})
 
-    stat_fields = (
-        'problem', 'score_scope', 'baseline_arm', 'treatment_arm', 'metric', 'metric_direction',
-        'pairs', 'mean_difference', 'ci_low', 'ci_high', 'ci_method',
-        'confidence_level', 'bootstrap_resamples', 'bootstrap_seed', 'ci_excludes_zero',
-        'difference_std', 'cohens_dz', 'hedges_g_av', 'cliffs_delta', 'wins',
-        'ties', 'losses', 'exact_sign_flip_p_value',
-    )
     lines = [
         '# Held-out benchmark comparisons', '',
         'Offline supplied records; effects are paired by seed and oriented higher is better.',
         'These observations do not rank training runs or establish independent reproduction.', '',
-        '| Problem | Baseline | Treatment | Metric | Pairs | Mean difference | CI low | CI high | Exact p-value |',
-        '| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |',
+        '| Problem | Baseline | Treatment | Metric | Metric direction |'
+        ' Pairs | Mean difference | CI low | CI high | Exact p-value |',
+        '| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |',
     ]
+    markdown_fields = (
+        'problem', 'baseline_arm', 'treatment_arm', 'metric', 'metric_direction',
+        'pairs', 'mean_difference', 'ci_low', 'ci_high', 'exact_sign_flip_p_value',
+    )
     for row in stats_rows:
-        fields = ('problem', 'baseline_arm', 'treatment_arm', 'metric', 'pairs',
-                  'mean_difference', 'ci_low', 'ci_high', 'exact_sign_flip_p_value')
         lines.append('| ' + ' | '.join(_markdown(row[f]) if row[f] is not None else 'not computed'
-                                      for f in fields) + ' |')
+                                      for f in markdown_fields) + ' |')
     artifacts = {
-        'summary.json': _json_bytes({'schema': 'libreevolve.benchmark_bundle.v1',
-                                     'evidence_scope': 'offline_run_records',
-                                     'problems': summaries}),
+        'summary.json': _json_bytes({
+            'schema': 'libreevolve.benchmark_bundle.v1',
+            'evidence_scope': 'offline_run_records',
+            'problems': summaries,
+            'heldout_paired_comparisons': stats_rows,
+        }),
         'runs.csv': _csv_bytes(('problem', 'arm', 'seed'), run_rows),
         'holdout_summary.csv': _csv_bytes(
             ('problem', 'arm', 'seed', 'metric', 'metric_direction', 'heldout_score'),

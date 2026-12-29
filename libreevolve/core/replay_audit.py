@@ -152,6 +152,9 @@ IDENTITY_KEYS = frozenset(
 _BYTE_ARTIFACT_SUFFIXES = frozenset({".py", ".txt", ".md", ".html"})
 DEFAULT_MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 _MAX_FINDINGS_PER_ARTIFACT = 200
+# Keep recursive projection, comparison and canonical JSON encoding well below
+# Python's recursion limit, regardless of the input document size.
+_MAX_JSON_NESTING = 100
 
 
 @dataclass(frozen=True, order=True)
@@ -315,6 +318,24 @@ def _loads(text: str) -> object:
     )
 
 
+def _within_json_nesting_limit(value: object) -> bool:
+    """Check JSON containers iteratively before any recursive processing."""
+    pending: list[tuple[object, int]] = [(value, 0)]
+    while pending:
+        current, depth = pending.pop()
+        if isinstance(current, Mapping):
+            depth += 1
+            if depth > _MAX_JSON_NESTING:
+                return False
+            pending.extend((child, depth) for child in current.values())
+        elif isinstance(current, list):
+            depth += 1
+            if depth > _MAX_JSON_NESTING:
+                return False
+            pending.extend((child, depth) for child in current)
+    return True
+
+
 def _read_records(path: Path, artifact: str, max_bytes: int) -> list[object]:
     """JSON documents become one record; JSONL becomes one record per line."""
     raw = _read_bytes(path, artifact, max_bytes)
@@ -324,18 +345,51 @@ def _read_records(path: Path, artifact: str, max_bytes: int) -> list[object]:
         raise _ReadFailure(
             _finding(FINDING_ARTIFACT_UNREADABLE, artifact, "", "not UTF-8")
         ) from exc
-    try:
-        if path.suffix == ".jsonl":
-            return [
-                _loads(line)
-                for line in text.replace("\r\n", "\n").split("\n")
-                if line.strip()
-            ]
-        return [_loads(text)]
-    except ValueError as exc:
-        raise _ReadFailure(
-            _finding(FINDING_ARTIFACT_UNREADABLE, artifact, "", "invalid JSON")
-        ) from exc
+
+    is_jsonl = path.suffix == ".jsonl"
+    source_records = (
+        [line for line in text.replace("\r\n", "\n").split("\n") if line.strip()]
+        if is_jsonl
+        else [text]
+    )
+    records: list[object] = []
+    for source in source_records:
+        pointer = _pointer((str(len(records)),)) if is_jsonl else ""
+        try:
+            record = _loads(source)
+        except RecursionError as exc:
+            raise _ReadFailure(
+                _finding(
+                    FINDING_ARTIFACT_UNREADABLE,
+                    artifact,
+                    pointer,
+                    "JSON nesting exceeds supported depth",
+                )
+            ) from exc
+        except ValueError as exc:
+            if "recursion depth" in str(exc).lower():
+                raise _ReadFailure(
+                    _finding(
+                        FINDING_ARTIFACT_UNREADABLE,
+                        artifact,
+                        pointer,
+                        "JSON nesting exceeds supported depth",
+                    )
+                ) from exc
+            raise _ReadFailure(
+                _finding(FINDING_ARTIFACT_UNREADABLE, artifact, "", "invalid JSON")
+            ) from exc
+        if not _within_json_nesting_limit(record):
+            raise _ReadFailure(
+                _finding(
+                    FINDING_ARTIFACT_UNREADABLE,
+                    artifact,
+                    pointer,
+                    "JSON nesting exceeds supported depth",
+                )
+            )
+        records.append(record)
+    return records
 
 
 def _canonical(value: object) -> str:

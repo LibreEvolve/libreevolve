@@ -95,6 +95,43 @@ def _to_float(value: Fraction | None) -> float | None:
     return None if value is None else float(value)
 
 
+def _finite_float(value: Fraction) -> float | None:
+    """Return a finite float diagnostic, or ``None`` when it is out of range."""
+
+    try:
+        result = float(value)
+    except OverflowError:
+        return None
+    return result if math.isfinite(result) and (result != 0.0 or value == 0) else None
+
+
+def _sqrt_fraction(value: Fraction) -> float | None:
+    """Take a Fraction square root without first rounding its scale to float."""
+
+    if value < 0:
+        raise ValueError("square root requires a non-negative fraction")
+    if value == 0:
+        return 0.0
+
+    numerator, denominator = value.numerator, value.denominator
+    exponent = numerator.bit_length() - denominator.bit_length()
+    if exponent >= 0:
+        if numerator < denominator << exponent:
+            exponent -= 1
+    elif numerator << -exponent < denominator:
+        exponent -= 1
+    root_exponent = exponent // 2
+    if root_exponent >= 0:
+        scaled = value / (1 << (2 * root_exponent))
+    else:
+        scaled = value * (1 << (-2 * root_exponent))
+    try:
+        result = math.ldexp(math.sqrt(float(scaled)), root_exponent)
+    except OverflowError:
+        return None
+    return result if math.isfinite(result) and result != 0.0 else None
+
+
 @dataclass(frozen=True)
 class GateSpec:
     """Validated parameters of one stage's statistical gate."""
@@ -392,14 +429,20 @@ def _lcb_gate(spec: GateSpec, observations: Sequence[object], *, final: bool) ->
     gap_sq_n = gap * gap * n
     promote = gap >= 0 and gap_sq_n >= Fraction(z_alpha) ** 2 * variance
     reject = gap <= 0 and gap_sq_n >= Fraction(z_beta) ** 2 * variance
-    se = math.sqrt(float(variance) / n)
+    se_fraction = _sqrt_fraction(variance / n)
     mean_f = float(mean)
     if variance == 0:
         z_score = None
         p_value = 0.0 if gap >= 0 else 1.0
     else:
-        z_score = float(gap) / se
-        p_value = 1.0 - NormalDist().cdf(z_score)
+        z_score = _sqrt_fraction(gap * gap / (variance / n))
+        if gap < 0 and z_score is not None:
+            z_score = -z_score
+        p_value = (
+            (0.0 if gap > 0 else 1.0)
+            if z_score is None
+            else 1.0 - NormalDist().cdf(z_score)
+        )
     decision = CONTINUE
     reason = "continue_sampling"
     if n >= spec.min_samples and (spec.early_stopping or final):
@@ -413,16 +456,24 @@ def _lcb_gate(spec: GateSpec, observations: Sequence[object], *, final: bool) ->
         sample_count=n,
         final=final,
         reason=reason,
-        lower_bound=mean_f - z_alpha * se,
-        upper_bound=mean_f + z_beta * se,
+        lower_bound=(
+            _finite_float(mean - Fraction(z_alpha) * Fraction.from_float(se_fraction))
+            if se_fraction is not None
+            else mean_f
+        ),
+        upper_bound=(
+            _finite_float(mean + Fraction(z_beta) * Fraction.from_float(se_fraction))
+            if se_fraction is not None
+            else mean_f
+        ),
         p_value=p_value,
         statistic_name="z_score",
         statistic=z_score,
         critical_values=critical,
         summary={
             "mean": mean_f,
-            "sample_variance": float(variance),
-            "standard_error": se,
+            "sample_variance": _finite_float(variance),
+            "standard_error": se_fraction,
         },
     )
     return _undecided(spec, result, final=final, reason="lower_confidence_bound_below_min")

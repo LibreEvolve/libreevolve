@@ -5,7 +5,10 @@ from threading import Event
 
 import pytest
 
-from libreevolve.core.stage_pipeline import StagePipelineCoordinator
+from libreevolve.core.stage_pipeline import (
+    StagePipelineCoordinator,
+    _count_cross_stage_overlaps,
+)
 from libreevolve.core.stage_scheduler import StageGraph, StageScheduler, StageVerdict
 
 
@@ -52,6 +55,25 @@ def test_overlap_pruning_order_and_backpressure():
     assert rest[0].fast.passed is False and rest[0].heavy is None
     assert heavy_calls == ["A", "C"]
     assert pipeline.interval_overlap_summary()["max_concurrency"] >= 2
+    assert pipeline._cross_stage_overlap_count() == 1
+    assert [out.candidate for out in pipeline.evaluate(["D"])] == ["D"]
+    assert pipeline._cross_stage_overlap_count() == 0
+
+
+def test_cross_stage_overlap_count_uses_positive_intersections_across_submissions():
+    intervals = [
+        ("heavy", 0, 1, 5),
+        ("fast", 0, 2, 4),
+        ("fast", 1, 2, 4),
+        ("fast", 2, 3, 5),
+        ("fast", 3, 5, 6),
+        ("fast", 4, 2, 2),
+        ("heavy", 5, 3, 3),
+    ]
+    assert _count_cross_stage_overlaps(intervals) == 2
+    assert _count_cross_stage_overlaps(
+        [("fast", 0, 1, 4), ("fast", 1, 2, 5)]
+    ) == 0
 
 
 @pytest.mark.parametrize("field", ["fast_workers", "heavy_workers", "capacity"])

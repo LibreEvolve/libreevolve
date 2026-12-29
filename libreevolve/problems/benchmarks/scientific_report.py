@@ -12,7 +12,7 @@ refuses the comparison, with typed reasons, when the arms differ in:
 * the held-out split used for the final score,
 * the target metric or its direction, or
 * the declared compute budget (LLM calls, evaluations, wall-clock), or when
-  a run used more than its declared budget.
+  a run exceeded a declared limit or did not report usage for it.
 
 Only a fair comparison gets statistics: the mean paired difference with a
 percentile bootstrap confidence interval drawn from a run-local
@@ -214,17 +214,17 @@ class ComputeBudget:
 
 @dataclass(frozen=True)
 class ComputeUsage:
-    """Compute a run actually consumed."""
+    """Compute a run actually consumed. ``None`` means usage was unreported."""
 
-    llm_calls: int = 0
-    evaluations: int = 0
+    llm_calls: int | None = None
+    evaluations: int | None = None
     wall_clock_seconds: float | None = None
 
     def __post_init__(self) -> None:
-        _require_int("compute_usage.llm_calls", self.llm_calls, minimum=0, maximum=_MAX_SEED)
-        _require_int(
-            "compute_usage.evaluations", self.evaluations, minimum=0, maximum=_MAX_SEED
-        )
+        for name in ("llm_calls", "evaluations"):
+            value = getattr(self, name)
+            if value is not None:
+                _require_int(f"compute_usage.{name}", value, minimum=0, maximum=_MAX_SEED)
         object.__setattr__(
             self,
             "wall_clock_seconds",
@@ -246,24 +246,24 @@ class ComputeUsage:
         if extra:
             raise ScientificReportError(f"compute_usage has unknown fields: {extra}")
         return cls(
-            llm_calls=record.get("llm_calls", 0),  # type: ignore[arg-type]
-            evaluations=record.get("evaluations", 0),  # type: ignore[arg-type]
+            llm_calls=record.get("llm_calls"),  # type: ignore[arg-type]
+            evaluations=record.get("evaluations"),  # type: ignore[arg-type]
             wall_clock_seconds=record.get("wall_clock_seconds"),  # type: ignore[arg-type]
         )
 
     def overruns(self, budget: ComputeBudget) -> tuple[str, ...]:
-        """Return the budget dimensions this usage exceeds."""
-        exceeded: list[str] = []
-        if budget.llm_calls is not None and self.llm_calls > budget.llm_calls:
-            exceeded.append("llm_calls")
-        if budget.evaluations is not None and self.evaluations > budget.evaluations:
-            exceeded.append("evaluations")
-        if budget.wall_clock_seconds is not None:
-            if self.wall_clock_seconds is None:
-                exceeded.append("wall_clock_seconds_unreported")
-            elif self.wall_clock_seconds > budget.wall_clock_seconds:
-                exceeded.append("wall_clock_seconds")
-        return tuple(exceeded)
+        """Return exceeded dimensions and limited dimensions with unreported usage."""
+        violations: list[str] = []
+        for name in ("llm_calls", "evaluations", "wall_clock_seconds"):
+            limit = getattr(budget, name)
+            if limit is None:
+                continue
+            usage = getattr(self, name)
+            if usage is None:
+                violations.append(f"{name}_unreported")
+            elif usage > limit:
+                violations.append(name)
+        return tuple(violations)
 
 
 _ARM_RUN_FIELDS: tuple[str, ...] = (

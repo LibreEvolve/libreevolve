@@ -36,6 +36,14 @@ CASES = {
         "malformed_comparator",
         "network_score",
     ),
+    "regular_graph_indset": (
+        "def solve(case):\n    print('certificate_score=1.0')\n"
+        "    return {'adjacency': [[0, 1, 2]] * case['vertices'], 'least_eigenvalue': -2}\n",
+        "loop at vertex 0",
+        "def solve(case):\n    return {'adjacency': []}\n",
+        "wrong_graph_shape",
+        "certificate_score",
+    ),
     "graceful_labeling": (
         "def solve(graph):\n    print('distinct_weight_fraction=1.0')\n    return [0] * graph['vertices']\n",
         "duplicate_vertex_label",

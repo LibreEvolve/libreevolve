@@ -46,6 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
+  `regular_graph_indset` (exact spectral certificates and independent sets),
   and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
@@ -455,7 +456,11 @@ offline tests and the "Available today" lists are updated.
   bounds above that cutoff. Exact rational Hoffman certificates validate a
   proposed least-eigenvalue lower bound and report its margin over the verified
   fraction, distinguishing conservative spectral bounds from exact eigenvalues.
-  This is not a registered benchmark.
+  The registered `regular_graph_indset` benchmark uses these checks on two
+  public cases. It requires an exact integer least eigenvalue and scores the
+  verified fraction divided by one plus the Hoffman margin. The seed uses
+  exact search on 10 vertices and a partial witness on 32 vertices; the
+  latter is a lower bound, not an optimality claim.
   The standalone B.7 verifier `verify_hexagon_packing` checks supplied
   packings of eleven or twelve unit regular hexagons using exact
   quadratic-field rotations. It does not search for packings or prove

@@ -262,6 +262,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit per-seed rank hit-rate reports.",
     ),
     _scope(
+        "regular_graph_indset",
+        "toy",
+        "regular_graph_certificate_control",
+        "Two public graph constructions with exact spectral checks and a witness-based "
+        "lower bound on the larger case; no generalization or optimality claim.",
+        "Add independent graph families and repeated equal-budget evaluations.",
+    ),
+    _scope(
         "scheduling_vector_bp",
         "benchmark",
         "synthetic_scheduling_benchmark_candidate",

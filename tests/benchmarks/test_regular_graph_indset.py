@@ -2,13 +2,20 @@
 
 from fractions import Fraction
 from itertools import combinations
+import json
 
+from click.testing import CliRunner
 import pytest
 
+from libreevolve import cli_benchmarks as bench
+from libreevolve.cli import cli
+from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.problems.benchmarks.regular_graph_indset import (
     EXACT_SIZE_CUTOFF,
     verify_regular_graph,
 )
+from libreevolve.problems.examples.regular_graph_indset import validate
+from libreevolve.problems.examples.regular_graph_indset.initial_programs.seed import solve
 
 
 def prism(m):
@@ -146,3 +153,84 @@ def test_graph_size_and_degree_use_verified_rows(graph, error):
 def test_malformed_arguments(graph, degree, girth):
     with pytest.raises(ValueError):
         verify_regular_graph(graph, degree, min_girth=girth)
+
+
+def test_seed_scaffolds_and_passes_pinned_cli_verification(tmp_path):
+    spec = bench.get_benchmark("regular_graph_indset")
+    report = bench.scaffold_problem(spec.problem, tmp_path / "graphs")
+    assert report.seed_count == report.evaluator_contracts == 1
+    result = CliRunner().invoke(cli, ["benchmark", "verify", spec.name, "--json"])
+    assert result.exit_code == 0, result.output
+    verdict = json.loads(result.output)
+    assert verdict["accepted"] and verdict["validity"]["case_count"] == 2
+    metrics = verdict["reference_verification"]["metrics"]
+    assert metrics["score"] == 0.3 and metrics["exact_score"] == "3/10"
+    small, large = metrics["cases"]
+    assert small == {
+        "girth": 5, "kind": "exact", "fraction": "2/5", "least_eigenvalue": -2,
+        "hoffman_bound": "2/5", "margin": "0", "score": "2/5",
+    }
+    assert large == {
+        "girth": 4, "kind": "lower_bound", "fraction": "1/4", "least_eigenvalue": -4,
+        "hoffman_bound": "1/2", "margin": "1/4", "score": "1/5",
+    }
+
+
+def test_extended_witness_improves_verified_score_without_changing_kind():
+    cases = validate.reference_cases("")
+    outputs = [solve(case) for case in cases]
+    outputs[1]["witness"] = list(range(12))
+    result = validate.reference_score("", cases, outputs)
+    assert result["is_valid"] and result["exact_score"] == "11/30"
+    large = result["cases"][1]
+    assert large["kind"] == "lower_bound"
+    assert (large["fraction"], large["margin"], large["score"]) == ("3/8", "1/8", "1/3")
+
+
+@pytest.mark.parametrize("change, reason", [
+    (lambda out: out[0]["adjacency"][0].pop(), "degree mismatch"),
+    (lambda out: out[0]["adjacency"][0].__setitem__(0, 0), "loop"),
+    (lambda out: out[0]["adjacency"][0].__setitem__(0, 1), "repeated edge"),
+    (lambda out: out[0]["adjacency"][0].__setitem__(0, 2), "symmetry"),
+    (lambda out: out[0]["adjacency"][0].__setitem__(0, True), "out of range"),
+    (lambda out: out[0].update(adjacency=prism(5)), "girth"),
+    (lambda out: out[0].update(adjacency=prism(4)), "wrong_graph_shape"),
+    (lambda out: out[0].update(witness=[0, 1]), "adjacent"),
+    (lambda out: out[0].update(least_eigenvalue=-3), "inexact_eigenvalue"),
+    (lambda out: out[0].update(least_eigenvalue=-1), "positive semidefinite"),
+    (lambda out: out[0].update(least_eigenvalue=-2.0), "invalid_eigenvalue"),
+    (lambda out: out[1].pop("witness"), "witness required"),
+    (lambda out: out[1].update(witness=[]), "invalid_witness"),
+    (lambda out: out[1].update(witness=[0, 0]), "repeated vertex"),
+    (lambda out: out[1].update(witness=[0, 16]), "adjacent"),
+    (lambda out: out[1].update(score=1.0), "malformed_output"),
+    (lambda out: out.pop(), "unexpected_cases_or_outputs"),
+])
+def test_invalid_certificate_loses_all_credit(change, reason):
+    cases = validate.reference_cases("")
+    outputs = [solve(case) for case in cases]
+    change(outputs)
+    result = validate.reference_score("", cases, outputs)
+    assert result["is_valid"] is False and result["score"] == 0.0
+    assert reason in result["reason"]
+
+
+def test_reference_cases_cannot_be_relaxed_or_retyped():
+    for girth in (4, 5.0, True):
+        cases = validate.reference_cases("")
+        outputs = [solve(case) for case in cases]
+        cases[0]["min_girth"] = girth
+        assert not validate.reference_score("", cases, outputs)["is_valid"]
+
+
+def test_false_spectral_claim_rejected_in_cascade_and_pinned_bundle():
+    spec = bench.get_benchmark("regular_graph_indset")
+    outputs = {case["vertices"]: solve(case) for case in validate.reference_cases("")}
+    outputs[32]["least_eigenvalue"] = -3
+    code = f"def solve(case):\n    return {outputs!r}[case['vertices']]\n"
+    training = validate.evaluate(code)
+    assert not training["is_valid"] and training["certificate_score"] == 0
+    result = bench.verify_benchmark(spec, CandidateWorkspace.from_code(code))
+    assert not bench.BenchmarkVerdict(spec, result).accepted
+    assert result.is_valid is False and result.score == 0.0
+    assert "positive semidefinite" in result.metrics["reason"]

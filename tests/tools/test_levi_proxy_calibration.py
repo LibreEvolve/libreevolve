@@ -207,3 +207,32 @@ def test_kendall_tau_b_preserves_exact_large_and_fractional_ordering():
     high = 1 + Fraction(1, 2**54)
     assert evaluate_proxy(scores([Fraction(1), high]), scores([1, 2]),
                           k=1, threshold=0).kendall_tau_b == 1
+
+
+def test_kendall_avoids_quadratic_score_comparisons(monkeypatch):
+    comparisons = 0
+
+    class CountedScore(int):
+        def __lt__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__lt__(other)
+
+        def __gt__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__gt__(other)
+
+    # Instrument scores after validation, which normalizes integers to plain int.
+    observations = proxy_calibration._observations
+
+    def counted(items):
+        return {key: CountedScore(value) for key, value in observations(items).items()}
+
+    monkeypatch.setattr(proxy_calibration, "_observations", counted)
+    n = 512
+    # Swapping the halves inverts exactly half the sample against the other half.
+    full = [(i + n // 2) % n for i in range(n)]
+    result = evaluate_proxy(scores(range(n)), scores(full), k=1, threshold=0)
+    assert result.kendall_tau_b == pytest.approx(-1 / (n - 1))
+    assert comparisons < 10 * n * n.bit_length()

@@ -17,6 +17,7 @@ is explicit. Unknown costs are reported separately and never used for dominance.
 These descriptive calculations make no model calls or routing decisions.
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 import math
@@ -129,6 +130,37 @@ def _meets_threshold(dot: int, norm_product_squared: int, threshold: _Number) ->
     return left <= right if dot < 0 else left >= right
 
 
+def _kendall_tau_b(x: dict[str, int], y: dict[str, int]) -> float:
+    """Compute tau-b in O(n log n) for two varying, oriented rank series."""
+    # Sorting by y within equal x means strict y inversions are precisely
+    # discordant pairs, excluding ties on either axis.
+    pairs = sorted((x[key], y[key]) for key in x)
+    n = len(pairs)
+    discordant = 0
+    # A Fenwick tree stores counts of prior y ranks. Twice-centered ranks
+    # range from 1 - n to n - 1, so adding n gives a one-based index.
+    tree = [0] * (2 * n)
+    for seen, (_, rank) in enumerate(pairs):
+        index = rank + n
+        at_or_below = 0
+        while index:
+            at_or_below += tree[index]
+            index -= index & -index
+        discordant += seen - at_or_below
+
+        index = rank + n
+        while index < len(tree):
+            tree[index] += 1
+            index += index & -index
+
+    total = math.comb(n, 2)
+    x_ties = sum(math.comb(count, 2) for count in Counter(x.values()).values())
+    y_ties = sum(math.comb(count, 2) for count in Counter(y.values()).values())
+    joint_ties = sum(math.comb(count, 2) for count in Counter(pairs).values())
+    comparable = total - x_ties - y_ties + joint_ties
+    return (comparable - 2 * discordant) / math.sqrt((total - x_ties) * (total - y_ties))
+
+
 def evaluate_proxy(
     proxy: Iterable[ScoreObservation],
     full: Iterable[ScoreObservation],
@@ -171,26 +203,7 @@ def evaluate_proxy(
     correlation = max(-1.0, min(1.0, correlation))
     meets = _meets_threshold(dot, norm_product_squared, threshold)
     status = "meets_threshold" if meets else "below_threshold"
-    concordant = discordant = proxy_ties = full_ties = 0
-    proxy_sign = 1 if proxy_direction == "maximize" else -1
-    full_sign = 1 if full_direction == "maximize" else -1
-    identifiers = tuple(cheap)
-    for index, left in enumerate(identifiers):
-        for right in identifiers[index + 1:]:
-            proxy_order = ((cheap[left] > cheap[right]) - (cheap[left] < cheap[right])) * proxy_sign
-            full_order = ((expensive[left] > expensive[right]) - (expensive[left] < expensive[right])) * full_sign
-            if proxy_order == 0:
-                proxy_ties += 1
-            if full_order == 0:
-                full_ties += 1
-            if proxy_order and full_order:
-                if proxy_order == full_order:
-                    concordant += 1
-                else:
-                    discordant += 1
-    total_pairs = n * (n - 1) // 2
-    tau_denominator = math.sqrt((total_pairs - proxy_ties) * (total_pairs - full_ties))
-    kendall_tau_b = (concordant - discordant) / tau_denominator if tau_denominator else None
+    kendall_tau_b = _kendall_tau_b(x, y)
     return ProxyDiagnostic(n, correlation, recall, status, kendall_tau_b)
 
 

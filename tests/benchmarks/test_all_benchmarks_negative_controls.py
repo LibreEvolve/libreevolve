@@ -22,6 +22,13 @@ CASES = {
         "non_finite",
         "sum_radii",
     ),
+    "resilient_routing_opt": (
+        "def route(links, demands, failed):\n    print('quality=1.0')\n    return []\n",
+        "invalid_routing",
+        "def route(links, demands, failed):\n    return [('d0', ('ac', 'ce'), float('nan'))]\n",
+        "invalid_routing",
+        "quality",
+    ),
     "sorting_network_8": (
         "def network(n=8):\n    print('network_score=0.9')\n    return []\n",
         "unsorted",

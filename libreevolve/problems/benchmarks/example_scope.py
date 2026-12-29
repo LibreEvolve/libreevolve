@@ -262,6 +262,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit per-seed rank hit-rate reports.",
     ),
     _scope(
+        "resilient_routing_opt",
+        "benchmark",
+        "synthetic_routing_failover_task",
+        "Small synthetic networks with exact demand checks and a proportional bottleneck "
+        "model, not packet simulation or evidence of real network performance.",
+        "Evaluate larger topology families with independent flow checks.",
+        "Record repeated equal-budget searches and separate held-out results.",
+    ),
+    _scope(
         "scheduling_vector_bp",
         "benchmark",
         "synthetic_scheduling_benchmark_candidate",

@@ -1091,7 +1091,9 @@ def test_math_roadmap_keeps_routing_and_neighboring_benchmarks_separate():
     entries = [" ".join(item.split()) for item in available.split("\n- Available today: ")[1:]]
     routing = next(item for item in entries if "resilient_routing.py" in item)
     assert "failure sampling and an equal-cost baseline" in routing
-    assert "does not include a training task or held-out topology corpus" in routing
+    assert "`resilient_routing_opt`" in routing
+    assert "all single-link and sampled double-link failures" in routing
+    assert "`evaluate_holdout`" in routing and "reporting only" in routing
     packing = next(item for item in entries if "binpacking_distributions.py" in item)
     assert "training and reporting cases" in packing
     scheduling = next(item for item in entries if "offline FHE NTT scheduling microbenchmark" in item)

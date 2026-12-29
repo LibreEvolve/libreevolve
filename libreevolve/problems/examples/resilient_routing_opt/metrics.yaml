@@ -1,0 +1,13 @@
+metrics:
+  - name: quality
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: max_utilization
+    direction: minimize
+    primary: false
+    bounds: [0.0, 24.0]
+  - name: worst_throughput
+    direction: maximize
+    primary: false
+    bounds: [0.0, 24.0]

@@ -4,10 +4,15 @@ from fractions import Fraction
 
 import pytest
 
+from libreevolve.cli_benchmarks import problem_source, scaffold_problem
+from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.problems.benchmarks.resilient_routing import (
     Allocation, Demand, Link, Network, equal_cost, evaluate, evaluate_state,
     failure_scenarios,
 )
+from libreevolve.problems.examples.resilient_routing_opt import validate
+from libreevolve.problems.examples.resilient_routing_opt.initial_programs.seed import route
+from libreevolve.problems.loader import load_problem
 
 
 def diamond():
@@ -220,3 +225,145 @@ def test_utilization_overflow_preserves_delivered_throughput():
     result = evaluate_state(net, equal_cost(net, frozenset()))
     assert result.max_utilization == math.inf
     assert result.delivered_throughput == 1e-300
+
+
+@pytest.fixture
+def seed_code():
+    return (problem_source('resilient_routing_opt') / 'initial_programs' / 'seed.py').read_text(
+        encoding='utf-8'
+    )
+
+
+def _shortest(network, failed):
+    links = tuple((x.name, x.u, x.v, x.capacity) for x in network.links)
+    demands = tuple((d.name, d.source, d.target, d.amount) for d in network.demands)
+    return tuple(Allocation(*row) for row in route(links, demands, failed))
+
+
+def test_ecmp_splits_and_recomputes_after_failure():
+    assert equal_cost(diamond(), frozenset()) == (
+        Allocation('d', ('sa', 'at'), 4), Allocation('d', ('sb', 'bt'), 4),
+    )
+    assert equal_cost(diamond(), frozenset({'sa'})) == (Allocation('d', ('sb', 'bt'), 8),)
+
+
+def test_disconnect_aware_split_beats_shortest_on_customer_cut():
+    case = validate.training_cases()[0]
+    cut = frozenset({'bf'})  # f is isolated; the other two commodities can still flow.
+
+    def backup(network, failed):
+        if failed != cut:
+            return _shortest(network, failed)
+        return (
+            Allocation('d0', ('ac', 'ce'), 8), Allocation('d0', ('ac', 'cd', 'de'), 2),
+            Allocation('d1', ('bd', 'ab'), 8),
+        )
+
+    shortest = dict(evaluate(case, _shortest).scenarios)[cut]
+    split = dict(evaluate(case, backup).scenarios)[cut]
+    assert shortest.disconnected == split.disconnected == ('d2',)
+    assert shortest.delivered_throughput == 17
+    assert split.delivered_throughput == 18
+
+
+@pytest.mark.parametrize('cases,score', [
+    (validate.training_cases, validate.evaluate),
+    (validate.holdout_cases, validate.evaluate_holdout),
+])
+def test_seed_metrics_match_all_singles_and_sampled_doubles(seed_code, cases, score):
+    networks = cases()
+    assert len(networks) == 2
+    peaks, delivered = [], []
+    for index, network in enumerate(networks):
+        assert sum(d.amount for d in network.demands) == 24
+        normal = evaluate_state(network, _shortest(network, frozenset()))
+        peaks.append(normal.max_utilization)
+        scenarios = failure_scenarios(network, double_samples=8, seed=683 + index)
+        assert {f for f in scenarios if len(f) == 1} == {frozenset([x.name]) for x in network.links}
+        assert len({f for f in scenarios if len(f) == 2}) == 8
+        for failed in scenarios:
+            state = evaluate_state(network, _shortest(network, failed), failed)
+            delivered.append(state.delivered_throughput)
+    result = score(seed_code)
+    assert result == score(seed_code)
+    assert result['is_valid'] is True
+    assert result['max_utilization'] == max(peaks)
+    assert result['worst_throughput'] == min(delivered)
+    assert result['quality'] == pytest.approx((1 / (1 + max(peaks)) + min(delivered) / 24) / 2)
+    assert 0 < result['quality'] < 1
+
+
+def test_valid_split_can_improve_seed_without_changing_failover(seed_code):
+    split_code = seed_code + '''
+original = route
+def route(links, demands, failed):
+    rows = original(links, demands, failed)
+    if not failed and rows[0] == ('d0', ('ab', 'bd'), 9):
+        rows[:1] = [('d0', ('ab', 'bd'), 5), ('d0', ('ag', 'gd'), 4)]
+    return rows
+'''
+    seed = validate.evaluate(seed_code)
+    split = validate.evaluate(split_code)
+    assert split['is_valid']
+    assert split['max_utilization'] < seed['max_utilization']
+    assert split['worst_throughput'] == seed['worst_throughput']
+    assert split['quality'] > seed['quality']
+
+
+@pytest.mark.parametrize('failure_count', [0, 1, 2])
+def test_missing_flow_in_any_state_invalidates_entire_policy(seed_code, failure_count):
+    broken = seed_code + f'''
+original = route
+def route(links, demands, failed):
+    rows = original(links, demands, failed)
+    if len(failed) == {failure_count} and rows:
+        name, path, amount = rows[0]
+        rows[0] = name, path, amount - 1
+    return rows
+'''
+    verdict = validate.evaluate(broken)
+    assert verdict['is_valid'] is False
+    assert verdict['quality'] == verdict['worst_throughput'] == verdict['max_utilization'] == 0
+    assert verdict['outputs']['reason'] == 'invalid_routing'
+
+
+@pytest.mark.parametrize('code,reason', [
+    ('def route(', 'candidate_load_failed'),
+    ('pass', 'missing_route'),
+    ('def route(*args): raise SystemExit', 'invalid_routing'),
+    ('def route(*args): return {"quality": 1.0}', 'invalid_routing'),
+    ('def route(*args): return [("d0", ["ac", "ce"], 10)]', 'invalid_routing'),
+])
+def test_candidate_errors_are_ineligible(code, reason):
+    result = validate.evaluate(code)
+    assert not result['is_valid'] and result['quality'] == 0
+    assert result['outputs']['reason'] == reason
+
+
+def test_holdout_is_separate_from_training_and_scaffold(tmp_path, monkeypatch, seed_code):
+    def sites(cases):
+        return {site for net in cases for link in net.links for site in (link.u, link.v)}
+
+    assert sites(validate.training_cases()).isdisjoint(sites(validate.holdout_cases()))
+
+    def unexpected():
+        pytest.fail('the other partition must not be requested')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(validate, 'training_cases', unexpected)
+        assert validate.evaluate_holdout(seed_code)['is_valid']
+    monkeypatch.setattr(validate, 'holdout_cases', unexpected)
+    training = validate.evaluate(seed_code)
+    dest = tmp_path / 'routing'
+    report = scaffold_problem('resilient_routing_opt', dest)
+    assert report.seed_count == report.evaluator_contracts == 1
+    assert not (dest / 'held_out').exists()
+    problem = load_problem(dest)
+    assert 'holdout' not in problem.task_description.lower()
+    assert not problem.context_files
+    assert problem.initial_programs == [seed_code]
+    result = CascadeEvaluator(problem).evaluate(seed_code, None)
+    assert result.is_valid, (result.error, result.stderr)
+    for key in ('quality', 'max_utilization', 'worst_throughput'):
+        assert result.metrics[key] == training[key]
+    assert not any('holdout' in key for key in result.metrics)

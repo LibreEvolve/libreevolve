@@ -79,6 +79,24 @@ def test_malformed_task_beside_valid_task_is_rejected():
         validate_traceability((task, {"task_id": "unchecked"}), inventory())
 
 
+@pytest.mark.parametrize("field,value", [
+    ("task_id", []),
+    ("prerequisites", [[]]),
+    ("prerequisites", "task-a"),
+    ("component_id", []),
+    ("claim_id", []),
+    ("assumption", []),
+    ("acceptance_test_id", []),
+    ("acceptance_test_id", 123),
+])
+def test_malformed_task_field_is_rejected_before_lookups(field, value):
+    task = PlannedTask("valid", (), "component-a", "claim-a", None, "test-a")
+    malformed = replace(task, **{field: value})
+
+    with pytest.raises(ValueError, match=rf"task at index 1: {field} "):
+        validate_traceability((task, malformed), inventory())
+
+
 def test_missing_citation_or_assumption_is_task_scoped():
     task = PlannedTask("task-no-evidence", (), "component-a", None, None, "test-a")
 

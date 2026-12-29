@@ -54,6 +54,17 @@ def validate_traceability(
     for index, task in enumerate(tasks):
         if not isinstance(task, PlannedTask):
             raise ValueError(f"task at index {index}: expected PlannedTask")
+        for field in ("task_id", "component_id", "acceptance_test_id"):
+            if not isinstance(getattr(task, field), str):
+                raise ValueError(f"task at index {index}: {field} must be a string")
+        for field in ("claim_id", "assumption"):
+            value = getattr(task, field)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"task at index {index}: {field} must be a string or None")
+        if not isinstance(task.prerequisites, (list, tuple)) or any(
+            not isinstance(parent, str) for parent in task.prerequisites
+        ):
+            raise ValueError(f"task at index {index}: prerequisites must be a list or tuple of strings")
     errors: set[str] = set()
     task_counts = Counter(
         task.task_id for task in tasks

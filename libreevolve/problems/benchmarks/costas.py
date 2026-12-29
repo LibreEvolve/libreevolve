@@ -3,6 +3,7 @@
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import islice
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ def verify_costas(permutation: object, order: int) -> CostasVerification:
 
     ``order`` must be a positive plain integer. The candidate must be a
     sequence of exactly that many plain integers, each appearing once.
+    A memoryview candidate must be one-dimensional.
     For each positive lag, signed vertical differences are compared. A
     vector appearing k times contributes k*(k-1)//2 unordered collision
     pairs to the penalty. A valid permutation is Costas exactly when this
@@ -33,15 +35,25 @@ def verify_costas(permutation: object, order: int) -> CostasVerification:
     invalid = CostasVerification(False, None, False)
     if not isinstance(permutation, Sequence) or isinstance(permutation, (str, bytes)):
         return invalid
-    if len(permutation) != order:
+    try:
+        if isinstance(permutation, memoryview) and permutation.ndim != 1:
+            return invalid
+        if len(permutation) != order:
+            return invalid
+        items = iter(permutation)
+        values = tuple(islice(items, order))
+        end = object()
+        if len(values) != order or next(items, end) is not end:
+            return invalid
+    except (TypeError, ValueError, OverflowError, NotImplementedError):
         return invalid
-    if any(type(value) is not int or not 0 <= value < order for value in permutation):
+    if any(type(value) is not int or not 0 <= value < order for value in values):
         return invalid
-    if len(set(permutation)) != order:
+    if len(set(values)) != order:
         return invalid
 
     penalty = 0
     for lag in range(1, order):
-        counts = Counter(permutation[i + lag] - permutation[i] for i in range(order - lag))
+        counts = Counter(values[i + lag] - values[i] for i in range(order - lag))
         penalty += sum(count * (count - 1) // 2 for count in counts.values())
     return CostasVerification(True, penalty, penalty == 0)

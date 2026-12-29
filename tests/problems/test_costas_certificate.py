@@ -1,5 +1,7 @@
 """Exact Costas certificates and input validation."""
 
+from array import array
+from ctypes import c_int
 from itertools import combinations, permutations
 
 import pytest
@@ -35,6 +37,60 @@ def test_multiplicity_three_is_three_pairs():
 ])
 def test_invalid_candidate_is_not_scored(values):
     result = verify_costas(values, 3)
+    assert result.valid is False
+    assert result.collision_penalty is None
+    assert result.is_costas is False
+
+
+@pytest.mark.parametrize(
+    ("values", "order"),
+    [
+        pytest.param(range(10**30), 6, id="oversized-range"),
+        pytest.param(
+            memoryview(bytes(range(6))).cast("B", shape=(2, 3)), 2, id="two-dimensional"
+        ),
+        pytest.param(memoryview(array("i", [0, 1])), 3, id="short-integer-view"),
+        pytest.param(memoryview(array("i", [0, 0, 2])), 3, id="duplicate-integer-view"),
+        pytest.param(memoryview(array("i", [0, 1, 3])), 3, id="out-of-range-integer-view"),
+        pytest.param(memoryview(array("d", [0, 1, 2])), 3, id="float-view"),
+        pytest.param(memoryview((c_int * 3)(0, 1, 2)), 3, id="unsupported-view-format"),
+    ],
+)
+def test_malformed_sequence_is_not_scored(values, order):
+    result = verify_costas(values, order)
+    assert result.valid is False
+    assert result.collision_penalty is None
+    assert result.is_costas is False
+
+
+def test_flat_integer_view():
+    result = verify_costas(memoryview(array("i", [0, 2, 1, 5, 3, 4])), 6)
+    assert result.valid is True
+    assert result.collision_penalty == 0
+    assert result.is_costas is True
+
+
+def test_verifier_scores_the_values_it_validated():
+    class ChangingList(list):
+        def __iter__(self):
+            yield from super().__iter__()
+            self[:] = range(len(self))
+
+    values = ChangingList([0, 2, 1, 5, 3, 4])
+    result = verify_costas(values, 6)
+    assert result.valid is True
+    assert result.collision_penalty == 0
+    assert result.is_costas is True
+
+
+def test_verifier_rejects_an_overlong_iterator_without_draining_it():
+    class OverlongList(list):
+        def __iter__(self):
+            yield from super().__iter__()
+            yield 0
+            pytest.fail("the verifier read past the first extra value")
+
+    result = verify_costas(OverlongList([0, 2, 1]), 3)
     assert result.valid is False
     assert result.collision_penalty is None
     assert result.is_costas is False

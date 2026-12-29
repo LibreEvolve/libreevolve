@@ -463,6 +463,24 @@ def test_cpp_numeric_separator_does_not_hide_block_comment(ext, literal, newline
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("ext", [".cpp", ".cu"])
+@pytest.mark.parametrize("splice_count", [1, 2])
+def test_spliced_utf8_char_prefix_does_not_hide_comment(newline, ext, splice_count):
+    path = f"a{ext}"
+    code = (
+        "auto c = u" + ("\\" + newline) * splice_count + "8'a'; /*" + newline
+        + "// EVOLVE-BLOCK-START example" + newline
+        + "text" + newline + "*/" + newline + "// EVOLVE-BLOCK-END" + newline
+    )
+
+    assert validate_evolve_blocks(code, path=path) == "marker_in_comment"
+    assert extract_evolve_blocks(code, path=path) == []
+    assert apply_candidate_mutation(code, _diff("text", "replacement"), path=path) == (
+        code, "malformed_evolve_blocks:marker_in_comment"
+    )
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
 def test_verilog_recognizes_block_comment_after_escaped_identifier(newline):
     path = "a.sv"
     code = (

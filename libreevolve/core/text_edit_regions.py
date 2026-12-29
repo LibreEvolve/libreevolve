@@ -283,6 +283,26 @@ def _is_ident_char(char: str) -> bool:
     return char.isalnum() or char == "_"
 
 
+def _cpp_previous_logical_char(source: str, offset: int) -> str:
+    """Find the character before offset after removing preceding line splices."""
+    pos = offset
+    while pos:
+        end = pos
+        if source[pos - 1] == "\n":
+            pos -= 1
+            if pos and source[pos - 1] == "\r":
+                pos -= 1
+        elif source[pos - 1] == "\r":
+            pos -= 1
+        else:
+            break
+        if not pos or source[pos - 1] != "\\":
+            pos = end
+            break
+        pos -= 1
+    return source[pos - 1] if pos else ""
+
+
 def _scan_c_like(
     source: str, lines: list[str], lexer: str,
 ) -> tuple[list[str], str, bool]:
@@ -360,7 +380,11 @@ def _scan_c_like(
                     state = ("raw", ")" + raw.group(1) + '"')
                     i = raw.end()
                     continue
-                number = _CPP_PP_NUMBER.match(source, line_start + i)
+                logical_previous = _cpp_previous_logical_char(source, line_start + i)
+                number = (
+                    _CPP_PP_NUMBER.match(source, line_start + i)
+                    if not _is_ident_char(logical_previous) else None
+                )
                 if number is not None:
                     number_end = number.end()
                     i = number_end - line_start

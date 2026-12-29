@@ -19,6 +19,55 @@ from dataclasses import dataclass
 from heapq import heapify, heappop, heappush
 
 
+def _plan_declarations(plan: dict) -> list[tuple[str, list[str]]]:
+    """Adapt a plan already accepted by plan_manifest.validate.
+
+    A ``blocks`` edge means its source is a prerequisite of its target.
+    Parent edges describe other structure and do not participate in scheduling.
+    """
+    prerequisites = {name: [] for name in plan["nodes"]}
+    for edge in plan["edges"]:
+        if edge["kind"] == "blocks":
+            prerequisites[edge["target"]].append(edge["source"])
+    return [(name, prerequisites[name]) for name in plan["nodes"]]
+
+
+def main(argv=None) -> int:
+    """Validate one local fictional plan manifest and print stable JSON."""
+    import argparse
+    import json
+    import sys
+    from pathlib import Path
+
+    from libreevolve.tools import plan_manifest
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        plan = json.loads(
+            args.manifest.read_text(encoding="utf-8"),
+            object_pairs_hook=plan_manifest._unique_pairs,
+        )
+        plan_manifest.validate(plan)
+        result = validate_dependencies(_plan_declarations(plan))
+    except (OSError, UnicodeError, ValueError):
+        print("invalid plan", file=sys.stderr)
+        return 1
+
+    report = {
+        "valid": result.valid,
+        "diagnostics": [
+            {"code": diagnostic.code, "items": list(diagnostic.items)}
+            for diagnostic in result.diagnostics
+        ],
+        "blocked": list(result.blocked),
+        "order": list(result.order) if result.order is not None else None,
+    }
+    print(json.dumps(report, indent=2))
+    return 0 if result.valid else 1
+
+
 @dataclass(frozen=True)
 class Diagnostic:
     """A category and its work IDs (for edges: dependent, prerequisite)."""
@@ -133,3 +182,7 @@ def validate_dependencies(declarations: Iterable[tuple[str, Sequence[str]]]) -> 
             if indegree[child] == 0:
                 heappush(ready, child)
     return DependencyResult((), (), tuple(order))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

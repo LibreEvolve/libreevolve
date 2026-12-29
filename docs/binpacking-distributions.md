@@ -20,6 +20,14 @@ that separation when using the reporting split after search.
 per-family totals: bins used, volume bound, L2 bound, stronger bound and the
 ratio of total bins to the sum of per-instance stronger bounds. A family
 containing only empty cases has ratio 1. Invalid packings raise `ValueError`.
-These ratios are upper bounds on the ratio to the unknown optimum, not measured
-optimality gaps. The module does not execute candidate code, and does not alter
-the onboarding validator, fixed corpora or default scores.
+Ratios to lower bounds are upper bounds on the ratio to the unknown optimum,
+not measured optimality gaps.
+
+For a baseline comparison, call `compare_against_baselines(cases, packings)`
+once per split. Keep the training report separate from the reporting result
+for the frozen candidate. Each family reports bins divided by the summed L1
+and L2 bounds for the supplied packing, first-fit and best-fit. The two
+`supplied_to_*` ratios divide the supplied bin count by the corresponding
+baseline count, so a value below one means fewer bins than that baseline.
+The module does not execute candidate code or alter the onboarding validator,
+fixed corpora or default scores.

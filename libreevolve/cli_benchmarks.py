@@ -163,6 +163,13 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         quality_rule="every public graph must have an exact graceful labeling",
     ),
     BenchmarkSpec(
+        "register_allocation", "register_allocation", "allocate",
+        "Synthetic SSA interference graphs with weighted spills and copies at 4, 8, and 12 registers.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="all allocations must be valid and improve on spilling every live range",
+        fixture_dirs=("_register_allocation_support",),
+    ),
+    BenchmarkSpec(
         "workspace_math", "workspace_math", "solve",
         "Multi-file workspace; every reference case must return its answer.",
         min_score=1.0, min_score_inclusive=True,

@@ -1,0 +1,170 @@
+import threading
+
+import pytest
+
+from libreevolve.core.async_sampler import AsyncLLMSamplerController, SamplerRequest
+from libreevolve.core.async_sampler_dispatch import ControllerSamplerDispatcher
+
+
+class FakeSampler:
+    def __init__(self, index, barrier, second_done):
+        self.index = index
+        self.barrier = barrier
+        self.second_done = second_done
+        self.call_history = []
+        self.rewards = []
+        self.namespace = ""
+
+    def set_call_id_namespace(self, namespace):
+        self.namespace = namespace
+
+    def generate(self, prompt, *, role):
+        if prompt in ("first", "second"):
+            self.barrier.wait(timeout=5)
+            if prompt == "first":
+                assert self.second_done.wait(timeout=5)
+        call_id = f"{self.namespace}:{prompt}"
+        self.call_history.append({"id": call_id, "role": role})
+        return prompt, self.index
+
+    def record_reward(self, backend_idx, reward, call_id):
+        self.rewards.append((backend_idx, reward, call_id))
+        return {"call_id": call_id, "reward": reward}
+
+
+def test_batches_overlap_order_and_reward_ownership():
+    barrier = threading.Barrier(2)
+    second_done = threading.Event()
+    samplers = []
+
+    def factory():
+        sampler = FakeSampler(len(samplers), barrier, second_done)
+        samplers.append(sampler)
+        return sampler
+
+    with ControllerSamplerDispatcher(factory, worker_count=2, queue_capacity=1) as dispatch:
+        async def release_first_after_second():
+            import asyncio
+
+            async with asyncio.timeout(5):
+                while dispatch._controller.snapshot()["finished_count"] < 1:
+                    await asyncio.sleep(0.001)
+                second_done.set()
+
+        import asyncio
+
+        release = asyncio.run_coroutine_threadsafe(release_first_after_second(), dispatch._loop)
+        outcomes = dispatch.sample_all([SamplerRequest("a", "first"), SamplerRequest("b", "second")])
+        release.result(timeout=5)
+        assert [item.response for item in outcomes] == ["first", "second"]
+        assert [item.sequence for item in outcomes] == [0, 1]
+        dispatch.record_reward(outcomes[1].task_id, 0.75)
+        dispatch.record_reward(outcomes[0].task_id, 0.25)
+        more = dispatch.sample_all([SamplerRequest(str(i), str(i)) for i in range(8)])
+        assert [item.response for item in more] == [str(i) for i in range(8)]
+        with pytest.raises(ValueError):
+            dispatch.record_reward(outcomes[0].task_id, 1)
+    assert samplers[0].rewards == [(0, 0.25, "async_sampler_000:first")]
+    assert samplers[1].rewards == [(1, 0.75, "async_sampler_001:second")]
+    report = dispatch.controller_report()
+    assert report["validation"]["ok"]
+    assert report["completion_order"][:2] == [1, 0]
+    assert report["overlap_verification"]["overlap_observed"]
+    assert report["queue"]["max_observed_depth"] <= 1
+    assert not dispatch._thread.is_alive()
+    assert dispatch._loop.is_closed()
+
+
+def test_shared_sampler_is_rejected():
+    shared = FakeSampler(0, None, None)
+    with pytest.raises(ValueError, match="distinct"):
+        ControllerSamplerDispatcher(lambda: shared, worker_count=2, queue_capacity=1)
+
+
+def test_startup_failure_stops_loop(monkeypatch):
+    async def fail(self):
+        await self.start()
+        raise RuntimeError("startup")
+
+    monkeypatch.setattr(AsyncLLMSamplerController, "__aenter__", fail)
+    dispatch = ControllerSamplerDispatcher(lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1)
+    with pytest.raises(RuntimeError, match="startup"):
+        dispatch.start()
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+def test_exception_preserved_if_shutdown_fails(monkeypatch):
+    dispatch = ControllerSamplerDispatcher(lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1)
+    original_close = dispatch._controller.aclose
+
+    async def fail_close(**kwargs):
+        await original_close(**kwargs)
+        raise RuntimeError("shutdown")
+
+    monkeypatch.setattr(dispatch._controller, "aclose", fail_close)
+    with pytest.raises(KeyboardInterrupt, match="stop"):
+        with dispatch:
+            raise KeyboardInterrupt("stop")
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+def test_submission_error_does_not_leave_loop_running():
+    dispatch = ControllerSamplerDispatcher(lambda: FakeSampler(0, None, None), worker_count=1, queue_capacity=1)
+    with pytest.raises(ValueError, match="duplicate"):
+        with dispatch:
+            dispatch.sample_all([SamplerRequest("same", "one"), SamplerRequest("same", "two")])
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+def test_cancel_pending_waits_for_running_backend_and_stops_thread():
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    class BlockingSampler:
+        def generate(self, prompt, *, role):
+            calls.append(prompt)
+            entered.set()
+            assert release.wait(timeout=5)
+            return prompt, 0
+
+    dispatch = ControllerSamplerDispatcher(BlockingSampler, worker_count=1, queue_capacity=4)
+    dispatch.start()
+    for i in range(3):
+        dispatch._call(lambda i=i: dispatch._controller.submit(SamplerRequest(str(i), str(i))))
+    assert entered.wait(timeout=5)
+
+    async def release_when_cancelled():
+        import asyncio
+
+        async with asyncio.timeout(5):
+            while not dispatch._controller._cancel_pending:
+                await asyncio.sleep(0.001)
+            release.set()
+
+    import asyncio
+
+    releaser = asyncio.run_coroutine_threadsafe(release_when_cancelled(), dispatch._loop)
+    report = dispatch.close(cancel_pending=True)
+    releaser.result(timeout=5)
+    assert calls == ["0"]
+    assert report["status_counts"]["cancelled"] == 2
+    assert report["validation"]["ok"]
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+
+
+def test_backend_interrupt_propagates_and_stops_loop():
+    class InterruptingSampler:
+        def generate(self, prompt, *, role):
+            raise KeyboardInterrupt("backend interrupted")
+
+    dispatch = ControllerSamplerDispatcher(InterruptingSampler, worker_count=1, queue_capacity=1)
+    with pytest.raises(KeyboardInterrupt, match="backend interrupted"):
+        dispatch.sample_all([SamplerRequest("a", "prompt")])
+    assert dispatch._loop.is_closed()
+    assert not dispatch._thread.is_alive()
+    assert dispatch.controller_report()["validation"]["ok"]

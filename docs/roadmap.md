@@ -164,7 +164,9 @@ offline tests and the "Available today" lists are updated.
   and metadata-only files. Remove local labels and embed any required bytes
   before issuing a ticket.
   `core/async_sampler.py` runs proposal requests on bounded asyncio workers
-  that each own one LLM, merging results in submission order. It is not wired
+  that each own one LLM, merging results in submission order. The standalone
+  `core/async_sampler_dispatch.py` gives synchronous callers a private-loop
+  bridge, task-based rewards and validated final telemetry. It is not wired
   into `core/loop.py` yet, so LLM calls stay serial even when
   `async_llm_sampling` is set. It is single-process and tested only with fake
   samplers. Dispatch tickets and execution records carry `base_archive_epoch`

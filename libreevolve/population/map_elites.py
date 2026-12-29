@@ -1,4 +1,5 @@
 from __future__ import annotations
+import copy
 import random
 import math
 from collections.abc import Mapping
@@ -720,6 +721,132 @@ class MAPElites:
                 )[1]
             )
         return (cell[0], cell[1], cell[2])
+
+    def rebin(
+        self,
+        observations: Mapping[str, object],
+        *,
+        policy: str = "current_retention",
+    ) -> dict:
+        """Return a widened replacement archive and its deterministic rebin record.
+
+        ``observations`` maps calibrated axes to finite numeric observations.
+        The current retention policy is replayed over every program retained in
+        any archive pool. This operation never mutates this archive.
+        """
+        if policy != "current_retention":
+            raise ValueError(f"unsupported MAP-Elites rebin policy: {policy!r}")
+        if not self.insertion_order_independent or set(self._descriptor_bounds) != set(
+            self._descriptor_axes
+        ):
+            raise ValueError(
+                "MAP-Elites rebin requires calibrated, insertion-order-independent axes"
+            )
+        if not isinstance(observations, Mapping):
+            raise ValueError("MAP-Elites rebin observations must be a mapping")
+        unknown = sorted(
+            str(axis) for axis in set(observations) - set(self._descriptor_axes)
+        )
+        if unknown:
+            raise ValueError(f"MAP-Elites rebin observations name unknown axes: {unknown}")
+
+        new_bounds = dict(self._descriptor_bounds)
+        for axis, values in observations.items():
+            if axis not in self._descriptor_bounds:
+                raise ValueError(f"MAP-Elites rebin axis {axis!r} is not calibrated")
+            if isinstance(values, (str, bytes)) or not isinstance(
+                values, (list, tuple)
+            ):
+                raise ValueError(
+                    f"MAP-Elites rebin observations for {axis!r} must be a sequence"
+                )
+            try:
+                finite = all(_is_finite_real(value) for value in values)
+            except (OverflowError, TypeError, ValueError):
+                finite = False
+            if not finite:
+                raise ValueError(
+                    f"MAP-Elites rebin observations for {axis!r} must be finite numbers"
+                )
+            if values:
+                lo, hi = new_bounds[axis]
+                finite_values = [float(value) for value in values]
+                new_bounds[axis] = (min(lo, *finite_values), max(hi, *finite_values))
+        for axis, bounds in new_bounds.items():
+            if bounds[0] >= bounds[1] or not math.isfinite(bounds[1] - bounds[0]):
+                raise ValueError(
+                    f"MAP-Elites rebin produced invalid bounds for {axis!r}"
+                )
+
+        programs: dict[str, Program] = {}
+        pools = [*self._elite, *self._pareto_elite]
+        pools.extend(self._grid.values())
+        pools.extend(program for front in self._cell_fronts.values() for program in front)
+        pools.extend(
+            program
+            for cells in self._metric_cell_elites.values()
+            for program in cells.values()
+        )
+        for program in pools:
+            programs[program.id] = program
+
+        replacement = MAPElites(
+            bins=self.bins,
+            elite_archive_size=self._elite_size,
+            perf_bounds=(self._perf_min, self._perf_max),
+            complexity_max_chars=self._complexity_max_chars,
+            descriptor_axes=self._descriptor_axes,
+            metric_order=self._metric_order,
+            archive_replacement_policy=self._replacement_policy,
+            pareto_cell_front_size=self._cell_front_size,
+            pareto_epsilon=self._pareto_epsilon,
+            descriptor_bounds=new_bounds,
+            fixed_descriptor_model=self._fixed_descriptor_model,
+        )
+        replay_programs = {
+            program_id: copy.deepcopy(program) for program_id, program in programs.items()
+        }
+        for program in sorted(replay_programs.values(), key=lambda item: item.id):
+            replacement.add(program)
+
+        by_cell: dict[tuple[int, int, int], list[str]] = {}
+        for program in sorted(replay_programs.values(), key=lambda item: item.id):
+            cell = replacement._cell(program)
+            by_cell.setdefault(cell, []).append(program.id)
+        collisions = []
+        displaced_ids: set[str] = set()
+        for cell, ids in sorted(by_cell.items()):
+            if len(ids) > 1:
+                occupant = replacement._grid.get(cell)
+                retained_cell_ids = (
+                    [member.id for member in replacement._cell_fronts[cell]]
+                    if cell in replacement._cell_fronts
+                    else ([occupant.id] if occupant is not None else [])
+                )
+                displaced_ids.update(set(ids) - set(retained_cell_ids))
+                collisions.append(
+                    {
+                        "cell": list(cell),
+                        "program_ids": ids,
+                        "retained_program_ids": retained_cell_ids,
+                    }
+                )
+        archive_rebin = {
+            "schema": "libreevolve.map_elites_archive_rebin.v1",
+            "policy": policy,
+            "old_bounds": {
+                axis: list(self._descriptor_bounds[axis])
+                for axis in self._descriptor_axes
+            },
+            "new_bounds": {
+                axis: list(new_bounds[axis]) for axis in self._descriptor_axes
+            },
+            "collisions": collisions,
+            "displaced_program_ids": sorted(displaced_ids),
+            "source_program_ids": sorted(programs),
+            "replacement_snapshot": replacement.state_snapshot(),
+        }
+        return {"archive": replacement, "archive_rebin": archive_rebin}
 
     def add(self, program: Program) -> dict:
         validate_program_identity(program.id, program.parent_id, program.lineage)

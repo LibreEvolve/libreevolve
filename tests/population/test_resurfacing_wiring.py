@@ -9,6 +9,7 @@ from libreevolve.core.config import Config, ConfigError
 from libreevolve.core.database import ProgramDatabase, replay_sampling_decision
 from libreevolve.core.jsonl import StrictJsonlError
 from libreevolve.population.program import Program
+from libreevolve.population.resurfacing import eligible_programs
 from tests.core.test_loop import TO_2, _generated, _run
 
 
@@ -106,6 +107,28 @@ def test_quarantined_history_is_never_a_candidate(tmp_path):
         db.log(candidate)
     db.sample_inspirations(10, parent=parent)
     assert candidate.id not in db.last_sampling_decision()["candidate_pool_ids"]
+
+
+def test_failed_source_reuses_share_one_deterministic_candidate(tmp_path):
+    db, parent, _ = _archive(tmp_path, inspiration_strategy="resurface_metric")
+    reuses = []
+    for pid in ("reuse-z", "reuse-a"):
+        program = Program(
+            id=pid, code=f"value = {pid!r}", fitness=0.95,
+            metrics={"speed": 0.95}, evaluation={"is_valid": True},
+            metadata={"normalized_metrics": {"speed": 0.95},
+                      "duplicate_work_lineage": {"original_evaluation": {"program_id": "failed"}}},
+        )
+        db.admit(program)
+        db.log(program)
+        reuses.append(program)
+
+    selected = db.sample_inspirations(10, parent=parent)
+    assert [p.id for p in selected].count("reuse-a") == 1
+    assert "reuse-z" not in [p.id for p in selected]
+    assert "failed" not in db.last_sampling_decision()["candidate_pool_ids"]
+    assert [p.id for p in eligible_programs(reuses)] == ["reuse-a"]
+    assert [p.id for p in eligible_programs(reuses[::-1])] == ["reuse-a"]
 
 
 def test_default_keeps_retained_draw_and_seed_state(tmp_path):

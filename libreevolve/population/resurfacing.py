@@ -18,9 +18,9 @@ Every query here is a pure function of the programs it is given:
 * ties break deterministically on selection score, fitness, generation
   (newer first) and finally program id;
 * results are bounded by ``k`` and by :data:`MAX_RESURFACING_COUNT`;
-* an attempt that reused an eligible program's evaluation from the same run
-  (duplicate work, see ``duplicate_work_lineage`` metadata) is collapsed into
-  that original.
+* local attempts that reused the same evaluation (see
+  ``duplicate_work_lineage`` metadata) are collapsed into the eligible original,
+  or the eligible reuse with the smallest program id if the original is absent.
 """
 
 from __future__ import annotations
@@ -107,11 +107,20 @@ def eligible_programs(
         if is_resurfacing_eligible(program, failed_program_ids=failed)
     ]
     eligible_ids = {program.id for program in eligible}
+    representatives: dict[str, str] = {}
+    for program in eligible:
+        source = _duplicate_work_source_id(program)
+        if source is None:
+            continue
+        representative = source if source in eligible_ids else program.id
+        previous = representatives.get(source)
+        if previous is None or representative < previous:
+            representatives[source] = representative
     return [
         program
         for program in eligible
-        if (source := _duplicate_work_source_id(program)) == program.id
-        or source not in eligible_ids
+        if (source := _duplicate_work_source_id(program)) is None
+        or representatives[source] == program.id
     ]
 
 

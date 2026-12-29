@@ -1,0 +1,11 @@
+Implement order_vertices(n: int, edges: list[tuple[int, int]]) -> list[int].
+The graph is undirected. Return a plain list of all vertex IDs 0 through n-1
+in their desired order, not a vertex-to-position map. Use ordinary Python ints
+only. A malformed permutation on any graph invalidates the whole evaluation.
+
+Minimize both bandwidth (largest distance between adjacent vertices in the
+ordering) and profile (sum of distances from each vertex to its earliest
+preceding neighbor, or zero if none). Training uses a shuffled grid, a binary
+tree, a hypercube and a sparse random graph. Quality averages B/(B+C) equally
+across graphs and costs, where B is the Cuthill-McKee cost and C is your cost.
+Higher quality is better. Matching both baseline costs everywhere scores 0.5.

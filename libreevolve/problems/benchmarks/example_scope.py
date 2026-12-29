@@ -227,6 +227,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Record repeated-seed, equal-budget results with held-out verification artifacts.",
     ),
     _scope(
+        "graph_bandwidth",
+        "benchmark",
+        "synthetic_sparse_graph_ordering",
+        "Small synthetic graphs with exact bandwidth and profile scores relative to "
+        "Cuthill–McKee; not evidence of performance on real sparse matrices.",
+        "Evaluate larger independent graph collections with repeated, equal-budget runs.",
+        "Retain orderings and independently verify both costs on held-out instances.",
+    ),
+    _scope(
         "hello_world",
         "smoke",
         "quickstart_end_to_end_fixture",

@@ -1,0 +1,13 @@
+metrics:
+  - name: quality
+    primary: true
+    direction: maximize
+    bounds: [0, 1]
+  - name: bandwidth
+    primary: false
+    direction: minimize
+    bounds: [0, 124]
+  - name: profile
+    primary: false
+    direction: minimize
+    bounds: [0, 1984]

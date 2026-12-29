@@ -1,0 +1,10 @@
+{
+  "size": 5,
+  "seed": 19307,
+  "reference": {
+    "grid": [5, 90],
+    "tree": [8, 129],
+    "hypercube": [13, 276],
+    "sparse_random": [15, 262]
+  }
+}

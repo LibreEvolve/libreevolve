@@ -549,7 +549,8 @@ offline tests and the "Available today" lists are updated.
 - Available today: Python callers can pass `GZeroCoevolutionPlugin` to
   `evolve()` for [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics).
   This internal Python-only hook uses caller-supplied callbacks to compare
-  labels with and without hints. It reports coverage and rejection counts
+  labels with and without hints. It rejects batches where all valid case
+  labels are true or all are false, reports coverage and rejection counts,
   and leaves evaluator scores unchanged. The hook has no registry activation
   and performs no live generation or training.
 - Available today: the standalone offline advisor

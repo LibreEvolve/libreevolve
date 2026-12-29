@@ -195,6 +195,7 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `prompt_format_options` | `{}` |
 | `prompt_context_mode` | `'default'` |
 | `semantic_delta_max_entries` | `4` |
+| `adaptive_instruction_variant` | `False` |
 | `prompt_max_chars` | `None` |
 | `prompt_max_estimated_tokens` | `None` |
 | `prompt_artifact_content_mode` | `'excerpt'` |
@@ -211,6 +212,14 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `prompt_example_guard_mode` | `'warn'` |
 | `prompt_guard_examples` | `[]` |
 | `prompt_holdout_labels` | `[]` |
+
+With `adaptive_instruction_variant: true`, `evolve` uses each proposal's
+parent draw, including the resolved draw under `mixed`. `explore` asks for
+new structure (`exploratory`); `exploit` asks for local improvements to the
+best eligible parent (`depth_refinement`). Other sampling strategies and
+non-default `mutation_instruction_variant` settings keep their instructions.
+The selected variant appears in `history.jsonl` under
+`metadata.prompt_diagnostics.prompt_context_policy.mutation_instruction_variant`.
 
 ### Population, islands and MAP-Elites
 

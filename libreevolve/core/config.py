@@ -171,6 +171,7 @@ class Config:
     # parent-to-child deltas instead (core/semantic_delta.py).
     prompt_context_mode:    str   = "default"
     semantic_delta_max_entries: int = 4
+    adaptive_instruction_variant: bool = field(default=False, kw_only=True)
     prompt_max_chars:       int | None = None
     prompt_max_estimated_tokens: int | None = None
     prompt_artifact_content_mode: str = "excerpt"
@@ -567,6 +568,7 @@ class Config:
             self.prompt_format_options
         )
         _require_enum("prompt_context_mode", self.prompt_context_mode, set(PROMPT_CONTEXT_MODES))
+        _require_bool("adaptive_instruction_variant", self.adaptive_instruction_variant)
         _require_int("semantic_delta_max_entries", self.semantic_delta_max_entries, minimum=1)
         if self.semantic_delta_max_entries > MAX_SEMANTIC_DELTA_MAX_ENTRIES:
             raise ConfigError(

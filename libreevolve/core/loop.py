@@ -91,7 +91,14 @@ from libreevolve.core.prompt_guards import (
     PromptLeakError,
 )
 from libreevolve.core.mutation_mode_selection import select_mutation_mode
-from libreevolve.core.prompt import PromptSampler, validate_direct_context_files, validate_direct_task_description, validate_prompt_context_policy
+from libreevolve.core.prompt import (
+    PROMPT_SAMPLING_STRATEGIES,
+    PromptSampler,
+    select_mutation_instruction_variant,
+    validate_direct_context_files,
+    validate_direct_task_description,
+    validate_prompt_context_policy,
+)
 from libreevolve.core.semantic_delta import CONTEXT_MODE_FULL_CODE, CONTEXT_MODE_SEMANTIC_DELTA
 from libreevolve.core.provenance import git_state, plugin_identity_record, plugin_provenance, problem_provenance, runtime_environment_provenance, source_provenance
 from libreevolve.core.redaction import redact_sensitive_text
@@ -1471,6 +1478,18 @@ def evolve(
             prompt_context_policy = validate_prompt_context_policy(
                 prompt_program.context_policy
             )
+            if (
+                config.adaptive_instruction_variant
+                and strategy in PROMPT_SAMPLING_STRATEGIES
+                and prompt_context_policy["mutation_instruction_variant"] == "default"
+            ):
+                # Exploit already selected the best eligible island winner.
+                # Adapt the proposal's copy, not the stored prompt program.
+                prompt_context_policy["mutation_instruction_variant"] = (
+                    select_mutation_instruction_variant(
+                        strategy, parent_is_elite=strategy == "exploit"
+                    )
+                )
             proposal_metadata_enabled = (
                 prompt_context_policy["proposal_metadata_enabled"]
                 if prompt_context_policy["proposal_metadata_enabled"] is not None
@@ -1591,7 +1610,7 @@ def evolve(
                     template=prompt_program.template,
                     mutation_mode=mutation_mode,
                     capture_proposal_metadata=proposal_metadata_enabled,
-                    context_policy=prompt_program.context_policy,
+                    context_policy=prompt_context_policy,
                     inspiration_selection=inspiration_selection_metadata,
                 )
             except PromptLeakError as leak:

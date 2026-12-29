@@ -266,11 +266,11 @@ offline tests and the "Available today" lists are updated.
   Post-run assessment is separate from agent-visible context.
   Fixture-reported checks and usage are not independent verification or
   evidence about live models.
-- Available today (prompt only, not yet wired into the loop): context-policy
-  `mutation_instruction_variant` values `exploratory` (breadth) and
-  `depth_refinement` (depth on near-optimal elites), plus a `crossover` variant
-  for #839's partner section, and a pure explore/exploit selector,
-  `select_mutation_instruction_variant` (#368).
+- Available today: set `adaptive_instruction_variant: true` to let `evolve`
+  choose `exploratory` instructions for explore draws and `depth_refinement`
+  for exploit draws, including draws from `mixed` (#368). Non-default
+  instruction variants take precedence. The `crossover` variant supports #839's partner
+  section in the prompt builder; the loop does not draw a crossover partner.
 - Available today (offline only): `core/exemplar_selector.py` selects successful
   training lineage edits and supplies copy-guard examples. Prompt assembly and
   loop integration remain pending (#463).

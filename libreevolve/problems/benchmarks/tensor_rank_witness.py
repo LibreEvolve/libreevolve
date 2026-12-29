@@ -50,7 +50,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 import re
-from typing import Any, Literal, Mapping, Sequence, Union
+from typing import Any, Iterator, Literal, Mapping, Sequence, Union
 
 Field = Literal["Z", "Q", "R", "C", "F2"]
 FIELDS: tuple[Field, ...] = ("Z", "Q", "R", "C", "F2")
@@ -208,12 +208,32 @@ def _parse_rational(value: object, where: str) -> Fraction:
     raise _WitnessError(f"{where}: unsupported coefficient type {type(value).__name__}")
 
 
+def _sequence_length(items: Sequence[object], where: str) -> int:
+    try:
+        return len(items)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise _WitnessError(f"{where} has an invalid sequence length") from exc
+
+
+def _exact_items(items: Sequence[object], expected: int, where: str) -> Iterator[object]:
+    """Check iteration independently of len(), stopping at the first extra item."""
+    count = 0
+    for item in items:
+        if count == expected:
+            raise _WitnessError(f"{where} yielded more than {expected} items")
+        count += 1
+        yield item
+    if count != expected:
+        raise _WitnessError(f"{where} yielded {count} items, expected {expected}")
+
+
 def _parse_scalar(value: object, field: Field, where: str) -> _Scalar:
     if field == "C":
         if isinstance(value, (list, tuple)):
-            if len(value) != 2:
+            if _sequence_length(value, where) != 2:
                 raise _WitnessError(f"{where}: complex coefficient must be [re, im]")
-            return (_parse_rational(value[0], where), _parse_rational(value[1], where))
+            real, imag = _exact_items(value, 2, where)
+            return (_parse_rational(real, where), _parse_rational(imag, where))
         return (_parse_rational(value, where), Fraction(0))
     if isinstance(value, (list, tuple)):
         raise _WitnessError(f"{where}: complex coefficient is not allowed over {field}")
@@ -285,20 +305,20 @@ def _factor_sequence(value: object, message: str) -> Sequence[object]:
 
 
 def _check_factor_rows(
-    rows: Sequence[object], name: str, width: int
-) -> list[Sequence[object]]:
-    checked: list[Sequence[object]] = []
-    for r, raw in enumerate(rows):
+    rows: Sequence[object], name: str, rank: int, width: int
+) -> list[Iterator[object]]:
+    checked: list[Iterator[object]] = []
+    for r, raw in enumerate(_exact_items(rows, rank, name)):
         row = _factor_sequence(raw, f"{name}[{r}] must be a list of coefficients")
-        count = len(row)
+        count = _sequence_length(row, f"{name}[{r}]")
         if count != width:
             raise _WitnessError(f"{name}[{r}] has {count} entries, expected {width}")
-        checked.append(row)
+        checked.append(_exact_items(row, width, f"{name}[{r}]"))
     return checked
 
 
 def _parse_factor(
-    rows: Sequence[Sequence[object]], name: str, field: Field
+    rows: Sequence[Iterator[object]], name: str, field: Field
 ) -> list[list[tuple[int, _Scalar]]]:
     """Parse one factor matrix into sparse rows of ``(index, nonzero value)``."""
 
@@ -357,7 +377,9 @@ def _verify_factors(
             _factor_sequence(value, f"{name} must be a list of rows")
             for name, value in zip(names, factors)
         )
-        counts = tuple(len(rows) for rows in matrices)
+        counts = tuple(
+            _sequence_length(rows, name) for rows, name in zip(matrices, names)
+        )
         factor_count = counts[0] if len(set(counts)) == 1 else None
         for name, count in zip(names, counts):
             if count != claimed:
@@ -365,7 +387,7 @@ def _verify_factors(
                     f"{name} has {count} rows but the claimed rank is {claimed}"
                 )
         checked = [
-            _check_factor_rows(rows, name, width)
+            _check_factor_rows(rows, name, claimed, width)
             for rows, name, width in zip(matrices, names, (n * m, m * p, n * p))
         ]
         u, v, w = (_parse_factor(rows, name, field) for rows, name in zip(checked, names))

@@ -372,8 +372,11 @@ def test_malformed_factor_containers_return_verdict() -> None:
     cases += [
         {"n": MAX_DIMENSION + 1, "u": UnreadableList([[1]])},
         {"rank": trw.MAX_RANK + 1, "u": UnreadableList([[1]])},
+        {"u": range(10**100)},
+        {"u": [range(10**100)]},
         {"u": UnreadableList([[1], [1]])},
         {"u": [UnreadableList([1, 1])]},
+        {"u": [UnreadableList([1])], "w": [[1, 0]]},
     ]
     for changes in cases:
         direct = verify_witness(_replace(unit, **changes), "Z")
@@ -384,6 +387,43 @@ def test_malformed_factor_containers_return_verdict() -> None:
             assert result.mismatch_count == 0
             assert result.first_mismatch is None
             assert result.issues
+
+
+class _MiscountedList(list):
+    def __init__(self, items, reported=1):
+        super().__init__(items)
+        self.reported = reported
+
+    def __len__(self):
+        return self.reported
+
+    def __iter__(self):
+        yield from super().__iter__()
+        if list.__len__(self) > self.reported:
+            raise AssertionError("iteration continued past the first extra item")
+
+
+@pytest.mark.parametrize(
+    "factor",
+    [
+        _MiscountedList([]),
+        _MiscountedList([[1], [0]]),
+        [_MiscountedList([])],
+        [_MiscountedList([1, 0])],
+        [[_MiscountedList([1], reported=2)]],
+        [[_MiscountedList([1, 0, 0], reported=2)]],
+        [[_MiscountedList([1, 0], reported=10**100)]],
+    ],
+)
+def test_inconsistent_factor_lengths_fail_before_contraction(factor: object) -> None:
+    unit = naive_witness(1, 1, 1)
+    direct = verify_witness(_replace(unit, u=factor), "C")
+    recorded = verify_witness_record({**unit.to_record("C"), "u": factor})
+    for result in (direct, recorded):
+        assert not result.valid
+        assert result.mismatch_count == 0
+        assert result.first_mismatch is None
+        assert result.issues
 
 
 @pytest.mark.parametrize(

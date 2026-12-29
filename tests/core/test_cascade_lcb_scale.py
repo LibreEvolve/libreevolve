@@ -64,3 +64,53 @@ def test_lcb_ordinary_diagnostic_values_are_unchanged(monkeypatch):
     assert result.upper_bound == 2.0
     assert result.statistic == 1.0
     assert result.summary == {"mean": 1.0, "sample_variance": 2.0, "standard_error": 1.0}
+
+
+@pytest.mark.parametrize("minimum", [1e-250, -1e-250])
+def test_lcb_underflowed_z_score_has_half_tail_probability(minimum):
+    result = evaluate_gate(_spec(minimum), [-1e100, 1e100], final=False)
+    assert result.statistic is None
+    assert result.p_value == 0.5
+    assert result.decision == CONTINUE
+
+
+@pytest.mark.parametrize("minimum, expected", [(1e100, 1.0), (-1e100, 0.0)])
+def test_lcb_overflowed_z_score_keeps_extreme_tail(minimum, expected):
+    result = evaluate_gate(_spec(minimum), [-1e-300, 1e-300], final=False)
+    assert result.statistic is None
+    assert result.p_value == expected
+
+
+@pytest.mark.parametrize(
+    "samples, lower, upper",
+    [
+        ([0.0, 0.0, 5e-324], None, 5e-324),
+        ([0.0, 5e-324], -5e-324, 1e-323),
+        ([0.0, 0.0, -5e-324], -5e-324, None),
+        ([0.0, -5e-324], -1e-323, 5e-324),
+    ],
+)
+def test_lcb_bounds_use_unrounded_subnormal_standard_error(samples, lower, upper):
+    spec = GateSpec.from_config(
+        "one_sided_lcb", {"min": 0.0, "alpha": 0.01, "beta": 0.01}, planned_samples=3
+    )
+    result = evaluate_gate(spec, samples, final=False)
+    assert result.lower_bound == lower
+    assert result.upper_bound == upper
+    json.dumps(result.to_record(), allow_nan=False)
+
+
+def test_lcb_unrepresentable_bounds_are_null():
+    spec = GateSpec.from_config(
+        "one_sided_lcb", {"min": 0.0, "alpha": 0.01, "beta": 0.01}, planned_samples=2
+    )
+    result = evaluate_gate(spec, [-1e308, 1e308], final=False)
+    assert result.lower_bound is None
+    assert result.upper_bound is None
+    json.dumps(result.to_record(), allow_nan=False)
+
+
+def test_lcb_exact_rational_margin_cancels_mean(monkeypatch):
+    monkeypatch.setattr(cascade_stats, "normal_quantile", lambda probability: 1.0)
+    result = evaluate_gate(_spec(0.0), [0.0, 0.0, 1.0], final=False)
+    assert result.lower_bound == 0.0

@@ -132,6 +132,25 @@ def _sqrt_fraction(value: Fraction) -> float | None:
     return result if math.isfinite(result) and result != 0.0 else None
 
 
+def _sqrt_fraction_for_bound(value: Fraction) -> Fraction:
+    """Approximate a square root as a fraction without rounding its scale.
+
+    Retain extra bits for the addition to the mean, including cancellation,
+    before converting the final bound to a float.
+    """
+    if not value:
+        return Fraction(0)
+    numerator_root = math.isqrt(value.numerator)
+    denominator_root = math.isqrt(value.denominator)
+    if numerator_root**2 == value.numerator and denominator_root**2 == value.denominator:
+        return Fraction(numerator_root, denominator_root)
+    exponent = (value.numerator.bit_length() - value.denominator.bit_length()) // 2
+    shift = 160 - exponent
+    scaled = value * (1 << (2 * shift)) if shift >= 0 else value / (1 << (-2 * shift))
+    root = math.isqrt(scaled.numerator // scaled.denominator)
+    return Fraction(root, 1 << shift) if shift >= 0 else Fraction(root * (1 << -shift))
+
+
 @dataclass(frozen=True)
 class GateSpec:
     """Validated parameters of one stage's statistical gate."""
@@ -435,11 +454,12 @@ def _lcb_gate(spec: GateSpec, observations: Sequence[object], *, final: bool) ->
         z_score = None
         p_value = 0.0 if gap >= 0 else 1.0
     else:
-        z_score = _sqrt_fraction(gap * gap / (variance / n))
+        z_squared = gap * gap / (variance / n)
+        z_score = _sqrt_fraction(z_squared)
         if gap < 0 and z_score is not None:
             z_score = -z_score
         p_value = (
-            (0.0 if gap > 0 else 1.0)
+            (0.5 if z_squared < 1 else (0.0 if gap > 0 else 1.0))
             if z_score is None
             else 1.0 - NormalDist().cdf(z_score)
         )
@@ -450,22 +470,15 @@ def _lcb_gate(spec: GateSpec, observations: Sequence[object], *, final: bool) ->
             decision, reason = PROMOTE, "lower_confidence_bound_at_or_above_min"
         elif reject:
             decision, reason = REJECT, "upper_confidence_bound_at_or_below_min"
+    bound_se = _sqrt_fraction_for_bound(variance / n)
     result = GateDecision(
         policy=spec.policy,
         decision=decision,
         sample_count=n,
         final=final,
         reason=reason,
-        lower_bound=(
-            _finite_float(mean - Fraction(z_alpha) * Fraction.from_float(se_fraction))
-            if se_fraction is not None
-            else mean_f
-        ),
-        upper_bound=(
-            _finite_float(mean + Fraction(z_beta) * Fraction.from_float(se_fraction))
-            if se_fraction is not None
-            else mean_f
-        ),
+        lower_bound=_finite_float(mean - Fraction(z_alpha) * bound_se),
+        upper_bound=_finite_float(mean + Fraction(z_beta) * bound_se),
         p_value=p_value,
         statistic_name="z_score",
         statistic=z_score,

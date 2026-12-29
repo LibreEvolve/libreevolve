@@ -92,3 +92,31 @@ def test_unmasked_indexable_inputs_keep_scores_and_copies():
     truth.items[0][1] = 0.0
     mask.items[0][1] = True
     assert case.relative_error(recovered) == 0.5
+
+
+@pytest.mark.parametrize("protocol", ["__array__", "__array_interface__", "__array_struct__"])
+def test_label_indexed_arrays_keep_scores_and_copies(protocol):
+    class LabelIndexed:
+        def __init__(self, values):
+            self.values = np.asarray(values)
+
+        def __len__(self):
+            return len(self.values)
+
+        def __getitem__(self, label):
+            return self.values[:, {"a": 0, "b": 1}[label]]
+
+        def __getattr__(self, name):
+            if name == protocol:
+                return getattr(self.values, name)
+            raise AttributeError(name)
+
+    truth = LabelIndexed([[1.0, 2.0]])
+    mask = LabelIndexed([[True, False]])
+    recovered = LabelIndexed([[1.0, 3.0]])
+    case = CompletionCase(truth, mask)
+
+    assert case.relative_error(recovered) == 0.5
+    truth["b"][:] = 0.0
+    mask["b"][:] = True
+    assert case.relative_error(recovered) == 0.5

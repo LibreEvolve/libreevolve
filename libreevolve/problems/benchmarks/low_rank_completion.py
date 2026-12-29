@@ -20,9 +20,13 @@ def _has_masked_entries(value: object, depth: int = 2) -> bool:
         if mask.dtype.names is not None:
             mask = np.ma.flatten_mask(mask)
         return bool(mask.any())
+    if not depth or isinstance(value, (np.ndarray, Mapping, str, bytes, bytearray, memoryview)):
+        return False
+    # NumPy can convert array providers whose indexing requires column labels.
+    if any(hasattr(value, attr) for attr in ("__array__", "__array_interface__", "__array_struct__")):
+        return False
     # A two-dimensional input can also contain masked rows or scalar cells.
-    if (depth and not isinstance(value, (np.ndarray, Mapping, str, bytes, bytearray, memoryview))
-            and hasattr(value, "__len__") and hasattr(value, "__getitem__")):
+    if hasattr(value, "__len__") and hasattr(value, "__getitem__"):
         return any(_has_masked_entries(value[i], depth - 1) for i in range(len(value)))
     return False
 

@@ -275,6 +275,7 @@ def test_matrix_fixture_run_exports_and_verifies_in_isolated_process(tmp_path):
 @pytest.mark.parametrize('mutation', [
     'factor', 'stale_rank', 'missing_final', 'conflicting_field',
     'certificate_shape', 'certificate_rank', 'boolean_rank',
+    'reordered_factors', 'certificate_evidence', 'conflicting_target', 'missing_target',
 ])
 def test_matrix_fixture_run_refusal_has_no_output(tmp_path, mutation):
     run = _matrix_fixture_run()
@@ -290,6 +291,16 @@ def test_matrix_fixture_run_refusal_has_no_output(tmp_path, mutation):
         run['final']['certificate']['shape'] = [2, 2, 3]
     elif mutation == 'certificate_rank':
         run['final']['certificate']['claimed_rank'] = 8
+    elif mutation == 'reordered_factors':
+        for factor in ('u', 'v', 'w'):
+            rows = run['final']['decomposition'][factor]
+            rows[0], rows[1] = rows[1], rows[0]
+    elif mutation == 'certificate_evidence':
+        run['final']['certificate']['effective_rank'] = 99
+    elif mutation == 'conflicting_target':
+        run['target_id'] = 'mm_3x3x3'
+    elif mutation == 'missing_target':
+        del run['target_id']
     else:
         run['final']['rank'] = True
     destination = tmp_path / 'bundle'

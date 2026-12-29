@@ -10,7 +10,9 @@ from typing import Any, Mapping
 from libreevolve.problems.benchmarks.matrix_certification import (
     CertificationError,
     decomposition_from_record,
+    verify_certificate_record,
 )
+from libreevolve.problems.benchmarks.matrix_cascade_fixture import TARGET_ID
 from libreevolve.problems.benchmarks.matrix_evolution_fixture import (
     EVOLUTION_SEED_RUN_SCHEMA,
 )
@@ -102,6 +104,8 @@ def _export_matrix_fixture_run(run: Mapping[str, Any], destination: str | Path) 
         raise ValueError("fixture run must be a mapping")
     if run.get("schema") != EVOLUTION_SEED_RUN_SCHEMA or run.get("fixture") is not True:
         raise ValueError("record is not a marked matrix evolution seed fixture")
+    if run.get("target_id") != TARGET_ID:
+        raise ValueError("fixture run target does not match the matrix task")
 
     final = run.get("final")
     if not isinstance(final, Mapping):
@@ -127,6 +131,11 @@ def _export_matrix_fixture_run(run: Mapping[str, Any], destination: str | Path) 
             or type(certificate.get("claimed_rank")) is not int
             or certificate.get("claimed_rank") != rank):
         raise ValueError("final certificate conflicts with decomposition")
+    verdict = verify_certificate_record(
+        certificate, final.get("decomposition"), expected_shape=(2, 2, 2)
+    )
+    if not verdict.certified:
+        raise ValueError("final certificate does not certify the decomposition")
 
     witness = {
         "schema": tensor_rank_witness.WITNESS_SCHEMA,

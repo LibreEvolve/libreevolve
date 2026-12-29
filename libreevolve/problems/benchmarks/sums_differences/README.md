@@ -14,6 +14,17 @@ quadratic pair enumeration, but integer magnitude and candidate execution
 remain subject to available resources and the evaluator timeout. Local execution
 is not a security sandbox.
 
+For valid witnesses, `verify()` returns the exact Python integer maximum.
+The JSON result from `evaluate()` keeps `outputs.maximum` as an integer for
+values with up to 640 decimal digits, Python's smallest configurable nonzero
+conversion limit. For larger values, `outputs.maximum` is an object with
+`encoding` set to `base64-big-endian` and `value` set to the padded RFC 4648
+Base64 encoding of the shortest unsigned big-endian byte sequence for that
+integer. In Python, recover the exact maximum from the object with
+`int.from_bytes(base64.b64decode(maximum["value"], validate=True), "big")`.
+For invalid witnesses, `outputs.maximum` is `null`. The top-level fitness
+`theta` is a finite float and is `0.0` for invalid witnesses.
+
 This is a finite witness benchmark, not the asymptotic sequence variant. No
 registry promotion, comparison with reported records, or publication claim is
 made. See arXiv:2506.13131 Appendix B.6 and arXiv:2506.01896 for context.

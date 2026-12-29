@@ -128,7 +128,7 @@ class Config:
     visit_balanced_rank_exponent: float = 1.0
     # CodeEvolve-style semantic crossover (#359, core/mutation_operators.py):
     # chance that a proposal combines its parent with a distant second parent.
-    # 0.0 (default) disables it. The loop does not read it yet (Part 2).
+    # 0.0 (default) disables it without drawing or changing prompt lineage.
     crossover_probability: float = 0.0
     # Pre-evaluation code-novelty filter against the retained island archive:
     # "off" (default), "warn" (record only) or "reject" (skip evaluation).

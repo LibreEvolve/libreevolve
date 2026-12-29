@@ -4,8 +4,8 @@ CodeEvolve (arXiv:2506.13131, section 2.2) adds a crossover operator to the
 usual point mutation: the model receives two parents from different regions
 of the archive and is asked to combine their complementary mechanisms into
 one child. This module holds the pieces that decide *whether* to cross over
-and *with whom*. It is a standalone building block: ``core/loop.py`` does not
-call it yet (see the follow-up notes for #359).
+and *with whom*. The evolution loop chooses a plan for each proposal and
+records the effective operator after prompt packing.
 
 - :class:`CrossoverPolicy` holds the configured ``crossover_probability`` as
   integer basis points plus the partner constraints.
@@ -27,15 +27,15 @@ compared exactly.
 Lineage: a crossover child records its second parent in the optional
 ``metadata["secondary_parent_ids"]`` key. ``Program`` and the frozen
 ``libreevolve.history.program.v1`` record keep their field sets, and programs
-made without crossover are written byte-for-byte as before. Loop wiring should
-also list the second parent as an inspiration with role
+made with crossover disabled are written byte-for-byte as before. The loop
+also lists the second parent as an inspiration with role
 :data:`SECONDARY_PARENT_ROLE`, so :class:`~libreevolve.population.lineage.PhylogenyGraph`
 draws the dual-parent edge without a new edge kind.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import hashlib
 import math
@@ -51,7 +51,7 @@ CROSSOVER_DECISION_SCHEMA = "libreevolve.crossover_decision.v1"
 CROSSOVER_POLICY_SCHEMA = "libreevolve.crossover_policy.v1"
 SECONDARY_PARENT_IDS_METADATA_KEY = "secondary_parent_ids"
 CROSSOVER_DECISION_METADATA_KEY = "crossover_decision"
-#: Inspiration role under which loop wiring should record the second parent.
+#: Inspiration role for the second parent in the proposal lineage.
 SECONDARY_PARENT_ROLE = "secondary_parent"
 
 MUTATION_KIND_CROSSOVER = "crossover"
@@ -77,6 +77,7 @@ class CrossoverFallbackReason(str, Enum):
     NO_CANDIDATES = "no_candidate_partners"
     NO_DISTINCT_NICHE = "no_distinct_niche_partner"
     NO_STRUCTURAL_DISTANCE = "no_structurally_distinct_partner"
+    PARTNER_NOT_RENDERED = "crossover_partner_not_rendered"
 
 
 class CrossoverError(ValueError):
@@ -260,7 +261,11 @@ def fitness_key(fitness: object) -> int | None:
     number = float(fitness)
     if not math.isfinite(number):
         return None
-    return int(round(number * FITNESS_KEY_SCALE))
+    scaled = number * FITNESS_KEY_SCALE
+    if math.isfinite(scaled):
+        return round(scaled)
+    # Floats large enough to overflow this scale are already integral.
+    return int(number) * FITNESS_KEY_SCALE
 
 
 # --------------------------------------------------------------- sampler
@@ -368,6 +373,40 @@ class MutationPlan:
         if self.is_crossover:
             metadata[SECONDARY_PARENT_IDS_METADATA_KEY] = list(self.secondary_parent_ids)
         return metadata
+
+
+def record_crossover_lineage(
+    plan: MutationPlan, selection: dict[str, Any], diagnostics: dict[str, Any]
+) -> dict[str, object]:
+    """Join a rendered partner to proposal lineage, not the ordinary sampling draw."""
+    if not plan.is_crossover:
+        return plan.lineage_metadata()
+    context = diagnostics["crossover_context"]
+    if not context["rendered"]:
+        # The template, context policy or prompt cap omitted the section. A
+        # named partner here would give trace readers a false dependency.
+        del diagnostics["crossover_context"]
+        return replace(
+            plan, kind=MUTATION_KIND_POINT, secondary_parent_id=None, partner=None,
+            reason=CrossoverFallbackReason.PARTNER_NOT_RENDERED,
+        ).lineage_metadata()
+
+    # Do not mutate the island sampler's shared ID list. The extra parent
+    # does not consume an ordinary inspiration slot, even when k == 0.
+    selected = [*selection["selected_program_ids"], plan.secondary_parent_id]
+    selection["selected_program_ids"] = selected
+    selection["selected_count"] = len(selected)
+    provenance = diagnostics["inspiration_provenance"]
+    roles = provenance["selected_inspiration_roles"]
+    roles.append({
+        "program_id": plan.secondary_parent_id,
+        "visible_index": len(roles),
+        "role": SECONDARY_PARENT_ROLE,
+        "role_source": CROSSOVER_DECISION_METADATA_KEY,
+        "metric_niches": [],
+    })
+    provenance["visible_count"] = len(roles)
+    return plan.lineage_metadata()
 
 
 def decision_seed(seed: int, generation: int, proposal_index: int, primary_id: str) -> int:

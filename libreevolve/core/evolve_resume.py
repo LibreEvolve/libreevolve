@@ -57,6 +57,7 @@ from libreevolve.core.controller_checkpoint import (
 )
 from libreevolve.core.evaluator import EvaluationResult
 from libreevolve.core.jsonl import StrictJsonlError, strict_json_loads_object
+from libreevolve.core.mutation_operators import CrossoverPolicy
 from libreevolve.core.prompt_guards import PROMPT_HOLDOUT_LEAK_ERROR
 from libreevolve.population.program import Program
 from libreevolve.llm.prompt_roles import validate_prompt_role_label
@@ -130,6 +131,11 @@ def evolve_run_fingerprint(
         for field in dataclasses.fields(config)
         if field.name not in RESUME_LOCATION_CONFIG_FIELDS
     }
+    # Distinguish enabled runs from older checkpoints where the config
+    # field existed but was ignored. Keep disabled fingerprints unchanged.
+    crossover = CrossoverPolicy.from_config(config)
+    if crossover.enabled:
+        record["crossover_policy"] = crossover.to_record()
     return _canonical_sha256(
         {
             "schema": EVOLVE_RESUME_FINGERPRINT_SCHEMA,

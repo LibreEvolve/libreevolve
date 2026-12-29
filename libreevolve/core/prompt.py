@@ -768,9 +768,24 @@ class PromptSampler:
             )
             context = retrieval.text
             context_metadata["context_retrieval"] = retrieval.manifest
+        extra_limit = prompt_context_policy["extra_context_max_chars"]
+        crossover_section = ""
+        crossover_included = False
+        if crossover_partner is not None:
+            crossover_section = render_crossover_section(crossover_partner, problem)
+            # Reserve the complete partner before limiting ordinary context. A
+            # transformed or repeated slot could cut, escape or duplicate it.
+            crossover_included = (
+                "extra_context" not in prompt_context_policy["disabled_sections"]
+                and (extra_limit is None or len(crossover_section) <= extra_limit)
+                and _has_single_verbatim_slot(variant, "extra_context")
+            )
+            if crossover_included:
+                extra_context = (
+                    f"{crossover_section}\n{extra_context}" if extra_context else crossover_section
+                )
         extra_context, extra_context_policy_metadata = _apply_extra_context_policy(
-            extra_context,
-            prompt_context_policy["extra_context_max_chars"],
+            extra_context, extra_limit
         )
         artifact_content_mode = (
             prompt_context_policy["validator_artifact_content_mode"]
@@ -1243,14 +1258,6 @@ class PromptSampler:
             render_values["recent_failures"] = (
                 f"{render_values['recent_failures']}{negative_failure_section}"
             )
-        crossover_section = ""
-        if crossover_partner is not None:
-            crossover_section = render_crossover_section(crossover_partner, problem)
-            render_values["extra_context"] = (
-                f"{crossover_section}\n{render_values['extra_context']}"
-                if render_values["extra_context"]
-                else crossover_section
-            )
         render_values, context_policy_metadata = apply_prompt_context_policy(
             render_values,
             prompt_context_policy,
@@ -1382,6 +1389,13 @@ class PromptSampler:
                 self.last_metadata = {}
                 self.last_context_text = ""
                 raise
+        # Packing replaces whole optional channels before final truncation.
+        # A matching string elsewhere in the prompt is not partner evidence.
+        crossover_rendered = (
+            crossover_included
+            and render_values["extra_context"] == extra_context
+            and not metadata["truncated"]
+        )
         metadata["prompt_context_snapshot"] = build_prompt_context_snapshot(
             template_fields=prompt_template_fields(variant),
             channel_names=PROMPT_TEMPLATE_FIELDS,
@@ -1390,6 +1404,13 @@ class PromptSampler:
                 parent, inspirations, semantic_delta_metadata
             ),
             visible_inspiration_count=len(visible_inspirations),
+            rendered_crossover=(
+                SnapshotProgram.from_program(
+                    crossover_partner, PROGRAM_ROLE_INSPIRATION, len(visible_inspirations)
+                )
+                if crossover_partner is not None and crossover_rendered
+                else None
+            ),
             holdout_guard_active=self.holdout_guard is not None,
             score_scan_ran=self.holdout_guard is not None,
         )
@@ -1397,7 +1418,7 @@ class PromptSampler:
         metadata["prompt_sha256_scope"] = "rendered_prompt"
         if crossover_partner is not None:
             metadata["crossover_context"] = _crossover_context_metadata(
-                parent, crossover_partner, crossover_section, rendered
+                parent, crossover_partner, crossover_section, crossover_rendered
             )
         if negative_failure_memory is not None and negative_failure_memory.policy.enabled:
             # Only commit a seeded draw after packing, truncation and guard checks.
@@ -1443,8 +1464,8 @@ def render_crossover_section(partner: Program, problem: Problem | None = None) -
 
     The section presents the partner's score, metrics and files and asks the
     model to combine the complementary mechanisms of both parents. It is
-    placed in the ``extra_context`` channel, so every template, including
-    custom ones, shows it without a new template field.
+    placed in a single verbatim ``extra_context`` slot when the complete
+    section fits the channel budget.
     """
     header = CROSSOVER_SECTION_HEADER.format(score=format(_PromptScore(partner.fitness)))
     return (
@@ -1456,8 +1477,8 @@ def render_crossover_section(partner: Program, problem: Problem | None = None) -
 
 
 def _crossover_context_metadata(
-    parent: Program, partner: Program, section: str, rendered: str
-) -> dict:
+    parent: Program, partner: Program, section: str, rendered: bool
+) -> dict[str, object]:
     return {
         "schema": CROSSOVER_PROMPT_CONTEXT_SCHEMA,
         "primary_parent_id": parent.id,
@@ -1465,7 +1486,7 @@ def _crossover_context_metadata(
         "channel": "extra_context",
         "section_chars": len(section),
         "section_sha256": hashlib.sha256(section.encode("utf-8")).hexdigest(),
-        "rendered": bool(section) and section in rendered,
+        "rendered": rendered,
     }
 
 
@@ -3079,6 +3100,16 @@ def _is_nonnegative_int(value: object) -> bool:
 
 def _is_hex_64(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _has_single_verbatim_slot(template: str, channel: str) -> bool:
+    """Require a single plain string insertion for an atomic prompt section."""
+    slots = [
+        (spec, conversion)
+        for _, field_name, spec, conversion in string.Formatter().parse(template)
+        if field_name == channel
+    ]
+    return len(slots) == 1 and slots[0] in (("", None), ("", "s"))
 
 
 def prompt_template_field_occurrences(template: str) -> dict[str, int]:
@@ -7801,12 +7832,7 @@ def _render_negative_failure_memory(
         return "", []
     # A repeated field multiplies both limits. Formatting can expand or cut
     # examples. Leave ordinary failure text alone in either kind of template.
-    slots = [
-        (spec, conversion)
-        for _, field_name, spec, conversion in string.Formatter().parse(template)
-        if field_name == "recent_failures"
-    ]
-    if len(slots) != 1 or slots[0] not in (("", None), ("", "s")):
+    if not _has_single_verbatim_slot(template, "recent_failures"):
         return "", []
     attempts = memory.sample(parent.workspace(), advance_rng=False)
     redacted = redact_sensitive_text(memory.render(attempts))

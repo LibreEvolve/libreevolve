@@ -76,6 +76,13 @@ def _warp_counts(launch: Launch, lanes: int) -> tuple[int, int]:
     return conflicts, len(segments)
 
 
+def _warp_layout(threads: int) -> tuple[int, int, int, int]:
+    """Return full warps, tail lanes, warps, and reserved thread slots."""
+    full_warps, tail = divmod(threads, WARP_SIZE)
+    warps = full_warps + int(tail > 0)
+    return full_warps, tail, warps, warps * WARP_SIZE
+
+
 def simulate(limits: HardwareLimits, launch: Launch) -> dict:
     """Return a JSON-compatible simulated report; invalid inputs score zero."""
     report = {
@@ -136,9 +143,7 @@ def simulate(limits: HardwareLimits, launch: Launch) -> dict:
     if len(set(observed)) != len(observed) or set(observed) != reference:
         return reject("tile output coverage differs from CPU reference")
 
-    full_warps, tail = divmod(threads, WARP_SIZE)
-    warps = full_warps + int(tail > 0)
-    slots = warps * WARP_SIZE
+    full_warps, tail, warps, slots = _warp_layout(threads)
     register_blocks = limits.registers_per_sm // (slots * launch.registers_per_thread)
     if register_blocks == 0:
         return reject("register demand exceeds SM capacity")
@@ -159,4 +164,23 @@ def simulate(limits: HardwareLimits, launch: Launch) -> dict:
                   theoretical_warp_occupancy=occupancy,
                   shared_bank_conflicts=conflicts, global_segments=segments,
                   score=occupancy / ((1 + conflicts) * segments))
+    return report
+
+
+def _simulate_with_diagnostics(limits: HardwareLimits, launch: Launch) -> dict:
+    """Return the v1 report with warp alignment details for valid launches."""
+    report = simulate(limits, launch)
+    if not report["is_valid"]:
+        return report
+
+    active_threads = launch.block[0] * launch.block[1] * launch.block[2]
+    _, _, warps, reserved_slots = _warp_layout(active_threads)
+    report.update(
+        warp_aligned=active_threads % WARP_SIZE == 0,
+        active_threads=active_threads,
+        warps_per_block=warps,
+        reserved_slots=reserved_slots,
+        idle_slots=reserved_slots - active_threads,
+        active_lane_fraction=active_threads / reserved_slots,
+    )
     return report

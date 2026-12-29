@@ -334,11 +334,12 @@ def test_standalone_examples_have_separate_roadmap_entries():
         assert sum(f"`{other}`" in matches[0] for other in names) == 1
 
 
-def test_lattice_verifier_is_listed_with_its_standalone_scope():
+def test_lattice_benchmark_is_registered_for_public_verification_only():
     available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
-    entry = next(line for line in available.splitlines() if "`erdos_szekeres_points`" in line)
-    assert "standalone" in entry
-    assert "not a registered benchmark" in entry
+    entry = next(item for item in available.split("\n- ") if "`erdos_szekeres_points`" in item)
+    description = " ".join(entry.split())
+    assert "registered for offline CLI verification of the three public cases" in description
+    assert "held-out evaluation is not included" in description
 
 
 def test_gym_and_lattice_verifier_remain_separate_after_merge():
@@ -349,7 +350,6 @@ def test_gym_and_lattice_verifier_remain_separate_after_merge():
     assert len(gym) == len(lattice) == 1
     assert gym[0] != lattice[0]
     assert "injected trusted verifier" in gym[0]
-    assert "standalone" in lattice[0] and "not a registered benchmark" in lattice[0]
 
 
 def test_unit_distance_graph_roadmap_describes_standalone_scope():

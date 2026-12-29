@@ -217,6 +217,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Record repeated-seed results and score attribution artifacts.",
     ),
     _scope(
+        "erdos_szekeres_points",
+        "benchmark",
+        "bounded_exact_lattice_construction",
+        "Three fixed public lattice-polygon cases with exact checks and room to improve "
+        "on the eight-point hexagon-free seed; no held-out or repeated-run evidence.",
+        "Add independently evaluated evidence for a broader case set.",
+        "Record repeated-seed, equal-budget runs before making comparison claims.",
+    ),
+    _scope(
         "graceful_labeling",
         "toy",
         "exact_graph_labeling_control",

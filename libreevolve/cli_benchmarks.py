@@ -123,6 +123,12 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         quality_rule="sum of radii must be positive",
     ),
     BenchmarkSpec(
+        "erdos_szekeres_points", "erdos_szekeres_points", "solve",
+        "Exact lattice configurations avoiding convex or empty polygons.",
+        min_score=8.0, min_score_inclusive=True,
+        quality_rule="all public cases must be valid with a mean of at least eight points",
+    ),
+    BenchmarkSpec(
         "matrix_multiplication", "matrix_multiplication", "solve",
         "2x2 matrix multiplication rank decomposition; exact tensor check.",
         min_score=0.0, min_score_inclusive=False,

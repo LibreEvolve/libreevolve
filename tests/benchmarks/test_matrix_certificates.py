@@ -109,3 +109,61 @@ def test_non_finite_components_rejected(value):
     candidate = _replace(candidate, u=u)
     with pytest.raises(ValueError, match="finite"):
         certify_approximate_decomposition(candidate, tolerance=0.001)
+
+
+def _one_by_one(field, u=1, v=1, w=1):
+    return MatrixDecomposition(1, 1, 1, field, 1, [[u]], [[v]], [[w]])
+
+
+def test_snapping_is_exact_for_large_integers_and_low_decimal_precision():
+    from decimal import localcontext
+
+    for precision in (2, 28):
+        with localcontext() as context:
+            context.prec = precision
+            value = 10**28 + 1
+            result = certify_approximate_decomposition(
+                _one_by_one("F2", u=value), tolerance=0, precision=6
+            )
+            assert result.exact_decomposition.u == [[Fraction(value)]]
+            assert result.near_integrality.max_distance == "0.000000"
+            assert result.certificate.certified
+            result = certify_approximate_decomposition(
+                _one_by_one("C", u=0.50001, v=2), tolerance=0.00001
+            )
+            assert result.exact_decomposition.u == [[Fraction(1, 2)]]
+            assert result.near_integrality.max_distance == "0.499990"
+            assert result.certificate.certified
+            with pytest.raises(ValueError, match="outside"):
+                certify_approximate_decomposition(
+                    _one_by_one("C", u=0.50001), tolerance=0.000009
+                )
+
+
+@pytest.mark.parametrize("field,label,modulus", [
+    ("Z", "Z", None), ("C", "Q(i)", None),
+    ("F2", "F_p", 2), ("F3", "F_p", 3),
+])
+def test_diagnostic_field_matches_declared_field(field, label, modulus):
+    result = certify_approximate_decomposition(_one_by_one(field), tolerance=0)
+    assert result.certificate.certified
+    assert result.near_integrality.field.label == label
+    assert result.near_integrality.field.modulus == modulus
+    assert result.near_integrality.field.certification_field == field
+
+
+def test_rational_field_without_record_representation_is_rejected():
+    with pytest.raises(ValueError, match="does not support field Q"):
+        certify_approximate_decomposition(_one_by_one("Q"), tolerance=0)
+
+
+@pytest.mark.parametrize("precision,tolerance,expected_count", [
+    (0, 0.001, 3), (1, 0.001, 2), (1, 0.049, 2),
+])
+def test_near_count_uses_recorded_precision(precision, tolerance, expected_count):
+    result = certify_approximate_decomposition(
+        _one_by_one("C", u=0.5, v=2), tolerance=tolerance, precision=precision
+    )
+    assert result.certificate.certified
+    assert result.near_integrality.near_count == expected_count
+    assert result.near_integrality.coefficient_count == 3

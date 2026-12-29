@@ -95,8 +95,11 @@ def _evaluate(family: str, system: MemorySystem | None, first_step: int) -> dict
     choices = []
     overhead = 0
     for step, _instance in enumerate(_TARGETS[family]):
+        now_step = first_step + step
+        if system is not None:
+            system.manager.manage(system.store, now_step=now_step)
         section = "" if system is None else system.render_prompt_section(
-            _QUERIES[family], now_step=first_step + step
+            _QUERIES[family], now_step=now_step
         )
         overhead += len(_TOKEN.findall(section))
         choices.append(_choose(family, section))

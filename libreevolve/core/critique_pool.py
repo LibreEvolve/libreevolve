@@ -14,6 +14,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
+from fractions import Fraction
 import logging
 import math
 import re
@@ -109,15 +110,19 @@ def _log_review_improvement(
 
     selected = set(result.selected_reviewers)
     has_change = isinstance(result.proposal, str) and result.proposal != original
-    delta = (selected_score - original_score
-             if original_score is not None and has_change else None)
     try:
+        # Convert only after subtraction so a large integer is not rounded to
+        # its float neighbour before a small mixed-type difference is computed.
+        delta = (float(Fraction(selected_score) - Fraction(original_score))
+                 if original_score is not None and has_change else None)
         if delta is not None and not math.isfinite(delta):
             raise ValueError("score delta must be finite")
     except OverflowError as exc:
         raise ValueError("score delta must be finite") from exc
     delta_text = None if delta is None else f"{delta:.6f}"
-    if delta and float(delta_text) == 0:
+    # Keep six fixed decimals only when they retain at least six significant
+    # digits of relative accuracy; otherwise scientific notation preserves it.
+    if delta and not math.isclose(float(delta_text), delta, rel_tol=1e-6, abs_tol=0.0):
         delta_text = f"{delta:.6e}"
     for outcome in result.outcomes:
         attributed_delta = delta_text if outcome.identity in selected else None

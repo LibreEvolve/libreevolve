@@ -228,6 +228,32 @@ def test_review_improvement_preserves_small_deltas_and_ties(selected_score, capl
         assert logged_delta == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("original_score,selected_score,expected", [
+    (9007199254740993, 9007199254740992.0, "-1.000000"),
+    (9007199254740992.0, 9007199254740993, "1.000000"),
+])
+def test_review_improvement_subtracts_mixed_scores_exactly(
+        original_score, selected_score, expected, caplog):
+    result = ReviewResult("changed", ("a",), (ReviewerOutcome("a", 0.1, "accepted"),))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    _log_review_improvement("before", result, original_score=original_score,
+                            selected_score=selected_score)
+
+    assert f"improvement_delta={expected}" in caplog.text
+
+
+@pytest.mark.parametrize("selected_score", [0.00000051, -0.00000051, 0.00000149, -0.00000149])
+def test_review_improvement_preserves_small_delta_magnitude(selected_score, caplog):
+    result = ReviewResult("changed", ("a",), (ReviewerOutcome("a", 0.1, "accepted"),))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    _log_review_improvement("before", result, original_score=0.0, selected_score=selected_score)
+
+    logged_delta = float(caplog.records[0].getMessage().split("improvement_delta=")[1])
+    assert logged_delta == pytest.approx(selected_score, rel=1e-6, abs=0)
+
+
 @pytest.mark.parametrize("scores", [(-1e308, 1e308), (1e308, -1e308),
                                     (-(10**308), 10**308)])
 def test_review_improvement_rejects_overflow_before_any_logs(scores, caplog):

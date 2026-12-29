@@ -11,6 +11,7 @@ import re
 import tokenize
 
 from libreevolve.core.candidate import CandidateWorkspace, _lone_cr_as_lf, extract_evolve_blocks, validate_evolve_blocks
+from libreevolve.core.text_edit_regions import PYTHON_GRAMMAR, comment_grammar_for_path
 
 
 _DECLARATION = re.compile(
@@ -97,24 +98,39 @@ def _numeric_assignment(node: ast.stmt, source: str) -> tuple[str, int, int, int
     return target.id, value.lineno, value.col_offset, number
 
 
-def _bindings(tree: ast.AST):
-    """Yield binding names and locations, including non-assignment bindings."""
-    for node in ast.walk(tree):
+def _bindings(tree: ast.AST) -> dict[ast.AST, tuple[str, str]]:
+    """Index both source and compiler binding names by their location."""
+    bindings = {}
+    pending = [(tree, "")]
+    while pending:
+        node, private = pending.pop()
+        # A class name binds in the outer context. Its body establishes the
+        # private prefix, also used in methods and their nested functions.
+        for child in ast.iter_child_nodes(node):
+            if isinstance(node, ast.ClassDef) and isinstance(child, ast.stmt):
+                pending.append((child, node.name.lstrip("_")))
+            else:
+                pending.append((child, private))
+
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            yield node.id, node
+            name = node.id
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            yield node.name, node
+            name = node.name
         elif isinstance(node, ast.arg):
-            yield node.arg, node
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                yield alias.asname or alias.name.split(".")[0], node
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            yield node.name, node
-        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
-            yield node.name, node
+            name = node.arg
+        elif isinstance(node, ast.alias):
+            name = node.asname or node.name.split(".")[0]
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            name = node.name
         elif isinstance(node, ast.MatchMapping) and node.rest:
-            yield node.rest, node
+            name = node.rest
+        else:
+            continue
+        effective = name
+        if private and name.startswith("__") and not name.endswith("__"):
+            effective = "_" + private + name
+        bindings[node] = (name, effective)
+    return bindings
 
 
 def _scan_file(path: str, source: str) -> list[Parameter]:
@@ -131,6 +147,7 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
     except (SyntaxError, tokenize.TokenError, IndentationError, ValueError) as exc:
         raise ValueError(f"cannot safely parse {path}: {exc}") from exc
     offsets = _line_offsets(view)
+    bindings = _bindings(tree)
     assignments = []
     for node in ast.walk(tree):
         if isinstance(node, ast.stmt):
@@ -169,16 +186,29 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
         if len(candidates) != 1:
             raise ValueError(f"EVOLVE-PARAM {name} has no unambiguous assignment")
         node, actual, start, end = candidates[0]
-        matching_in_block = [
-            binding
-            for bound_name, binding in _bindings(tree)
-            if bound_name in (name, "*")
-            and containing.content_start
-            <= _absolute(view, offsets, binding.lineno, binding.col_offset)
-            < containing.end_marker_start
-        ]
-        if len(matching_in_block) != 1:
-            raise ValueError(f"EVOLVE-PARAM {name} has no unambiguous assignment")
+        target = node.targets[0]
+        _, effective = bindings[target]
+        for binding, (raw_name, bound_name) in bindings.items():
+            if binding is target or (raw_name not in (name, "*") and bound_name != effective):
+                continue
+            position = _absolute(view, offsets, binding.lineno, binding.col_offset)
+            # Aliases and captures can straddle a marker before the
+            # bound name. Count any overlap with the binding syntax.
+            stop = position + 1
+            if isinstance(binding, (ast.alias, ast.MatchAs, ast.MatchStar, ast.MatchMapping)):
+                stop = _absolute(view, offsets, binding.end_lineno, binding.end_col_offset)
+            elif isinstance(binding, ast.ExceptHandler):
+                # The AST span includes the suite. The last name before
+                # its first statement is the exception target.
+                first = binding.body[0]
+                suite = _absolute(view, offsets, first.lineno, first.col_offset)
+                stop = next(
+                    _token_absolute(offsets, *item.end)
+                    for item in reversed(tokens)
+                    if item.type == tokenize.NAME and _token_absolute(offsets, *item.start) < suite
+                )
+            if position < containing.end_marker_start and stop > containing.content_start:
+                raise ValueError(f"EVOLVE-PARAM {name} has no unambiguous assignment")
         # A comment consumes the rest of its line.
         if node.lineno == token.end[0]:
             raise ValueError(f"EVOLVE-PARAM {name} assignment precedes its comment")
@@ -206,7 +236,7 @@ def extract_parameters(workspace: CandidateWorkspace) -> tuple[Parameter, ...]:
         raise TypeError("workspace must be a CandidateWorkspace")
     parameters: list[Parameter] = []
     for path, source in workspace.files.items():
-        if not path.endswith(".py"):
+        if comment_grammar_for_path(path) is not PYTHON_GRAMMAR:
             continue
         parameters.extend(_scan_file(path, source))
     names = [parameter.name for parameter in parameters]
@@ -265,8 +295,15 @@ def rewrite_parameters(
         for start, end, replacement in sorted(edits, reverse=True):
             changed = changed[:start] + replacement + changed[end:]
         try:
-            compile(changed, path, "exec", dont_inherit=True)
-        except SyntaxError as exc:
+            # Materialization writes UTF-8. A different coding cookie can
+            # silently change the text even when the bytes compile.
+            data = changed.encode("utf-8")
+            compile(data, path, "exec", dont_inherit=True)
+            lines = io.BytesIO(_lone_cr_as_lf(changed).encode("utf-8"))
+            encoding, _ = tokenize.detect_encoding(lines.readline)
+            if data.decode(encoding) != changed:
+                raise ValueError(f"cannot compile {path}: incompatible source encoding")
+        except (SyntaxError, UnicodeError, LookupError) as exc:
             raise ValueError(f"cannot compile {path}: {exc}") from exc
         rewritten_parameters = _scan_file(path, changed)
         rescanned = {parameter.name: parameter.value for parameter in rewritten_parameters}

@@ -245,3 +245,75 @@ def test_rewrite_compiles_changed_module_without_executing_it():
     with pytest.raises(ValueError, match="cannot compile") as error:
         rewrite_parameters(workspace(source + "return 1\n"), {"x": 2})
     assert isinstance(error.value.__cause__, SyntaxError)
+
+
+@pytest.mark.parametrize("name, other", [("__x", "_C__x"), ("_C__x", "__x")])
+def test_rejects_mangled_class_binding_collisions(name, other):
+    source = (
+        "class _C:\n"
+        "    # EVOLVE-BLOCK-START\n"
+        f"    # EVOLVE-PARAM {name}=1 bounds=(0, 3)\n"
+        f"    {name}=1\n"
+        f"    {other}=3\n"
+        "    # EVOLVE-BLOCK-END\n"
+    )
+    with pytest.raises(ValueError, match="unambiguous"):
+        rewrite_parameters(workspace(source), {name: 2})
+
+
+@pytest.mark.parametrize("before, inside", [
+    ("", "pi as x"),
+    ("pi", "as x"),
+    ("pi as", "x"),
+])
+def test_import_alias_crossing_block_start_is_a_binding(before, inside):
+    source = (
+        f"from math import ({before}\n"
+        "# EVOLVE-BLOCK-START\n"
+        f"    {inside})\n"
+        "# EVOLVE-PARAM x=1 bounds=(0, 3)\n"
+        "x=1\n"
+        "# EVOLVE-BLOCK-END\n"
+    )
+    with pytest.raises(ValueError, match="unambiguous"):
+        extract_parameters(workspace(source))
+
+
+def test_python_grammar_controls_rewrites_and_duplicate_detection():
+    source = "# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 3)\nx=1\n# EVOLVE-BLOCK-END\n"
+    duplicate = CandidateWorkspace({"a.py": source, "b.PY": source}, "a.py")
+    with pytest.raises(ValueError, match="duplicate"):
+        extract_parameters(duplicate)
+    candidate = CandidateWorkspace({"b.Py": source}, "b.Py")
+    assert rewrite_parameters(candidate, {"x": 2}).code == source.replace("x=1", "x=2")
+
+
+@pytest.mark.parametrize("encoding", ["ascii", "latin-1", "unknown-encoding"])
+def test_incompatible_materialized_source_encoding_is_rejected(encoding):
+    source = (
+        f"# coding: {encoding}\n"
+        "# π\n"
+        "# EVOLVE-BLOCK-START\n"
+        "# EVOLVE-PARAM x=1 bounds=(0, 3)\n"
+        "x=1\n"
+        "# EVOLVE-BLOCK-END\n"
+        "raise RuntimeError('must not execute')\n"
+    )
+    with pytest.raises(ValueError, match="cannot compile"):
+        rewrite_parameters(workspace(source), {"x": 2})
+
+
+@pytest.mark.parametrize("header", [
+    "try:\n    pass\nexcept (Exception\n# EVOLVE-BLOCK-START\n) as x:",
+    "match value:\n    case (1\n    # EVOLVE-BLOCK-START\n    ) as x:",
+    "match value:\n    case {\n    # EVOLVE-BLOCK-START\n        **x}:",
+])
+def test_multiline_capture_inside_block_is_a_binding(header):
+    source = (
+        f"{header}\n"
+        "        # EVOLVE-PARAM x=1 bounds=(0, 3)\n"
+        "        x=1\n"
+        "        # EVOLVE-BLOCK-END\n"
+    )
+    with pytest.raises(ValueError, match="unambiguous"):
+        extract_parameters(workspace(source))

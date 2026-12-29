@@ -140,6 +140,7 @@ def test_long_horizon_rendered_prompts_keep_required_and_fresh_context():
         assert prompt.replace(extra_context, required_context, 1) == required_prompt
         assert prompt.count("REQ_INSTRUCTION") == 1
         assert prompt.count("REQ_INVARIANT") == 1
+        assert f"feedback-{generation:02d}" in selection.kept_ids
         assert "FEEDBACK" in prompt
         assert optional_chars <= 100
 

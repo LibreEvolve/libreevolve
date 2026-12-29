@@ -1,14 +1,24 @@
 """Offline tests for exact, bounded point-configuration verification."""
 from itertools import permutations
 import importlib.util
+import json
 from pathlib import Path
 from typing import get_type_hints, is_typeddict
 
 import pytest
+from click.testing import CliRunner
 
+from libreevolve.cli import cli
+from libreevolve.cli_benchmarks import scaffold_problem
+from libreevolve.core.evaluator import CascadeEvaluator
+from libreevolve.problems.examples.erdos_szekeres_points import validate
+from libreevolve.problems.examples.erdos_szekeres_points.initial_programs.seed import solve
 from libreevolve.problems.examples.erdos_szekeres_points.validate import (
     MAX_COORDINATE, MAX_POINTS, verify_points,
 )
+from libreevolve.problems.loader import load_problem
+
+BENCHMARK = "erdos_szekeres_points"
 
 SQUARE = [(0, 0), (6, 0), (6, 6), (0, 6)]
 CONCAVE = [(0, 0), (8, 0), (0, 8), (1, 2)]
@@ -81,8 +91,8 @@ def test_independent_import(tmp_path):
 
 
 def test_eight_point_no_pentagon_construction():
-    points = [(61, 89), (70, 65), (11, 0), (17, 81),
-              (83, 40), (29, 23), (99, 11), (0, 99)]
+    points = solve({"k": 5, "empty_only": False})
+    assert len(points) == 8
     for ordering in (points, points[::-1], points[3:] + points[:3]):
         assert verify_points(ordering, k=5)["is_valid"]
         assert verify_points(ordering, k=5, empty_only=True)["is_valid"]
@@ -93,8 +103,6 @@ def test_coordinate_limit_inclusive():
 
 
 def test_work_limit_precedes_combinations(monkeypatch):
-    from libreevolve.problems.examples.erdos_szekeres_points import validate
-
     def unexpected(*args):
         raise AssertionError("enumeration began before work limit")
 
@@ -120,3 +128,102 @@ def test_verdict_contract():
     assert verify_points([(0, 0)] * 2) == {
         "is_valid": False, "reason": "duplicate points", "witness": None,
     }
+
+
+def test_reference_scores_all_three_cases_with_their_own_rules():
+    cases = validate.reference_cases("")
+    assert cases == [{"k": 5, "empty_only": False}, {"k": 5, "empty_only": True},
+                     {"k": 6, "empty_only": False}]
+    outputs = [solve(cases[0]), PENTAGON + [(3, 3)], PENTAGON]
+    assert validate.reference_score("", cases, outputs) == {
+        "is_valid": True, "score": 19 / 3, "reason": None,
+    }
+    assert validate.reference_score("", cases, [outputs[0], PENTAGON, PENTAGON]) == {
+        "is_valid": False, "score": 0.0, "reason": "convex polygon",
+    }
+    assert not validate.reference_score("", cases, outputs[:-1])["is_valid"]
+    assert not validate.reference_score("", cases[::-1], outputs)["is_valid"]
+    assert not validate.reference_score(
+        "", [{"k": 5.0, "empty_only": 0}, *cases[1:]], outputs
+    )["is_valid"]
+
+
+def test_hexagon_search_accepts_sixteen_points_for_checking():
+    # An invalid construction at the target size must reach the geometry
+    # checks, rather than failing the pre-enumeration work limit.
+    result = verify_points([(i, i * i) for i in range(16)], k=6)
+    assert result == {"is_valid": False, "reason": "convex polygon", "witness": tuple(range(6))}
+
+
+@pytest.mark.parametrize(("points", "reason", "witness"), [
+    (PENTAGON, "convex polygon", tuple(range(5))),
+    ([(0, 0), (1, 1), (2, 2)], "collinear triple", (0, 1, 2)),
+    ([], "empty construction", None),
+])
+def test_training_rejects_invalid_output_against_original_case(points, reason, witness):
+    source = f"def solve(case):\n    case.update(k=6, empty_only=False)\n    return {points!r}\n"
+    assert validate.evaluate(source) == {
+        "is_valid": False, "mean_points": 0.0,
+        "outputs": {"reason": reason, "failed_case": 0, "witness": witness},
+    }
+
+
+def test_scaffolded_seed_runs_with_cascade(tmp_path):
+    task = tmp_path / BENCHMARK
+    report = scaffold_problem(BENCHMARK, task)
+    assert report.seed_count == report.evaluator_contracts == 1
+    assert (task / "README.md").is_file()
+    problem = load_problem(task)
+    seed = problem.initial_programs[0]
+    assert "# EVOLVE-BLOCK-START" in seed and "# EVOLVE-BLOCK-END" in seed
+    result = CascadeEvaluator(problem).evaluate(seed, None)
+    assert result.is_valid, result.error
+    assert result.metrics["mean_points"] == 8.0
+
+
+@pytest.mark.parametrize(("candidate", "valid", "accepted", "score"), [
+    (None, True, True, 8.0),
+    ([(0, 0)], True, False, 1.0),
+    (PENTAGON, False, False, 0.0),
+])
+def test_cli_verifies_validity_and_quality(tmp_path, candidate, valid, accepted, score):
+    command = ["benchmark", "verify", BENCHMARK, "--json"]
+    if candidate is not None:
+        source = tmp_path / "candidate.py"
+        source.write_text(f"def solve(case):\n    return {candidate!r}\n", encoding="utf-8")
+        command += ["--candidate", str(source)]
+    result = CliRunner().invoke(cli, command)
+    assert (result.exit_code == 0) is accepted, result.output
+    verdict = json.loads(result.output)
+    assert verdict["accepted"] is accepted
+    assert verdict["validity"]["passed"] is valid
+    assert verdict["validity"]["case_count"] == 3
+    assert verdict["quality"]["observed"] == score
+
+
+@pytest.mark.parametrize(("expression", "expected_score"), [
+    ("[Point(x, y) for x, y in points]", 8.0),
+    ("tuple(Point(Coordinate(x), Coordinate(y)) for x, y in points)", 8.0),
+    ("[Point(True, y) for _, y in points]", 0.0),
+])
+def test_training_and_cli_share_the_candidate_output_contract(tmp_path, expression, expected_score):
+    points = solve({"k": 5, "empty_only": False})
+    source = (
+        "from collections import namedtuple\n"
+        "Point = namedtuple('Point', 'x y')\n"
+        "class Coordinate(int):\n"
+        "    def __int__(self):\n"
+        "        raise AssertionError('use the underlying integer value')\n"
+        f"def solve(case):\n    points = {points!r}\n    return {expression}\n"
+    )
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(source, encoding="utf-8")
+    training = validate.evaluate(source)
+    result = CliRunner().invoke(
+        cli, ["benchmark", "verify", BENCHMARK, "--candidate", str(candidate), "--json"]
+    )
+    verified = json.loads(result.output)
+    expected_valid = expected_score > 0
+    assert training["is_valid"] is verified["validity"]["passed"] is expected_valid
+    assert training["mean_points"] == verified["quality"]["observed"] == expected_score
+    assert (result.exit_code == 0) is expected_valid, result.output

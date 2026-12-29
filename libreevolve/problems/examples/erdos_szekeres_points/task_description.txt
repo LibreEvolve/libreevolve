@@ -1,0 +1,17 @@
+Implement solve(case) to return a nonempty list or tuple of distinct integer
+lattice points in general position (no three collinear). The input has keys k (int)
+and empty_only (bool). The three public cases are:
+
+- k=5, empty_only=false: no five points form a convex pentagon.
+- k=5, empty_only=true: no five points form a convex pentagon with no other
+  returned point strictly inside it.
+- k=6, empty_only=false: no six points form a convex hexagon.
+
+Return coordinates as two-element lists or tuples of Python integers in
+[-10^9, 10^9], not booleans. List and tuple subclasses (including named tuples)
+are accepted with the same contents as their JSON arrays. Do not modify
+previous results when called on another case.
+Verification uses exact integer orientation and a fixed work
+budget. Maximize mean_points, the mean cardinality of the three valid outputs.
+Invalid output on any case invalidates the evaluation. The seed has eight
+points in each case; try larger configurations for k=6, up to a 16-point target.

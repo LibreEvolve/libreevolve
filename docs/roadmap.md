@@ -140,8 +140,11 @@ offline tests and the "Available today" lists are updated.
   `core/remote_worker.py` provides offline bounded, versioned request and result
   validation using coordinator tickets and workspace and result digests, plus
   an authenticated HTTP transport tested on loopback with an ephemeral port.
+  The server accepts `127.0.0.1` or `localhost` and binds IPv4 loopback.
   The transport reads its bearer credential from a named environment variable,
-  bounds request size and waiting time, and checks returned receipt identity.
+  limits each message to 16 MiB and checks returned receipt identity.
+  One client deadline covers connection through response body. A separate
+  server deadline covers request headers and body. Neither cancels evaluation.
   These digests do not authenticate senders; production listeners, remote
   execution policy and lease recovery are not provided. Jobs with a non-null
   `diff_error` stay local because the request carries only the workspace and

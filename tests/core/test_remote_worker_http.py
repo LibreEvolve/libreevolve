@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket
 import threading
 import time
 
@@ -12,7 +13,7 @@ from libreevolve.core.async_coordinator import EvaluationReceipt, EvaluationTick
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.evaluator import EvaluationResult
 from libreevolve.core.remote_worker import (
-    EvaluationHTTPServer, encode_result, evaluate_over_http,
+    EvaluationHTTPServer, encode_request, encode_result, evaluate_over_http,
 )
 
 CREDENTIAL_ENV = "LIBREEVOLVE_TEST_WORKER_TOKEN"
@@ -24,7 +25,20 @@ def sample():
     return workspace, ticket
 
 
-def test_authenticated_round_trip_and_clean_shutdown(monkeypatch):
+@pytest.mark.parametrize("host", ["", "0.0.0.0", "::", "192.0.2.1", "example.invalid"])
+def test_server_rejects_non_loopback_before_bind(host, monkeypatch):
+    def unexpected_bind(*args):
+        pytest.fail("invalid address reached bind")
+
+    monkeypatch.setattr(socket.socket, "bind", unexpected_bind)
+    with pytest.raises(ValueError, match="loopback"):
+        EvaluationHTTPServer(
+            (host, 0), lambda *_: None, worker_id="worker", credential_env_var=CREDENTIAL_ENV,
+        )
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_authenticated_round_trip_and_clean_shutdown(monkeypatch, host):
     workspace, ticket = sample()
     monkeypatch.setenv(CREDENTIAL_ENV, "fixture-secret-value")
     called = []
@@ -34,10 +48,11 @@ def test_authenticated_round_trip_and_clean_shutdown(monkeypatch):
         return EvaluationResult(0.75, {"score": 0.75}, True)
 
     server = EvaluationHTTPServer(
-        ("127.0.0.1", 0), evaluate, worker_id="offline-worker",
+        (host, 0), evaluate, worker_id="offline-worker",
         credential_env_var=CREDENTIAL_ENV,
     )
     with server:
+        assert server.server_address[0] == "127.0.0.1"
         receipt = evaluate_over_http(
             server.url, ticket, workspace, credential_env_var=CREDENTIAL_ENV,
         )
@@ -209,3 +224,63 @@ def test_client_wait_is_bounded(monkeypatch):
         assert time.monotonic() - started < 0.5
         assert entered.wait(0.5)
         release.set()
+
+
+@pytest.mark.parametrize("split_headers", [False, True])
+def test_client_deadline_spans_buffered_reads(monkeypatch, split_headers):
+    workspace, ticket = sample()
+    monkeypatch.setenv(CREDENTIAL_ENV, "fixture-secret-value")
+    body = encode_result(EvaluationReceipt(
+        ticket.sequence, ticket.candidate_id, ticket.workspace_sha256,
+        ticket.attempt_token, "evaluated", "worker", EvaluationResult(1.0, {}, True),
+    ))
+    headers = f"HTTP/1.0 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+    parts = ([headers[:5], headers[5:10], headers[10:] + body] if split_headers
+             else [headers, body[:1], body[1:2], body[2:]])
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            for part in parts:
+                time.sleep(0.12)
+                try:
+                    self.wfile.write(part)
+                except OSError:
+                    return
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+        thread = threading.Thread(target=httpd.handle_request, daemon=True)
+        thread.start()
+        with pytest.raises(RuntimeError, match="^remote evaluation transport failed$"):
+            evaluate_over_http(
+                f"http://127.0.0.1:{httpd.server_port}/evaluate", ticket, workspace,
+                credential_env_var=CREDENTIAL_ENV, timeout_sec=0.28,
+            )
+        thread.join(timeout=1)
+        assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("split_headers", [False, True])
+def test_server_deadline_spans_buffered_reads(monkeypatch, split_headers):
+    workspace, ticket = sample()
+    monkeypatch.setenv(CREDENTIAL_ENV, "fixture-secret-value")
+    body = encode_request(ticket, workspace)
+    headers = (b"POST /evaluate HTTP/1.0\r\nAuthorization: Bearer fixture-secret-value\r\n"
+               + f"Content-Length: {len(body)}\r\n\r\n".encode())
+    parts = ([headers[:4], headers[4:8], headers[8:12], headers[12:] + body]
+             if split_headers else [headers, body[:1], body[1:2], body[2:]])
+    calls = []
+    with EvaluationHTTPServer(
+        ("127.0.0.1", 0), lambda *args: calls.append(args), worker_id="worker",
+        credential_env_var=CREDENTIAL_ENV, timeout_sec=0.28,
+    ) as server:
+        with socket.create_connection(server.server_address, timeout=1) as client:
+            try:
+                for index, part in enumerate(parts):
+                    if index:
+                        time.sleep(0.12)
+                    client.sendall(part)
+                assert b"200 OK" not in client.recv(1024)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+    assert calls == []

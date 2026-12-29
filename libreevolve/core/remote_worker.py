@@ -14,6 +14,7 @@ import re
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from time import monotonic
 from urllib.parse import urlsplit
 
 from libreevolve.core.async_coordinator import (
@@ -213,9 +214,62 @@ def _credential_env_name(value: object) -> str:
     return value
 
 
+class _DeadlineSocket(socket.socket):
+    """Apply one deadline even when a buffered HTTP read needs several receives."""
+
+    deadline: float | None = None
+
+    def remaining(self) -> float:
+        assert self.deadline is not None
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        return remaining
+
+    def recv_into(self, *args, **kwargs):
+        # SocketIO (used by socket.makefile) calls recv_into for each refill.
+        if self.deadline is not None:
+            self.settimeout(self.remaining())
+        return super().recv_into(*args, **kwargs)
+
+    def sendall(self, *args, **kwargs):
+        if self.deadline is not None:
+            self.settimeout(self.remaining())
+        return super().sendall(*args, **kwargs)
+
+
+class _LoopbackConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        deadline = monotonic() + self.timeout
+        # Avoid a resolver wait or a non-loopback mapping for localhost.
+        hosts = ("127.0.0.1", "::1") if self.host == "localhost" else (self.host,)
+        for host in hosts:
+            family = socket.AF_INET6 if host == "::1" else socket.AF_INET
+            sock = _DeadlineSocket(family)
+            sock.deadline = deadline
+            try:
+                sock.settimeout(sock.remaining())
+                sock.connect((host, self.port))
+            except OSError:
+                sock.close()
+                if host == hosts[-1]:
+                    raise
+            else:
+                self.sock = sock
+                return
+
+
 class _EvaluationHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    request_timeout: float
+
+    def get_request(self):
+        sock, address = super().get_request()
+        connection = _DeadlineSocket(fileno=sock.detach())
+        connection.deadline = monotonic() + self.request_timeout
+        return connection, address
 
 
 class EvaluationHTTPServer:
@@ -223,6 +277,9 @@ class EvaluationHTTPServer:
 
     def __init__(self, address, evaluate, *, worker_id: str, credential_env_var: str,
                  timeout_sec: float = 5.0):
+        host, port = address
+        if host not in ("127.0.0.1", "localhost"):
+            raise ValueError("server requires an IPv4 loopback address")
         if not callable(evaluate):
             raise ValueError("evaluate must be callable")
         if (not isinstance(worker_id, str) or not re.fullmatch(
@@ -239,10 +296,6 @@ class EvaluationHTTPServer:
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
-            def setup(self):
-                super().setup()
-                self.connection.settimeout(owner.timeout_sec)
-
             def log_message(self, _format, *_args):
                 # Default HTTP logging can include request targets and headers.
                 return
@@ -275,6 +328,9 @@ class EvaluationHTTPServer:
                     return
                 try:
                     payload = self.rfile.read(int(length))
+                    self.connection.remaining()
+                    self.connection.deadline = None
+                    self.connection.settimeout(owner.timeout_sec)
                     if len(payload) != int(length):
                         raise ValueError()
                     ticket, workspace = decode_request(payload)
@@ -299,7 +355,8 @@ class EvaluationHTTPServer:
                     except OSError:
                         pass
 
-        self._server = _EvaluationHTTPServer(address, Handler)
+        self._server = _EvaluationHTTPServer(("127.0.0.1", port), Handler)
+        self._server.request_timeout = self.timeout_sec
         self._thread: Thread | None = None
 
     @property
@@ -352,7 +409,7 @@ def evaluate_over_http(url: str, ticket: EvaluationTicket, workspace: CandidateW
         if parsed.username is not None or parsed.password is not None or parsed.port is None:
             raise ValueError()
         payload = encode_request(ticket, workspace)
-        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout_sec)
+        connection = _LoopbackConnection(parsed.hostname, parsed.port, timeout=timeout_sec)
         try:
             connection.request("POST", parsed.path or "/evaluate", body=payload, headers={
                 "Authorization": f"Bearer {credential}",
@@ -360,8 +417,11 @@ def evaluate_over_http(url: str, ticket: EvaluationTicket, workspace: CandidateW
                 "Content-Length": str(len(payload)),
                 "Connection": "close",
             })
-            response = connection.getresponse()
-            body = response.read(MAX_MESSAGE_BYTES + 1)
+            # HTTPConnection can detach its socket on a Connection: close reply.
+            sock = connection.sock
+            with connection.getresponse() as response:
+                body = response.read(MAX_MESSAGE_BYTES + 1)
+                sock.remaining()
             if len(body) > MAX_MESSAGE_BYTES:
                 raise ValueError("invalid result message")
             if response.status != 200:

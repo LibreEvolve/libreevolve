@@ -4,6 +4,8 @@ validator_network_policy: host
 validator_env_allowlist:
   - PATH
   - TMPDIR
+  - RUSTUP_HOME
+  - RUSTUP_TOOLCHAIN
 candidate_language_runners:
   - language: rust
     candidate_role: task_primary_text

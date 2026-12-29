@@ -62,6 +62,21 @@ def _locks_match(execution: dict) -> bool:
     return _LOCK in paths
 
 
+def _has_executable(artifacts: object) -> bool:
+    # The build declares one literal artifact path.
+    if not isinstance(artifacts, list) or len(artifacts) != 1:
+        return False
+    artifact = artifacts[0]
+    return (
+        isinstance(artifact, dict)
+        and artifact.get("path") == "program"
+        and isinstance(artifact.get("sha256"), str)
+        and re.fullmatch(r"[0-9a-f]{64}", artifact["sha256"]) is not None
+        and type(artifact.get("bytes")) is int
+        and artifact["bytes"] > 0
+    )
+
+
 def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
     del code, workspace
     if not isinstance(stage, dict):
@@ -82,12 +97,16 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
         or runner.get("schema") != "libreevolve.candidate_runner_process.v1"
         or execution.get("status") != "completed"
         or execution.get("failure_reason") is not None
+        or "failure_detail" not in execution
+        or execution["failure_detail"] is not None
+        or not _has_executable(execution.get("artifacts"))
         or execution.get("language_runner") != "rust"
         or execution.get("build_system") != "rustc_compiler"
         or environment.get("type") != "host_subprocess_v1"
         or not isinstance(selected, dict)
+        or selected.get("candidate") != "rustc"
         or any(not isinstance(selected.get(key), str) or not selected[key].strip()
-               for key in ("candidate", "executable_basename", "version_output_sha256", "executable_sha256"))
+               for key in ("executable_basename", "version_output_sha256", "executable_sha256"))
         or any(re.fullmatch(r"[0-9a-f]{64}", selected[key]) is None
                for key in ("version_output_sha256", "executable_sha256"))
         or type(build.get("returncode")) is not int

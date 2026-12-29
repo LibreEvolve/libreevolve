@@ -65,17 +65,17 @@ def _run(executor, problem, stage, root, env=None):
     )
 
 
-@pytest.mark.parametrize("language", ["cpp", "rust"])
-def test_compiled_example_config_pipeline_scores_injected_success_and_rejects_build_failure(
-    tmp_path, language, monkeypatch
-):
+@pytest.fixture(params=["cpp", "rust"])
+def injected_run(request, tmp_path, monkeypatch):
+    language = request.param
     _, problem, config, stage, validator = _example(language)
     calls = []
     monkeypatch.setenv("COMPILED_EXAMPLE_SENTINEL", "private-value")
+    monkeypatch.setenv("RUSTUP_HOME", str(tmp_path / "rustup"))
+    monkeypatch.setenv("RUSTUP_TOOLCHAIN", "stable")
 
     def fake_process(argv, cwd, timeout_sec, env):
-        assert "COMPILED_EXAMPLE_SENTINEL" not in env
-        calls.append(tuple(argv))
+        calls.append((tuple(argv), env.copy()))
         if argv[-1] == "--version":
             return ProcessOutcome(0, "local fake compiler 1\n", "")
         if argv[0] == sys.executable:
@@ -90,7 +90,37 @@ def test_compiled_example_config_pipeline_scores_injected_success_and_rejects_bu
         lambda name, **kwargs: sys.executable if name == compiler else None,
     )
     success = _run(executor, problem, stage, tmp_path / f"{language}-success")
-    record = success.to_dict()
+    return language, validator, success.to_dict(), calls
+
+
+@pytest.mark.parametrize("language", ["cpp", "rust"])
+def test_compiled_example_rejects_build_failure(tmp_path, language):
+    _, problem, config, stage, validator = _example(language)
+    compiler = "g++" if language == "cpp" else "rustc"
+
+    def failing_process(argv, cwd, timeout_sec, env):
+        if argv[-1] == "--version":
+            return ProcessOutcome(0, "local fake compiler 1\n", "")
+        if argv[0] == sys.executable:
+            return ProcessOutcome(2, "", "structured compiler diagnostic")
+        raise AssertionError("runner must not start after a failed build")
+
+    failed_executor = _executor(
+        config, failing_process,
+        lambda name, **kwargs: sys.executable if name == compiler else None,
+    )
+    failure = _run(failed_executor, problem, stage, tmp_path / f"{language}-failure")
+    failed_record = failure.to_dict()
+    assert failed_record["failure_reason"] == "candidate_runner_build_failed"
+    assert failed_record["build"]["returncode"] == 2
+    assert validator.evaluate("", "", {"candidate_runner": failed_record}) == {
+        "score": 0.0,
+        "is_valid": False,
+    }
+
+
+def test_compiled_example_scores_injected_success_and_rejects_malformed_records(injected_run):
+    _, validator, record, _ = injected_run
     assert record["status"] == "completed"
     assert record["runner"]["stdout"] == "42\n"
     assert validator.evaluate("", "", {"candidate_runner": record}) == {
@@ -114,26 +144,6 @@ def test_compiled_example_config_pipeline_scores_injected_success_and_rejects_bu
                 "is_valid": False,
             }, (section, schema)
 
-    def failing_process(argv, cwd, timeout_sec, env):
-        if argv[-1] == "--version":
-            return ProcessOutcome(0, "local fake compiler 1\n", "")
-        if argv[0] == sys.executable:
-            return ProcessOutcome(2, "", "structured compiler diagnostic")
-        raise AssertionError("runner must not start after a failed build")
-
-    failed_executor = _executor(
-        config, failing_process,
-        lambda name, **kwargs: sys.executable if name == compiler else None,
-    )
-    failure = _run(failed_executor, problem, stage, tmp_path / f"{language}-failure")
-    failed_record = failure.to_dict()
-    assert failed_record["failure_reason"] == "candidate_runner_build_failed"
-    assert failed_record["build"]["returncode"] == 2
-    assert validator.evaluate("", "", {"candidate_runner": failed_record}) == {
-        "score": 0.0,
-        "is_valid": False,
-    }
-
     malformed = dict(record)
     malformed["status"] = "failed"
     assert validator.evaluate("", "", {"candidate_runner": malformed})["is_valid"] is False
@@ -146,7 +156,6 @@ def test_compiled_example_config_pipeline_scores_injected_success_and_rejects_bu
     non_integer = dict(record)
     non_integer["runner"] = {**record["runner"], "stdout": "42.0\n"}
     assert validator.evaluate("", "", {"candidate_runner": non_integer})["is_valid"] is False
-    assert len(calls) == 3  # probe, build, and execution all use the filtered environment
 
     contradictions = [
         ("runner", {**record["runner"], "spawn_error": "failed"}),
@@ -162,6 +171,55 @@ def test_compiled_example_config_pipeline_scores_injected_success_and_rejects_bu
         malformed = copy.deepcopy(record)
         malformed[key] = value
         assert validator.evaluate("", "", {"candidate_runner": malformed})["is_valid"] is False
+
+
+@pytest.mark.parametrize("detail", ["build failed", ""])
+def test_completed_run_rejects_failure_detail(injected_run, detail):
+    _, validator, record, _ = injected_run
+    record["failure_detail"] = detail
+    assert validator.evaluate("", "", {"candidate_runner": record}) == {
+        "score": 0.0, "is_valid": False,
+    }
+
+
+@pytest.mark.parametrize("change", [
+    None, {"path": "other"}, {"sha256": "z" * 64}, {"sha256": None},
+    {"bytes": 0}, {"bytes": True}, {"bytes": -1}, {"bytes": "10"},
+])
+def test_completed_run_requires_executable_artifact(injected_run, change):
+    _, validator, record, _ = injected_run
+    if change is None:
+        record["artifacts"] = []
+    else:
+        record["artifacts"][0].update(change)
+    assert validator.evaluate("", "", {"candidate_runner": record}) == {
+        "score": 0.0, "is_valid": False,
+    }
+
+
+def test_completed_run_requires_configured_compiler(injected_run):
+    language, validator, record, _ = injected_run
+    selected = record["toolchain"]["selected"]
+    if language == "cpp":
+        selected["candidate"] = "c++"
+        assert validator.evaluate("", "", {"candidate_runner": record})["is_valid"]
+    selected["candidate"] = "rustc" if language == "cpp" else "g++"
+    assert validator.evaluate("", "", {"candidate_runner": record}) == {
+        "score": 0.0, "is_valid": False,
+    }
+
+
+def test_compiled_example_filters_environment(injected_run, tmp_path):
+    language, _, _, calls = injected_run
+    assert len(calls) == 3
+    assert calls[0][0][-1] == "--version"
+    assert "-o" in calls[1][0]
+    for _, env in calls:
+        assert "COMPILED_EXAMPLE_SENTINEL" not in env
+    if language == "rust":
+        for _, env in calls[:2]:
+            assert env["RUSTUP_HOME"] == str(tmp_path / "rustup")
+            assert env["RUSTUP_TOOLCHAIN"] == "stable"
 
 
 @pytest.mark.parametrize(

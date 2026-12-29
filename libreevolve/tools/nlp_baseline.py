@@ -143,7 +143,8 @@ def _compare_matched_budget_circle_packing(comparison_rows: Sequence[Mapping]) -
 
     Each input row must be a completed circle-packing run from one arm and
     use the ablation runner's ``elapsed_sec`` field. Elapsed-time matching is
-    cooperative and does not guarantee equal actual runtime.
+    cooperative and does not guarantee equal actual runtime. A missing
+    incumbent is represented by a null score and yields a null difference.
     """
     if (not isinstance(comparison_rows, Sequence)
             or isinstance(comparison_rows, (str, bytes, bytearray))
@@ -171,14 +172,15 @@ def _compare_matched_budget_circle_packing(comparison_rows: Sequence[Mapping]) -
         if (isinstance(elapsed, bool) or not isinstance(elapsed, (int, float))
                 or not math.isfinite(elapsed) or elapsed <= 0):
             raise ValueError('each elapsed_sec must be finite and positive')
-        if (isinstance(score, bool) or not isinstance(score, (int, float))
-                or not math.isfinite(score)):
-            raise ValueError('each best_public_score must be finite')
+        if ('best_public_score' not in row or (score is not None and
+                (isinstance(score, bool) or not isinstance(score, (int, float))
+                 or not math.isfinite(score)))):
+            raise ValueError('each best_public_score must be finite or null')
         if arm is not None and row_arm != arm:
             raise ValueError('comparison rows must use one arm')
         arm = row_arm
         seeds.add(seed)
-        validated.append((seed, float(elapsed), float(score)))
+        validated.append((seed, float(elapsed), float(score) if score is not None else None))
 
     paired_rows = []
     for seed, requested_budget, comparison_score in sorted(validated):
@@ -186,7 +188,7 @@ def _compare_matched_budget_circle_packing(comparison_rows: Sequence[Mapping]) -
         baseline = report['runs'][0]
         baseline_score = baseline['best_public_score']
         difference = (comparison_score - baseline_score
-                      if baseline_score is not None else None)
+                      if comparison_score is not None and baseline_score is not None else None)
         paired_rows.append({
             'arm': arm,
             'seed': seed,

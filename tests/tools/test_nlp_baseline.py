@@ -290,3 +290,34 @@ def test_matched_budget_comparator_validates_all_rows_before_running(monkeypatch
     with pytest.raises(ValueError):
         baseline._compare_matched_budget_circle_packing(rows)
     assert calls == []
+
+
+@pytest.mark.parametrize('baseline_score', [2.0, None])
+def test_matched_budget_comparator_keeps_missing_comparison_incumbent(monkeypatch, baseline_score):
+    calls = []
+
+    def fake_run(**kwargs):
+        calls.append(kwargs)
+        return {'runs': [{'elapsed_seconds': 0.8, 'status': 'completed',
+                          'best_public_score': baseline_score}]}
+
+    monkeypatch.setattr(baseline, 'run_circle_packing', fake_run)
+    rows = baseline._compare_matched_budget_circle_packing([
+        {'arm': 'synthetic', 'seed': 1, 'status': 'completed',
+         'best_public_score': None, 'elapsed_sec': 1.0},
+    ])
+
+    assert calls == [{'seed': 1, 'budget_seconds': 1.0, 'max_starts': 1}]
+    assert rows[0]['comparison_public_score'] is None
+    assert rows[0]['baseline_public_score'] == baseline_score
+    assert rows[0]['comparison_minus_baseline'] is None
+
+
+def test_matched_budget_comparator_rejects_missing_score_field(monkeypatch):
+    calls = []
+    monkeypatch.setattr(baseline, 'run_circle_packing', lambda **kwargs: calls.append(kwargs))
+    with pytest.raises(ValueError, match='best_public_score'):
+        baseline._compare_matched_budget_circle_packing([
+            {'arm': 'synthetic', 'seed': 1, 'status': 'completed', 'elapsed_sec': 1.0},
+        ])
+    assert calls == []

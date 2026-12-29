@@ -124,7 +124,7 @@ def test_interrupted_thread_start_before_identifier_is_published(monkeypatch):
     release_ident = threading.Event()
     failure = KeyboardInterrupt("interrupted during thread launch")
     original_set_ident = threading.Thread._set_ident
-    original_launch = threading._start_new_thread
+    original_start = threading.Thread.start
 
     def set_ident(thread):
         if thread.name == _LOOP_THREAD:
@@ -132,10 +132,20 @@ def test_interrupted_thread_start_before_identifier_is_published(monkeypatch):
             release_ident.wait(_WAIT)
         original_set_ident(thread)
 
-    def launch(function, args):
-        original_launch(function, args)
-        assert ident_blocked.wait(_WAIT)
-        raise failure
+    def start(thread):
+        if thread.name != _LOOP_THREAD:
+            return original_start(thread)
+
+        def interrupt_wait(timeout=None):
+            assert ident_blocked.wait(_WAIT)
+            assert thread.ident is None
+            raise failure
+
+        # Thread.start waits here after launching the native thread. Restore
+        # the real wait before dispatcher cleanup uses the same event.
+        with monkeypatch.context() as patch:
+            patch.setattr(thread._started, "wait", interrupt_wait)
+            original_start(thread)
 
     def release_after_cleanup_begins():
         assert ident_blocked.wait(_WAIT)
@@ -149,7 +159,7 @@ def test_interrupted_thread_start_before_identifier_is_published(monkeypatch):
     helper = threading.Thread(target=release_after_cleanup_begins)
     helper.start()
     monkeypatch.setattr(threading.Thread, "_set_ident", set_ident)
-    monkeypatch.setattr(threading, "_start_new_thread", launch)
+    monkeypatch.setattr(threading.Thread, "start", start)
     try:
         with pytest.raises(KeyboardInterrupt) as exc_info:
             dispatcher.submit(_job())

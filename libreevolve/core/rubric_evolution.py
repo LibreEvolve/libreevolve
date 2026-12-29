@@ -43,6 +43,8 @@ class PruningPolicy:
 
     Agreement is the fraction of comparable pairs ordered in the same direction.
     Ties in either ranking are omitted, not counted as success or failure.
+    Agreement cutoffs are compared to exact match-count ratios; diagnostic
+    agreement floats are for display and may round to the supplied cutoff.
     """
 
     min_observations: int = 4
@@ -204,11 +206,15 @@ class CriterionPool:
                 reason = "low_variance"
             elif primary_count < policy.min_pairs:
                 reason = "insufficient_primary_evidence"
-            elif primary_agreement is not None and primary_agreement < policy.min_primary_agreement:
+            elif primary_count and Fraction(primary_matches, primary_count) < Fraction(
+                policy.min_primary_agreement
+            ):
                 reason = "primary_disagreement"
             elif peer_count < policy.min_pairs:
                 reason = "insufficient_peer_evidence"
-            elif peer_agreement is not None and peer_agreement < policy.min_peer_agreement:
+            elif peer_count and Fraction(peer_matches, peer_count) < Fraction(
+                policy.min_peer_agreement
+            ):
                 reason = "peer_disagreement"
             else:
                 reason = "retained"

@@ -244,6 +244,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Record repeated-seed, equal-budget runs with independent verification.",
     ),
     _scope(
+        "low_discrepancy_seq",
+        "benchmark",
+        "offline_sequence_construction_benchmark",
+        "Scores three public prefixes with exact 2D star discrepancy against a fixed "
+        "Halton baseline; no search or optimality result is claimed.",
+        "Record repeated-seed, equal-budget runs and independently verified sequence outputs.",
+    ),
+    _scope(
         "matrix_4x4_complex",
         "benchmark",
         "tensor_decomposition_benchmark_candidate",

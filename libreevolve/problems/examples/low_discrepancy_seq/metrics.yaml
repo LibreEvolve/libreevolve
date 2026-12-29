@@ -1,0 +1,5 @@
+metrics:
+  - name: negative_star_discrepancy
+    direction: maximize
+    primary: true
+    bounds: [-1.0, 0.0]

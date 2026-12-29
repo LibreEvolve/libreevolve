@@ -82,6 +82,31 @@ def _has_executable(artifacts: object) -> bool:
     )
 
 
+def _attempts_match(candidate: object, attempts: object) -> bool:
+    """The executor records only failed candidates before the selected one."""
+    if candidate == "g++":
+        return attempts == []
+    if candidate != "c++" or not isinstance(attempts, list) or len(attempts) != 1:
+        return False
+    attempt = attempts[0]
+    if not isinstance(attempt, dict) or attempt.get("candidate") != "g++":
+        return False
+    if attempt.get("status") == "not_found":
+        return set(attempt) == {"candidate", "status"}
+    if attempt.get("status") != "probe_failed" or set(attempt) != {
+        "candidate", "status", "returncode", "timed_out"
+    }:
+        return False
+    # Spawn failures and timeouts can leave the return code unset.
+    code = attempt["returncode"]
+    timed_out = attempt["timed_out"]
+    return (
+        (code is None or type(code) is int)
+        and type(timed_out) is bool
+        and (timed_out or code != 0)
+    )
+
+
 def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
     del code, workspace
     if not isinstance(stage, dict):
@@ -112,7 +137,7 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
         or execution.get("build_system") != "cpp_compiler"
         or environment.get("type") != "host_subprocess_v1"
         or not isinstance(selected, dict)
-        or selected.get("candidate") not in ("g++", "c++")
+        or not _attempts_match(selected.get("candidate"), toolchain.get("attempts"))
         or any(not isinstance(selected.get(key), str) or not selected[key].strip()
                for key in ("executable_basename", "version_output_sha256", "executable_sha256"))
         or selected["executable_basename"].lower() not in (

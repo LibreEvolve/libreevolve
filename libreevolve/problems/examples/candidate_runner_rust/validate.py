@@ -112,6 +112,7 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
         or environment.get("type") != "host_subprocess_v1"
         or not isinstance(selected, dict)
         or selected.get("candidate") != "rustc"
+        or toolchain.get("attempts") != []
         or any(not isinstance(selected.get(key), str) or not selected[key].strip()
                for key in ("executable_basename", "version_output_sha256", "executable_sha256"))
         or selected["executable_basename"].lower() not in (

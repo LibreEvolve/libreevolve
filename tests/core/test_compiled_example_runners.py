@@ -287,14 +287,47 @@ def test_completed_run_requires_executable_artifact(injected_run, change):
 def test_completed_run_requires_configured_compiler(injected_run):
     language, validator, record, _ = injected_run
     selected = record["toolchain"]["selected"]
-    if language == "cpp":
-        selected["candidate"] = "c++"
-        selected["executable_basename"] = "c++"
-        assert validator.evaluate("", "", {"candidate_runner": record})["is_valid"]
     selected["candidate"] = "rustc" if language == "cpp" else "g++"
+    selected["executable_basename"] = selected["candidate"]
     assert validator.evaluate("", "", {"candidate_runner": record}) == {
         "score": 0.0, "is_valid": False,
     }
+
+
+def test_first_compiler_requires_empty_attempts(injected_run):
+    _, validator, record, _ = injected_run
+    toolchain = record["toolchain"]
+    assert toolchain.pop("attempts") == []
+    invalid = {"score": 0.0, "is_valid": False}
+    assert validator.evaluate("", "", {"candidate_runner": record}) == invalid
+    failed = {"candidate": toolchain["selected"]["candidate"], "status": "not_found"}
+    for attempts in (None, {}, [failed]):
+        toolchain["attempts"] = attempts
+        assert validator.evaluate("", "", {"candidate_runner": record}) == invalid, attempts
+
+
+@pytest.mark.parametrize("injected_run", ["cpp"], indirect=True)
+def test_cpp_fallback_requires_one_failed_gpp_attempt(injected_run):
+    _, validator, record, _ = injected_run
+    toolchain = record["toolchain"]
+    toolchain["selected"].update(candidate="c++", executable_basename="c++")
+    missing = {"candidate": "g++", "status": "not_found"}
+    probe = {"candidate": "g++", "status": "probe_failed", "returncode": 1, "timed_out": False}
+    invalid = {"score": 0.0, "is_valid": False}
+    del toolchain["attempts"]
+    assert validator.evaluate("", "", {"candidate_runner": record}) == invalid
+    for attempts in (
+        [], None, missing, [None], [missing, missing],
+        [{**missing, "candidate": "c++"}], [{**missing, "status": "unknown"}],
+        [{**missing, "returncode": 0}], [{**missing, "status": "probe_failed"}],
+        [{**probe, "candidate": "rustc"}], [{**probe, "returncode": 0}],
+        [{**probe, "returncode": True}], [{**probe, "returncode": "1"}],
+        [{**probe, "timed_out": 0}], [{**probe, "spawn_error": "error"}],
+        [{k: v for k, v in probe.items() if k != "returncode"}],
+        [{k: v for k, v in probe.items() if k != "timed_out"}],
+    ):
+        toolchain["attempts"] = attempts
+        assert validator.evaluate("", "", {"candidate_runner": record}) == invalid, attempts
 
 
 def test_compiled_example_filters_environment(injected_run, tmp_path):
@@ -341,24 +374,45 @@ def test_host_check_skips_unavailable_toolchain():
         _check_host_result(record, None)
 
 
-def test_cpp_uses_second_compiler_candidate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("probe_failure", [
+    None,
+    ProcessOutcome(1, "", "probe failed"),
+    ProcessOutcome(None, "", "", spawn_error="cannot start"),
+    ProcessOutcome(None, "", "", timed_out=True),
+    ProcessOutcome(-9, "", "", timed_out=True),
+], ids=["not-found", "nonzero", "spawn-error", "timeout", "killed"])
+def test_cpp_uses_second_compiler_candidate(tmp_path, monkeypatch, probe_failure):
     _, problem, config, stage, validator = _example("cpp")
     compiler = tmp_path / "c++"
     compiler.write_bytes(b"fake compiler")
 
+    def which(name, **kwargs):
+        if name == "g++" and probe_failure is not None:
+            return str(tmp_path / "g++")
+        return str(compiler) if name == "c++" else None
+
     def process(argv, cwd, timeout_sec, env):
+        if argv[0] == str(tmp_path / "g++"):
+            assert argv[-1] == "--version"
+            return probe_failure
         if argv[-1] == "--version":
             return ProcessOutcome(0, "fake c++\n", "")
         if argv[0] == str(compiler):
             (cwd / "program.exe").write_bytes(b"fake executable")
             return ProcessOutcome(0, "", "")
         return ProcessOutcome(0, "36\n", "")
-    executor = _executor(config, process, lambda name, **kwargs: str(compiler) if name == "c++" else None)
+
+    executor = _executor(config, process, which)
     record = _run(executor, problem, stage, tmp_path / "fallback").to_dict()
-    assert record["toolchain"]["attempts"][0]["candidate"] == "g++"
+    assert record["toolchain"]["selected"]["candidate"] == "c++"
+    attempt = {"candidate": "g++", "status": "not_found"}
+    if probe_failure is not None:
+        attempt.update(status="probe_failed", returncode=probe_failure.returncode,
+                       timed_out=probe_failure.timed_out)
+    assert record["toolchain"]["attempts"] == [attempt]
     _check_host_result(record, validator)
     original_executor = _executor
-    monkeypatch.setattr(shutil, "which", lambda name, **kwargs: str(compiler) if name == "c++" else None)
+    monkeypatch.setattr(shutil, "which", which)
     monkeypatch.setattr(sys.modules[__name__], "_executor", lambda config, runner, which: original_executor(config, process, which))
     test_compiled_example_host_toolchain_builds_seed_when_available(tmp_path / "host", "cpp")
 
@@ -410,12 +464,25 @@ def test_public_lock_pin_matches_seed_and_secret_scan_pragma(language, crlf, tmp
                for line in (root / "config.yaml").read_text().splitlines())
 
 
+def _wheel_install_command(wheel: Path, target: Path) -> list[str]:
+    return [
+        sys.executable, "-m", "pip", "install", "--no-deps",
+        "--no-index", "--disable-pip-version-check",
+        "--target", str(target), str(wheel),
+    ]
+
+
+def test_wheel_install_disables_index_and_version_check(tmp_path):
+    command = _wheel_install_command(tmp_path / "example.whl", tmp_path / "installed")
+    assert {"--no-deps", "--no-index", "--disable-pip-version-check"} <= set(command)
+
+
 def test_wheel_installs_complete_compiled_examples_and_discovers_them(tmp_path):
     root = EXAMPLES.parents[2]
     dist = tmp_path / "dist"
     subprocess.run([sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(dist), str(root)], check=True, capture_output=True)
     target = tmp_path / "installed"
-    subprocess.run([sys.executable, "-m", "pip", "install", "--no-deps", "--target", str(target), str(next(dist.glob("*.whl")))], check=True, capture_output=True)
+    subprocess.run(_wheel_install_command(next(dist.glob("*.whl")), target), check=True, capture_output=True)
     installed = target / "libreevolve/problems/examples"
     for language in ("cpp", "rust"):
         source = EXAMPLES / f"candidate_runner_{language}"

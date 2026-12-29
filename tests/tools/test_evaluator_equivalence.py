@@ -5,6 +5,7 @@ import random
 
 import pytest
 
+from libreevolve.core.config import Config
 from libreevolve.tools.evaluator_equivalence import Probe, _same_tree, compare_evaluators
 
 
@@ -13,11 +14,10 @@ def oracle(source, cases, seed):
 
 
 def probes():
-    return [Probe(str(i), f'value = {i}\n', (1, 2, 3)) for i in range(3)]
+    return [Probe(str(i), f'"""Sample."""\nvalue = {i}\n', (1, 2, 3)) for i in range(3)]
 
 
 def test_consistent_oracle_and_seeded_local_randomness():
-    random.seed(918)
     state = random.getstate()
     report = compare_evaluators(oracle, oracle, probes(), seed=17)
     assert random.getstate() == state
@@ -50,12 +50,29 @@ def test_inversions_ties_and_missing_results():
     assert len(report['rank']['inversions']) == 3
     assert report['rank']['inversions'][0]['probes'] == ['0', '1']
     constant = compare_evaluators(lambda *args: 1, oracle, probes(), seed=4)
+    assert constant['rank']['spearman_rho'] is None
     assert constant['rank']['kendall_tau_b'] is None
     assert constant['rank']['proxy_ties'] == 3
     missing = compare_evaluators(lambda s, c, seed: None if '1' in s else oracle(s, c, seed), oracle, probes(), seed=4)
     assert missing['rank']['comparable_probes'] == 2
     assert missing['rank']['kendall_tau_b'] == 1.0
+    assert missing['rank']['spearman_rho'] == 1.0
     assert any(c['status'] == 'evaluation_failed' for c in missing['checks'])
+
+
+def test_seed_and_perturbations_expose_one_proxy_inversion():
+    items = [Probe(name, f'value = {i}\n', (1, 2, 3))
+             for i, name in enumerate(('seed', 'small', 'medium', 'large'))]
+
+    def proxy(source, cases, seed):
+        value = int(source.split('=')[1].split()[0])
+        return (0, 2, 1, 3)[value] + sum(cases)
+
+    rank = compare_evaluators(proxy, oracle, items, seed=7)['rank']
+    assert rank['spearman_rho'] == pytest.approx(0.8)
+    assert rank['kendall_tau_b'] == pytest.approx(2 / 3)
+    assert rank['inversions'] == [{'probes': ['small', 'medium'],
+                                   'proxy_scores': [8, 7], 'reference_scores': [7, 8]}]
 
 
 def test_failure_is_not_reported_as_changed_score():
@@ -126,6 +143,7 @@ def test_transformation_assumptions_and_partial_ties():
     tied = compare_evaluators(lambda s, c, seed: min(oracle(s, c, seed), 7),
                               oracle, probes(), seed=2)
     assert tied['rank']['proxy_ties'] == 1
+    assert tied['rank']['spearman_rho'] == pytest.approx(3 ** 0.5 / 2)
     assert tied['rank']['kendall_tau_b'] == pytest.approx(2 / (6 ** 0.5))
 
 
@@ -134,8 +152,9 @@ def test_callbacks_receive_same_seed_for_all_variants():
     def seeded(source, cases, seed):
         seen.append(seed)
         return random.Random(seed).random()
-    report = compare_evaluators(seeded, seeded, probes(), seed=123)
-    assert set(seen) == {123}
+    config = Config(seed=123)
+    report = compare_evaluators(seeded, seeded, probes(), seed=config.seed)
+    assert set(seen) == {report['seed']} == {config.seed}
     assert all(c['status'] == 'pass' for c in report['checks'])
 
 
@@ -149,7 +168,36 @@ def test_line_endings_are_isolated_from_comments(source):
     checks = {c['transformation']: c['status'] for c in report['checks']
               if c['evaluator'] == 'proxy'}
     assert checks == {'repeat': 'pass', 'line_endings': 'changed',
-                      'comment': 'pass', 'case_order': 'pass'}
+                      'comment': 'pass', 'docstring': 'skipped', 'case_order': 'pass'}
+
+
+@pytest.mark.parametrize('prefix', ['', 'def example():\r\n    ', 'class Example:\n    '])
+def test_docstring_spelling_preserves_value_line_endings_and_assertions(prefix):
+    literal = '"""First line\r\ncafé"""'
+    source = prefix + '(' + literal + ')\nassert "café"\r\n'
+    expected = source.replace(literal, literal + " ''")
+
+    def spelling_sensitive(text, cases, seed):
+        return int(text == expected)
+
+    def invariant(text, cases, seed):
+        tree = ast.parse(text)
+        return int(ast.get_docstring(tree.body[0] if prefix else tree) == 'First line\ncafé')
+
+    report = compare_evaluators(spelling_sensitive, invariant,
+                                [Probe('doc', source, (1, 2))], seed=5)
+    checks = [c for c in report['checks'] if c['transformation'] == 'docstring']
+    assert [c['status'] for c in checks] == ['changed', 'pass']
+    assert [c['result']['score'] for c in checks] == [1, 1]
+
+
+def test_string_literals_in_assignments_and_assertions_are_not_docstrings():
+    source = 'message = "sample"\nassert message == "sample"\n'
+    report = compare_evaluators(lambda *args: 1, lambda *args: 1,
+                                [Probe('literal', source, (1, 2))], seed=2)
+    checks = [c for c in report['checks'] if c['transformation'] == 'docstring']
+    assert [c['status'] for c in checks] == ['skipped', 'skipped']
+    assert all(c['result'] is None for c in checks)
 
 
 def test_large_integer_scores_preserve_inversions_and_changes():
@@ -162,6 +210,7 @@ def test_large_integer_scores_preserve_inversions_and_changes():
     report = compare_evaluators(proxy, lambda s, c, seed: int('x=0' in s),
                                 probes, seed=1)
     assert report['rank']['kendall_tau_b'] == -1.0
+    assert report['rank']['spearman_rho'] == -1.0
     assert report['rank']['inversions'][0]['proxy_scores'] == [large, large + 1]
     assert all(c['status'] == 'changed' for c in report['checks']
                if c['evaluator'] == 'proxy' and c['transformation'] == 'comment')

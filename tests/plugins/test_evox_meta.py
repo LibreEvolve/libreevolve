@@ -213,6 +213,27 @@ def test_replay_emits_chronological_proposals_with_window_evidence():
     assert (data, config) == before
 
 
+def test_replay_snapshots_each_field_when_stall_and_collapse_coincide():
+    data = observations((1, 1))
+    data[1]["occupancy"] = [0, 8, 0, 0]
+    config = settings()
+
+    events = _replay_advice(data, config)
+    by_field = {event["field"]: event for event in events}
+    assert len(events) == len(by_field) == 5
+    assert {field: event["old"] for field, event in by_field.items()} == config
+    assert by_field["inspiration_strategy"]["new"] == "metric_diverse"
+    assert by_field["model_weights"]["new"] == pytest.approx([0.6, 0.4])
+    for event in events:
+        assert event["generation"] == 1
+        assert event["reason"] == "stalled fitness and collapsed occupancy"
+        assert event["evidence"]["velocity"] == event["evidence"]["entropy"] == 0
+
+    # Preparing one field for display must not alter another field's provenance.
+    by_field["inspiration_strategy"]["evidence"].pop("entropy")
+    assert by_field["explore_ratio"]["evidence"]["entropy"] == 0
+
+
 def test_replay_disabled_migration_and_no_events_at_improving_boundaries():
     events = _replay_advice(observations((1, 1, 2, 2)), settings(migration_interval=0), window=2)
 

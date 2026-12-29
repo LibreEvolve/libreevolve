@@ -62,6 +62,35 @@ def test_random_edge_shapes_measure_with_synthetic_reference():
     assert all(timing.median_us == 1 and timing.p90_us == 1 for timing in timings)
 
 
+def test_deferred_numpy_kernel_checks_both_tolerances_on_uneven_tail():
+    shapes = _random_edge_shapes(7)
+    uneven = shapes[-1]
+    clock = Clock()
+
+    def kernel(x):
+        # Model deferred work without importing a device runtime.
+        def materialize():
+            result = np.rint(x)
+            if x.shape == uneven:
+                # Integer outputs and binary fractions make the boundary exact.
+                result[-1, :] += 1 / 64 + np.abs(result[-1, :]) / 32
+            return result
+
+        return materialize
+
+    def check(rtol, atol):
+        return measure_kernel(
+            kernel, np.rint, shapes=shapes, seed=7, warmups=1, repeats=1,
+            rtol=rtol, atol=atol, complete=lambda pending: pending(), clock_ns=clock,
+        )
+
+    assert tuple(case.shape for case in check(1 / 32, 1 / 64)) == shapes
+    for rtol, atol in ((0, 1 / 64), (1 / 32, 0)):
+        with pytest.raises(ValueError) as error:
+            check(rtol, atol)
+        assert f"result mismatch for {uneven}" in str(error.value)
+
+
 def test_random_edge_shape_mismatch_names_case():
     shapes = _random_edge_shapes(7)
     wide_uneven = next(shape for shape in shapes if shape[1] == shape[0] + 2)

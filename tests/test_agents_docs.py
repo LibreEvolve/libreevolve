@@ -200,6 +200,15 @@ def test_benchmark_roadmap_keeps_both_standalone_tools_and_limits():
     assert "does not provide spectral scoring" not in section
 
 
+def test_math_roadmap_retains_geospatial_and_finite_c6_entries():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert "geospatial_downscaling/README.md" in section
+    assert "Separate terrain regimes" in section
+    assert "sums_differences/README.md" in section
+    assert "This example does not cover the asymptotic sequence problem" in section
+
+
 def test_ramsey_verifier_is_listed_in_math_benchmarks():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
@@ -420,8 +429,12 @@ def test_roadmap_lists_standalone_benchmark_tools():
 
     assert (
         "standalone MOLS verifier checks Latin squares and pairwise orthogonality "
-        "exactly and reports pair coverage. A bundled MOLS task is still planned."
+        "exactly and reports pair coverage."
     ) in " ".join(section.split())
+    available = section.split("- Planned:", 1)[0]
+    assert "`latin_squares_mols`" in available
+    assert "orders 4, 5, 7 and 10" in " ".join(available.split())
+    assert "A bundled MOLS task is still planned" not in section
 
     entries = [" ".join(item.split()) for item in section.split("\n- Available today: ")[1:]]
 

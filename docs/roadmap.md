@@ -596,7 +596,20 @@ offline tests and the "Available today" lists are updated.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.
-- Planned: lineage views, dashboards and cross-run comparison that read the
+- Available today (engineering preview): `libreevolve sensemaking RUN_DIR`
+  inspects saved history without running candidates or calling providers.
+  Add `--compare-ids A,B` for a directional workspace comparison, `--json`
+  for `libreevolve.sensemaking_report.v1` and `--html-out NEW_FILE` for a
+  script-free view with history/score ordering, navigable ancestry and
+  `history.jsonl` line and proposal-lineage pointers. It shows recorded
+  fitness beside validity, linked call and failure counts, changed lines,
+  Python AST sizes and edits outside known editable regions. Unavailable
+  streams are not counted as zero. Source, arbitrary metrics and held-out
+  labels are excluded. Literal returns and large score gains on broad edits
+  are review hints, not proof of reward hacking or independent verification.
+  By default a broad edit changes at least half the combined lines; a large
+  gain is at least `max(1, abs(parent fitness))`.
+- Planned: cross-run lineage views, dashboards and comparisons that read the
   same artifacts.
 
 ## Intentionally outside the public lane

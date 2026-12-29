@@ -739,6 +739,43 @@ def _show_json_summary(run_path: Path, inspection, *, full_source: bool, redact:
     }
 
 
+@cli.command("sensemaking")
+@click.argument("run_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--compare-ids", metavar="A,B", help="Compare two saved program IDs in this order.")
+@click.option("--json", "as_json", is_flag=True, help="Print the machine-readable report.")
+@click.option("--html-out", type=click.Path(dir_okay=False, path_type=Path),
+              help="Write a new, self-contained HTML report. Never overwrite a file.")
+def sensemaking_command(run_dir: Path, compare_ids: str | None, as_json: bool,
+                        html_out: Path | None) -> None:
+    """Inspect recorded ancestry, scores and edits offline without running candidates."""
+    from libreevolve.tools.sensemaking_view import build_sensemaking_report, render_sensemaking_html
+
+    pair = [item.strip() for item in compare_ids.split(",")] if compare_ids is not None else None
+    if pair is not None and (len(pair) != 2 or not all(pair) or pair[0] == pair[1]):
+        raise click.BadParameter("expected two distinct IDs A,B", param_hint="--compare-ids")
+    try:
+        report = build_sensemaking_report(run_dir, compare_ids=pair)
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+        # Parsing errors may contain private run fields or source.
+        raise click.ClickException("Cannot read saved evidence; check the run and comparison IDs.") from exc
+    if html_out is not None:
+        html = render_sensemaking_html(report)
+        try:
+            with html_out.open("x", encoding="utf-8") as output:
+                output.write(html)
+        except OSError as exc:
+            raise click.ClickException("Cannot create a new HTML report at --html-out.") from exc
+    if as_json:
+        click.echo(json.dumps(report, sort_keys=True, allow_nan=False))
+        return
+    click.echo(f"Engineering preview | Recorded status: {report['run_status']}")
+    for row in report["candidates"]:
+        click.echo(f"{row['program_id']}  parent={row['parent_id']}  score={row['fitness']}  "
+                   f"valid={row['is_valid']}  review={', '.join(row['review_reasons']) or 'none'}")
+    if report["comparison"] is not None:
+        click.echo(json.dumps(report["comparison"], sort_keys=True, allow_nan=False))
+
+
 @cli.command("export")
 @click.argument("run_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.argument("destination", type=click.Path(path_type=Path))

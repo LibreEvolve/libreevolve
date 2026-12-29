@@ -163,6 +163,8 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `novelty_similarity_threshold` | `0.95` |
 | `novelty_max_comparisons` | `64` |
 | `inspiration_strategy` | `'mixed'` |
+| `resurface_feedback_name` | `None` |
+| `resurface_descriptor_name` | `None` |
 | `mutation_mode` | `'full'` |
 | `adaptive_mutation_full_max_chars` | `2000` |
 | `adaptive_mutation_full_max_files` | `1` |
@@ -296,6 +298,23 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `ensemble_strategy` | `ucb1`, `throughput_depth`, `sliding_ucb`, `thompson`, `lane_schedule` |
 | `llm_role_scheduler_scope` | `shared`, `role_scoped` |
 | `run_collision_policy` | `fail`, `overwrite` |
+
+In `config.yaml` or Python `Config` (not the CLI choice list),
+`inspiration_strategy` also accepts four history queries:
+
+- `resurface_metric` interleaves normalized objective rankings, primary first.
+- `resurface_novelty` ranks the insertion-time `diversity` coordinate, or the
+  axis named by `resurface_descriptor_name`.
+- `resurface_feedback` requires `resurface_feedback_name` and uses only existing
+  successful scores from that grader. It does not request new feedback.
+- `resurface_lineage` ranks programs from the parent’s root lineage.
+
+These queries exclude the parent, failures and invalid or gate-rejected rows,
+collapse local evaluation reuses and return at most 256 distinct programs.
+A valid program need not have won its cell unless `sampling_eligibility_scope`
+is `cell_occupants`. Missing scores or coordinates do not trigger a fallback.
+The saved `inspiration_selection.sampling_decision` describes the ranked draw
+before any prompt filtering or truncation.
 
 `map_elites_descriptor_axes` must name exactly three axes. Besides the
 built-in names, `metric:NAME` and `evaluation_metadata:NAME` axes are

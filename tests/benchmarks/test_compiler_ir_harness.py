@@ -1,7 +1,9 @@
 """Offline correctness gates and deterministic timing for compiler pass sequences."""
 
 from dataclasses import replace
+from functools import partial
 import sys
+import weakref
 
 import pytest
 
@@ -150,6 +152,53 @@ def test_large_finite_samples_have_finite_summaries():
                            clock=TickClock([0, 1e308, 0, 1e308]))
     assert result.mean_seconds == 1e308
     assert result.median_seconds == 1e308
+
+
+def test_maximum_finite_samples_have_finite_mean():
+    maximum = sys.float_info.max
+    result = run_benchmark(smoke_graph(), (), cases=1, warmups=0, repetitions=3,
+                           clock=TickClock([0, maximum] * 3))
+    assert result.mean_seconds == maximum
+
+
+def test_previous_results_are_released_outside_timing():
+    events = []
+    calls = 0
+
+    def fresh(graph):
+        nonlocal calls
+        calls += 1
+        result = replace(graph)
+        weakref.finalize(result, events.append, ("released", calls))
+        return result
+
+    def clock():
+        events.append(("clock", len(events)))
+        return len(events)
+
+    run_benchmark(smoke_graph(), (fresh,), cases=1, warmups=1, repetitions=2,
+                  clock=clock)
+    assert [event[0] for event in events] == [
+        "clock", "clock", "released", "clock", "clock", "released",
+        "clock", "clock", "released", "released",
+    ]
+    assert [event[1] for event in events if event[0] == "released"] == [2, 3, 4, 1]
+
+
+def test_partial_pass_names_and_explicit_labels():
+    passes = (partial(constant_folding), partial(dead_code_elimination))
+    result = run_benchmark(smoke_graph(), passes, cases=1, warmups=0, repetitions=1)
+    assert result.pass_names == tuple(f"{p.__module__}.{p.__qualname__}"
+                                      for p in (constant_folding, dead_code_elimination))
+    result = run_benchmark(smoke_graph(), passes, pass_labels=("fold configured", "remove dead"),
+                           cases=1, warmups=0, repetitions=1)
+    assert result.pass_names == ("fold configured", "remove dead")
+
+
+@pytest.mark.parametrize("labels", [("one",), ("one", ""), ("one", 2), "bad"])
+def test_invalid_pass_labels_are_rejected(labels):
+    with pytest.raises(ValueError, match="pass_labels"):
+        run_benchmark(smoke_graph(), PASSES[:2], pass_labels=labels, cases=1)
 
 
 @pytest.mark.parametrize("warmups", [0, 1])

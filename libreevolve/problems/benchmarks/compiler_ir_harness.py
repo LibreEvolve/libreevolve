@@ -14,6 +14,7 @@ import statistics
 import sys
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -95,12 +96,16 @@ def run_benchmark(
     warmups: int = 3,
     repetitions: int = 10,
     clock: Callable[[], float] = time.perf_counter,
+    pass_labels: Sequence[str] | None = None,
 ) -> BenchmarkResult:
     """Verify seeded inputs, then time bounded complete pass-sequence runs.
 
     The graph simulator uses arbitrary Python integers. Each input is drawn
     independently from [-1000, 1000] with a local RNG, keeping failures exactly
     reproducible from ``seed`` and ``case_index``.
+    Partial functions are named for their underlying callable; their arguments
+    are not recorded. Supply one nonempty label per pass to distinguish
+    configurations or other ambiguous callable identities.
     """
     if not isinstance(graph, Graph):
         raise ValueError("graph must be a Graph")
@@ -120,6 +125,26 @@ def run_benchmark(
         raise ValueError("passes must be a sequence of graph transforms") from exc
     if any(not callable(transform) for transform in pass_sequence):
         raise ValueError("passes must contain only callable graph transforms")
+    if pass_labels is not None:
+        if isinstance(pass_labels, (str, bytes)):
+            raise ValueError("pass_labels must contain one nonempty string per pass")
+        try:
+            names = tuple(pass_labels)
+        except TypeError as exc:
+            raise ValueError("pass_labels must contain one nonempty string per pass") from exc
+        if len(names) != len(pass_sequence) or any(
+            not isinstance(name, str) or not name.strip() for name in names
+        ):
+            raise ValueError("pass_labels must contain one nonempty string per pass")
+    else:
+        def pass_name(transform: Callable[[Graph], Graph]) -> str:
+            while isinstance(transform, partial):
+                transform = transform.func
+            if hasattr(transform, "__module__") and hasattr(transform, "__qualname__"):
+                return f"{transform.__module__}.{transform.__qualname__}"
+            return f"{type(transform).__module__}.{type(transform).__qualname__}"
+
+        names = tuple(pass_name(transform) for transform in pass_sequence)
 
     def apply_passes() -> Graph:
         transformed = graph
@@ -159,6 +184,7 @@ def run_benchmark(
             raise ValueError("clock returned an invalid interval")
         if run_graph != transformed:
             raise ValueError("pass sequence returned a graph different from the verified graph")
+        del run_graph
         if run_index >= warmups:
             samples.append(duration)
 
@@ -174,7 +200,7 @@ def run_benchmark(
     try:
         mean = statistics.fmean(samples)
     except OverflowError:
-        mean = math.fsum(sample / len(samples) for sample in samples)
+        mean = statistics.mean(samples)
     return BenchmarkResult(
         seed=seed,
         checked_cases=cases,
@@ -184,12 +210,7 @@ def run_benchmark(
         min_seconds=min(sample_tuple),
         max_seconds=max(sample_tuple),
         graph_digest=graph_digest,
-        pass_names=tuple(
-            f"{transform.__module__}.{transform.__qualname__}"
-            if hasattr(transform, "__module__") and hasattr(transform, "__qualname__")
-            else type(transform).__qualname__
-            for transform in pass_sequence
-        ),
+        pass_names=names,
         python_version=sys.version,
         simulator_digest=simulator_digest,
         reference_code_size=graph.code_size,

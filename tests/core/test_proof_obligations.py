@@ -251,3 +251,37 @@ def test_z3_even_inequality_and_complete_witness():
     assert (disproved["status"], disproved["counterexample"]) == (
         "disproved", {"x": 3}
     )
+
+
+def test_z3_distinguishes_names_containing_nul():
+    pytest.importorskip("z3")
+    domain = {"x": (0, 1), "x\x00y": (0, 1)}
+    item = obligation("distinct", {"x": 1, "x\x00y": -1}, "==")
+    result = _verify_obligations_z3(domain, [item])["obligations"][0]
+    assert result["status"] == "disproved"
+    witness = result["counterexample"]
+    assert set(witness) == set(domain)
+    assert witness["x"] != witness["x\x00y"]
+
+
+@pytest.mark.parametrize("position", ["coefficient", "constant", "bound"])
+@pytest.mark.parametrize("digits", [640, 4300])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_z3_large_integer_falls_back_to_stdlib(position, digits, sign):
+    pytest.importorskip("z3")
+    old_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(digits)
+        large = sign * 10**digits
+        item = obligation(
+            "large", {"x": large if position == "coefficient" else 1}, "==",
+            bound=large if position == "bound" else 0,
+            constant=large if position == "constant" else 0,
+        )
+        domain = {"x": (1, 1)}
+        items = [item, obligation("ordinary", {"x": 1}, "==", 1)]
+        expected = verify_obligations(domain, items)
+        assert expected["obligations"][0]["status"] == "disproved"
+        assert _verify_obligations_z3(domain, items) == expected
+    finally:
+        sys.set_int_max_str_digits(old_limit)

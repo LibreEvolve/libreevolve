@@ -183,7 +183,8 @@ def _verify_obligations_z3(
     """Optionally cross-check obligations with bounded integer Z3 queries.
 
     This private helper imports Z3 only when called. If unavailable, it returns
-    the exact stdlib report. Queries receive a finite Z3 resource limit.
+    the exact stdlib report. Inputs exceeding Python's integer-to-string limit
+    also use the stdlib checker. Queries receive a finite Z3 resource limit.
     """
     bounds, items, limit = _snapshot_inputs(
         domain, obligations, max_assignments=max_assignments
@@ -192,6 +193,14 @@ def _verify_obligations_z3(
         import z3
     except ImportError:
         return _verify_snapshot_stdlib(bounds, items, limit)
+
+    digits = sys.get_int_max_str_digits()
+    if digits:
+        numeral_limit = 10**digits
+        if any(abs(value) >= numeral_limit
+               for item in items
+               for value in (item.constant, item.bound, *item.coefficients.values())):
+            return _verify_snapshot_stdlib(bounds, items, limit)
 
     empty = any(lo > hi for lo, hi in bounds.values())
     results = []
@@ -206,8 +215,8 @@ def _verify_obligations_z3(
             result.update(status="proved", method="empty_domain")
             continue
         symbols = {
-            name: z3.Int(f"proof_obligation_{index}_{name}")
-            for name in sorted(bounds)
+            name: z3.Int(f"proof_obligation_{index}_{symbol_index}")
+            for symbol_index, name in enumerate(sorted(bounds))
         }
         solver = z3.Solver()
         solver.set(rlimit=_Z3_RESOURCE_LIMIT)

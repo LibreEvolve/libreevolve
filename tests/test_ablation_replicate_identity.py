@@ -380,3 +380,47 @@ def test_pair_evaluation_usage_is_checked_separately_from_provider_spend():
     assert res.validate_ablation_results(record).ok
     summary["paired_evaluation_use"][0]["baseline"]["evaluator_subprocess_attempts_used"] = 0
     assert "unsupported_comparison" in _codes(record)
+
+
+def _original_v1():
+    def extra_attempt(run):
+        if run.arm == "full":
+            run.evaluator_subprocess_attempts_used = 2
+
+    record = _record(fx.runner_report(mutate=extra_attempt))
+    # The original writer saved these values only indirectly in comparisons.
+    del record["sources"][0]["seed_public_score"]
+    for run in record["runs"]:
+        del run["evaluator_subprocess_attempts_used"]
+    return record
+
+
+def test_original_v1_results_render_figure8(tmp_path):
+    original = _original_v1()
+    tables = original["comparisons"]["target"]
+    assert tables["vs_seed"]["full_system"]["n"] == 3
+    pair = tables["vs_full_system"]["no_evolution"]["paired_evaluation_use"][0]
+    assert pair["baseline"]["evaluator_subprocess_attempts_used"] == 2
+    path = res.write_ablation_results(original, tmp_path / "results.json")
+    loaded = res.load_ablation_results(path)
+    manifest = exhibits.write_figure8_exhibits(loaded, tmp_path)
+    assert exhibits.verify_exhibit_artifacts(manifest, tmp_path)["ok"]
+    assert loaded == original
+
+
+@pytest.mark.parametrize("edit", ["mean", "std", "usage", "attempts", "conflict", "partial"])
+def test_original_v1_still_checks_available_comparison_evidence(edit):
+    record = _original_v1()
+    tables = record["comparisons"]["target"]
+    usage = tables["vs_full_system"]["no_evolution"]["paired_evaluation_use"][0]
+    if edit in ("mean", "std"):
+        tables["vs_seed"]["full_system"][edit] += 1
+    elif edit == "usage":
+        usage["arm"]["evaluations_used"] += 1
+    elif edit == "conflict":
+        usage["baseline"]["evaluator_subprocess_attempts_used"] += 1
+    elif edit == "attempts":
+        usage["baseline"]["evaluator_subprocess_attempts_used"] = -1
+    else:
+        record["sources"][0]["seed_public_score"] = None
+    assert "unsupported_comparison" in _codes(record)

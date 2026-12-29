@@ -12,7 +12,9 @@ Comparisons affected by a receipt rejected here are omitted, since the
 runner's saved statistics still include that receipt. A derived seed baseline
 also makes all seed comparisons dependent on every completed receipt.
 Both build and validation recompute comparisons from retained scores and
-provider spend. Seed comparisons require the source's saved seed score.
+provider spend. New records save the seed score and subprocess counts.
+For original v1 files, validation checks that comparisons imply a common
+seed score and consistent per-run counts, without changing the file.
 
 This is a new record family. It does not change any of the frozen cross-tier
 contracts in ``docs/adr/alphaevolve_data_contracts.md``; it only reads runner
@@ -31,7 +33,7 @@ import copy
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -284,23 +286,66 @@ def _index_score(scored: dict[str, dict[int, _runner.RunRecord]], run: Mapping[s
         provider_models=[], best_public_score=run["best_public_score"], **usage)
 
 
+@dataclass
+class _OriginalV1Comparisons:
+    """Cross-check values that the original writer omitted, within one target."""
+
+    seed_score: float | None = None
+    attempts: dict[tuple[str, int], int] = field(default_factory=dict)
+
+    def seed_matches(self, summary: Mapping[str, Any], scores: list[float]) -> bool:
+        if not scores:
+            return summary == _runner.summarize([])
+        if not _finite(summary.get("mean")):
+            return False
+        if self.seed_score is None:
+            self.seed_score = math.fsum(scores) / len(scores) - summary["mean"]
+        expected = _runner.summarize([score - self.seed_score for score in scores])
+        # The saved mean used to infer the baseline was rounded to 12 places.
+        return (summary.keys() == expected.keys() and summary["n"] == expected["n"]
+                and all(summary[k] is None if v is None else _close(summary[k], v)
+                        for k, v in expected.items() if k != "n"))
+
+    def restore_attempts(self, expected: dict[str, Any], summary: Mapping[str, Any],
+                         variant: str, baseline: str) -> bool:
+        usage = summary.get("paired_evaluation_use")
+        pairs = expected["paired_evaluation_use"]
+        if not isinstance(usage, list) or len(usage) != len(pairs):
+            return False
+        name = "evaluator_subprocess_attempts_used"
+        for pair, saved in zip(pairs, usage):
+            for side, arm in (("arm", variant), ("baseline", baseline)):
+                if not isinstance(saved, Mapping) or not isinstance(saved.get(side), Mapping):
+                    return False
+                count = saved[side].get(name)
+                if type(count) is not int or count < 0:
+                    return False
+                pair[side][name] = self.attempts.setdefault((arm, pair["seed"]), count)
+        return True
+
+
 def _comparison_supported(summary: object, variant: str, baseline: str,
                           scored: Mapping[str, Mapping[int, _runner.RunRecord]],
-                          seeds: Sequence[int], seed_score: Any) -> bool:
+                          seeds: Sequence[int], seed_score: Any,
+                          original: _OriginalV1Comparisons | None = None) -> bool:
     if not isinstance(summary, Mapping) or type(summary.get("n")) is not int:
         return False
     arm = scored.get(variant, {})
     try:
         if baseline == "seed":
+            scores = [r.best_public_score for r in arm.values() if r.best_public_score is not None]
+            if original is not None:
+                return original.seed_matches(summary, scores)
             if not _finite(seed_score):
                 return False
-            expected = _runner.summarize([r.best_public_score - seed_score for r in arm.values()
-                                          if r.best_public_score is not None])
+            expected = _runner.summarize([score - seed_score for score in scores])
         else:
             pairs = summary.get("paired_seeds")
             if not isinstance(pairs, list) or any(type(seed) is not int for seed in pairs):
                 return False
             expected = _runner._paired(arm, scored.get(baseline, {}), seeds)
+            if original is not None and not original.restore_attempts(expected, summary, variant, baseline):
+                return False
     except (OverflowError, ValueError):
         return False
     return summary == expected and all(
@@ -534,12 +579,18 @@ def validate_ablation_results(record: object, *,
                         issue("invalid_run_spend", "scored runs require non-negative integer provider spend")
                     else:
                         _index_score(scored, run)
+    # Only the original layout omits both fields throughout the file. An
+    # explicit null baseline or a partially edited record stays on the strict path.
+    original_v1 = (all("seed_public_score" not in source for source in source_maps)
+                   and all(isinstance(run, Mapping) and "evaluator_subprocess_attempts_used" not in run
+                           for run in runs))
     comparisons = record.get("comparisons", {})
     for target_id in target_ids:
         tables = comparisons.get(target_id, {}) if isinstance(comparisons, Mapping) else None
         if not isinstance(tables, Mapping):
             issue("unsupported_comparison", "target comparisons must be an object")
             continue
+        original = _OriginalV1Comparisons() if original_v1 else None
         scored = scored_by_target.get(target_id, {})
         for key, table in tables.items():
             if not isinstance(key, str) or not key.startswith("vs_") or not isinstance(table, Mapping):
@@ -547,7 +598,8 @@ def validate_ablation_results(record: object, *,
                 continue
             for variant, summary in table.items():
                 if not _comparison_supported(summary, variant, key[3:], scored,
-                                             declared_seeds.get(target_id, []), seed_scores.get(target_id)):
+                                             declared_seeds.get(target_id, []), seed_scores.get(target_id),
+                                             original):
                     issue("unsupported_comparison", f"{target_id} {variant} {key} lacks matching scored runs")
     seen = set()
     for row in records:

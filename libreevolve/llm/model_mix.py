@@ -181,3 +181,49 @@ def compare_schedules(
                     data[field] = None
         results[schedule.name] = report
     return results
+
+
+def _summarize_schedules(reports: Mapping[str, Mapping[str, object]]) -> dict[str, dict]:
+    """Aggregate lane observations into comparable per-schedule totals.
+
+    Only lanes with a nonzero target quota participate. Latency and token
+    coverage are evaluated independently, and a total is known only when
+    every active lane reports it for every assigned call.
+    """
+    summaries = {}
+    for name, report in reports.items():
+        lanes = report["lanes"]
+        active = [lane for lane in lanes.values() if lane["target_calls"] > 0]
+        calls = sum(lane["calls"] for lane in active)
+        successes = sum(lane["successes"] for lane in active)
+        failures = sum(lane["failures"] for lane in active)
+        rewarded_calls = sum(lane["rewarded_calls"] for lane in active)
+        reward_sum = sum(lane["reward_sum"] for lane in active)
+
+        latency_complete = all(
+            lane["latency_coverage"]["total"] is not None for lane in active
+        )
+        seconds = (
+            sum(lane["latency_coverage"]["total"] for lane in active)
+            if latency_complete else None
+        )
+        token_complete = all(
+            lane["coverage"]["total_tokens"]["total"] is not None for lane in active
+        )
+        total_tokens = (
+            sum(lane["coverage"]["total_tokens"]["total"] for lane in active)
+            if token_complete else None
+        )
+        summaries[name] = {
+            "calls": calls,
+            "successes": successes,
+            "failures": failures,
+            "rewarded_calls": rewarded_calls,
+            "mean_reward": None if rewarded_calls == 0 else reward_sum / rewarded_calls,
+            "wall_clock_seconds": seconds,
+            "throughput_successes_per_second": (
+                None if seconds is None or seconds == 0 else successes / seconds
+            ),
+            "total_tokens": total_tokens,
+        }
+    return summaries

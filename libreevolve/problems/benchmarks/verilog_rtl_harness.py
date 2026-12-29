@@ -6,10 +6,11 @@ Sampling establishes coverage only for the generated cases, not equivalence
 across the full domain. No simulator or synthesis tools are invoked here.
 """
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from itertools import product
 from random import Random
-from typing import Iterable
+import shutil
+from typing import Callable, Iterable
 
 _MAX_VECTORS = 65536
 
@@ -191,3 +192,28 @@ def compare_observations(
     passed = bool(expected) and not (missing or duplicate or unexpected or invalid or mismatched)
     return Comparison(passed, vectors.coverage, vectors.domain_size, len(expected), checked,
                       missing, duplicate, unexpected, invalid, mismatched, tuple(examples))
+
+
+def _summarize_observations(
+    vectors: VectorSet,
+    observations: Iterable[tuple[int, object]],
+    *,
+    max_examples: int = 5,
+    executable_lookup: Callable[[str], str | None] = shutil.which,
+) -> dict[str, object]:
+    """Return one comparison and offline availability statuses for optional tools.
+
+    Discovery only reports whether a name resolves on this host. It does not
+    establish tool execution, RTL equivalence, or synthesis results.
+    """
+    comparison = compare_observations(vectors, observations, max_examples=max_examples)
+    tools: dict[str, dict[str, str]] = {}
+    for name in ("yosys", "iverilog"):
+        try:
+            status = "found" if executable_lookup(name) else "unavailable"
+        except OSError:
+            status = "lookup_error"
+        tools[name] = {"status": status}
+    comparison_record = asdict(comparison)
+    comparison_record["examples"] = [asdict(example) for example in comparison.examples]
+    return {"comparison": comparison_record, "tools": tools}

@@ -118,13 +118,16 @@ class MCGSGraph:
 
     def backpropagate(self, path: Sequence[str], reward: float) -> None:
         """Credit each node on a valid expansion path once, atomically."""
+        if isinstance(path, str):
+            raise ValueError("path must be a sequence of node identifiers")
+        nodes = tuple(path)
         if not math.isfinite(reward) or not 0 <= reward <= 1:
             raise ValueError("reward must be finite and between zero and one")
-        if not path or len(set(path)) != len(path) or any(node not in self._stats for node in path):
+        if not nodes or len(set(nodes)) != len(nodes) or any(node not in self._stats for node in nodes):
             raise ValueError("path must contain distinct existing nodes")
         expansions = {(e.source, e.target) for e in self._edges if e.kind == "expansion"}
-        if any((source, target) not in expansions for source, target in zip(path, path[1:])):
+        if any((source, target) not in expansions for source, target in zip(nodes, nodes[1:])):
             raise ValueError("path must follow expansion edges")
-        for node in path:
+        for node in nodes:
             old = self._stats[node]
             self._stats[node] = NodeStats(old.visits + 1, old.total_reward + reward)

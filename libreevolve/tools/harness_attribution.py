@@ -79,6 +79,8 @@ class AttributionReport(TypedDict):
 def _name(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("identities must be nonempty strings")
+    if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
+        raise ValueError("identities must not contain surrogate code points")
     return value
 
 
@@ -132,7 +134,11 @@ def build_report(data: MatrixInput) -> AttributionReport:
         cells = data["cells"]
     except KeyError as exc:
         raise ValueError("missing matrix field") from exc
-    if not isinstance(baselines, Mapping) or set(baselines) != set(agents):
+    if not isinstance(baselines, Mapping):
+        raise ValueError("baselines must match the task agents")
+    for baseline_key in baselines:
+        _name(baseline_key)
+    if set(baselines) != set(agents):
         raise ValueError("baselines must match the task agents")
     baseline_values = {}
     for agent in agents:

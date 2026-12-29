@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from libreevolve.plugins.evox_meta import advise
+from libreevolve.plugins.evox_meta import advise, _replay_advice
 
 
 def settings(**overrides):
@@ -189,3 +189,45 @@ def test_invalid_window(window):
 def test_invalid_velocity_is_rejected():
     with pytest.raises(ValueError, match="velocity"):
         advise(observations((-1e308, 1e308)), settings())
+
+
+def test_replay_emits_chronological_proposals_with_window_evidence():
+    data = observations((1, 1, 2, 2))
+    config = settings()
+    before = copy.deepcopy((data, config))
+
+    events = _replay_advice(data, config, window=2)
+
+    assert [event["generation"] for event in events] == [1, 1, 1, 1, 3, 3, 3, 3]
+    assert [event["field"] for event in events[:4]] == [
+        "explore_ratio", "num_inspirations", "migration_interval", "model_weights"]
+    inspiration = [event for event in events if event["field"] == "num_inspirations"]
+    assert [(event["old"], event["new"]) for event in inspiration] == [(3, 4), (4, 5)]
+    migration = [event for event in events if event["field"] == "migration_interval"]
+    assert [(event["old"], event["new"]) for event in migration] == [(25, 24), (24, 23)]
+    assert all(event["type"] == "proposed_policy_change" for event in events)
+    assert all(event["reason"] and event["evidence"]["first_generation"] == event["generation"] - 1
+               and event["evidence"]["last_generation"] == event["generation"] for event in events)
+    assert [event["evidence"]["window_best_fitness"] for event in events] == [1] * 4 + [2] * 4
+    assert json.loads(json.dumps(events, allow_nan=False)) == events
+    assert (data, config) == before
+
+
+def test_replay_disabled_migration_and_no_events_at_improving_boundaries():
+    events = _replay_advice(observations((1, 1, 2, 2)), settings(migration_interval=0), window=2)
+
+    assert [event["generation"] for event in events] == [1, 1, 1, 3, 3, 3]
+    assert all(event["field"] != "migration_interval" for event in events)
+
+
+@pytest.mark.parametrize("generations", [(0, 2, 1, 3), (0, 1, 1, 3), (1, 2, 3, 3)])
+def test_replay_rejects_invalid_ordering_across_boundaries(generations):
+    data = observations((1, 1, 2, 2))
+    for record, generation in zip(data, generations):
+        record["generation"] = generation
+    before = copy.deepcopy(data)
+
+    with pytest.raises(ValueError, match="increasing"):
+        _replay_advice(data, settings(), window=2)
+
+    assert data == before

@@ -59,8 +59,23 @@ def compatible(left, right):
     )
 
 
+def strict_loads(raw):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    def reject_constant(value):
+        raise ValueError(f"non-standard JSON constant: {value}")
+
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
 def cases():
-    return json.loads(CASES.read_text(encoding="utf-8"))["cases"]
+    return strict_loads(CASES.read_text(encoding="utf-8"))["cases"]
 
 
 def test_fictional_pairs():
@@ -111,3 +126,67 @@ def test_schema_and_numeric_tolerance():
     assert compatible(left, right)
     right["schema"] = "unknown"
     assert not compatible(left, right)
+
+
+def duplicate_key_raw(declaration, key, earlier_value, escaped_key=False):
+    raw = json.dumps(declaration)
+    target = json.dumps(key) + ":"
+    encoded_key = target
+    if escaped_key:
+        encoded_key = encoded_key.replace("i", r"\u0069")
+    head, tail = raw.split(target, 1)
+    return head + encoded_key + json.dumps(earlier_value) + "," + target + tail
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize(
+    "key,earlier_value,escaped_key",
+    [
+        ("revision", "mismatch", False),
+        ("revision", "mismatch", True),
+        ("claim_id", "mismatch", False),
+        ("schema", "unknown", False),
+    ],
+    ids=["repeated-key", "escaped-equivalent-key", "output-provenance", "schema"],
+)
+def test_raw_duplicate_keys_are_rejected_before_comparison(
+    side, key, earlier_value, escaped_key
+):
+    left = cases()[0]["left"]
+    right = copy.deepcopy(left)
+    duplicate = duplicate_key_raw(left, key, earlier_value, escaped_key)
+    left_raw, right_raw = json.dumps(left), json.dumps(right)
+    if side == "left":
+        left_raw = duplicate
+    else:
+        right_raw = duplicate
+
+    with pytest.raises(ValueError):
+        compatible(strict_loads(left_raw), strict_loads(right_raw))
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity"])
+def test_raw_nonstandard_constants_are_rejected_before_comparison(constant):
+    declaration = json.dumps(cases()[0]["left"])
+    malformed = declaration[:-1] + f',"extra":{constant}' + "}"
+    with pytest.raises(ValueError):
+        compatible(strict_loads(malformed), strict_loads(json.dumps(cases()[0]["right"])))
+
+
+def test_raw_truncated_json_is_rejected_before_comparison():
+    raw = json.dumps(cases()[0]["left"])[:-1]
+    with pytest.raises(ValueError):
+        compatible(strict_loads(raw), strict_loads(json.dumps(cases()[0]["right"])))
+
+
+def test_strict_loader_accepts_distinct_objects_and_equivalent_tolerances():
+    left = cases()[0]["left"]
+    right = copy.deepcopy(left)
+    right["output"]["claim_id"] = "separate-claim"
+    right["output"]["producer"] = "separate-producer"
+    right["objective"]["tolerance"] = "0.0"
+    left_raw = json.dumps(left)
+    right_raw = json.dumps(right)
+    # The field name `identifier` occurs in both evaluator and input objects.
+    assert left_raw.count('"identifier"') == 2
+    assert compatible(strict_loads(left_raw), strict_loads(right_raw))

@@ -1,6 +1,6 @@
 """Offline tests for declared stochastic prompt-alternative distributions (#321).
 
-No model requests: every prompt here is rendered locally from fixed seeds.
+Every prompt here is rendered locally using seeded or scripted draws.
 """
 
 from __future__ import annotations
@@ -65,6 +65,18 @@ def _parent() -> Program:
     return Program(id="parent", code="x = 1\n", fitness=0.25, metrics={"score": 0.25})
 
 
+class _ScriptedRandom(random.Random):
+    def __init__(self, *draws: float) -> None:
+        super().__init__(0)
+        self._draws = iter(draws)
+        self.draw_count = 0
+
+    def random(self) -> float:
+        draw = next(self._draws)
+        self.draw_count += 1
+        return draw
+
+
 # -- weight validation --------------------------------------------------------
 
 
@@ -109,6 +121,19 @@ def test_zero_weight_alternative_is_declared_but_never_drawn():
 
 def test_probabilities_are_normalized():
     assert normalized_probabilities([3, 1, 0]) == (0.75, 0.25, 0.0)
+
+
+@pytest.mark.parametrize(
+    "draw, expected_index",
+    [(0.0, 0), (0.3, 0), (math.nextafter(0.5, 0.0), 0), (0.5, 2), (0.7, 2)],
+)
+def test_subnormal_weight_total_selection_matches_probability(draw, expected_index):
+    weights = [5e-324, 0.0, 5e-324]
+    rng = _ScriptedRandom(draw)
+
+    assert normalized_probabilities(weights) == (0.5, 0.0, 0.5)
+    assert weighted_choice_index(weights, rng) == expected_index
+    assert rng.draw_count == 1
 
 
 # -- seeded reproducibility ---------------------------------------------------
@@ -158,6 +183,40 @@ def test_render_matches_replay_from_the_same_seed():
     assert "[[prompt:" not in text
     # Reuse by marker name: both tone markers render the same alternative.
     assert text.splitlines()[0] == text.splitlines()[-1]
+
+
+def test_subnormal_weight_render_matches_scripted_replay():
+    template = "[[prompt:tone]]\n[[prompt:style]]\n[[prompt:tone]]"
+    options = validate_prompt_format_options({
+        "tone": [
+            {"text": "First.", "weight": 5e-324},
+            {"text": "Never drawn.", "weight": 0.0},
+            {"text": "Last.", "weight": 5e-324},
+        ],
+        "style": ["Prefer loops.", "Prefer recursion."],
+    })
+    draws = (0.3, 0.7, 0.5, 0.3, 0.7, 0.3)
+    render_rng = _ScriptedRandom(*draws)
+    replay_rng = _ScriptedRandom(*draws)
+
+    rendered = [render_prompt_format_options(template, options, render_rng) for _ in range(3)]
+    replayed = replay_prompt_alternative_selections(template, options, replay_rng, draws=3)
+
+    assert render_rng.draw_count == replay_rng.draw_count == len(draws)
+    assert [meta["selections"] for _, meta in rendered] == replayed
+    assert [text for text, _ in rendered] == [
+        "First.\nPrefer recursion.\nFirst.",
+        "Last.\nPrefer loops.\nLast.",
+        "Last.\nPrefer loops.\nLast.",
+    ]
+    assert [option["weight"] for option in options["tone"]] == [5e-324, 0.0, 5e-324]
+    tone_records = [selections[0] for selections in replayed]
+    assert [record["choice_index"] for record in tone_records] == [0, 2, 2]
+    for record in tone_records:
+        assert record["weight"] == 5e-324
+        assert record["probability"] == 0.5
+        assert record["occurrences"] == 2
+        verify_selection_record(record, options)
 
 
 def test_snapshot_and_restore_reproduce_choices_on_resume():

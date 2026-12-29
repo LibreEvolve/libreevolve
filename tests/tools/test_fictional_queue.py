@@ -21,6 +21,30 @@ def test_fifo_capacity_and_recovery():
     assert queue.claim(now=1, expires_at=5).work_id == "fictional-c"
 
 
+def test_completion_before_claim_leaves_claim_and_capacity_unchanged():
+    queue = FictionalQueue(1)
+    queue.enqueue("fictional-a")
+    claim = queue.claim(now=5, expires_at=9)
+    assert claim is not None
+
+    with pytest.raises(ValueError):
+        queue.complete(work_id=claim.work_id, generation=claim.generation, receipt_id="r", now=4)
+    assert queue.claimed == (claim,)
+    assert queue.pending == ()
+    with pytest.raises(ValueError, match="queue is full"):
+        queue.enqueue("fictional-b")
+
+    completed = queue.complete(
+        work_id=claim.work_id, generation=claim.generation, receipt_id="r", now=5,
+    )
+    assert completed.receipt_id == "r"
+    assert queue.complete(
+        work_id=claim.work_id, generation=claim.generation, receipt_id="r", now=4,
+    ) == completed
+    queue.enqueue("fictional-b")
+    assert queue.pending == ("fictional-b",)
+
+
 def test_expiry_order_and_stale_receipts():
     queue = FictionalQueue(3)
     for name in ("fictional-a", "fictional-b", "fictional-c"):
@@ -39,6 +63,26 @@ def test_expiry_order_and_stale_receipts():
     queue.complete(work_id="fictional-a", generation=1, receipt_id="new", now=20)
     with pytest.raises(ValueError):
         queue.complete(work_id="fictional-a", generation=1, receipt_id="other", now=20)
+
+
+def test_reclaimed_generation_uses_its_own_issuing_tick():
+    queue = FictionalQueue(1)
+    queue.enqueue("fictional-a")
+    first = queue.claim(now=5, expires_at=9)
+    assert queue.expire(now=9) == (first,)
+    retry = queue.claim(now=10, expires_at=14)
+    assert retry is not None
+    assert retry.generation == 1
+
+    with pytest.raises(ValueError):
+        queue.complete(work_id=retry.work_id, generation=retry.generation, receipt_id="r", now=9)
+    assert queue.claimed == (retry,)
+
+    completed = queue.complete(
+        work_id=retry.work_id, generation=retry.generation, receipt_id="r", now=10,
+    )
+    assert completed.receipt_id == "r"
+    assert queue.claimed == ()
 
 
 def test_invalid_transitions_leave_state_unchanged():

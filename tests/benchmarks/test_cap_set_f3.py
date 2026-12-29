@@ -1,4 +1,5 @@
 """Offline checks for exact cap-set verification."""
+from array import array
 from itertools import combinations, product
 from random import Random
 
@@ -58,6 +59,56 @@ def test_malformed_input_rejected(points, dimension):
 def test_ambient_bound_precedes_point_processing():
     result = verify_cap_set([None] * 82, 4)
     assert not result.valid and '81' in result.issues[0]
+
+
+@pytest.mark.parametrize('as_point', [False, True], ids=['collection', 'point'])
+@pytest.mark.parametrize('input_kind', ['oversized-range', 'multidimensional-view', 'released-view'])
+def test_unreadable_sequence_rejected(input_kind, as_point):
+    if input_kind == 'oversized-range':
+        sequence = range(10**30)
+    elif input_kind == 'multidimensional-view':
+        sequence = memoryview(bytearray(16)).cast('B', shape=(4, 4))
+    else:
+        sequence = memoryview(bytearray(4))
+        sequence.release()
+
+    points = [sequence] if as_point else sequence
+    result = verify_cap_set(points, 4)
+    assert not result.valid and result.size is None and result.offending_triple is None
+    assert result.issues
+
+
+@pytest.mark.parametrize('coordinates', [[0] * 3, [0] * 5])
+def test_point_read_must_match_dimension(coordinates):
+    class WrongLength(list):
+        def __len__(self):
+            return 4
+
+    result = verify_cap_set([WrongLength(coordinates)], 4)
+    assert not result.valid and result.size is None and result.offending_triple is None
+    assert result.issues
+
+
+def test_bounded_integer_sequences_accepted():
+    points = [array('B', [0, 1, 2, 0]), memoryview(bytearray([1, 1, 2, 0]))]
+    result = verify_cap_set(points, 4)
+    assert result.valid and result.size == 2 and result.offending_triple is None
+    assert not result.issues
+
+
+def test_progression_uses_validated_coordinates():
+    class ChangingPoint(list):
+        def __iter__(self):
+            coordinates = tuple(super().__iter__())
+            self[0] = 3
+            return iter(coordinates)
+
+    expected = ((0, 0, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0))
+    points = [ChangingPoint(expected[2]), expected[0], expected[1]]
+    result = verify_cap_set(points, 4)
+    assert not result.valid and result.size is None
+    assert result.offending_triple == expected
+    assert result.issues
 
 
 @pytest.mark.parametrize('dimension', [4, 5, 6])

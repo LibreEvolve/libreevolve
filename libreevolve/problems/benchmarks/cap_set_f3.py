@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, islice
+from typing import TypeVar
 
 Vector = tuple[int, ...]
 Triple = tuple[Vector, Vector, Vector]
+_Item = TypeVar("_Item")
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,25 @@ def _sequence(value: object) -> bool:
     return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
 
 
+def _sequence_length(sequence: Sequence[object]) -> int | None:
+    try:
+        if isinstance(sequence, memoryview) and sequence.ndim != 1:
+            return None
+        return len(sequence)
+    except Exception:
+        # A caller-supplied sequence can raise while reporting its length.
+        return None
+
+
+def _read_sequence(sequence: Sequence[_Item], count: int) -> tuple[_Item, ...] | None:
+    try:
+        # Read one extra item to detect a sequence that understates its length.
+        snapshot = tuple(islice(sequence, count + 1))
+    except Exception:
+        return None
+    return snapshot if len(snapshot) == count else None
+
+
 def verify_cap_set(points: Sequence[Sequence[int]], dimension: int) -> CapSetVerification:
     """Check a set of vectors, returning the lexicographically first bad triple.
 
@@ -42,16 +63,25 @@ def verify_cap_set(points: Sequence[Sequence[int]], dimension: int) -> CapSetVer
         return invalid("dimension must be an integer from 4 through 6")
     if not _sequence(points):
         return invalid("points must be a sequence of vectors")
-    if len(points) > 3 ** dimension:
-        return invalid(f"point count exceeds ambient space size {3 ** dimension}")
+    point_count = _sequence_length(points)
+    if point_count is None:
+        return invalid("points must be a readable sequence of vectors with a usable length")
+    ambient_size = 3 ** dimension
+    if point_count > ambient_size:
+        return invalid(f"point count exceeds ambient space size {ambient_size}")
+    point_snapshot = _read_sequence(points, point_count)
+    if point_snapshot is None:
+        return invalid("points could not be read as a sequence of the reported length")
 
     vectors: set[Vector] = set()
-    for index, point in enumerate(points):
-        if not _sequence(point) or len(point) != dimension:
+    for index, point in enumerate(point_snapshot):
+        if not _sequence(point) or _sequence_length(point) != dimension:
             return invalid(f"point {index} must have {dimension} coordinates")
-        if any(type(value) is not int or value not in (0, 1, 2) for value in point):
+        vector = _read_sequence(point, dimension)
+        if vector is None:
+            return invalid(f"point {index} must have {dimension} readable coordinates")
+        if any(type(value) is not int or value not in (0, 1, 2) for value in vector):
             return invalid(f"point {index} must have exact ternary integer coordinates")
-        vector = tuple(point)
         if vector in vectors:
             return invalid(f"duplicate point at index {index}")
         vectors.add(vector)

@@ -138,11 +138,15 @@ offline tests and the "Available today" lists are updated.
   restored between segments, but `core/loop.py` does not yet save it, charge
   uncertain work to `RunBudget`, or set an evaluation timeout.
   `core/remote_worker.py` provides offline bounded, versioned request and result
-  validation using coordinator tickets and workspace and result digests. These
-  digests do not authenticate senders; the module provides no transport,
-  remote execution or lease recovery. Jobs with a non-null `diff_error` stay
-  local because the request carries only the workspace and ticket. The codec
-  rejects those tickets and the coordinator rejects external receipts for them.
+  validation using coordinator tickets and workspace and result digests, plus
+  an authenticated HTTP transport tested on loopback with an ephemeral port.
+  The transport reads its bearer credential from a named environment variable,
+  bounds request size and waiting time, and checks returned receipt identity.
+  These digests do not authenticate senders; production listeners, remote
+  execution policy and lease recovery are not provided. Jobs with a non-null
+  `diff_error` stay local because the request carries only the workspace and
+  ticket. The codec rejects those tickets and the coordinator rejects external
+  receipts for them.
   Requests reject `source_copy_path` and
   require any static file `source_path` to be a canonical relative candidate
   path with forward slashes and no leading tilde. This applies to embedded

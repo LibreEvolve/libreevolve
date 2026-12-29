@@ -308,17 +308,20 @@ offline tests and the "Available today" lists are updated.
   entropy, token diversity and cell churn, with a finite collapse rescue signal
   (`population/diversity_monitor.py`). Island sampling and persistent events
   are not connected to this monitor.
-- Available today: `population/descriptors.py` provides a standalone, fixed
-  Python AST structural descriptor. It is not connected to archive selection
-  or configuration; its coordinates and normalization are documented in the module.
+- Available today: `map_elites_descriptor_mode: ast_structural` assigns cells
+  from the primary Python source alone. `population/descriptors.py` projects
+  six fixed features onto control flow, recursion/comprehensions and vocabulary.
+  Archive growth cannot move these coordinates. Unparseable source is rejected
+  as `missing_fixed_descriptor`. Default axes and TF-IDF behavior are unchanged.
 - Available today (standalone, not yet wired into parent selection):
   `population/lexicase.py` provides epsilon-lexicase selection over normalized
   objectives or explicit training cases, with caller-owned randomness and
   held-out name screening.
-- Available today: standalone `population/novelty_archive.py` scores fixed named
-  training descriptors by behavioral k-nearest-neighbor distance and retains a
-  bounded deterministic archive. It is not wired into database selection or
-  the search loop; callers must ensure descriptors come from training evidence.
+- Available today: `population/novelty_archive.py` scores fixed named training
+  descriptors by behavioral k-nearest-neighbor distance and retains a bounded
+  deterministic archive. AST novelty sampling reuses the scorer on the eligible
+  pool without carrying archive state between draws. Standalone callers must
+  ensure descriptors come from training evidence.
 - Available today: standalone `population/mcgs.py` provides a code-state DAG,
   reference provenance and budget-scheduled UCB selection with path updates.
   It is not connected to mutation execution, plugins or archive sampling.

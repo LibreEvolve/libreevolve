@@ -1327,7 +1327,9 @@ class ProgramDatabase:
                 "selected": candidate.id in selected_set,
                 "selection_score": _history_safe_selection_score(candidate),
             }
-            if effective_strategy == "novelty":
+            if "ast_novelty_scores" in policy_metadata:
+                entry["novelty_descriptor"] = policy_metadata["ast_novelty_scores"][candidate.id]
+            elif effective_strategy == "novelty":
                 entry["novelty_descriptor"] = _descriptor_value(
                     candidate, "diversity"
                 )
@@ -4048,8 +4050,10 @@ def _startup_manifest_payload(
         },
         "provenance": run_provenance,
     }
+    # Record opt-in modes only so default manifests stay byte-identical.
+    if config.map_elites_descriptor_mode != "default":
+        manifest["config"]["map_elites_descriptor_mode"] = config.map_elites_descriptor_mode
     if config.prompt_context_mode != "default":
-        # Recorded only off the default so default manifests stay byte-identical.
         manifest["config"]["prompt_context_mode"] = config.prompt_context_mode
         manifest["config"]["semantic_delta_max_entries"] = config.semantic_delta_max_entries
     return manifest

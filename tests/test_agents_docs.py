@@ -740,11 +740,11 @@ def test_population_roadmap_lists_standalone_tools():
     graph = entry("mcgs")
     assert len({illumination, monitor, ast, lexicase, novelty, graph}) == 6
     assert "Island sampling and persistent events are not connected" in " ".join(monitor.split())
-    assert "AST structural descriptor" in ast and "not connected" in ast
+    assert "map_elites_descriptor_mode: ast_structural" in ast and "missing_fixed_descriptor" in ast
     assert "does not change the archive" in illumination and "not wired" in illumination
     assert "epsilon-lexicase selection" in lexicase
     assert "not yet wired into parent selection" in lexicase
-    assert "training evidence" in novelty and "not wired" in novelty
+    assert "training evidence" in novelty and "AST novelty sampling" in novelty
     assert "not connected to mutation execution" in graph and "archive sampling" in graph
 
 

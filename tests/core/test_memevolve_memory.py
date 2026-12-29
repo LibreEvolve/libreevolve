@@ -314,12 +314,18 @@ def test_memory_system_composes_parts_end_to_end():
 
 def test_memory_system_accepts_custom_components():
     class FixedEncoder(Encoder):
+        def __bool__(self):
+            return False
+
         def encode(self, trajectory):
             return (_record("custom memory", trajectory.step),)
 
     class ListStore(Store):
         def __init__(self):
             self.items: list[MemoryRecord] = []
+
+        def __bool__(self):
+            return False
 
         def add(self, records):
             new = tuple(records)
@@ -338,20 +344,51 @@ def test_memory_system_accepts_custom_components():
     class ConstantRetriever(Retriever):
         name = "constant"
 
+        def __bool__(self):
+            return False
+
         def scores(self, query, records, *, now_step):
             return {r.record_id: 1 for r in records}
 
     class NoopManager(Manager):
+        def __bool__(self):
+            return False
+
         def manage(self, store, *, now_step):
             return ms.ManageReport()
 
+    encoder = FixedEncoder()
+    store = ListStore()
+    retriever = ConstantRetriever()
+    manager = NoopManager()
     system = MemorySystem(
-        encoder=FixedEncoder(), store=ListStore(), retriever=ConstantRetriever(), manager=NoopManager()
+        encoder=encoder, store=store, retriever=retriever, manager=manager
     )
+    swapped = system.with_weights(RetrievalWeights(0, 10_000, 0))
+    assert system.encoder is swapped.encoder is encoder
+    assert system.store is swapped.store is store
+    assert system.manager is swapped.manager is manager
+    assert system.retriever is retriever
+    assert isinstance(swapped.retriever, WeightedRetriever)
+    assert [(part.name, weight) for part, weight in swapped.retriever.components] == [
+        ("keyword", 0), ("tfidf", 10_000), ("recency", 0)
+    ]
+
+    skyline = _record("skyline packing heuristic skyline", 0)
+    newer = _record("packing", 40)
+    assert store.add([skyline, newer]) == (skyline, newer)
+    assert swapped.retrieve("skyline packing", now_step=40)[0].record is skyline
+    recency = swapped.with_weights(RetrievalWeights(0, 0, 10_000))
+    assert recency.store is store
+    assert recency.retrieve("skyline packing", now_step=40)[0].record is newer
+
+    assert store.remove([skyline.record_id, newer.record_id]) == 2
     system.observe(_success(4))
     (hit,) = system.retrieve("anything", now_step=4)
     assert hit.record.text == "custom memory"
     assert hit.components == (("constant", 1),)
+    assert system.store is swapped.store is recency.store is store
+    assert [record.text for record in swapped.store.records()] == ["custom memory"]
 
 
 def test_render_prompt_section_respects_budget_and_empty_input():

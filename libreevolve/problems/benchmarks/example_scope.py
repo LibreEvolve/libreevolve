@@ -208,6 +208,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Certify results against the Appendix B target registry before any comparison.",
     ),
     _scope(
+        "cvar_portfolio_opt",
+        "benchmark",
+        "synthetic_allocation_benchmark_candidate",
+        "Four synthetic allocation periods with exact turnover checks and separate "
+        "stress reporting; no market data or real-world performance evidence.",
+        "Record repeated-seed, equal-budget runs with independently verified allocations.",
+    ),
+    _scope(
         "embedded_evaluate_math",
         "smoke",
         "embedded_entrypoint_fixture",

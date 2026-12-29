@@ -1,0 +1,17 @@
+Implement a deterministic Python function for a synthetic allocation problem:
+
+allocate_weights(expected_returns, scenarios, prev_weights, turnover_limit) -> list[float]
+
+Each of four consecutive periods has four assets. The inputs are a list of
+expected returns, 200 lists of synthetic correlated returns (one row per
+scenario), the previous list of weights and a turnover limit of 0.5. Start
+from equal weights. Each accepted output becomes the next period's prior.
+
+Return one finite nonnegative weight per asset. The sum must be within 1e-7
+of one. The sum of absolute changes from prev_weights must not exceed the
+turnover limit, with no rounding allowance. One invalid period invalidates
+the entire result.
+
+Maximize the mean over periods of expected_returns dot weights minus the
+average loss in the worst 5% of scenarios. Each loss is the negative of the
+scenario row dot weights. Higher scores are better, even when negative.

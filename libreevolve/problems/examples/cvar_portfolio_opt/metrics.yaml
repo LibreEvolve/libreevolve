@@ -1,0 +1,5 @@
+metrics:
+  - name: return_minus_cvar
+    direction: maximize
+    primary: true
+    bounds: [-0.25, 0.01]

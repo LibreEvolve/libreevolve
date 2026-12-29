@@ -789,16 +789,16 @@ class EvoTraceAnalysis:
             raise ValueError("result.evaluations must be a non-negative integer")
         baseline_score = _comparison_score(result.best_score, "result.best_score")
         evolved_score = _comparison_score(evolved_score, "evolved_score")
-        exceeds = None
+        better = None
         if baseline_score is not None and evolved_score is not None:
-            exceeds = evolved_score > baseline_score if maximize else evolved_score < baseline_score
+            better = evolved_score > baseline_score if maximize else evolved_score < baseline_score
         report = copy.deepcopy(self.report)
         report["retuning_comparison"] = {
             "baseline_score": baseline_score if baseline_score is not None else "unavailable",
             "evolved_score": evolved_score if evolved_score is not None else "unavailable",
             "evaluations": result.evaluations,
             "direction": "maximize" if maximize else "minimize",
-            "evolved_exceeds_baseline": exceeds,
+            "evolved_better_than_baseline": better,
             "comparability_note": (
                 "Caller must use the same objective, data, and evaluation protocol; "
                 "this was not verified."
@@ -1095,9 +1095,12 @@ def _comparison_score(value: object, name: str) -> int | float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number or None")
-    if isinstance(value, float) and not math.isfinite(value):
+    if isinstance(value, int):
+        return int(value)
+    score = float(value)
+    if not math.isfinite(score):
         raise ValueError(f"{name} must be a finite number or None")
-    return value
+    return score
 
 
 def _build_report(
@@ -1333,13 +1336,14 @@ def render_markdown(report: Mapping[str, object]) -> str:
     )
     comparison = report.get("retuning_comparison")
     if isinstance(comparison, Mapping):
-        verdict = comparison["evolved_exceeds_baseline"]
+        verdict = comparison["evolved_better_than_baseline"]
         verdict_text = "unavailable" if verdict is None else ("yes" if verdict else "no")
         out.write("\n## Constant retuning comparison\n\n")
         out.write(f"Baseline score: {comparison['baseline_score']}. ")
         out.write(f"Evolved score: {comparison['evolved_score']}. ")
         out.write(f"Evaluations: {comparison['evaluations']}. ")
-        out.write(f"Comparison: strictly exceeds baseline: {verdict_text}.\n\n")
+        out.write(f"Direction: {comparison['direction']}. ")
+        out.write(f"Comparison: strictly better than baseline: {verdict_text}.\n\n")
         out.write(f"{comparison['comparability_note']}\n")
     issues = report.get("issues")
     if isinstance(issues, list) and issues:

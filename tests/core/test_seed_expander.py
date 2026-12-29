@@ -6,6 +6,7 @@ import pytest
 from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, CandidateWorkspace
 from libreevolve.core.database import _normalize_seed_idea_metadata, validate_seed_sources
 from libreevolve.core.evaluation_operation import canonical_workspace_sha256
+from libreevolve.core.jsonl import StrictJsonlError
 from libreevolve.core.seed_policy import (
     SEED_INDEX_MODULO,
     SEED_ISLAND_METADATA_KEY,
@@ -310,20 +311,39 @@ def test_expansion_sources_trim_multiple_inventories_and_keep_counts():
     assert len(source["files"]) == 81 and len(source["static_files"]) == 80
 
 
-def test_expansion_sources_keep_required_reserved_primary_when_inventory_is_large():
+@pytest.mark.parametrize("metadata", [{}, {"allowed_reserved_paths": [".entry.py", ".old.py"]}])
+def test_expansion_sources_keep_workspace_permissions_when_trimming_files(metadata):
+    allowed = {".entry.py", ".config.py"}
+    files = {".entry.py": "x = 1\n", **{
+        f"module_{i:03}_{'a' * 50}.py": "pass\n" for i in range(80)
+    }}
+    seed = CandidateWorkspace(files, primary_file=".entry.py", allowed_reserved_paths=allowed)
+    source = {"primary_file": ".entry.py", "files": sorted(files), **metadata}
+    expansion = expand_initial_seeds(seed, 1, 1, lambda *_: Proposal("x = 2\n", "full"))
+    workspaces, sources, plan = _prepare_expanded_seed_initialization(
+        seed, source, expansion, 2, "ring"
+    )
+    records = validate_seed_sources(plan.source_records(sources))
+    assert len(records) == 2
+    for workspace, record in zip(workspaces, records, strict=True):
+        assert record["allowed_reserved_paths"] == sorted(workspace.allowed_reserved_paths)
+        assert workspace.allowed_reserved_paths == allowed
+        assert "files" not in record
+        assert record["file_count"] == len(files)
+    assert source == {"primary_file": ".entry.py", "files": sorted(files), **metadata}
+
+
+def test_expansion_rejects_permissions_too_large_even_without_inventories():
     allowed = {".entry.py", *(f".reserved_{i:03}_{'a' * 50}" for i in range(80))}
     seed = CandidateWorkspace({".entry.py": "x = 1\n"}, primary_file=".entry.py",
                               allowed_reserved_paths=allowed)
     source = {"primary_file": ".entry.py", "files": [".entry.py"],
               "allowed_reserved_paths": sorted(allowed)}
     expansion = expand_initial_seeds(seed, 1, 1, lambda *_: Proposal("x = 2\n", "full"))
-    _, sources, plan = _prepare_expanded_seed_initialization(seed, source, expansion, 2, "ring")
-    records = validate_seed_sources(plan.source_records(sources))
-    for record in records:
-        assert record["allowed_reserved_paths"] == [".entry.py"]
-        assert record["primary_file"] == ".entry.py"
-        assert record["file_count"] == 1
-    assert len(source["allowed_reserved_paths"]) == 81
+    with pytest.raises(StrictJsonlError, match=r"seed_sources\[0\] JSON exceeds 4096 chars"):
+        _prepare_expanded_seed_initialization(seed, source, expansion, 2, "ring")
+    assert source["allowed_reserved_paths"] == sorted(allowed)
+    assert source["files"] == [".entry.py"]
 
 
 @pytest.mark.parametrize("origin", ["prior_art_derived", "unknown"])

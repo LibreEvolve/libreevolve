@@ -695,6 +695,8 @@ class PromptSampler:
         inspiration_selection: Mapping[str, object] | None = None,
         negative_failure_memory: NegativeFailureMemory | None = None,
         crossover_partner: Program | None = None,
+        *,
+        inspect_final_cap: bool = False,
     ) -> str:
         parent = validate_prompt_parent(parent)
         crossover_partner = validate_crossover_partner(crossover_partner, parent)
@@ -1291,7 +1293,11 @@ class PromptSampler:
             packing_metadata=packing_metadata,
             section_priorities=prompt_context_policy["section_priorities"],
         )
-        rendered, metadata = apply_prompt_budget(rendered, effective_max_chars)
+        rendered, metadata, omitted = _apply_prompt_budget(rendered, effective_max_chars)
+        if inspect_final_cap:
+            metadata["final_truncated_sections"] = _truncated_prompt_sections(
+                variant, section_budget["sections"], omitted
+            )
         if notice_block:
             body_chars = len(rendered)
             rendered = rendered + notice_block
@@ -2138,6 +2144,13 @@ def prompt_section_drop_order(
 
 
 def apply_prompt_budget(prompt: str, max_chars: int | None) -> tuple[str, dict]:
+    rendered, metadata, _ = _apply_prompt_budget(prompt, max_chars)
+    return rendered, metadata
+
+
+def _apply_prompt_budget(
+    prompt: str, max_chars: int | None
+) -> tuple[str, dict, tuple[range, ...]]:
     if not isinstance(prompt, str):
         raise PromptTemplateError("rendered prompt must be text")
     original_chars = len(prompt)
@@ -2150,8 +2163,8 @@ def apply_prompt_budget(prompt: str, max_chars: int | None) -> tuple[str, dict]:
         "strategy": "none",
     }
     if max_chars is None or original_chars <= max_chars:
-        return prompt, base_metadata
-    rendered, strategy = _truncate_prompt_middle(prompt, max_chars)
+        return prompt, base_metadata, ()
+    rendered, strategy, omitted = _truncate_prompt_middle(prompt, max_chars)
     metadata = dict(base_metadata)
     metadata.update(
         {
@@ -2162,7 +2175,30 @@ def apply_prompt_budget(prompt: str, max_chars: int | None) -> tuple[str, dict]:
             "strategy": strategy,
         }
     )
-    return rendered, metadata
+    return rendered, metadata, omitted
+
+
+def _truncated_prompt_sections(
+    template: str, sections: list[dict], omitted: tuple[range, ...]
+) -> dict[str, str]:
+    """Intersect the final cap's cuts with each packed, formatted occurrence."""
+    if not omitted:
+        return {}
+    lengths = {s["name"]: iter(s["formatted_occurrence_chars"]) for s in sections}
+    lost = {name: 0 for name in lengths}
+    offset = 0
+    for literal, name, _, _ in string.Formatter().parse(template):
+        offset += len(literal)
+        if name is None:
+            continue
+        end = offset + next(lengths[name])
+        for cut in omitted:
+            lost[name] += max(0, min(end, cut.stop) - max(offset, cut.start))
+        offset = end
+    return {
+        s["name"]: "removed" if lost[s["name"]] == s["rendered_estimate_chars"] else "partial"
+        for s in sections if lost[s["name"]]
+    }
 
 
 def _pack_prompt_sections(
@@ -3125,10 +3161,13 @@ def _prompt_section_text(value: object) -> str:
     return str(value)
 
 
-def _truncate_prompt_middle(prompt: str, max_chars: int) -> tuple[str, str]:
+def _truncate_prompt_middle(
+    prompt: str, max_chars: int
+) -> tuple[str, str, tuple[range, ...]]:
+    """Return the capped text, strategy and disjoint cuts in pre-cap coordinates."""
     marker = f"\n[... prompt truncated to {max_chars} characters ...]\n"
     if max_chars <= len(marker) + 2:
-        return prompt[:max_chars], "prefix_truncate"
+        return prompt[:max_chars], "prefix_truncate", (range(max_chars, len(prompt)),)
     task_anchor = prompt.rfind("\n[TASK]")
     available = max_chars - len(marker)
     if task_anchor >= 0:
@@ -3144,15 +3183,18 @@ def _truncate_prompt_middle(prompt: str, max_chars: int) -> tuple[str, str]:
     )
     available = max_chars - len(marker)
     if available <= 0:
-        return prompt[:max_chars], "prefix_truncate"
+        return prompt[:max_chars], "prefix_truncate", (range(max_chars, len(prompt)),)
     tail_chars = min(tail_target, max(0, available // 2 if task_anchor < 0 else available))
     head_chars = available - tail_chars
     if tail_chars == 0 or task_anchor >= 0 and head_chars <= 0:
-        return prompt[:head_chars] + marker, "middle_truncate"
+        return prompt[:head_chars] + marker, "middle_truncate", (range(head_chars, len(prompt)),)
     if task_anchor >= 0:
-        task_tail = prompt[task_anchor : task_anchor + tail_chars]
-        return prompt[:head_chars] + marker + task_tail, "middle_truncate_preserve_task"
-    return prompt[:head_chars] + marker + prompt[-tail_chars:], "middle_truncate_preserve_tail"
+        task_end = task_anchor + tail_chars
+        task_tail = prompt[task_anchor:task_end]
+        cuts = (range(head_chars, task_anchor), range(max(head_chars, task_end), len(prompt)))
+        return prompt[:head_chars] + marker + task_tail, "middle_truncate_preserve_task", cuts
+    middle = range(head_chars, len(prompt) - tail_chars)
+    return prompt[:head_chars] + marker + prompt[-tail_chars:], "middle_truncate_preserve_tail", (middle,)
 
 
 def _estimate_prompt_tokens(chars: int) -> int:

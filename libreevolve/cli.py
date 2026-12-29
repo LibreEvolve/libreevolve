@@ -316,6 +316,59 @@ def problems_command() -> None:
         click.echo(name)
 
 
+@cli.command("inspect-prompt")
+@click.argument("problem_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--config", "config_profile", type=click.Path(dir_okay=False, path_type=Path),
+              metavar="PROFILE", help="YAML profile layered over the task's config.yaml.")
+@click.option("--generation", type=click.IntRange(0, 0), default=0, show_default=True,
+              help="Only generation zero (the first unevaluated seed) is available.")
+@click.option("--json", "as_json", is_flag=True, help="Emit a versioned JSON summary.")
+def inspect_prompt_command(problem_dir: Path, config_profile: Path | None,
+                           generation: int, as_json: bool) -> None:
+    """Measure the seed prompt offline without printing its contents.
+
+    No evaluation, plugins, run directory or model backend are needed.
+    """
+    from libreevolve.core.prompt_guards import PromptLeakError
+    from libreevolve.core.prompt_inspection import inspect_assembled_prompt
+    from libreevolve.problems.loader import load_problem
+
+    # Reuse run's config layering, but skip evaluator and backend preflights.
+    # Input errors can contain private paths, YAML values or template text.
+    try:
+        problem = load_problem(problem_dir)
+        config = _build_config(problem, profile_path=config_profile)
+        config.validate()
+        report = inspect_assembled_prompt(problem, config)
+    except PromptLeakError:
+        raise click.ClickException("Holdout guard blocked the seed prompt.") from None
+    except (OSError, TypeError, ValueError, OverflowError):
+        raise click.ClickException(
+            "Cannot inspect the seed prompt. Check the problem, seeds and configuration."
+        ) from None
+
+    if as_json:
+        summary = {"schema": "libreevolve.cli_inspect_prompt.v1", "generation": generation, **report}
+        click.echo(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
+        return
+
+    click.echo(f"Generation {generation} (unevaluated seed) | Holdout guard: {report['holdout_guard']}")
+    click.echo("Packed sections before the final cap (provider counts unavailable offline):")
+    for name, section in report["sections"].items():
+        click.echo(
+            f"  {name}: {section['chars']} chars, {section['estimated_tokens']} estimated tokens"
+            f" (occurrences: {section['occurrences']}, rendered chars: {section['rendered_estimate_chars']})"
+        )
+    click.echo(f"Packing: {report['packing']['status']}")
+    for decision in report["packing"]["decisions"]:
+        click.echo(f"  {decision['name']}: {decision['action']} "
+                   f"({decision['original_chars']} -> {decision['replacement_chars']} chars)")
+    for name, status in report["final_truncated_sections"].items():
+        click.echo(f"Final cap: {name}: {status}")
+    click.echo(f"Final prompt: {report['prompt_chars']} chars, {report['estimated_tokens']} estimated tokens; "
+               f"truncated: {report['final_truncated']}")
+
+
 @cli.command("doctor")
 @click.argument("problem_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--offline", is_flag=True, help="Skip credential/client checks; make no provider calls.")

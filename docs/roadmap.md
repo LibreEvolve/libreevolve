@@ -31,6 +31,8 @@ on `main`.
   and caller timestamp, and distinguishes repeats from new decisions. The
   loop does not yet poll or apply these decisions or record them in artifacts.
 - Bounded Python bin-packing initialization and local offline preflight.
+- `libreevolve inspect-prompt` previews generation-zero prompt sizes and
+  truncation offline without revealing the prompt.
 - `tools/budget_estimator.py` provides offline Python budget scenarios using
   caller-supplied role, token, timing and pricing assumptions; subscription
   costs remain unknown. Enabled meta-prompt evolution is rejected because its
@@ -257,6 +259,11 @@ offline tests and the "Available today" lists are updated.
   snapshots); it is not yet wired into the prompt or loop (#366).
   `core/context_pruner.py` provides standalone optional-context selection with
   redundancy and stale-detail checks; it is not wired into prompt rendering.
+- Available today: [`libreevolve inspect-prompt`](prompt-budgets.md#inspect-a-seed-prompt)
+  measures the first unevaluated seed prompt offline, with optional `--config`
+  overrides. Text and `--json` report section lengths, token estimates, packing
+  decisions, final truncation and held-out guard status without printing source
+  or constructing a model backend.
 - Available today (offline fixtures only): `tools/harness_ladder.py` compares
   H0–H3 scripted callbacks with matched task, repository, seed and call
   budget, isolated progressive context, five outcomes and intervention

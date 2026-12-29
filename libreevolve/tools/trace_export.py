@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from difflib import SequenceMatcher
 from graphlib import CycleError, TopologicalSorter
+from io import StringIO
 import json
 import math
 from pathlib import Path
@@ -651,8 +652,8 @@ def _changes(parent: dict[str, str] | None, child: dict[str, str] | None,
     for path in sorted(set(parent) | set(child)):
         if parent.get(path) == child.get(path):
             continue
-        old = parent.get(path, "").splitlines()
-        new = child.get(path, "").splitlines()
+        old = StringIO(parent.get(path, ""), newline="\n").readlines()
+        new = StringIO(child.get(path, ""), newline="\n").readlines()
         added = deleted = 0
         for tag, i, j, k, end in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
             if tag != "equal":

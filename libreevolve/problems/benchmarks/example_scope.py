@@ -227,6 +227,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Record repeated-seed, equal-budget results with held-out verification artifacts.",
     ),
     _scope(
+        "graph_crossing_number",
+        "benchmark",
+        "bounded_graph_drawing_benchmark_candidate",
+        "Exact crossing counts for four public straight-line drawings. The seed already "
+        "meets the two bipartite targets; counts do not prove optimality.",
+        "Evaluate larger graph families with independent held-out verification.",
+        "Record repeated-seed, equal-budget runs and independently checked drawings.",
+    ),
+    _scope(
         "hello_world",
         "smoke",
         "quickstart_end_to_end_fixture",

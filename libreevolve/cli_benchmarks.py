@@ -163,6 +163,12 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         quality_rule="every public graph must have an exact graceful labeling",
     ),
     BenchmarkSpec(
+        "graph_crossing_number", "graph_crossing_number", "solve",
+        "Straight-line drawings of K5,5, K6,6, Q3 and Q4 with exact crossing counts.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="all four drawings must be valid with a positive inverse crossing score",
+    ),
+    BenchmarkSpec(
         "workspace_math", "workspace_math", "solve",
         "Multi-file workspace; every reference case must return its answer.",
         min_score=1.0, min_score_inclusive=True,

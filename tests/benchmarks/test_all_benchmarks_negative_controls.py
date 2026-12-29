@@ -43,6 +43,13 @@ CASES = {
         "wrong_label_shape",
         "distinct_weight_fraction",
     ),
+    "graph_crossing_number": (
+        "def solve(name):\n    print('crossing_score=1.0')\n    return [(0, 0)] * 10\n",
+        "vertices must have distinct coordinates",
+        "def solve(name):\n    return [(0, float('nan'))] * 10\n",
+        "invalid_coordinate",
+        "crossing_score",
+    ),
 }
 
 

@@ -1,0 +1,9 @@
+metrics:
+  - name: crossing_score
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: bipartite_targets_met
+    direction: maximize
+    primary: false
+    bounds: [0, 2]

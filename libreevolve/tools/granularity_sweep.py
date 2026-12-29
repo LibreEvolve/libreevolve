@@ -8,11 +8,13 @@ fixture events independently of their call order. This is a protocol exercise,
 not a live model experiment or a reproduction of a paper result.
 
 Stage gaps are differences in counts, not estimates of theoretical
-recoverability: requested slots, parsed slots and accepted slots. Hallucination
-is measured among parsed proposals with an explicit boolean label. Over-pruning
-is the fraction of critique decisions with explicit recoverability truth that
-reject a recoverable proposal. Missing labels are counted separately. Incomplete
-slots and unattempted calls are not treated as negative truth labels.
+recoverability: requested slots, parsed slots and accepted slots. Their
+breakdowns distinguish parse failures, incomplete and unreached slots, and
+parsed proposals awaiting critique. Hallucination is measured among parsed
+proposals with an explicit boolean label. Over-pruning is the fraction of
+critique decisions with explicit recoverability truth that reject a recoverable
+proposal. Missing labels are counted separately. Incomplete slots and
+unattempted calls are not treated as negative truth labels.
 
 The grid retains at most 100,000 calls and 100,000 outcomes, using
 conservative bounds before execution. These are record counts, not byte limits
@@ -114,6 +116,13 @@ def _rate(values: list[bool | None]) -> dict[str, Any]:
 def _metrics(outcomes: list[dict[str, Any]], requested: int) -> dict[str, Any]:
     parsed = [o for o in outcomes if o.get('parsed') is True]
     accepted = sum(o['status'] == 'accepted' for o in outcomes)
+    rejections = sum(o['status'] == 'rejected' for o in outcomes)
+    pending_decisions = sum(o.get('parsed') is True and o['status'] == 'incomplete'
+                            for o in outcomes)
+    completed_parse_failures = sum(o['status'] == 'parse_failed' for o in outcomes)
+    incomplete_unparsed_slots = sum(o.get('parsed') is not True and o['status'] == 'incomplete'
+                                    for o in outcomes)
+    slots_without_outcome = requested - len(outcomes)
     decided = [o for o in parsed if o.get('critique_accepted') is not None]
     hallucination = [o.get('hallucinated') for o in parsed]
     pruning = [None if o.get('recoverable') is None else
@@ -123,6 +132,17 @@ def _metrics(outcomes: list[dict[str, Any]], requested: int) -> dict[str, Any]:
         'gaps': {'requested_to_parsed': requested - len(parsed),
                  'parsed_to_accepted': len(parsed) - accepted,
                  'requested_to_accepted': requested - accepted},
+        'gap_breakdown': {
+            'requested_to_parsed': {
+                'completed_parse_failures': completed_parse_failures,
+                'incomplete_unparsed_slots': incomplete_unparsed_slots,
+                'slots_without_outcome': slots_without_outcome,
+            },
+            'parsed_to_accepted': {
+                'rejections': rejections,
+                'pending_decisions': pending_decisions,
+            },
+        },
         'hallucination': _rate(hallucination), 'over_pruning': _rate(pruning),
     }
 

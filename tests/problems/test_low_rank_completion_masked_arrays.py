@@ -120,3 +120,51 @@ def test_label_indexed_arrays_keep_scores_and_copies(protocol):
     truth["b"][:] = 0.0
     mask["b"][:] = True
     assert case.relative_error(recovered) == 0.5
+
+
+@pytest.mark.parametrize("name", ["truth", "mask", "recovered"])
+def test_array_provider_rejects_masked_values(name):
+    class Provider:
+        def __init__(self, values):
+            self.values = np.ma.array(values, mask=[[False, True]])
+
+        def __array__(self, dtype=None, copy=None):
+            return self.values
+
+    truth, mask, recovered = [[1.0, 2.0]], [[True, False]], [[1.0, 2.0]]
+    with pytest.raises(ValueError, match=rf"(?=.*\b{name}\b)(?=.*\bmasked\b)"):
+        if name == "truth":
+            CompletionCase(Provider(truth), mask)
+        elif name == "mask":
+            CompletionCase(truth, Provider(mask))
+        else:
+            CompletionCase(truth, mask).relative_error(Provider(recovered))
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_iterable_label_indexed_rows_are_checked_and_reused(masked):
+    class Rows:
+        def __init__(self, row):
+            self.row = row
+            self.iterations = 0
+
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, label):
+            return {"row": self.row}[label]
+
+        def __iter__(self):
+            self.iterations += 1
+            if self.iterations > 1:
+                raise AssertionError("rows consumed more than once")
+            yield self.row
+
+    truth = Rows(np.ma.array([1.0, 2.0], mask=[False, masked]))
+    if masked:
+        with pytest.raises(ValueError, match="truth.*masked"):
+            CompletionCase(truth, [[True, False]])
+    else:
+        case = CompletionCase(truth, [[True, False]])
+        assert case.relative_error([[1.0, 3.0]]) == 0.5
+    assert truth.iterations == 1

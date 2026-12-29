@@ -14,27 +14,31 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 
-def _has_masked_entries(value: object, depth: int = 2) -> bool:
+def _checked_values(value: object, name: str, depth: int = 2) -> object:
+    # Preserve subclasses until their masks have been checked. NumPy selects
+    # the appropriate array protocol without relying on positional indexing.
+    if not isinstance(value, np.ndarray) and any(
+        hasattr(value, attr) for attr in ("__array__", "__array_interface__", "__array_struct__")
+    ):
+        value = np.asanyarray(value)
     if isinstance(value, np.ma.MaskedArray):
         mask = np.ma.getmask(value)
         if mask.dtype.names is not None:
             mask = np.ma.flatten_mask(mask)
-        return bool(mask.any())
+        if mask.any():
+            raise ValueError(f"{name} must not contain masked entries")
+        return value
     if not depth or isinstance(value, (np.ndarray, Mapping, str, bytes, bytearray, memoryview)):
-        return False
-    # NumPy can convert array providers whose indexing requires column labels.
-    if any(hasattr(value, attr) for attr in ("__array__", "__array_interface__", "__array_struct__")):
-        return False
-    # A two-dimensional input can also contain masked rows or scalar cells.
-    if hasattr(value, "__len__") and hasattr(value, "__getitem__"):
-        return any(_has_masked_entries(value[i], depth - 1) for i in range(len(value)))
-    return False
+        return value
+    # Materialize once so iteration and conversion see the same rows, including
+    # containers whose indexing uses labels and positional iteration fallback.
+    if hasattr(value, "__len__") and (hasattr(value, "__iter__") or hasattr(value, "__getitem__")):
+        return [_checked_values(item, name, depth - 1) for item in value]
+    return value
 
 
 def _completion_array(value: ArrayLike, name: str) -> np.ndarray:
-    if _has_masked_entries(value):
-        raise ValueError(f"{name} must not contain masked entries")
-    return np.asarray(value)
+    return np.asarray(_checked_values(value, name))
 
 
 def _real_matrix(value: ArrayLike, name: str) -> NDArray[np.float64]:

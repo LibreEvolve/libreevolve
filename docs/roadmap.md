@@ -48,6 +48,7 @@ on `main`.
   Bundled example tasks: `bin_packing`, `scheduling_vector_bp`, `circle_packing`,
   `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`),
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
+  `quantum_syndrome_decoder` (simulated Pauli noise with ideal Z checks),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `geospatial_downscaling` (synthetic precipitation with block-mean conservation),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
@@ -633,9 +634,12 @@ offline tests and the "Available today" lists are updated.
 - Available today: the standalone DNA consensus scorer reports exact edit
   distance, bounded accuracy and a capped Phred-like score. Separate synthetic
   training and held-out fixtures provide aligned reads and quality scores.
-- Available today: the standalone `quantum_decoder.py` recovery checker checks
-  the X component of Pauli errors for repetition and rotated planar surface codes.
-  Candidate execution, scoring and held-out evaluation remain planned.
+- Available today: the [quantum syndrome decoder](../libreevolve/problems/examples/quantum_syndrome_decoder/README.md)
+  example uses `quantum_decoder.py` to check the X component of Pauli errors
+  in repetition and rotated planar surface codes. Python decoders receive
+  ideal Z-check measurements under seeded noise. Search uses training logical
+  accuracy only; `evaluate_holdout` separately reports accuracy on larger
+  codes at higher noise.
 - Available today: offline unsigned multiply and multiply-accumulate vector
   generation and result comparison (`libreevolve/problems/benchmarks/verilog_rtl_harness.py`),
   with exhaustive or sampled coverage and explicit output truncation.

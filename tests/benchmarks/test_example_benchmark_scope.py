@@ -95,6 +95,7 @@ def test_quickstart_and_contract_fixtures_are_smoke() -> None:
         assert levels[name] == "smoke", name
     assert levels["matrix_multiplication"] == "toy"
     assert levels["matrix_4x4_complex"] == "benchmark"
+    assert levels["quantum_syndrome_decoder"] == "benchmark"
 
 
 def test_unknown_example_directory_is_rejected(tmp_path: Path) -> None:

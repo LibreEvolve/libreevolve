@@ -4,11 +4,26 @@ import pytest
 from libreevolve.problems.benchmarks.low_rank_completion import CompletionCase
 
 
-@pytest.fixture(params=["masked-array", "masked-rows"])
+class Indexable:
+    def __init__(self, items):
+        self.items = items
+
+    def __len__(self):
+        return len(self.items)
+
+    def __getitem__(self, index):
+        return self.items[index]
+
+
+@pytest.fixture(params=["masked-array", "masked-rows", "indexable-rows"])
 def as_masked_input(request):
     def make_input(data, mask):
         masked = np.ma.array(data, mask=mask)
-        return list(masked) if request.param == "masked-rows" else masked
+        if request.param == "masked-rows":
+            return list(masked)
+        if request.param == "indexable-rows":
+            return Indexable(list(masked))
+        return masked
 
     return make_input
 
@@ -65,3 +80,15 @@ def test_fully_unmasked_arrays_score_like_ndarrays(inactive_mask):
     unmasked_truth[:] = 0.0
     unmasked_mask[:] = False
     assert case.relative_error(unmasked_recovered) == expected
+
+
+def test_unmasked_indexable_inputs_keep_scores_and_copies():
+    truth = Indexable([[1.0, 2.0]])
+    mask = Indexable([[True, False]])
+    recovered = Indexable([[1.0, 3.0]])
+    case = CompletionCase(truth, mask)
+
+    assert case.relative_error(recovered) == 0.5
+    truth.items[0][1] = 0.0
+    mask.items[0][1] = True
+    assert case.relative_error(recovered) == 0.5

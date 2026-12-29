@@ -8,7 +8,7 @@ lower-density test cases use independent random streams and different matrices;
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -21,10 +21,9 @@ def _has_masked_entries(value: object, depth: int = 2) -> bool:
             mask = np.ma.flatten_mask(mask)
         return bool(mask.any())
     # A two-dimensional input can also contain masked rows or scalar cells.
-    if depth and isinstance(value, Sequence) and not isinstance(
-        value, (str, bytes, bytearray, memoryview)
-    ):
-        return any(_has_masked_entries(item, depth - 1) for item in value)
+    if (depth and not isinstance(value, (np.ndarray, Mapping, str, bytes, bytearray, memoryview))
+            and hasattr(value, "__len__") and hasattr(value, "__getitem__")):
+        return any(_has_masked_entries(value[i], depth - 1) for i in range(len(value)))
     return False
 
 

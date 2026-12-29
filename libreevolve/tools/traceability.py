@@ -1,0 +1,146 @@
+"""Validate planned work against prerequisites and a supplied evidence graph.
+
+This is a structural, offline check. It does not fetch sources, inspect test
+files, or establish that a named test ran or passed.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+from typing import Sequence
+
+from libreevolve.tools.dependency_dag import validate_dependencies
+from libreevolve.tools.provenance_graph import Graph, validate_graph
+
+
+@dataclass(frozen=True)
+class PlannedTask:
+    """One planned unit of work and its declared traceability references."""
+
+    task_id: str
+    prerequisites: tuple[str, ...]
+    component_id: str
+    claim_id: str | None
+    assumption: str | None
+    acceptance_test_id: str
+
+
+@dataclass(frozen=True)
+class TraceabilityResult:
+    """Stable diagnostics and resolved source paths for a plan."""
+
+    diagnostics: tuple[str, ...]
+    dependency_order: tuple[str, ...] | None
+    evidence_paths: tuple[tuple[str, str, str, str, str], ...]
+    assumptions: tuple[tuple[str, str], ...]
+
+    @property
+    def valid(self) -> bool:
+        return not self.diagnostics
+
+
+def validate_traceability(
+    tasks: Sequence[PlannedTask], evidence: Graph,
+) -> TraceabilityResult:
+    """Check plan dependencies and each task's resolved evidence references.
+
+    A cited task must match a complete source-to-test path in ``evidence``.
+    An engineering assumption may replace its source claim, but still needs a
+    declared component and acceptance test on a validated path. All findings
+    are based only on the supplied records.
+    """
+    errors: set[str] = set()
+    task_counts = Counter(
+        task.task_id for task in tasks
+        if isinstance(task, PlannedTask) and isinstance(task.task_id, str)
+    )
+    duplicate_ids = {task_id for task_id, count in task_counts.items() if count > 1}
+    errors.update(f"{task_id}: duplicate task identifier" for task_id in duplicate_ids)
+    by_id = {
+        task.task_id: task for task in tasks
+        if isinstance(task, PlannedTask) and isinstance(task.task_id, str)
+        and task.task_id.strip() and task.task_id not in duplicate_ids
+    }
+
+    dependencies = validate_dependencies(
+        (task.task_id, task.prerequisites)
+        for task in tasks if isinstance(task, PlannedTask)
+    )
+    for diagnostic in dependencies.diagnostics:
+        if diagnostic.code == "cycle":
+            errors.add(f"{','.join(diagnostic.items)}: prerequisite cycle")
+        elif diagnostic.code == "missing_parent":
+            dependent, prerequisite = diagnostic.items
+            errors.add(f"{dependent}: prerequisite {prerequisite} does not resolve")
+        elif diagnostic.code == "duplicate_id":
+            # Already reported above with the stable task ID.
+            continue
+        elif diagnostic.code == "repeated_edge":
+            dependent, prerequisite = diagnostic.items
+            errors.add(f"{dependent}: repeated prerequisite {prerequisite}")
+        elif diagnostic.code == "self_reference":
+            errors.add(f"{diagnostic.items[0]}: task cannot depend on itself")
+
+    validated_evidence = validate_graph(evidence)
+    errors.update(f"inventory: {diagnostic}" for diagnostic in validated_evidence.diagnostics)
+    paths = validated_evidence.paths
+    path_keys = {
+        (path.finding, path.component, path.test) for path in paths
+    }
+    component_test_keys = {
+        (path.component, path.test) for path in paths
+    }
+    components = {path.component for path in paths}
+    test_ids = {path.test for path in paths}
+
+    resolved_paths: list[tuple[str, str, str, str, str]] = []
+    assumptions: list[tuple[str, str]] = []
+    for task_id, task in by_id.items():
+        if not isinstance(task.component_id, str) or not task.component_id.strip():
+            errors.add(f"{task_id}: component identifier is required")
+            continue
+        if task.component_id not in components:
+            errors.add(f"{task_id}: component {task.component_id} does not resolve")
+        if not isinstance(task.acceptance_test_id, str) or not task.acceptance_test_id.strip():
+            errors.add(f"{task_id}: acceptance test identifier is required")
+        elif task.acceptance_test_id not in test_ids:
+            errors.add(f"{task_id}: acceptance test {task.acceptance_test_id} does not resolve")
+
+        has_claim = isinstance(task.claim_id, str) and bool(task.claim_id.strip())
+        has_assumption = isinstance(task.assumption, str) and bool(task.assumption.strip())
+        if not has_claim and not has_assumption:
+            errors.add(f"{task_id}: requires a source claim or nonempty engineering assumption")
+            continue
+        if has_assumption:
+            assumptions.append((task_id, task.assumption.strip()))
+        if (
+            task.component_id in components
+            and task.acceptance_test_id in test_ids
+            and (task.component_id, task.acceptance_test_id) not in component_test_keys
+        ):
+            errors.add(
+                f"{task_id}: acceptance test {task.acceptance_test_id} is not linked "
+                f"to component {task.component_id}"
+            )
+            continue
+        if has_claim:
+            key = (task.claim_id, task.component_id, task.acceptance_test_id)
+            if key not in path_keys:
+                errors.add(
+                    f"{task_id}: claim {task.claim_id} does not resolve through component "
+                    f"{task.component_id} to acceptance test {task.acceptance_test_id}"
+                )
+            else:
+                matching = next(
+                    path for path in paths
+                    if (path.finding, path.component, path.test) == key
+                )
+                resolved_paths.append((
+                    task_id, matching.source.id, matching.finding,
+                    matching.component, matching.test,
+                ))
+    return TraceabilityResult(
+        tuple(sorted(errors)), dependencies.order,
+        tuple(sorted(resolved_paths)), tuple(sorted(assumptions)),
+    )

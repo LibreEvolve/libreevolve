@@ -189,9 +189,16 @@ offline tests and the "Available today" lists are updated.
 - Available today (standalone, not wired into the loop): `core/evaluation_patience.py`
   tracks strict training-score improvements across completed evaluations, with
   validated state for resume and a signal for the external stopping reason.
+- Available today: the standalone worker in `core/cascade_worker.py` runs local
+  cascade jobs in spawned processes through `ProcessWorkerPool`. Offline spawn
+  tests compare results with direct evaluation for multi-file workspaces
+  containing binary files, check diff diagnostics and verify that malformed
+  jobs fail before validator execution or candidate admission.
 - Planned: an asynchronous pipeline in which proposal and evaluation overlap,
   and a controller with distributed evaluation workers, with archive and
-  accounting mutations kept ordered.
+  accounting mutations kept ordered. The controller will route cascade jobs
+  to the pool, release results in submission order and charge evaluations to
+  `RunBudget`.
 
 ### 2. LLM Ensemble
 

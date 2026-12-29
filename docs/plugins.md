@@ -177,5 +177,24 @@ target, so only install plugins you trust. The target is built as
 without one, the options only need to be manifest-safe JSON. LibreEvolve
 itself declares no entry points in this group.
 
+`load_plugins()` checks the whole list before calling any constructor.
+Malformed schemas and invalid distribution versions raise `PluginRegistryError`.
+A declared package version must be a PEP 440 string without whitespace.
+`plugin_entry_point_spec(plugin)` returns the `libreevolve.plugin_entry_point.v1`
+record, including the constructor option policy and the original package
+version and its SHA-256 digest. If the distribution or its version is missing,
+the distribution status is `unavailable`. The record includes supplied option
+values, so do not put secrets in constructor options.
+
+For an entry-point instance returned by `load_plugins()`, run provenance
+includes an `entry_point` summary: schema, group, name, constructor option
+policy and distribution identity. Names and versions use the usual plugin
+redaction and length limits; the distribution digests cover the original
+strings. The summary omits constructor options, schema values and installer
+diagnostics. An instance, class or module `__version__` still takes precedence
+(in that order). Otherwise the validated package version supplies `version`
+with source `entry_point_distribution`, or the status stays `missing` if no
+version is available.
+
 Plugin code runs in the LibreEvolve process with the same host access as the
 rest of the run. It is not a security sandbox.

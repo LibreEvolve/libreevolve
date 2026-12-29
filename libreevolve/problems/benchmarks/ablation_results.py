@@ -205,9 +205,14 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
                 rejected_arms.add(raw["arm"])
         if run["status"] == _runner.STATUS_COMPLETED:
             records.extend(_fraction_records(run, raw.get("best_so_far"), max_evals))
+    original_evidence = recompute_runner_evidence(report)
     evidence = recompute_runner_evidence({
         **report, "runs": [{**raw, "status": run["status"]} for raw, run in zip(raw_runs, runs)],
     })
+    evidence["live_model_verified"] = (report.get("live_model_verified") is True
+                                       and original_evidence["live_model_verified"]
+                                       and evidence["live_model_verified"])
+    evidence["downgrades"] = list(dict.fromkeys(original_evidence["downgrades"] + evidence["downgrades"]))
     gaps = []
     for gap in report.get("gaps", []) if isinstance(report.get("gaps"), list) else []:
         if isinstance(gap, Mapping) and isinstance(gap.get("name"), str):

@@ -6,6 +6,7 @@ import copy
 import pytest
 
 from libreevolve.problems.benchmarks import ablation_results as res
+from libreevolve.problems.benchmarks import ablation_exhibits as exhibits
 from libreevolve.tools import ablation_runner as ar
 from tests import _ablation_fixtures as fx
 
@@ -105,6 +106,38 @@ def test_evidence_is_recomputed_after_all_genuine_receipts_are_rejected():
     assert len(source["label_downgrades"]) == 3
     assert all(run["status"] == ar.STATUS_INVALID and not run["genuine_model_run"]
                for run in record["runs"])
+    assert res.validate_ablation_results(record).ok
+
+
+@pytest.mark.parametrize("claimed_live", [False, True])
+def test_rejecting_silent_duplicate_never_upgrades_live_verification(claimed_live):
+    def silence_one(run):
+        if run.arm == "full" and run.seed == 1:
+            run.provider_responses = 0
+
+    report = fx.runner_report(offline=False, mutate=silence_one)
+    assert report["live_model_verified"] is False
+    report["live_model_verified"] = claimed_live
+    report["runs"].append(copy.deepcopy(report["runs"][0]))
+    record = _record(report)
+    assert all(evidence["live_model_verified"] is False
+               for evidence in (record["sources"][0], record["evidence"]))
+    assert record["evidence"]["genuine_model_run"] is True
+    assert sum(run["status"] == ar.STATUS_INVALID for run in record["runs"]) == 2
+    if claimed_live:
+        assert any("live_model_verified" in note for note in record["sources"][0]["label_downgrades"])
+    assert res.validate_ablation_results(record).ok
+    _, manifest = exhibits.build_figure8_exhibits(record)
+    assert manifest["evidence"]["live_model_verified"] is False
+    assert manifest["evidence_warning"] is True
+
+
+def test_false_source_verification_is_not_upgraded_when_all_runs_are_genuine():
+    report = fx.runner_report(offline=False)
+    report["live_model_verified"] = False
+    record = _record(report)
+    assert record["sources"][0]["live_model_verified"] is False
+    assert record["evidence"]["live_model_verified"] is False
     assert res.validate_ablation_results(record).ok
 
 

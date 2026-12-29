@@ -27,6 +27,7 @@ import hashlib
 import math
 import random
 import re
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
@@ -94,15 +95,20 @@ def weighted_choice_index(weights: Sequence[float], rng: random.Random) -> int:
     Zero-weight entries are never returned, including on the float-rounding
     fallback, which returns the last positive-weight index.
     """
-    validated = validate_alternative_weights("weights", weights)
-    total = math.fsum(validated)
+    working_weights = validate_alternative_weights("weights", weights)
+    total = math.fsum(working_weights)
+    if total < sys.float_info.min:
+        # Scale by a power of two so subnormal spacing does not round the
+        # threshold onto a cumulative weight boundary.
+        working_weights = tuple(weight / sys.float_info.min for weight in working_weights)
+        total /= sys.float_info.min
     threshold = rng.random() * total
     cumulative = 0.0
-    for index, weight in enumerate(validated):
+    for index, weight in enumerate(working_weights):
         cumulative += weight
         if weight > 0.0 and threshold < cumulative:
             return index
-    return max(index for index, weight in enumerate(validated) if weight > 0.0)
+    return max(index for index, weight in enumerate(working_weights) if weight > 0.0)
 
 
 def _safe_relative_path(label: str, value: object) -> PurePosixPath:

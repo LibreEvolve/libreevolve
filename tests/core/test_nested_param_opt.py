@@ -350,3 +350,26 @@ def test_rejects_repeated_updates_before_shorter_edits_can_remove_comments():
     with pytest.raises(ValueError, match="duplicate"):
         rewrite_parameters(candidate, RepeatedItems(x=2))
     assert rewrite_parameters(candidate, {"x": 2}).code == source.replace("1000", "2")
+
+
+def test_rewrite_uses_workspace_snapshot_before_iterating_updates():
+    source = (
+        "# EVOLVE-BLOCK-START\n"
+        "# EVOLVE-PARAM x=1000 bounds=(0, 2000)\n"
+        "x=1000#hi\n"
+        "# EVOLVE-BLOCK-END\n"
+    )
+    candidate = CandidateWorkspace(files={"main.py": source, "notes.txt": "original"})
+
+    class MutatingUpdates(dict):
+        def items(self):
+            candidate.files["main.py"] = source.replace("1000#hi", "1#hi")
+            candidate.files["notes.txt"] = "changed"
+            candidate.primary_file = "notes.txt"
+            yield from super().items()
+
+    child = rewrite_parameters(candidate, MutatingUpdates(x=2))
+
+    assert child.files["main.py"] == source.replace("1000", "2")
+    assert child.files["notes.txt"] == "original"
+    assert child.primary_file == "main.py"

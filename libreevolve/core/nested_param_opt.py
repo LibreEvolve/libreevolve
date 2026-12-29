@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import io
 import math
 import re
@@ -256,7 +256,17 @@ def rewrite_parameters(
     workspace: CandidateWorkspace, values: Mapping[str, int | float]
 ) -> CandidateWorkspace:
     """Return a child workspace with only declared numeric literals replaced."""
-    parameters = extract_parameters(workspace)
+    if not isinstance(workspace, CandidateWorkspace):
+        raise TypeError("workspace must be a CandidateWorkspace")
+    # Iterating values can mutate the caller's workspace. Keep the scanned
+    # offsets tied to the same validated source throughout the rewrite.
+    snapshot = CandidateWorkspace(
+        files=workspace.files,
+        primary_file=workspace.primary_file,
+        allowed_reserved_paths=workspace.allowed_reserved_paths,
+        static_files=workspace.static_files,
+    )
+    parameters = extract_parameters(snapshot)
     if not isinstance(values, Mapping):
         raise TypeError("values must be a mapping")
     by_name = {parameter.name: parameter for parameter in parameters}
@@ -286,9 +296,9 @@ def rewrite_parameters(
                 (parameter.declaration_start, parameter.declaration_end, rendered),
             ]
         )
-    files = dict(workspace.files)
+    files = dict(snapshot.files)
     for path, edits in replacements.items():
-        original = workspace.files[path]
+        original = snapshot.files[path]
         file_parameters = [p for p in parameters if p.path == path]
         masked_before = _masked_tree(
             original,
@@ -322,9 +332,4 @@ def rewrite_parameters(
         if masked_before != masked_after:
             raise ValueError(f"rewritten syntax tree changed outside parameter literals in {path}")
         files[path] = changed
-    return CandidateWorkspace(
-        files=files,
-        primary_file=workspace.primary_file,
-        allowed_reserved_paths=workspace.allowed_reserved_paths,
-        static_files=workspace.static_files,
-    )
+    return replace(snapshot, files=files)

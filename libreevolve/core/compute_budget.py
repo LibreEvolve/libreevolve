@@ -1384,6 +1384,20 @@ def _validate_leases(value: object) -> list[dict[str, Any]]:
             or not isinstance(shard_seed, (int, str))
         ):
             raise ComputeBudgetSnapshotError(f"leases[{index}].shard_seed is invalid")
+        # Identity construction converts these values to decimal text, which can
+        # fail for integers exceeding Python's configured digit limit.
+        for name, value in (
+            ("shard_index", shard_index),
+            ("shard_count", shard_count),
+            ("shard_seed", shard_seed),
+        ):
+            if isinstance(value, int):
+                try:
+                    str(value)
+                except ValueError as exc:
+                    raise ComputeBudgetSnapshotError(
+                        f"leases[{index}].{name} is too large to form a shard identity"
+                    ) from exc
         shard_identity = _shard_identity(candidate_id, shard_index, shard_count, shard_seed)
         if data["shard_identity"] != shard_identity:
             raise ComputeBudgetSnapshotError(f"leases[{index}].shard_identity is inconsistent")

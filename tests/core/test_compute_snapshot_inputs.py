@@ -1,6 +1,7 @@
 """Malformed persisted compute snapshots fail with field-specific errors."""
 
 import copy
+import sys
 
 import pytest
 
@@ -79,6 +80,29 @@ def test_oversized_nested_numbers_are_rejected_without_mutating_input(
         else:
             validate_compute_budget_snapshot(snapshot)
 
+    assert snapshot == original
+
+
+@pytest.mark.parametrize("field", ["shard_index", "shard_count", "shard_seed"])
+@pytest.mark.parametrize("restore", [False, True], ids=["validate", "restore"])
+def test_oversized_shard_integers_are_rejected_without_mutating_input(field, restore):
+    snapshot, _ = _active_snapshot()
+    lease = snapshot["leases"][0]
+    huge = 10**1000
+    if field == "shard_index":
+        lease["shard_count"] = huge + 1
+    lease[field] = huge
+    original = copy.deepcopy(snapshot)
+    previous_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(640)
+        with pytest.raises(ComputeBudgetSnapshotError, match=rf"leases\[0\]\.{field}"):
+            if restore:
+                ComputeBudget.from_snapshot(snapshot, clock=lambda: 3.0)
+            else:
+                validate_compute_budget_snapshot(snapshot)
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
     assert snapshot == original
 
 

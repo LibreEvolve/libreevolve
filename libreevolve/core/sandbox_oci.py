@@ -27,10 +27,14 @@ falling back to a host subprocess.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
@@ -46,6 +50,8 @@ SUPPORTED_OCI_RUNTIMES: tuple[str, ...] = ("podman", "docker")
 CONTAINER_WORKSPACE_PATH = "/workspace"
 _PROBE_TIMEOUT_SEC = 10.0
 _CLEANUP_TIMEOUT_SEC = 15.0
+_MAX_SECCOMP_PROFILE_BYTES = 1024 * 1024
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 _DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
 # Distribution reference grammar, simplified: optional registry host[:port],
@@ -138,6 +144,8 @@ class OciSandboxConfig:
     env: tuple[tuple[str, str], ...] = ()
     ulimit_core: int = 0
     ulimit_nofile: int | None = None
+    seccomp_profile: str | None = None
+    seccomp_profile_sha256: str | None = None
 
     def __post_init__(self) -> None:
         validate_image_reference(self.image, strict_image_digest=self.strict_image_digest)
@@ -158,6 +166,19 @@ class OciSandboxConfig:
             raise ValueError("ulimit_core must be a non-negative integer")
         if self.ulimit_nofile is not None:
             _require_positive_int("ulimit_nofile", self.ulimit_nofile)
+        if (self.seccomp_profile is None) != (self.seccomp_profile_sha256 is None):
+            raise ValueError(
+                "seccomp_profile and seccomp_profile_sha256 must be set together"
+            )
+        if self.seccomp_profile is not None:
+            if not isinstance(self.seccomp_profile, str) or not self.seccomp_profile:
+                raise ValueError("seccomp_profile must be a non-empty local path")
+            if not isinstance(self.seccomp_profile_sha256, str) or not _SHA256_RE.fullmatch(
+                self.seccomp_profile_sha256
+            ):
+                raise ValueError(
+                    "seccomp_profile_sha256 must be 64 lowercase hexadecimal characters"
+                )
         _require_positive_int("tmpfs_size_mb", self.tmpfs_size_mb)
         if (
             isinstance(self.cpu_quota, bool)
@@ -298,7 +319,9 @@ def detect_oci_runtime(
     )
 
 
-def required_isolation_options(config: OciSandboxConfig) -> tuple[str, ...]:
+def required_isolation_options(
+    config: OciSandboxConfig, *, seccomp_profile_path: str | None = None
+) -> tuple[str, ...]:
     """The exact isolation options every launch must carry."""
     tmpfs_opts = ["rw", "nosuid", "nodev", f"size={config.tmpfs_size_mb}m"]
     if config.tmpfs_noexec:
@@ -319,6 +342,11 @@ def required_isolation_options(config: OciSandboxConfig) -> tuple[str, ...]:
         ),
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
+        *(
+            (f"--security-opt=seccomp={seccomp_profile_path}",)
+            if seccomp_profile_path
+            else ()
+        ),
         f"--user={config.user}",
         "--pull=never",
     )
@@ -346,6 +374,7 @@ def build_oci_run_command(
     command: Sequence[str],
     container_name: str,
     interactive: bool = False,
+    seccomp_profile_path: str | None = None,
 ) -> tuple[str, ...]:
     """Build the full ``<runtime> run`` argv for one candidate command."""
     if isinstance(command, (str, bytes)) or not command:
@@ -360,7 +389,11 @@ def build_oci_run_command(
     )
     if not config.workspace_writable:
         mount += ",readonly"
-    argv: list[str] = [runtime.executable, "run", *required_isolation_options(config)]
+    argv: list[str] = [
+        runtime.executable,
+        "run",
+        *required_isolation_options(config, seccomp_profile_path=seccomp_profile_path),
+    ]
     argv.append(f"--name={container_name}")
     argv.append(f"--workdir={CONTAINER_WORKSPACE_PATH}")
     argv.append(mount)
@@ -407,6 +440,10 @@ def oci_boundary_metadata(config: OciSandboxConfig, runtime: OciRuntime | None) 
         "capabilities": "all_dropped",
         "no_new_privileges": True,
         "user": config.user,
+        "seccomp_profile": {
+            "enabled": config.seccomp_profile is not None,
+            "sha256": config.seccomp_profile_sha256,
+        },
         "argv_policy": "checked_before_launch",
         "enforcement": "container_runtime_and_kernel_not_verified_by_libreevolve",
         "security_sandbox": "oci_isolation_requested_not_audited",
@@ -474,19 +511,35 @@ class OciCandidateRunner:
             raise OciSandboxError(f"workspace directory does not exist: {workspace_dir}")
         runtime = self.runtime()
         container_name = f"libreevolve-{uuid4().hex}"
-        argv = build_oci_run_command(
-            self._config,
-            runtime,
-            workspace_dir=workspace_dir,
-            command=command,
-            container_name=container_name,
-            interactive=stdin_text is not None,
-        )
+        profile_context = _private_seccomp_profile(self._config)
+        with profile_context as profile_path:
+            argv = build_oci_run_command(
+                self._config,
+                runtime,
+                workspace_dir=workspace_dir,
+                command=command,
+                container_name=container_name,
+                interactive=stdin_text is not None,
+                seccomp_profile_path=profile_path,
+            )
+            return self._run_argv(
+                argv, runtime, container_name, stdin_text, timeout_sec, profile_path
+            )
+
+    def _run_argv(
+        self,
+        argv: tuple[str, ...],
+        runtime: OciRuntime,
+        container_name: str,
+        stdin_text: str | None, timeout_sec: float, profile_path: str | None,
+    ) -> OciRunResult:
         OciCommandPolicy(frozenset(SUPPORTED_OCI_RUNTIMES)).validate(argv)
         enforce_oci_run_policy(
             argv,
             image=self._config.image,
-            required_options=required_isolation_options(self._config),
+            required_options=required_isolation_options(
+                self._config, seccomp_profile_path=profile_path
+            ),
             allowed_mounts={CONTAINER_WORKSPACE_PATH: not self._config.workspace_writable},
         )
         boundary = oci_boundary_metadata(self._config, runtime)
@@ -547,6 +600,61 @@ class OciCandidateRunner:
             "ok": completed.returncode == 0,
             "returncode": completed.returncode,
         }
+
+
+class _private_seccomp_profile:
+    """Validate a local profile and expose a private, temporary byte copy."""
+
+    def __init__(self, config: OciSandboxConfig) -> None:
+        self.config = config
+        self.directory: tempfile.TemporaryDirectory[str] | None = None
+
+    def __enter__(self) -> str | None:
+        if self.config.seccomp_profile is None:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(self.config.seccomp_profile, flags)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_SECCOMP_PROFILE_BYTES:
+                raise OciSandboxError("seccomp profile must be a bounded regular file")
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = os.read(
+                    fd, min(65536, _MAX_SECCOMP_PROFILE_BYTES + 1 - total)
+                )
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > _MAX_SECCOMP_PROFILE_BYTES:
+                    raise OciSandboxError("seccomp profile exceeds the 1 MiB limit")
+            data = b"".join(chunks)
+        finally:
+            os.close(fd)
+        if hashlib.sha256(data).hexdigest() != self.config.seccomp_profile_sha256:
+            raise OciSandboxError("seccomp profile SHA-256 does not match its pin")
+        try:
+            parsed = json.loads(data)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OciSandboxError("seccomp profile must contain valid JSON") from exc
+        if not isinstance(parsed, dict):
+            raise OciSandboxError("seccomp profile JSON must be an object")
+        self.directory = tempfile.TemporaryDirectory(prefix="libreevolve-seccomp-")
+        try:
+            path = Path(self.directory.name) / "profile.json"
+            path.write_bytes(data)
+            os.chmod(path, 0o600)
+            return str(path)
+        except BaseException:
+            self.directory.cleanup()
+            self.directory = None
+            raise
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        if self.directory is not None:
+            self.directory.cleanup()
 
 
 def _timeout_text(value: object) -> str:

@@ -409,6 +409,22 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today (engineering preview): `tools/portfolio_runner.py` runs a
+  `PortfolioSpec` of bundled names or directory strings, seeds, shared `Config`
+  overrides and targets. `run_benchmark_portfolio(spec, backend_factory, output_dir)`
+  uses an empty output directory and a caller-supplied `Config -> LLMEnsemble`
+  factory. Each trial has its own budget and run artifacts. After all searches,
+  fresh local workers check each exported single-file Python best with the
+  pinned, self-contained `validate.py`. Only verified training fitness counts
+  toward targets. `evaluate_holdout(code)` is reported separately when present
+  (`bin_packing`); missing holdout is unavailable, not a pass (`sorting`).
+  Both `evaluate(code)` and `evaluate_holdout(code)` must take exactly one
+  positional parameter and return strict JSON. Extra parameters (even optional
+  ones), tuple outputs and non-string keys fail verification for that split.
+  `portfolio_scoreboard.json` and `portfolio_scoreboard.md` summarize pass and
+  threshold counts, search runtime and token totals, including unknown usage.
+  The workers are not a sandbox. Offline scripted runs are not model evidence.
+
 - Available today: `problems/benchmarks/cuda_ptx_occupancy.py` simulates launch
   resource limits, warp occupancy, lane-address bank conflicts and global
   segments, and checks claimed tile index coverage against a CPU reference.

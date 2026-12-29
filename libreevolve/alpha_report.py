@@ -151,14 +151,20 @@ def _process_group_exists(pgid: int) -> bool:
     return True
 
 
-def _verify(code: bytes, validator: bytes, entrypoint: str) -> dict:
+def _verify(code: bytes, validator: bytes, entrypoint: str, *, metric: str | None = None) -> dict:
+    """An explicit primary metric opts into the portfolio validator contract."""
     evidence = {"code_sha256": _sha(code), "validator_sha256": _sha(validator),
                 "entrypoint": entrypoint, "status": "error", "correctness": None,
                 "score": None}
     started = time.monotonic()
     try:
-        request = json.dumps(dict(evidence, code=code.decode("utf-8"),
-                                  validator=validator.decode("utf-8"))).encode("utf-8")
+        payload = dict(evidence, code=code.decode("utf-8"))
+        if metric is not None:
+            payload["portfolio_metric"] = metric
+            payload["validator_hex"] = validator.hex()
+        else:
+            payload["validator"] = validator.decode("utf-8")
+        request = json.dumps(payload).encode("utf-8")
         # File stdin avoids blocking writes when a worker cannot start. Pipe
         # readers retain at most the cap and kill on overflow; no communicate()
         # accumulation or unbounded output file is used.

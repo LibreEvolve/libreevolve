@@ -154,9 +154,13 @@ offline tests and the "Available today" lists are updated.
   that each own one LLM, merging results in submission order. It is not wired
   into `core/loop.py` yet, so LLM calls stay serial even when
   `async_llm_sampling` is set. It is single-process and tested only with fake
-  samplers. `core/staleness_policy.py` provides standalone, pure decisions
-  for stale proposal snapshots, including requests for a fresh proposal;
-  it is not wired into the sampler or loop. `core/evolve_resume.py` lets `evolve()`
+  samplers. Dispatch tickets and execution records carry `base_archive_epoch`
+  and `base_best_fitness` from the caller's `SamplerRequest.base_snapshot`.
+  Both are null when no snapshot is supplied. `core/staleness_policy.py`
+  compares snapshots offline and reports lag and action counts. A request
+  for fresh work is a recommendation, not a completed rebase. Neither the
+  sampler nor the loop applies these decisions or records actual repairs.
+  `core/evolve_resume.py` lets `evolve()`
   write `core/controller_checkpoint.py` checkpoints at generation boundaries
   and continue a run from one in a new run directory, restoring the archive,
   evaluation cache, RNG, budget and LLM scheduler. Prompt-bandit, plugin and

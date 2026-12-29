@@ -257,6 +257,22 @@ offline tests and the "Available today" lists are updated.
   snapshots); it is not yet wired into the prompt or loop (#366).
   `core/context_pruner.py` provides standalone optional-context selection with
   redundancy and stale-detail checks; it is not wired into prompt rendering.
+- Available today (engineering preview): `Config.explicit_context_roles` filters
+  loaded `context.yaml` sources by `source_roles`. An empty list allows all;
+  a nonempty list also excludes unassigned sources. `explicit_context_role_max_chars`
+  and `explicit_context_role_max_estimated_tokens` share a per-prompt allowance
+  across sources of each role in selection order. The tighter cap wins; zero
+  omits that role. Estimates use four source characters per token, excluding
+  headers and JSON formatting, not provider usage. Chunk retrieval respects
+  `context_source_max_chars` even without a role cap and retains original
+  line and page citations. PDF page breaks cost no
+  text budget, and overlapping chunks spend the allowance each time they appear.
+  The manifest's `runtime.history.explicit_context_source_role_report` sums included, omitted
+  and truncated sources and distinct text characters across logged prompts
+  after section packing and template formatting, before the final whole-prompt
+  cap. Repeated context fields count each source character once; a field cut
+  within the header contributes no source text. Truncated sources count as
+  included; the report retains no source text.
 - Available today (offline fixtures only): `tools/harness_ladder.py` compares
   H0–H3 scripted callbacks with matched task, repository, seed and call
   budget, isolated progressive context, five outcomes and intervention

@@ -752,6 +752,9 @@ def evolve(
             run_rng,
             max_prompt_chars=config.prompt_max_chars,
             max_prompt_estimated_tokens=config.prompt_max_estimated_tokens,
+            explicit_context_roles=config.explicit_context_roles,
+            explicit_context_role_max_chars=config.explicit_context_role_max_chars,
+            explicit_context_role_max_estimated_tokens=config.explicit_context_role_max_estimated_tokens,
             artifact_base_dir=run_dir,
             artifact_content_mode=config.prompt_artifact_content_mode,
             artifact_content_max_bytes=config.prompt_artifact_content_max_bytes,
@@ -4297,6 +4300,26 @@ def _runtime_history_summary(
             budget,
         ),
     }
+    role_totals: dict[str, dict[str, int]] = {}
+    prompt_count = 0
+    for program in programs:
+        diagnostics = program.metadata.get("prompt_diagnostics")
+        if not isinstance(diagnostics, Mapping):
+            continue
+        report = diagnostics.get("explicit_context_source_role_report")
+        if not isinstance(report, Mapping):
+            continue
+        prompt_count += 1
+        for role, counts in report.items():
+            totals = role_totals.setdefault(role, {})
+            for key, value in counts.items():
+                totals[key] = totals.get(key, 0) + value
+    if prompt_count:
+        summary["explicit_context_source_role_report"] = {
+            "stage": "after_section_packing_before_final_prompt_cap",
+            "prompt_count": prompt_count,
+            "roles": role_totals,
+        }
     if summary["no_candidates_evaluated"]:
         absence_reason = _no_candidate_absence_reason(budget)
         summary["candidate_absence_reason"] = absence_reason

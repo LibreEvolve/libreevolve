@@ -356,9 +356,31 @@ def is_held_out_path(path: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _page_sections(
+    document: ContextDocument, spans: Sequence[tuple[int, int]] | None,
+) -> Iterable[tuple[int | None, int, int, str]]:
+    """Intersect allowed source spans with pages, preserving original coordinates."""
+    if spans is None:
+        spans = [(0, len(document.text))]
+    offset = 0
+    for number, text in enumerate(document.pages, start=1):
+        page = number if document.kind == "pdf" else None
+        for left, right in spans:
+            start = max(left - offset, 0)
+            end = min(right - offset, len(text))
+            if start < end:
+                # Include the first retained character to distinguish mid-line cuts
+                # from cuts immediately following a line break.
+                first_line = len(text[:start + 1].splitlines()) if start else 1
+                yield page, offset + start, first_line, text[start:end]
+        offset += len(text) + len(PDF_PAGE_SEPARATOR)
+
+
 def chunk_document(
     document: ContextDocument,
     policy: ContextRetrievalPolicy,
+    *,
+    spans: Sequence[tuple[int, int]] | None = None,
 ) -> list[ContextChunk]:
     """Split a document into bounded chunks that overlap by whole lines.
 
@@ -369,11 +391,8 @@ def chunk_document(
     every chunk.
     """
     chunks: list[ContextChunk] = []
-    page_offset = 0
-    pages = document.pages
-    for page_number, page_text in enumerate(pages, start=1):
-        units = _line_units(page_text, page_offset, policy.chunk_max_chars)
-        page = page_number if document.kind == "pdf" else None
+    for page, offset, first_line, text in _page_sections(document, spans):
+        units = _line_units(text, offset, policy.chunk_max_chars)
         start = 0
         while start < len(units):
             end = start
@@ -396,38 +415,34 @@ def chunk_document(
                     text=document.text[start_char:end_char],
                     start_char=start_char,
                     end_char=end_char,
-                    start_line=first[0],
-                    end_line=last[0],
+                    start_line=first_line + first[0] - 1,
+                    end_line=first_line + last[0] - 1,
                     page=page,
                 )
             )
             if end >= len(units):
                 break
             start = max(start + 1, end - policy.chunk_overlap_lines)
-        page_offset += len(page_text) + len(PDF_PAGE_SEPARATOR)
     return chunks
 
 
-def _whole_chunks(document: ContextDocument) -> list[ContextChunk]:
-    """One chunk per PDF page, or one chunk for a whole text source."""
-    chunks: list[ContextChunk] = []
-    offset = 0
-    for page_number, page_text in enumerate(document.pages, start=1):
-        if page_text:
-            chunks.append(
-                ContextChunk(
-                    path=document.path,
-                    chunk_index=len(chunks),
-                    text=page_text,
-                    start_char=offset,
-                    end_char=offset + len(page_text),
-                    start_line=1,
-                    end_line=max(1, len(page_text.splitlines())),
-                    page=page_number if document.kind == "pdf" else None,
-                )
-            )
-        offset += len(page_text) + len(PDF_PAGE_SEPARATOR)
-    return chunks
+def _whole_chunks(
+    document: ContextDocument, spans: Sequence[tuple[int, int]] | None = None,
+) -> list[ContextChunk]:
+    """One chunk per contiguous allowed section of a source or PDF page."""
+    return [
+        ContextChunk(
+            path=document.path,
+            chunk_index=index,
+            text=text,
+            start_char=offset,
+            end_char=offset + len(text),
+            start_line=first_line,
+            end_line=first_line + len(text.splitlines()) - 1,
+            page=page,
+        )
+        for index, (page, offset, first_line, text) in enumerate(_page_sections(document, spans))
+    ]
 
 
 def _line_units(text: str, offset: int, max_chars: int) -> list[tuple[int, int, str]]:
@@ -529,20 +544,34 @@ def retrieve_context(
     error_trace: str = "",
     policy: ContextRetrievalPolicy,
     holdout_guard: _LeakScanner | None = None,
+    source_spans: Mapping[str, Sequence[tuple[int, int]]] | None = None,
+    source_max_chars: int | None = None,
+    role_max_chars: Mapping[str, int] | None = None,
 ) -> ContextRetrievalResult:
     """Select and render context within ``policy.budget_chars``.
 
     Documents are rendered in the given order; selected chunks of one source
     are rendered in reading order. The returned manifest records every
-    source's SHA-256 and every selected and omitted chunk span.
+    source's SHA-256 and every selected and omitted chunk span. For paths in
+    ``source_spans``, only the specified disjoint half-open ranges are eligible.
+    ``source_max_chars`` limits source characters per path and ``role_max_chars``
+    across all documents of a role. Both charge overlap each time it is selected,
+    even when the entire source is eligible.
     """
+    if source_max_chars is not None:
+        _require_int("source_max_chars", source_max_chars, minimum=0)
     docs = list(documents)
     excluded_held_out = [doc for doc in docs if is_held_out_path(doc.path)]
     eligible = [doc for doc in docs if not is_held_out_path(doc.path)]
     terms = query_terms(task, error_trace, limit=policy.max_query_terms)
-    total_chars = sum(len(redact_sensitive_text(doc.text)) for doc in eligible)
+    source_spans = source_spans or {}
+    whole = [
+        chunk for doc in eligible for chunk in _whole_chunks(doc, source_spans.get(doc.path))
+    ]
+    total_chars = sum(len(redact_sensitive_text(chunk.text)) for chunk in whole)
     all_chunks: dict[str, list[ContextChunk]] = {
-        doc.path: chunk_document(doc, policy) for doc in eligible
+        doc.path: chunk_document(doc, policy, spans=source_spans.get(doc.path))
+        for doc in eligible
     }
     guard_dropped: list[ContextChunk] = []
     if holdout_guard is not None:
@@ -555,23 +584,49 @@ def retrieve_context(
                     kept.append(chunk)
             all_chunks[path] = kept
 
+    role_remaining = dict(role_max_chars or {})
+    capped_roles = {
+        doc.path: doc.source_role for doc in eligible
+        if doc.source_role is not None and doc.source_role in role_remaining
+    }
     whole_fit = total_chars <= policy.budget_chars and not guard_dropped
+    if whole_fit and (source_max_chars is not None or capped_roles):
+        whole_by_source: Counter[str] = Counter()
+        whole_by_role: Counter[str] = Counter()
+        for chunk in whole:
+            whole_by_source[chunk.path] += len(chunk.text)
+            if chunk.path in capped_roles:
+                whole_by_role[capped_roles[chunk.path]] += len(chunk.text)
+        whole_fit = (
+            source_max_chars is None or max(whole_by_source.values(), default=0) <= source_max_chars
+        ) and all(chars <= role_remaining[role] for role, chars in whole_by_role.items())
     scored: list[ScoredChunk] = []
     if whole_fit:
-        selected = [chunk for doc in eligible for chunk in _whole_chunks(doc)]
+        selected = whole
         selection_policy = "all_sources_fit_budget_v1"
         omitted: list[ScoredChunk] = []
     else:
         candidates = [chunk for doc in eligible for chunk in all_chunks[doc.path]]
         scored = rank_chunks(candidates, terms, policy)
         remaining = policy.budget_chars
+        source_spent: Counter[str] = Counter()
         chosen: list[ScoredChunk] = []
         omitted = []
         for item in scored:
+            path = item.chunk.path
+            role = capped_roles.get(path)
+            chars = len(item.chunk.text)
             size = len(redact_sensitive_text(item.chunk.text))
-            if size <= remaining:
+            if (
+                size <= remaining
+                and (source_max_chars is None or source_spent[path] + chars <= source_max_chars)
+                and (role is None or chars <= role_remaining[role])
+            ):
                 chosen.append(item)
                 remaining -= size
+                source_spent[path] += chars
+                if role is not None:
+                    role_remaining[role] -= chars
             else:
                 omitted.append(item)
         doc_index = {doc.path: index for index, doc in enumerate(eligible)}
@@ -594,6 +649,7 @@ def retrieve_context(
         omitted=omitted,
         score_by_key=score_by_key,
         all_chunks=all_chunks,
+        source_spans=source_spans,
         terms=terms,
         error_trace=error_trace,
         policy=policy,
@@ -760,6 +816,7 @@ def _manifest(
     omitted: Sequence[ScoredChunk],
     score_by_key: Mapping[tuple[str, int], ScoredChunk],
     all_chunks: Mapping[str, Sequence[ContextChunk]],
+    source_spans: Mapping[str, Sequence[tuple[int, int]]],
     terms: Sequence[str],
     error_trace: str,
     policy: ContextRetrievalPolicy,
@@ -805,6 +862,12 @@ def _manifest(
                 ),
             }
         )
+        if doc.path in source_spans:
+            sources[-1]["eligible_spans"] = [
+                {"start_char": start, "end_char": end} for start, end in source_spans[doc.path]
+            ]
+            if not ranked:
+                sources[-1]["chunk_unit"] = "eligible_span_or_page"
     selected_chars = sum(len(redact_sensitive_text(chunk.text)) for chunk in selected)
     return {
         "schema": CONTEXT_RETRIEVAL_MANIFEST_SCHEMA,

@@ -259,6 +259,7 @@ def build_prompt_context_snapshot(
     visible_inspiration_count: int,
     holdout_guard_active: bool,
     score_scan_ran: bool,
+    final_truncated: bool = False,
 ) -> dict[str, object]:
     """Record every channel and program ID the final prompt includes.
 
@@ -280,6 +281,7 @@ def build_prompt_context_snapshot(
     programs: list[dict[str, object]] = []
     included: list[str] = []
     omitted: list[str] = []
+    unknown: set[str] = set()
     for candidate in candidates[:MAX_SNAPSHOT_PROGRAMS]:
         evidence = _program_evidence(
             candidate, channels, render_values, visible_inspiration_count
@@ -289,6 +291,9 @@ def build_prompt_context_snapshot(
             "inspiration_header",
             "program_id_listed",
         }
+        if final_truncated and is_included:
+            is_included = None
+            evidence = "unknown_after_final_truncation"
         program_id = candidate.program_id
         programs.append(
             {
@@ -301,17 +306,21 @@ def build_prompt_context_snapshot(
                 "evidence": evidence,
             }
         )
-        target = included if is_included else omitted
-        if program_id not in target:
-            target.append(program_id)
+        if is_included is not None:
+            target = included if is_included else omitted
+            if program_id not in target:
+                target.append(program_id)
+        else:
+            unknown.add(program_id)
     record: dict[str, object] = {
         "schema": PROMPT_CONTEXT_SNAPSHOT_SCHEMA,
         "channels": channels,
+        "channel_evidence_scope": "before_final_truncation" if final_truncated else "final_prompt",
         "programs": programs,
         "program_count": len(candidates),
         "programs_truncated": max(0, len(candidates) - MAX_SNAPSHOT_PROGRAMS),
         "included_program_ids": included,
-        "omitted_program_ids": [pid for pid in omitted if pid not in included],
+        "omitted_program_ids": [pid for pid in omitted if pid not in included and pid not in unknown],
         "holdout_guard": {
             "active": holdout_guard_active,
             "score_scan_policy": PROMPT_HOLDOUT_SCORE_SCAN_POLICY,

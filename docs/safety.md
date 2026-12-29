@@ -104,7 +104,10 @@ Every built prompt's metadata carries a `prompt_context_snapshot`
 (`rendered`, `empty`, `disabled_by_policy`, `omitted_by_packer`,
 `not_in_template`), character count and SHA-256, and every candidate program
 ID (parent, inspirations, semantic-delta children) with whether it reached the
-prompt. The rendered prompt text itself is unchanged.
+prompt. If the final prompt cap truncates the assembled text, channel counts,
+hashes and statuses describe the sections before that truncation; previously
+included program entries have unknown inclusion (`null`). The scope is recorded
+in `channel_evidence_scope`. The rendered prompt text itself is unchanged.
 
 ## Cancellation and recovery
 

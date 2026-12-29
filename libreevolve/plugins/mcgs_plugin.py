@@ -29,6 +29,9 @@ class MCGSPlugin(PluginBase):
         except KeyError:
             self.graph.add_node(node)
 
+    def on_seed_evaluated(self, program: Program, score: float) -> None:
+        self.on_evaluated(program, score)
+
     def on_evaluated(self, program: Program, score: float) -> float:
         if program.evaluation.get("is_valid") is not True or not 0 <= score <= 1:
             return score

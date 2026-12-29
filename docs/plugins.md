@@ -13,9 +13,10 @@ no-op by default, so a plugin overrides only what it needs.
 | Hook | When `evolve()` calls it | Return value |
 |---|---|---|
 | `on_run_start(run_dir)` | Once, before the seeds are evaluated | Ignored |
+| `on_seed_evaluated(program, score)` | After each valid seed is evaluated, before admission | Ignored |
 | `on_generation_start(gen, db)` | Before the first proposal of generation `gen` (0-based) | Ignored |
 | `on_prompt_build(parent, inspirations)` | While each mutation prompt is built | A `str` of extra prompt context; the default delegates to `build_extra_context()`, which returns `""` |
-| `on_candidate_evaluated(program, score)` | After each generated candidate is evaluated (not the seeds) | A finite number; the default delegates to `on_evaluated()`, which returns `score` unchanged |
+| `on_candidate_evaluated(program, score)` | After each generated candidate is evaluated, before admission | A finite number; the default delegates to `on_evaluated()`, which returns `score` unchanged |
 | `on_generation_end(gen, best)` | After the generation's last proposal and any migration | Ignored |
 | `on_run_end(best)` | On normal completion, including a budget stop | Ignored |
 
@@ -39,7 +40,8 @@ Rules enforced by `libreevolve/core/loop.py`:
   `invalid_plugin_score`; it does not abort the run. A hook that mutates the
   program's `fitness`, `evaluation` or `metrics` fails the run. The adjusted
   score feeds only the prompt-database reward (policy
-  `plugin_score_feeds_prompt_reward_only`), never admission.
+  `plugin_score_feeds_prompt_reward_only`), never admission. Seed observers
+  cannot change fitness, metrics or evaluation; their return values are ignored.
 - `evolve()` rejects a plugin list that is not a sequence, holds an object
   that is not a `PluginBase`, or holds the same instance twice.
 - A resumed run starts plugins fresh: `plugin_state` is listed in

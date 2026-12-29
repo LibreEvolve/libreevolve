@@ -1392,6 +1392,7 @@ class PromptSampler:
             visible_inspiration_count=len(visible_inspirations),
             holdout_guard_active=self.holdout_guard is not None,
             score_scan_ran=self.holdout_guard is not None,
+            final_truncated=metadata["truncated"],
         )
         metadata["prompt_sha256"] = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
         metadata["prompt_sha256_scope"] = "rendered_prompt"

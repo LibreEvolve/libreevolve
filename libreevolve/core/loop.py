@@ -902,6 +902,19 @@ def evolve(
                 **seed_validation.to_record(),
             }
             _annotate_metric_policy(program, problem)
+            if active_plugins and _evaluation_is_valid(program):
+                phase = "seed_evaluation:plugin_on_seed_evaluated"
+                for index, plugin in enumerate(active_plugins):
+                    fitness_before = program.fitness
+                    evaluation_before = copy.deepcopy(program.evaluation)
+                    metrics_before = copy.deepcopy(program.metrics)
+                    plugin.on_seed_evaluated(program, program.fitness)
+                    if (program.fitness != fitness_before
+                            or program.evaluation != evaluation_before
+                            or program.metrics != metrics_before):
+                        raise RuntimeError(
+                            f"plugin {index} on_seed_evaluated changed the evaluator result"
+                        )
             if strict_rejects_seed(config.initial_program_validity_policy, seed_validation):
                 # Strict: a rejected seed never enters the archive (#309).
                 admission = strict_seed_rejection_event(program.id, seed_validation.code.value)

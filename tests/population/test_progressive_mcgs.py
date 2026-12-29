@@ -1,4 +1,5 @@
 import math
+import json
 
 import pytest
 
@@ -6,8 +7,10 @@ from libreevolve.core.config import Config
 from libreevolve.core.loop import evolve, _metric_diverse_inspiration_record
 from libreevolve.core.prompt import DEFAULT_TEMPLATE, PromptSampler
 from libreevolve.core.prompt_context_snapshot import SnapshotProgram, build_prompt_context_snapshot
+from libreevolve.core.proposal_lineage import _inspiration_refs
 from libreevolve.llm.ensemble import LLMEnsemble
 from libreevolve.plugins.mcgs_plugin import MCGSPlugin
+from libreevolve.plugins.base import PluginBase
 from libreevolve.population.mcgs import Edge, MCGSGraph, entropy_exploration
 from libreevolve.population.program import Program
 from libreevolve.problems.loader import Problem
@@ -194,9 +197,12 @@ def test_mcgs_plugin_observes_real_loop_without_steering_it(tmp_path, monkeypatc
         Edge(best.parent_id, best.id, "expansion"),
         Edge(inspiration, best.id, "reference", "inspiration_selection.metric_diversity.visible_program_ids"),
     )
-    assert graph.stats(best.parent_id).visits == graph.stats(best.id).visits == 1
+    assert graph.stats(best.parent_id).visits == 2
+    assert graph.stats(best.parent_id).mean_reward == pytest.approx(0.5)
+    assert graph.stats(best.id).visits == 1
     assert graph.stats(best.id).mean_reward == best.fitness
-    assert graph.stats(inspiration).visits == 0
+    assert graph.stats(inspiration).visits == 1
+    assert graph.stats(inspiration).mean_reward == pytest.approx(0.2)
     assert graph.select_child(inspiration, 0, 1) is None
     assert graph.select_child(best.parent_id, 0, 1) == best.id
 
@@ -204,6 +210,80 @@ def test_mcgs_plugin_observes_real_loop_without_steering_it(tmp_path, monkeypatc
     assert plugin.graph.edges == ()
     with pytest.raises(KeyError):
         plugin.graph.stats(best.id)
+
+
+def test_mcgs_observes_seed_without_children(tmp_path):
+    class ExistingPlugin(PluginBase):
+        calls = 0
+        def on_candidate_evaluated(self, program, score):
+            self.calls += 1
+            return score * 0.5
+
+    validator = tmp_path / "validate.py"
+    validator.write_text("def evaluate(code):\n    return {'score': 0.2, 'is_valid': True}\n")
+    problem = Problem(name="seed", task_description="Improve x.", problem_dir=tmp_path,
+                      metrics=[{"name": "score", "primary": True, "bounds": [0.0, 1.0]}],
+                      primary_metric="score", primary_bounds=(0.0, 1.0),
+                      validate_path=validator, initial_programs=["x=1\n"])
+    plugin = MCGSPlugin()
+    existing = ExistingPlugin()
+    best = evolve(problem, Config(max_generations=0, log_dir=str(tmp_path / "runs"),
+                                  problem_name="seed"), plugins=[existing, plugin])
+    assert plugin.graph.stats(best.id).visits == 1
+    assert plugin.graph.stats(best.id).mean_reward == pytest.approx(0.2)
+    assert existing.calls == 0
+    assert best.fitness == pytest.approx(0.2)
+
+
+def test_final_truncation_snapshot_and_lineage_fail_closed():
+    inspiration = Program(id="inspiration", code="x=2", fitness=0.3)
+    snapshot = build_prompt_context_snapshot(
+        template_fields={"inspirations"}, channel_names={"inspirations"},
+        render_values={"inspirations": "--- Inspiration 1 (fitness: 0.3)\nx=2"},
+        candidates=[SnapshotProgram.from_program(inspiration, "inspiration", 0)],
+        visible_inspiration_count=1, holdout_guard_active=False, score_scan_ran=False,
+        final_truncated=True,
+    )
+    assert snapshot["programs"][0]["included"] is None
+    assert snapshot["included_program_ids"] == snapshot["omitted_program_ids"] == []
+    assert snapshot["channel_evidence_scope"] == "before_final_truncation"
+    selection = {"selected_program_ids": ["inspiration"]}
+    assert _inspiration_refs(selection, {"truncated": True, "prompt_context_snapshot": snapshot})[0].prompt_visible is None
+    # Old snapshots can still claim inclusion after the final cap.
+    snapshot["programs"][0]["included"] = True
+    assert _inspiration_refs(selection, {"truncated": True, "prompt_context_snapshot": snapshot})[0].prompt_visible is None
+
+
+@pytest.mark.parametrize("with_plugin", [False, True])
+def test_real_final_truncation_persists_consistent_provenance(tmp_path, monkeypatch, with_plugin):
+    class OfflineBackend:
+        name = "offline"
+        def generate(self, prompt, **kwargs):
+            return "<<<SEARCH\nx=1\n===\nx=2\n>>>REPLACE"
+
+    monkeypatch.setattr("libreevolve.core.loop.build_llm", lambda *a, **k: LLMEnsemble([OfflineBackend()]))
+    validator = tmp_path / "validate.py"
+    validator.write_text("def evaluate(code):\n    return {'score': 0.8 if 'x=2' in code else 0.2, 'is_valid': True}\n")
+    problem = Problem(name="truncated", task_description="Improve x.", problem_dir=tmp_path,
+                      metrics=[{"name": "score", "primary": True, "bounds": [0.0, 1.0]}],
+                      primary_metric="score", primary_bounds=(0.0, 1.0), validate_path=validator,
+                      initial_programs=["x=1\n", "x=1\ny=3\n"])
+    config = Config(max_generations=1, seed=11, n_islands=2, num_inspirations=1,
+                    mutation_mode="diff", prompt_max_chars=300, log_dir=str(tmp_path / "runs"),
+                    problem_name="truncated")
+    plugin = MCGSPlugin()
+    best = evolve(problem, config, plugins=[plugin] if with_plugin else [])
+    rows = [json.loads(line) for line in (tmp_path / "runs" / "truncated" / "history.jsonl").read_text().splitlines()]
+    row = next(row for row in rows if row["id"] == best.id)
+    metadata = row["metadata"]
+    diagnostics = metadata["prompt_diagnostics"]
+    assert diagnostics["truncated"] is True
+    assert diagnostics["prompt_context_snapshot"]["channel_evidence_scope"] == "before_final_truncation"
+    assert metadata["inspiration_selection"]["metric_diversity"]["visible_program_ids"] == []
+    refs = metadata["proposal_lineage"]["inspirations"]
+    assert refs and all(ref["prompt_visible"] is not True for ref in refs)
+    if with_plugin:
+        assert not [edge for edge in plugin.graph.incoming(best.id) if edge.kind == "reference"]
 
 
 def test_mcgs_plugin_credits_only_lineage_and_visible_references_are_not_rewards():

@@ -324,7 +324,8 @@ offline tests and the "Available today" lists are updated.
   It is not connected to mutation execution or archive sampling.
   The optional `MCGSPlugin` observer runs before archive admission. Pass an
   instance from `plugins/mcgs_plugin.py` to `evolve(plugins=[...])` in Python
-  to inspect its per-run, in-memory `graph`. For valid evaluations with hook
+  to inspect its per-run, in-memory `graph`. Seed evaluations are observed
+  before admission too, without changing their scores. For valid evaluations with hook
   scores in [0, 1], it credits the program's lineage and records prompt-visible
   inspirations evidenced by the bounded prompt snapshot as reference edges.
   Inspirations beyond the snapshot limit are not credited; if the final prompt

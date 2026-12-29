@@ -43,6 +43,15 @@ def _is_provider_cancellation(exc: BaseException) -> bool:
     )
 
 
+def _valid_reviewer_identity(identity: object) -> bool:
+    return (
+        isinstance(identity, str)
+        and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", identity) is not None
+        and not contains_provider_credential(identity)
+        and redact_sensitive_text(identity) == identity
+    )
+
+
 @dataclass(frozen=True)
 class Reviewer:
     identity: str
@@ -61,6 +70,53 @@ class ReviewResult:
     proposal: str
     selected_reviewers: tuple[str, ...]
     outcomes: tuple[ReviewerOutcome, ...]
+
+
+def _log_review_improvement(
+    original: str,
+    result: ReviewResult,
+    *,
+    original_score: float | None = None,
+    selected_score: float | None = None,
+) -> None:
+    """Log sanitized reviewer outcomes and any attributable score change."""
+    if not isinstance(original, str) or not isinstance(result, ReviewResult):
+        raise ValueError("original and review result are required")
+    if (original_score is None) != (selected_score is None):
+        raise ValueError("scores must be provided as a pair")
+    if original_score is not None and any(
+        isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score)
+        for score in (original_score, selected_score)
+    ):
+        raise ValueError("scores must be finite numbers")
+
+    identities: set[str] = set()
+    for outcome in result.outcomes:
+        if (not isinstance(outcome, ReviewerOutcome)
+                or not _valid_reviewer_identity(outcome.identity)
+                or outcome.status not in ("accepted", "rejected", "error")
+                or outcome.identity in identities):
+            raise ValueError("invalid or duplicate reviewer")
+        identities.add(outcome.identity)
+    if (not isinstance(result.selected_reviewers, tuple)
+            or any(not _valid_reviewer_identity(identity) or identity not in identities
+                   for identity in result.selected_reviewers)
+            or len(set(result.selected_reviewers)) != len(result.selected_reviewers)):
+        raise ValueError("invalid selected reviewers")
+
+    selected = set(result.selected_reviewers)
+    has_change = isinstance(result.proposal, str) and result.proposal != original
+    delta = (selected_score - original_score
+             if original_score is not None and has_change else None)
+    for outcome in result.outcomes:
+        attributed_delta = delta if outcome.identity in selected else None
+        logger.info(
+            "critique improvement reviewer=%s status=%s selected=%s improvement_delta=%s",
+            outcome.identity,
+            outcome.status,
+            str(outcome.identity in selected).lower(),
+            "None" if attributed_delta is None else f"{attributed_delta:.6f}",
+        )
 
 
 async def review_proposal(
@@ -87,10 +143,7 @@ async def review_proposal(
         raise ValueError("unknown policy")
     identities: set[str] = set()
     for reviewer in reviewers:
-        if (not isinstance(reviewer, Reviewer) or not isinstance(reviewer.identity, str)
-                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", reviewer.identity)
-                or contains_provider_credential(reviewer.identity)
-                or redact_sensitive_text(reviewer.identity) != reviewer.identity
+        if (not isinstance(reviewer, Reviewer) or not _valid_reviewer_identity(reviewer.identity)
                 or not callable(reviewer.callback) or reviewer.identity in identities):
             raise ValueError("invalid or duplicate reviewer")
         identities.add(reviewer.identity)

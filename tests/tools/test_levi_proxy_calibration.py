@@ -165,3 +165,74 @@ def test_fractional_threshold_above_one_is_rejected():
 def test_tiny_negative_cost_is_rejected():
     with pytest.raises(ValueError, match="cost"):
         compare_configurations([ModelConfiguration("negative", -Fraction(1, 10**400), 1)])
+
+
+def test_kendall_tau_b_agreement_reversal_and_direction_reversal():
+    full = scores([1, 2, 3, 4])
+    assert evaluate_proxy(scores([1, 2, 3, 4]), full, k=2, threshold=0).kendall_tau_b == 1
+    assert evaluate_proxy(scores([4, 3, 2, 1]), full, k=2, threshold=0).kendall_tau_b == -1
+    result = evaluate_proxy(scores([4, 3, 2, 1]), full, k=2, threshold=0,
+                            proxy_direction="minimize")
+    assert result.kendall_tau_b == 1
+
+
+def test_kendall_tau_b_counts_one_sided_and_joint_ties():
+    one_sided = evaluate_proxy(scores([1, 1, 3]), scores([1, 2, 3]),
+                               k=1, threshold=0)
+    assert one_sided.kendall_tau_b == pytest.approx(math.sqrt(2 / 3))
+
+    # One pair is tied on both sides; the other two pairs are concordant.
+    joint = evaluate_proxy(scores([1, 1, 2]), scores([1, 1, 3]),
+                           k=1, threshold=0)
+    assert joint.kendall_tau_b == 1
+
+    # A proxy tie and a different full tie leave one concordant pair.
+    mixed = evaluate_proxy(scores([1, 1, 2]), scores([1, 2, 2]),
+                           k=1, threshold=0)
+    assert mixed.kendall_tau_b == 0.5
+
+
+def test_kendall_tau_b_is_undefined_without_variation_or_pairs():
+    assert evaluate_proxy(scores([1]), scores([2]), k=1, threshold=0).kendall_tau_b is None
+    assert evaluate_proxy(scores([1, 1]), scores([1, 2]), k=1,
+                          threshold=0).kendall_tau_b is None
+    assert evaluate_proxy(scores([1, 2]), scores([2, 2]), k=1,
+                          threshold=0).kendall_tau_b is None
+
+
+def test_kendall_tau_b_preserves_exact_large_and_fractional_ordering():
+    low = 2**53
+    assert evaluate_proxy(scores([low, low + 1]), scores([1, 2]),
+                          k=1, threshold=0).kendall_tau_b == 1
+    high = 1 + Fraction(1, 2**54)
+    assert evaluate_proxy(scores([Fraction(1), high]), scores([1, 2]),
+                          k=1, threshold=0).kendall_tau_b == 1
+
+
+def test_kendall_avoids_quadratic_score_comparisons(monkeypatch):
+    comparisons = 0
+
+    class CountedScore(int):
+        def __lt__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__lt__(other)
+
+        def __gt__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__gt__(other)
+
+    # Instrument scores after validation, which normalizes integers to plain int.
+    observations = proxy_calibration._observations
+
+    def counted(items):
+        return {key: CountedScore(value) for key, value in observations(items).items()}
+
+    monkeypatch.setattr(proxy_calibration, "_observations", counted)
+    n = 512
+    # Swapping the halves inverts exactly half the sample against the other half.
+    full = [(i + n // 2) % n for i in range(n)]
+    result = evaluate_proxy(scores(range(n)), scores(full), k=1, threshold=0)
+    assert result.kendall_tau_b == pytest.approx(-1 / (n - 1))
+    assert comparisons < 10 * n * n.bit_length()

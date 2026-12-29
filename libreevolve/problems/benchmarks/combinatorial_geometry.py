@@ -221,6 +221,43 @@ def _fraction_to_json(value: Fraction | None) -> int | str | None:
     return value.numerator if value.denominator == 1 else str(value)
 
 
+def _sqrt_fraction_approx(value: Fraction) -> float | None:
+    """Return a finite float approximation of ``sqrt(value)`` when possible."""
+    if value < 0:
+        return None
+    if value == 0:
+        return 0.0
+
+    try:
+        ordinary = math.sqrt(float(value))
+    except OverflowError:
+        ordinary = 0.0
+    if ordinary > 0.0 and math.isfinite(ordinary):
+        return ordinary
+
+    numerator, denominator = value.numerator, value.denominator
+    exponent = numerator.bit_length() - denominator.bit_length()
+    if exponent >= 0:
+        if numerator < denominator << exponent:
+            exponent -= 1
+    elif numerator << -exponent < denominator:
+        exponent -= 1
+
+    even_exponent = exponent - exponent % 2
+    if even_exponent >= 0:
+        mantissa = numerator / (denominator << even_exponent)
+    else:
+        mantissa = (numerator << -even_exponent) / denominator
+
+    try:
+        approximation = math.ldexp(math.sqrt(mantissa), even_exponent // 2)
+    except OverflowError:
+        return None
+    if not math.isfinite(approximation) or approximation == 0.0:
+        return None
+    return approximation
+
+
 # --- exact parsing ----------------------------------------------------------
 
 
@@ -642,7 +679,7 @@ def verify_polygon_separation(
             domain="convex_polygon",
             value_name=value_name,
             exact_value=exact,
-            approx_value=math.sqrt(float(exact)) if exact is not None else None,
+            approx_value=_sqrt_fraction_approx(exact) if exact is not None else None,
             witness=witness,
             claimed_bound=state["claim"],
             issues=tuple(issues),

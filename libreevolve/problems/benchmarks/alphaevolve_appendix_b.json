@@ -200,12 +200,12 @@
     },
     {
       "family_id": "max_min_distance_ratio",
-      "local_status": "planned",
+      "local_status": "verifier_only",
       "rows": [
         {
           "direction": "minimize",
           "local_benchmark": null,
-          "local_verifier": null,
+          "local_verifier": "libreevolve.problems.benchmarks.combinatorial_geometry:verify_distance_ratio",
           "parameters": {
             "dimension": 2,
             "n": 16
@@ -224,7 +224,7 @@
         {
           "direction": "minimize",
           "local_benchmark": null,
-          "local_verifier": null,
+          "local_verifier": "libreevolve.problems.benchmarks.combinatorial_geometry:verify_distance_ratio",
           "parameters": {
             "dimension": 3,
             "n": 14

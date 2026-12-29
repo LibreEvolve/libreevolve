@@ -7,13 +7,21 @@ The target table currently has 17 rows, not the 19 requested by the issue.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Literal
 
 from .appendix_b_registry import AppendixBRow, load_appendix_b_registry
-from .combinatorial_geometry import verify_heilbronn
+from .combinatorial_geometry import verify_distance_ratio, verify_heilbronn
 from .geometry_validators import verify_circle_packing, verify_kissing_configuration
+
+
+@dataclass(frozen=True)
+class DistanceRatioWitness:
+    """B.8 coordinates only; the registry fixes count and dimension."""
+
+    points: Iterable[Iterable[int | float | Fraction | str]]
 
 
 @dataclass(frozen=True)
@@ -53,6 +61,8 @@ class Coverage:
 # Pin the row identity as well as its parameters: a changed registry must not
 # silently dispatch a different problem to an existing checker.
 _BINDINGS = {
+    "b8_n16_d2_ratio_sq": ("max_min_distance_ratio", (("dimension", 2), ("n", 16)), "distance_ratio"),
+    "b8_n14_d3_ratio_sq": ("max_min_distance_ratio", (("dimension", 3), ("n", 14)), "distance_ratio"),
     "b9_n11_min_area": ("heilbronn_triangle", (("n", 11),), "heilbronn"),
     "b10_n13_min_area": ("heilbronn_convex", (("n", 13),), "heilbronn"),
     "b10_n14_min_area": ("heilbronn_convex", (("n", 14),), "heilbronn"),
@@ -103,7 +113,10 @@ def verify_witness(row_id: str, witness: object = None) -> WitnessResult:
         return WitnessResult(row_id, "pending_evidence", None, ("construction required",))
     params = dict(row.parameters)
     try:
-        if kind == "heilbronn" and isinstance(witness, HeilbronnWitness):
+        if kind == "distance_ratio" and isinstance(witness, DistanceRatioWitness):
+            checked = verify_distance_ratio(witness.points, params["dimension"], n=params["n"])
+            value = checked.exact_value
+        elif kind == "heilbronn" and isinstance(witness, HeilbronnWitness):
             domain = "triangle" if row.family_id == "heilbronn_triangle" else "convex_hull"
             checked = verify_heilbronn(witness.points, domain, n=params["n"])
             value = checked.exact_value

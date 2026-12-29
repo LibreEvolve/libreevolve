@@ -44,8 +44,8 @@ def test_status_counts(audit: dict[str, Any]) -> None:
     report = suite.check_audit(audit, REPO_ROOT)
     assert report.status_counts == {
         "bundled_verified": 1,
-        "verifier_only": 7,
-        "contract_only": 53,
+        "verifier_only": 8,
+        "contract_only": 52,
         "not_attempted": 6,
     }
     assert sum(report.status_counts.values()) == 67
@@ -58,7 +58,7 @@ def test_only_tested_verifiers_back_verified_statuses(audit: dict[str, Any]) -> 
         if p["libreevolve"]["status"] in ("bundled_verified", "verifier_only")
     }
     assert set(linked) == {
-        "ae-math-08", "ae-math-13", "ae-math-34", "ae-math-35",
+        "ae-math-01", "ae-math-08", "ae-math-13", "ae-math-34", "ae-math-35",
         "ae-math-36", "ae-math-44", "ae-math-48", "ae-math-49",
     }
     assert linked["ae-math-13"]["benchmark"] is None
@@ -71,6 +71,22 @@ def test_only_tested_verifiers_back_verified_statuses(audit: dict[str, Any]) -> 
     assert linked["ae-math-36"]["benchmark"] == "circle_packing"
     for le in linked.values():
         assert le["verifiers"] and le["tests"]
+
+
+def test_nikodym_verifier_is_linked_and_smoked(
+    audit: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from libreevolve.problems.benchmarks import nikodym_verifier
+
+    entry = _problem(audit, "ae-math-01")["libreevolve"]
+    verifier = "libreevolve/problems/benchmarks/nikodym_verifier.py::verify_nikodym"
+    assert entry["status"] == "verifier_only"
+    assert entry["verifiers"] == [verifier]
+    assert "tests/benchmarks/test_nikodym_verifier.py::test_punctured_plane_is_nikodym" in entry["tests"]
+    assert suite.run_smoke_checks(audit)[verifier]
+    invalid = nikodym_verifier.verify_nikodym([], 3, 3)
+    monkeypatch.setattr(nikodym_verifier, "verify_nikodym", lambda *args, **kwargs: invalid)
+    assert not suite.run_smoke_checks(audit)[verifier]
 
 
 def test_shape_packing_links_exact_hexagon_verifier(audit: dict[str, Any]) -> None:

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from libreevolve.core.config import Config
 from libreevolve.llm.backend_registry import build_registry_backends
 from libreevolve.llm.ensemble import LLMEnsemble, build_llm
 from tests.llm.provider_fakes import FAKE_PROVIDER_KEY, offline_providers  # noqa: F401
@@ -36,6 +37,37 @@ def _ensemble(**kwargs) -> LLMEnsemble:
         fallback=False,
         **kwargs,
     )
+
+
+@pytest.mark.parametrize(("strategy", "strong_calls"), [
+    ("ucb1", 9),
+    ("sliding_ucb", 9),
+    ("lane_schedule", 2),
+])
+def test_build_llm_routes_fast_and_strong_backends_from_config(
+    offline_providers, strategy: str, strong_calls: int
+) -> None:
+    config = Config(
+        backends=[
+            {"type": "anthropic", "model": "claude-fake", "role": "strong"},
+            {"type": "openai", "model": "gpt-4.1", "role": "fast"},
+        ],
+        ensemble_strategy=strategy,
+        ensemble_explore_coeff=0.0,
+        max_llm_calls=10,
+        max_llm_provider_attempts=10,
+    )
+    ensemble = build_llm(config)
+
+    # After trying both backends, greedy UCB keeps choosing the rewarded one.
+    # The lane scheduler must still reserve 80% of calls for the fast backend.
+    for _ in range(10):
+        _, idx = ensemble.generate("improve f()", role="mutation")
+        ensemble.record_reward(idx, 0.25 if idx == 0 else 0.0, ensemble.last_call["id"])
+
+    assert ensemble.last_call["scheduler_policy"]["strategy"] == strategy
+    assert len(offline_providers.requests["anthropic"]) == strong_calls
+    assert len(offline_providers.requests["openai"]) == 10 - strong_calls
 
 
 def test_mixed_provider_ensemble_routes_roles_and_learns_from_rewards(offline_providers):

@@ -68,12 +68,16 @@
         }
       },
       "libreevolve": {
-        "status": "contract_only",
+        "status": "verifier_only",
         "problem_dir": null,
         "benchmark": null,
-        "verifiers": [],
-        "tests": [],
-        "scope": "Contract recorded from the source only; no LibreEvolve code checks candidates."
+        "verifiers": [
+          "libreevolve/problems/benchmarks/nikodym_verifier.py::verify_nikodym"
+        ],
+        "tests": [
+          "tests/benchmarks/test_nikodym_verifier.py::test_punctured_plane_is_nikodym"
+        ],
+        "scope": "Checks supplied Nikodym sets over small prime fields within enumeration limits. It does not check Kakeya sets, handle extension fields or certify optimality."
       },
       "notes": "Generalizer mode. Only lower-order-term gains for Kakeya in d=3,4,5; Nikodym improvement came after humans simplified AlphaEvolve's construction."
     },

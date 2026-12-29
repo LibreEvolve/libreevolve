@@ -233,17 +233,23 @@ def _best_row(history: Iterable[Mapping[str, object]], best_program_id: str) -> 
 
 
 def _require_valid(row: Mapping, evaluation: Mapping, program_id: str) -> None:
-    if evaluation.get("is_valid") is not True or row.get("is_valid", True) is False:
+    if evaluation.get("is_valid") is not True or (
+        "is_valid" in row and row.get("is_valid") is not True
+    ):
         raise ValidatorBoundaryBindingError(
             "best_invalid", f"best program {program_id!r} was not valid"
         )
     fitness = row.get("fitness")
-    if (
-        isinstance(fitness, bool)
-        or not isinstance(fitness, (int, float))
-        or not math.isfinite(float(fitness))
-        or float(fitness) < VALID_THRESHOLD
-    ):
+    try:
+        finite_fitness = (
+            not isinstance(fitness, bool)
+            and isinstance(fitness, (int, float))
+            and math.isfinite(float(fitness))
+            and float(fitness) >= VALID_THRESHOLD
+        )
+    except (OverflowError, ValueError):
+        finite_fitness = False
+    if not finite_fitness:
         raise ValidatorBoundaryBindingError(
             "best_invalid",
             f"best program {program_id!r} has no finite fitness at or above {VALID_THRESHOLD}",
@@ -256,7 +262,8 @@ def _require_admitted(row: Mapping, program_id: str) -> None:
     if admission is None:
         return  # seeds record admission in archive_events.jsonl only
     if not isinstance(admission, Mapping) or (
-        admission.get("evaluation_is_valid") is False or admission.get("admitted") is not True
+        ("evaluation_is_valid" in admission and admission.get("evaluation_is_valid") is not True)
+        or admission.get("admitted") is not True
     ):
         raise ValidatorBoundaryBindingError(
             "best_diagnostic_retained",
@@ -290,8 +297,18 @@ def _require_stages(evaluation: Mapping, metadata: Mapping, program_id: str) -> 
     if isinstance(cascade, Mapping):
         planned = cascade.get("configured_stages_planned")
         ran = cascade.get("configured_stages_run")
+        counts_supplied = "configured_stages_planned" in cascade or "configured_stages_run" in cascade
+        counts_valid = (
+            isinstance(planned, int)
+            and not isinstance(planned, bool)
+            and planned >= 0
+            and isinstance(ran, int)
+            and not isinstance(ran, bool)
+            and ran >= 0
+            and ran <= planned
+        )
         if cascade.get("category") != "passed" or (
-            isinstance(planned, int) and isinstance(ran, int) and ran < planned
+            counts_supplied and (not counts_valid or ran != planned)
         ):
             raise ValidatorBoundaryBindingError(
                 "best_stage_not_run",

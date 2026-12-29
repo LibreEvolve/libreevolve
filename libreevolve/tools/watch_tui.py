@@ -12,7 +12,9 @@ import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from libreevolve.core.budget import RunBudget, apply_controller_budget_event
 
 
 class SnapshotError(ValueError):
@@ -57,6 +59,7 @@ def _number(value: object) -> bool:
 
 # Older call records identify the backend by name alone.
 _BackendKey = tuple[int, str] | str
+_CONTROLLER_BUDGET_EVENTS = "controller_budget_events.jsonl"
 
 
 @dataclass
@@ -72,10 +75,16 @@ class _Stream:
     backends: dict[_BackendKey, int] = field(default_factory=dict)
     tokens_reported: int | None = None
     calls_without_tokens: int = 0
+    budget: RunBudget | None = None
 
 
 @dataclass
 class WatchSnapshot:
+    """Budget counters from controller events cover only the current segment.
+
+    Limits are omitted for those counters because a resumed run may have
+    consumed budget before the current journal began.
+    """
     history_count: int
     valid_count: int
     island_best: dict[int, float]
@@ -85,6 +94,7 @@ class WatchSnapshot:
     consumed: dict[str, int | float]
     limits: dict[str, int | float]
     stream_status: dict[str, str]
+    budget_source: Literal["manifest", "controller events"] | None = None
 
 
 class WatchReader:
@@ -93,7 +103,8 @@ class WatchReader:
     def __init__(self, run_dir: str | Path):
         self.run_dir = Path(run_dir)
         self._streams = {name: _Stream() for name in
-                         ("history.jsonl", "llm_calls.jsonl", "archive_events.jsonl")}
+                         ("history.jsonl", "llm_calls.jsonl", "archive_events.jsonl",
+                          _CONTROLLER_BUDGET_EVENTS)}
 
     def snapshot(self) -> WatchSnapshot:
         # Publish offsets and aggregates only after the entire refresh succeeds.
@@ -108,16 +119,34 @@ class WatchReader:
             status["manifest.json"] = "missing"
         except OSError as exc:
             raise SnapshotError("Cannot read manifest.json") from exc
-        for name in streams:
-            streams[name], status[name] = self._read_stream(name, streams[name])
         runtime = manifest.get("runtime")
         runtime = runtime if isinstance(runtime, dict) else {}
+        consumed = runtime.get("consumed")
+        budget_source: Literal["manifest", "controller events"] | None = None
+        if isinstance(consumed, dict):
+            budget_source = "manifest"
+        else:
+            consumed = {}
+        for name in streams:
+            if name == _CONTROLLER_BUDGET_EVENTS and budget_source == "manifest":
+                continue
+            streams[name], status[name] = self._read_stream(name, streams[name])
+        journal = streams[_CONTROLLER_BUDGET_EVENTS]
+        if budget_source is None and journal.budget is not None:
+            try:
+                consumed = journal.budget.consumed_counters()
+            except (ValueError, OverflowError) as exc:
+                raise SnapshotError(
+                    f"Malformed {_CONTROLLER_BUDGET_EVENTS} through line {journal.lines}: "
+                    "invalid budget counters"
+                ) from exc
+            budget_source = "controller events"
         config = manifest.get("config")
         config = config if isinstance(config, dict) else {}
         limits = runtime.get("limits")
         limits = limits if isinstance(limits, dict) else config
-        consumed = runtime.get("consumed")
-        consumed = consumed if isinstance(consumed, dict) else {}
+        if budget_source == "controller events":
+            limits = {}
         history, calls, archive = (streams[name] for name in
                                    ("history.jsonl", "llm_calls.jsonl", "archive_events.jsonl"))
         result = WatchSnapshot(history.history_count, history.valid_count,
@@ -125,7 +154,7 @@ class WatchReader:
                                calls.tokens_reported, calls.calls_without_tokens,
                                {k: v for k, v in consumed.items() if isinstance(k, str) and _number(v)},
                                {k: v for k, v in limits.items() if isinstance(k, str) and k.startswith("max_") and _number(v)},
-                               status)
+                               status, budget_source)
         self._streams = streams
         return result
 
@@ -172,6 +201,27 @@ class WatchReader:
                     and (not isinstance(score, float) or math.isfinite(score))):
                 if island not in state.island_best or score > state.island_best[island]:
                     state.island_best[island] = score
+        elif name == _CONTROLLER_BUDGET_EVENTS:
+            if state.budget is None:
+                # Replay only needs counters. Limits come from the manifest.
+                state.budget = RunBudget(
+                    max_generations=0,
+                    max_evaluations=None,
+                    max_evaluator_seconds=None,
+                    max_runtime_seconds=None,
+                    started_at=0.0,
+                    started_at_utc="1970-01-01T00:00:00Z",
+                )
+            try:
+                event = apply_controller_budget_event(state.budget, row)
+            except (ValueError, OverflowError) as exc:
+                raise SnapshotError(
+                    f"Malformed {name} line {state.lines + 1}: invalid controller budget event"
+                ) from exc
+            if event["sequence"] != state.lines:
+                raise SnapshotError(
+                    f"Malformed {name} line {state.lines + 1}: expected sequence {state.lines}"
+                )
         elif row.get("record_type", "call") == "call":
             backend = row.get("backend_name")
             backend = backend if isinstance(backend, str) and backend else "unknown"
@@ -219,12 +269,19 @@ def render_snapshot(snapshot: WatchSnapshot) -> str:
         lines.append("  ...")
     tokens = "unknown" if snapshot.tokens_reported is None else _safe(snapshot.tokens_reported)
     lines.append(f"Reported tokens: {tokens}; calls with unknown tokens: {snapshot.calls_without_tokens}")
-    lines.append("Budget consumed (recorded):")
+    controller_events = snapshot.budget_source == "controller events"
+    source = "controller events; current segment only" if controller_events else "recorded"
+    lines.append(f"Budget consumed ({source}):")
     if not snapshot.consumed:
         lines.append("  unknown")
     for key, value in sorted(snapshot.consumed.items())[:20]:
         limit_key = "max_generations" if key == "generations_completed" else "max_" + key
         maximum = snapshot.limits.get(limit_key)
-        lines.append(f"  {_safe(key)}: {_safe(value)} / {_safe(maximum) if maximum is not None else 'unknown'}")
+        if controller_events:
+            lines.append(f"  {_safe(key)}: {_safe(value)}")
+        else:
+            lines.append(f"  {_safe(key)}: {_safe(value)} / {_safe(maximum) if maximum is not None else 'unknown'}")
+    if controller_events:
+        lines.append("  runtime_seconds: unknown")
     lines.append("Streams: " + ", ".join(f"{_safe(k)}={_safe(v)}" for k, v in snapshot.stream_status.items()))
     return "\n".join(lines)

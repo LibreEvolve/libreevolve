@@ -42,6 +42,7 @@ from libreevolve.population.candidate_status import (
     INVALID_PROGRAM_RETENTION_VALUES,
     SAMPLING_ELIGIBILITY_SCOPES,
 )
+from libreevolve.population.descriptors import AST_STRUCTURAL_AXES, DEFAULT_DESCRIPTOR_AXES
 from libreevolve.population.pareto import (
     ARCHIVE_REPLACEMENT_POLICIES,
     validate_pareto_epsilon,
@@ -205,8 +206,9 @@ class Config:
     migration_stagnation_generations: int = 0
     map_elites_bins:        int   = 10
     map_elites_complexity_max_chars: int = 100_000
+    map_elites_descriptor_mode: str = field(default="default", kw_only=True)
     map_elites_descriptor_axes: list[str] = field(
-        default_factory=lambda: ["performance", "complexity", "diversity"]
+        default_factory=lambda: list(DEFAULT_DESCRIPTOR_AXES)
     )
     elite_archive_size:     int   = 50
     # MAP-Elites cell replacement: "scalar" (selection key), "pareto_front"
@@ -447,9 +449,23 @@ class Config:
             self.map_elites_complexity_max_chars,
             minimum=1,
         )
-        self.map_elites_descriptor_axes = _validate_map_elites_descriptor_axes(
-            self.map_elites_descriptor_axes
+        _require_string("map_elites_descriptor_mode", self.map_elites_descriptor_mode)
+        _require_enum(
+            "map_elites_descriptor_mode", self.map_elites_descriptor_mode,
+            {"default", "ast_structural"},
         )
+        if self.map_elites_descriptor_mode == "ast_structural":
+            # Resolve the preset here so islands and replay use the same axes.
+            # Revalidation of an already resolved configuration is idempotent.
+            if self.map_elites_descriptor_axes not in (
+                list(DEFAULT_DESCRIPTOR_AXES), list(AST_STRUCTURAL_AXES)
+            ):
+                raise ConfigError("ast_structural requires fixed map_elites_descriptor_axes")
+            self.map_elites_descriptor_axes = list(AST_STRUCTURAL_AXES)
+        else:
+            self.map_elites_descriptor_axes = _validate_map_elites_descriptor_axes(
+                self.map_elites_descriptor_axes
+            )
         _require_int("elite_archive_size", self.elite_archive_size, minimum=1)
         _require_enum(
             "archive_replacement_policy",

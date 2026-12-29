@@ -163,6 +163,12 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         quality_rule="every public graph must have an exact graceful labeling",
     ),
     BenchmarkSpec(
+        "schur_triples", "schur_triples", "solve",
+        "Construct sum-free partitions of integer prefixes into 3, 4 and 5 classes.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="every partition must be valid and the sum of verified lengths positive",
+    ),
+    BenchmarkSpec(
         "workspace_math", "workspace_math", "solve",
         "Multi-file workspace; every reference case must return its answer.",
         min_score=1.0, min_score_inclusive=True,

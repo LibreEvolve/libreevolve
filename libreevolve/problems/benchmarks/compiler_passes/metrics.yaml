@@ -1,0 +1,25 @@
+metrics:
+  - name: simulated_cycle_savings
+    direction: maximize
+    primary: true
+    bounds: [-1000000, 1000000]
+  - name: code_size_reduction
+    direction: maximize
+    primary: false
+    bounds: [-1000000, 1000000]
+  - name: reference_simulated_cycles
+    direction: minimize
+    primary: false
+    bounds: [0, 1000000]
+  - name: candidate_simulated_cycles
+    direction: minimize
+    primary: false
+    bounds: [0, 1000000]
+  - name: reference_code_size
+    direction: minimize
+    primary: false
+    bounds: [0, 1000]
+  - name: candidate_code_size
+    direction: minimize
+    primary: false
+    bounds: [0, 1000]

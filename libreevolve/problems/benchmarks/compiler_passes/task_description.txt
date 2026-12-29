@@ -1,0 +1,12 @@
+Edit `initial_programs/seed.py` to return a tuple of at most four supported pass
+names from `choose_passes()`. Supported names are `constant_folding`,
+`common_subexpression_elimination`, `dead_code_elimination`, and
+`invariant_motion`. The validator applies the policy to fresh copies of fixed
+deterministic expression graphs and checks every output against the original
+graph on validator-owned integer inputs. A policy that is malformed, too long,
+uses an unknown pass, or changes an output is invalid and receives no savings.
+
+The validator computes operation cost and code size from the simulator after
+equivalence checking. Optimize simulated cycle savings and code size reduction.
+Reporting cases are separate from training cases and are evaluated only through
+the validator's reporting function. See README.md for model limits.

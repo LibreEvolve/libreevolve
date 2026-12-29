@@ -5,9 +5,8 @@ Every LLM backend speaks one contract regardless of provider:
 * :class:`GenerationRequest` holds the prompt and request parameters. It is
   frozen and its parameters are deep-frozen, so an adapter cannot change what
   the caller asked for.
-* :class:`TokenUsage` holds token counts. A count the provider did not report
-  stays ``None`` (unknown) and never becomes ``0``. A reported ``0`` stays
-  ``0``.
+* :class:`TokenUsage` holds token counts. Unknown counts are represented by
+  ``None``. A valid reported ``0`` stays ``0``.
 * :class:`FinishReason` maps provider stop labels to one vocabulary. A missing
   or unrecognised label maps to ``UNKNOWN``, never to ``STOP``.
 * :class:`ProviderAdapterError` is the one error type with a
@@ -215,7 +214,7 @@ TOTAL_TOKEN_ALIASES = (
 
 @dataclass(frozen=True)
 class TokenUsage:
-    """Normalized token counts; ``None`` means the provider did not report it."""
+    """Normalized token counts, with ``None`` for unknown values."""
 
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -235,7 +234,7 @@ class TokenUsage:
 
     @property
     def observed(self) -> bool:
-        """True when at least one counter was reported by the provider."""
+        """True when at least one count is known."""
         return any(
             value is not None
             for value in (self.input_tokens, self.output_tokens, self.total_tokens)
@@ -244,8 +243,7 @@ class TokenUsage:
     def to_provider_usage(self) -> dict[str, int] | None:
         """Render the shared ``provider_response_metadata.usage`` value.
 
-        Only reported counters are included; with nothing reported the value
-        is ``None``, never a record of zeros.
+        Include known counts and use ``None`` when all counts are unknown.
         """
         usage = {
             name: value
@@ -262,21 +260,20 @@ class TokenUsage:
 def normalize_token_usage(raw: object) -> TokenUsage:
     """Normalize a provider usage payload (mapping or SDK object).
 
-    A counter is ``None`` when it is absent, not a non-negative integer, or
-    reported under two aliases with different values. ``total_tokens`` is
-    derived only when input and output are both reported and no total was
-    given. A reported total smaller than input plus output is inconsistent,
-    so it becomes ``None``.
+    Malformed or conflicting counts become ``None``. Derive ``total_tokens``
+    from known input and output counts only when every total alias is absent
+    or null. A reported total smaller than input plus output becomes ``None``.
     """
     if raw is None:
         return TokenUsage.unknown()
-    input_tokens = _usage_counter(raw, INPUT_TOKEN_ALIASES)
-    output_tokens = _usage_counter(raw, OUTPUT_TOKEN_ALIASES)
-    total_tokens = _usage_counter(raw, TOTAL_TOKEN_ALIASES)
+    input_tokens, _ = _usage_counter(raw, INPUT_TOKEN_ALIASES)
+    output_tokens, _ = _usage_counter(raw, OUTPUT_TOKEN_ALIASES)
+    total_tokens, total_supplied = _usage_counter(raw, TOTAL_TOKEN_ALIASES)
     if input_tokens is not None and output_tokens is not None:
-        if total_tokens is None:
-            total_tokens = input_tokens + output_tokens
-        elif total_tokens < input_tokens + output_tokens:
+        component_sum = input_tokens + output_tokens
+        if not total_supplied:
+            total_tokens = component_sum
+        elif total_tokens is not None and total_tokens < component_sum:
             total_tokens = None
     return TokenUsage(
         input_tokens=input_tokens,
@@ -285,24 +282,22 @@ def normalize_token_usage(raw: object) -> TokenUsage:
     )
 
 
-_ABSENT = object()
-
-
-def _usage_counter(raw: object, aliases: tuple[str, ...]) -> int | None:
+def _usage_counter(raw: object, aliases: tuple[str, ...]) -> tuple[int | None, bool]:
+    """Return the usable count and whether any alias supplied a non-null value."""
     found: set[int] = set()
     for alias in aliases:
         if isinstance(raw, Mapping):
-            value = raw.get(alias, _ABSENT)
+            value = raw.get(alias)
         else:
-            value = getattr(raw, alias, _ABSENT)
-        if value is _ABSENT or value is None:
+            value = getattr(raw, alias, None)
+        if value is None:
             continue
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            return None
+            return None, True
         found.add(value)
     if len(found) != 1:
-        return None
-    return found.pop()
+        return None, bool(found)
+    return found.pop(), True
 
 
 # ---------------------------------------------------------------------------

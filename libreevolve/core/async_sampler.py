@@ -59,6 +59,7 @@ from libreevolve.core.async_evaluator import (
     AsyncOutcomeOrderError,
     interval_overlap_summary,
 )
+from libreevolve.core.staleness_policy import ArchiveSnapshot
 
 
 ASYNC_LLM_SAMPLER_CONTROLLER_SCHEMA = "libreevolve.async_llm_sampler_controller.v1"
@@ -130,6 +131,10 @@ class SamplerRequest:
     ``max_attempts``, ``deadline_sec`` and ``max_queue_wait_sec`` are this
     request's own budgets. They are enforced by the controller and never
     written onto the worker's LLM object.
+
+    Supply ``base_snapshot`` from the archive used to prepare the proposal.
+    The sampler does not read an archive itself: a missing snapshot records
+    a null epoch and fitness, distinct from a known epoch with no incumbent.
     """
 
     request_id: str
@@ -139,8 +144,11 @@ class SamplerRequest:
     max_attempts: int = 1
     deadline_sec: float | None = None
     max_queue_wait_sec: float | None = None
+    base_snapshot: ArchiveSnapshot | None = None
 
     def __post_init__(self) -> None:
+        if self.base_snapshot is not None and not isinstance(self.base_snapshot, ArchiveSnapshot):
+            raise ValueError("SamplerRequest.base_snapshot must be an ArchiveSnapshot or None")
         for name in ("request_id", "prompt", "role"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value:
@@ -166,6 +174,18 @@ class SamplerTicket:
     request_id: str
     task_id: str
     worker_id: str
+    base_archive_epoch: int | None = None
+    base_best_fitness: float | None = None
+
+    def _execution_fields(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "request_id": self.request_id,
+            "submission_order": self.sequence,
+            "worker_id": self.worker_id,
+            "base_archive_epoch": self.base_archive_epoch,
+            "base_best_fitness": self.base_best_fitness,
+        }
 
 
 @dataclass(frozen=True)
@@ -538,11 +558,14 @@ class AsyncLLMSamplerController:
             sequence = self._next_sequence
             self._next_sequence += 1
             worker_index = sequence % self._worker_count
+            base = request.base_snapshot
             ticket = SamplerTicket(
                 sequence=sequence,
                 request_id=request.request_id,
                 task_id=f"llm_sampler_call:{sequence:08d}",
                 worker_id=self._worker_records[worker_index]["worker_id"],
+                base_archive_epoch=None if base is None else base.epoch,
+                base_best_fitness=None if base is None else base.best_fitness,
             )
             job = _Job(
                 ticket=ticket,
@@ -770,12 +793,9 @@ class AsyncLLMSamplerController:
         request = job.request
         execution = {
             "schema": ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA,
-            "task_id": job.ticket.task_id,
-            "request_id": request.request_id,
+            **job.ticket._execution_fields(),
             "role": request.role,
-            "submission_order": job.ticket.sequence,
             "completion_order": len(self._completion_order),
-            "worker_id": job.ticket.worker_id,
             "status": status,
             "termination_reason": termination,
             "enqueued_monotonic_sec": job.enqueued,
@@ -830,12 +850,9 @@ class AsyncLLMSamplerController:
         request = job.request
         execution = {
             "schema": ASYNC_LLM_SAMPLER_EXECUTION_SCHEMA,
-            "task_id": job.ticket.task_id,
-            "request_id": request.request_id,
+            **job.ticket._execution_fields(),
             "role": request.role,
-            "submission_order": job.ticket.sequence,
             "completion_order": None,
-            "worker_id": job.ticket.worker_id,
             "status": STATUS_CANCELLED,
             "termination_reason": TERMINATION_CANCELLED_BEFORE_START,
             "enqueued_monotonic_sec": job.enqueued,
@@ -1297,6 +1314,16 @@ def validate_async_sampler_report(report: object) -> dict[str, Any]:
             if not isinstance(record, Mapping):
                 issue("invalid_task_record", f"task record {index} is invalid")
                 continue
+            # Earlier v1 records omitted both fields. New records use two
+            # nulls when the caller had no archive observation.
+            if "base_archive_epoch" in record or "base_best_fitness" in record:
+                try:
+                    epoch = record["base_archive_epoch"]
+                    fitness = record["base_best_fitness"]
+                    if epoch is not None or fitness is not None:
+                        ArchiveSnapshot(epoch, fitness)
+                except (KeyError, ValueError):
+                    issue("invalid_base_snapshot", f"task record {index} has invalid archive data")
             started = record.get("started_monotonic_sec")
             ended = record.get("finished_monotonic_sec")
             if started is not None and (ended is None or ended < started):

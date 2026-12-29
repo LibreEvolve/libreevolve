@@ -434,10 +434,20 @@ class PhylogenyGraph:
     # -------------------------------------------------------------- queries
 
     def path_to_root(self, program_id: str) -> tuple[str, ...]:
-        """Parent chain from the root down to ``program_id``; O(depth)."""
-        chain = [self.node(program_id).program_id]
-        parent = self._nodes[program_id].parent_id
+        """Parent chain from the root down to ``program_id`` in O(depth).
+
+        Raise :class:`PhylogenyError` if the primary-parent chain has a cycle.
+        """
+        node = self.node(program_id)
+        chain = [node.program_id]
+        seen = {node.program_id}
+        parent = node.parent_id
         while parent is not None and parent in self._nodes:
+            if parent in seen:
+                raise PhylogenyError(
+                    f"primary-parent cycle for {program_id!r} at repeated program {parent!r}"
+                )
+            seen.add(parent)
             chain.append(parent)
             parent = self._nodes[parent].parent_id
         chain.reverse()

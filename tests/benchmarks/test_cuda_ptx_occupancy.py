@@ -5,7 +5,7 @@ import json
 import pytest
 
 from libreevolve.problems.benchmarks.cuda_ptx_occupancy import (
-    HardwareLimits, Launch, simulate,
+    HardwareLimits, Launch, _simulate_with_diagnostics, simulate,
 )
 
 
@@ -59,6 +59,8 @@ def test_invalid_inputs_never_score(launch):
     assert not result['is_valid']
     assert result['score'] == 0
     assert result['errors']
+    diagnostic = _simulate_with_diagnostics(LIMITS, launch)
+    assert diagnostic == result
 
 
 def test_invalid_hardware_and_boolean_are_rejected():
@@ -123,6 +125,44 @@ def test_active_lanes_and_warp_occupancy(threads, warps, conflicts, segments):
 def test_partial_warp_reserves_full_slots(capacity):
     report = simulate(replace(LIMITS, **capacity), replace(LAUNCH, block=(3, 11, 1)))
     assert report['resident_blocks'] == 1
+
+
+def test_warp_alignment_diagnostics_preserve_partial_warps():
+    partial = _simulate_with_diagnostics(
+        LIMITS, replace(LAUNCH, block=(3, 11, 1)))
+    assert partial['is_valid']
+    assert partial['active_threads'] == 33
+    assert partial['warps_per_block'] == 2
+    assert partial['reserved_slots'] == 64
+    assert partial['idle_slots'] == 31
+    assert partial['active_lane_fraction'] == 33 / 64
+    assert partial['warp_aligned'] is False
+    aligned = _simulate_with_diagnostics(
+        LIMITS, replace(LAUNCH, block=(8, 4, 1)))
+    assert aligned['is_valid']
+    assert aligned['warp_aligned'] is True
+    assert aligned['idle_slots'] == 0
+
+
+def test_diagnostic_launch_thread_ceiling_and_invalid_coverage():
+    permissive = replace(
+        LIMITS, max_block_dimensions=(2048, 2048, 2048),
+        max_threads_per_block=4096)
+    at_ceiling = _simulate_with_diagnostics(
+        permissive, replace(LAUNCH, block=(32, 32, 1)))
+    assert at_ceiling['is_valid']
+    assert at_ceiling['active_threads'] == 1024
+    above_ceiling = _simulate_with_diagnostics(
+        permissive, replace(LAUNCH, block=(41, 25, 1)))
+    assert not above_ceiling['is_valid']
+    assert above_ceiling['score'] == 0
+    assert 'active_threads' not in above_ceiling
+    invalid_coverage = _simulate_with_diagnostics(
+        LIMITS, replace(LAUNCH, outputs=LAUNCH.outputs[:-1]))
+    assert not invalid_coverage['is_valid']
+    assert invalid_coverage['score'] == 0
+    assert invalid_coverage['errors'] == ['invalid tile output coverage']
+    assert 'active_threads' not in invalid_coverage
 
 
 @pytest.mark.parametrize('axis', range(3))

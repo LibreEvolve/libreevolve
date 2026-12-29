@@ -191,11 +191,15 @@ def _number(section: Mapping[str, Any], path: str, key: str, *, positive: bool =
     value = section[key]
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ModelUpdateContractError("invalid_type", f"{path}.{key}", "expected a finite number")
-    if not math.isfinite(value):
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ModelUpdateContractError("nonfinite_number", f"{path}.{key}", "expected a finite number") from exc
+    if not math.isfinite(number):
         raise ModelUpdateContractError("nonfinite_number", f"{path}.{key}", "expected a finite number")
     if value < 0 or (positive and value == 0):
         raise ModelUpdateContractError("invalid_bound", f"{path}.{key}", "expected a positive number" if positive else "expected a nonnegative number")
-    return float(value)
+    return number
 
 
 def validate(data: Any) -> dict[str, Any]:

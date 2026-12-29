@@ -22,6 +22,10 @@ on `main`.
   the initial program and gates archive insertion on episode-bound results.
   Prompts use caller-supplied training material; this is not a sandbox or a
   training loop and is not connected to inference.
+- `ttt/reward_shaping.py` provides `decide_proposal` for ordered parse,
+  unchanged, missing-solution and invalid-solution checks before evaluation.
+  Callers invoke it separately from `Gym.verify`; `ProposalDecision.accepted`
+  distinguishes a valid negative objective from a rejection sentinel.
 - Python-only [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics)
   with caller-supplied callbacks.
 - `core/human_steering.py` reads a bounded JSON snapshot as a standalone
@@ -46,17 +50,24 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
-  and the `candidate_runner` examples
+  `latin_squares_mols` (public Latin square constructions), and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
+- The [`symbolic_regression`](../libreevolve/problems/examples/symbolic_regression/README.md)
+  toy task fits a polynomial from nine samples and reports extrapolation separately.
 - `consistent_hashing_lb` is a standalone synthetic simulator for weighted shard
   routing. It measures p99 load imbalance and key remapping as nodes join or
   leave. CLI registration and held-out evaluation remain planned.
+- The offline `sums_differences` example (C6) includes an editable Python seed
+  and an independent verifier for finite sets of nonnegative integers.
 - `erdos_szekeres_points`: standalone bounded exact lattice polygon verifier, not a registered benchmark or search task.
 - The `unit_distance_graph` standalone verifier checks approximate finite
   unit-distance graphs with bounded coloring search. Its benchmark registration remains planned.
+- Standalone `algebraic_combinatorics` verifiers check small Bruhat intervals,
+  Latin-square parity and supplied Rota basis rearrangements. These are not
+  registered search tasks.
 - The `cyclic_difference_set` standalone scorer checks candidate lists for five
   parameter sets. It reports exact matches and the negative L1 deviation of
   ordered difference counts. The runnable benchmark is pending.
@@ -113,8 +124,12 @@ offline tests and the "Available today" lists are updated.
   parent, builds a prompt, requests one proposal, evaluates it and offers it to
   the program database. Local call, evaluation and runtime limits, cancellation
   and run-local seeded randomness are enforced.
-  `core/remote_artifact_stream.py` provides an offline, bounded chunk manifest
-  and strict reader for workspace file trees; transfer and caching are planned.
+  `core/remote_artifact_stream.py` provides a bounded workspace chunk manifest,
+  a strict reader and an offline, in-memory `ArtifactStreamStore`. It negotiates
+  missing chunks, sends each once, and verifies chunk, file and tree digests
+  before returning the rebuilt files or updating its byte- and count-bounded
+  LRU cache. `bytes_saved` counts cached and repeated payload bytes, excluding
+  metadata. Network transport and worker integration remain planned.
   `core/async_coordinator.py` is a standalone building block: it runs
   evaluations on a bounded pool of local worker threads behind a bounded queue,
   rejects unknown, duplicate, stale or mismatched result receipts, and releases
@@ -152,9 +167,13 @@ offline tests and the "Available today" lists are updated.
   that each own one LLM, merging results in submission order. It is not wired
   into `core/loop.py` yet, so LLM calls stay serial even when
   `async_llm_sampling` is set. It is single-process and tested only with fake
-  samplers. `core/staleness_policy.py` provides standalone, pure decisions
-  for stale proposal snapshots, including requests for a fresh proposal;
-  it is not wired into the sampler or loop. `core/evolve_resume.py` lets `evolve()`
+  samplers. Dispatch tickets and execution records carry `base_archive_epoch`
+  and `base_best_fitness` from the caller's `SamplerRequest.base_snapshot`.
+  Both are null when no snapshot is supplied. `core/staleness_policy.py`
+  compares snapshots offline and reports lag and action counts. A request
+  for fresh work is a recommendation, not a completed rebase. Neither the
+  sampler nor the loop applies these decisions or records actual repairs.
+  `core/evolve_resume.py` lets `evolve()`
   write `core/controller_checkpoint.py` checkpoints at generation boundaries
   and continue a run from one in a new run directory, restoring the archive,
   evaluation cache, RNG, budget and LLM scheduler. Prompt-bandit, plugin and
@@ -186,12 +205,19 @@ offline tests and the "Available today" lists are updated.
   caching for an exact supplied prompt prefix. This is tested with a fake SDK;
   prompt boundary discovery and configuration integration remain planned.
 - Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
-  in `llm/bandit_policies.py` are tested offline; ensemble integration and
-  role-specific exploration settings remain planned.
+  in `llm/bandit_policies.py` are tested offline; they are not registered as
+  ensemble strategies.
+- Available today (direct Python use): `LLMEnsemble` accepts exact-role
+  exploration coefficients for bandit selection in `role_scoped` mode.
+  Unlisted roles and `shared` mode use the ensemble-wide coefficient. This
+  does not change reward accounting or override weighted role routes. The
+  overrides are not exposed through run configuration.
 - Available today: `llm/ensemble.py` schedules calls across configured backends
   with per-role limits and an `llm_calls.jsonl` ledger. Alongside UCB1 and
   throughput/depth strategies, `LLMEnsemble` supports `lane_schedule` for
-  fast/strong routing with configurable quotas (80/20 by default).
+  fast/strong routing. Offline tests exercise `build_llm(config)` with backend
+  roles `fast` and `strong` and verify the default 80/20 split. Custom quotas
+  are available on `LLMEnsemble` directly, not through `Config`.
   `llm/backend_registry.py` builds Codex OAuth
   (`llm/codex_cli.py`) and the optional Anthropic, Gemini, OpenAI and Ollama
   adapters, importing each provider SDK only when its backend is built.
@@ -210,9 +236,14 @@ offline tests and the "Available today" lists are updated.
 - Available today (offline only, not wired into the ensemble):
   `llm/model_mix.py` compares fixed fast/strong call allocations over shared
   fixture seeds and declared compute limits, reporting coverage of usage data.
-- Available today (standalone): `llm/response_schema.py` validates a bounded
+- Available today: `llm/response_schema.py` validates a bounded
   schema subset and strictly parses JSON responses with content-free errors.
-  Provider requests, feedback parsing and retries do not yet use this contract.
+  Ollama’s `generate` and `generate_cancellable` accept `response_json_schema`
+  per call. They send the schema in the chat request’s `format` field and
+  validate the reply before returning its text. The adapter preserves usage
+  counts and does not retry schema failures. Tests use offline chat clients only.
+  Other providers, ensemble configuration and feedback parsing do not yet
+  use this contract.
 - Planned: a config-level custom-backend opt-in and integration of the
   fixed-call allocator from `llm/model_mix.py` into the ensemble.
   Provider SDKs stay out of the core dependencies.
@@ -240,6 +271,12 @@ offline tests and the "Available today" lists are updated.
 - Available today (standalone, not wired into the loop): `core/strategic_planner.py`
   builds guarded planner requests and checks, bounds and hashes advisory guidance.
   Model role routing, budget accounting and persistence remain planned.
+- Available today (standalone, offline fixtures): `core/basin_hopping.py`
+  runs bounded `generate_config`, `improve`, and `perturb` callbacks. A plateau
+  of rejected local moves triggers a jump. Refinement accepts only higher
+  local scores, while the search retains the best score across jumps. It is
+  not wired into the evolution loop or provider routing and does not reproduce
+  the ImprovEvolve experiments.
 - Planned: further edit strategies and policies for choosing between them.
 
 ### 4. Prompt Evolution
@@ -257,6 +294,16 @@ offline tests and the "Available today" lists are updated.
   snapshots); it is not yet wired into the prompt or loop (#366).
   `core/context_pruner.py` provides standalone optional-context selection with
   redundancy and stale-detail checks; it is not wired into prompt rendering.
+- Available today (#459): workers sharing one `PromptDatabase` read detached
+  snapshots via `select()` and `all()` without taking the writer lock.
+  `record_result(id, reward)` serializes the use count and normalized reward
+  update, appends a score to `prompt_history.jsonl`, then publishes the snapshot.
+  [Offline tests](../tests/core/test_async_prompt_database.py) check eight workers
+  applying 320 fixed ID/reward pairs in forward and reverse waves. Both schedules
+  give the same per-ID counts and sums for these exact binary fractions, and
+  each history replays to its own final state. Adaptive choices can depend on
+  timing, and floating-point rounding can depend on update order. Separate
+  instances writing the same file are not coordinated.
 - Available today (offline fixtures only): `tools/harness_ladder.py` compares
   H0–H3 scripted callbacks with matched task, repository, seed and call
   budget, isolated progressive context, five outcomes and intervention
@@ -274,6 +321,11 @@ offline tests and the "Available today" lists are updated.
 - Available today (offline only): `core/exemplar_selector.py` selects successful
   training lineage edits and supplies copy-guard examples. Prompt assembly and
   loop integration remain pending (#463).
+- Available today (standalone): `core/feedback.py` builds critique prompts and
+  grades evaluated candidates under `feedback:<grader>` roles. Offline tests
+  verify that a grade blocked by an ensemble call limit does not inherit a
+  previous grade or critique call. Config-driven grading and pre-mutation
+  critique/revision in the run loop remain planned (#647).
 - Planned: model-written meta-prompt and instruction evolution, logged with the
   same provenance as program candidates.
 
@@ -308,17 +360,20 @@ offline tests and the "Available today" lists are updated.
   entropy, token diversity and cell churn, with a finite collapse rescue signal
   (`population/diversity_monitor.py`). Island sampling and persistent events
   are not connected to this monitor.
-- Available today: `population/descriptors.py` provides a standalone, fixed
-  Python AST structural descriptor. It is not connected to archive selection
-  or configuration; its coordinates and normalization are documented in the module.
+- Available today: `map_elites_descriptor_mode: ast_structural` assigns cells
+  from the primary Python source alone. `population/descriptors.py` projects
+  six fixed features onto control flow, recursion/comprehensions and vocabulary.
+  Archive growth cannot move these coordinates. Unparseable source is rejected
+  as `missing_fixed_descriptor`. Default axes and TF-IDF behavior are unchanged.
 - Available today (standalone, not yet wired into parent selection):
   `population/lexicase.py` provides epsilon-lexicase selection over normalized
   objectives or explicit training cases, with caller-owned randomness and
   held-out name screening.
-- Available today: standalone `population/novelty_archive.py` scores fixed named
-  training descriptors by behavioral k-nearest-neighbor distance and retains a
-  bounded deterministic archive. It is not wired into database selection or
-  the search loop; callers must ensure descriptors come from training evidence.
+- Available today: `population/novelty_archive.py` scores fixed named training
+  descriptors by behavioral k-nearest-neighbor distance and retains a bounded
+  deterministic archive. AST novelty sampling reuses the scorer on the eligible
+  pool without carrying archive state between draws. Standalone callers must
+  ensure descriptors come from training evidence.
 - Available today: standalone `population/mcgs.py` provides a code-state DAG,
   reference provenance and budget-scheduled UCB selection with path updates.
   It is not connected to mutation execution, plugins or archive sampling.
@@ -354,13 +409,16 @@ offline tests and the "Available today" lists are updated.
   Local subprocess execution is not a security sandbox. Candidates and validators
   retain access to host files and the network with the user's permissions.
 - Available today: `tools/evaluator_equivalence.py` compares trusted synthetic
-  probe scores from explicit proxy and reference callbacks, including repeat,
-  source representation and case-order checks and tie-aware rank inversions.
+  probe scores from explicit proxy and reference callbacks. Pass `seed=config.seed`
+  for repeat, line-ending, comment, docstring and case-order checks. Complete
+  baseline pairs supply tie-aware Spearman rho, Kendall tau-b and rank inversions.
   It is an offline diagnostic, not independent verification or a sandbox;
   callers must establish that case order is semantically irrelevant. Integer
   scores and seeds are limited to 640 decimal digits for JSON serialization;
   larger scores fail evaluation and larger seeds are rejected. Comment variants
   preserve all line endings and are skipped if the syntax tree changes.
+  The docstring check changes the spelling of one existing docstring without
+  changing its value or the syntax tree, and skips probes without a docstring.
 - Available today (offline utility, not wired into the evaluator):
   `core/workload_runner.py` prepares a stage-bounded inner workload allowance
   and a fresh run-local incumbent path. Before expiry, callers can capture a
@@ -411,6 +469,11 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: the loadable source-tree [cluster scheduling benchmark](../libreevolve/problems/benchmarks/cluster_scheduling/README.md) uses synthetic training traces and offers separate explicit evaluation via `evaluate_evaluation(code)`.
 
+- Available today: the standalone `verify_nikodym` checks supplied point sets
+  over small prime fields within enumeration limits. It checks that every
+  ambient point has a punctured line in the set and reports the first failure
+  in lexicographic order. It does not support extension fields or certify
+  optimality.
 - Available today: `problems/benchmarks/cuda_ptx_occupancy.py` simulates launch
   resource limits, warp occupancy, lane-address bank conflicts and global
   segments, and checks claimed tile index coverage against a CPU reference.
@@ -418,15 +481,36 @@ offline tests and the "Available today" lists are updated.
   Partial warps reserve full warp resources. Address counts average across
   warps using only active lanes. The score is a simulation heuristic.
 
+- Available today: `problems/benchmarks/algebraic_combinatorics/bruhat.py`
+  decodes simple reflections, compares rank matrices in strong Bruhat order
+  and checks supplied Boolean interval isomorphisms under a work limit.
+- Available today: `problems/benchmarks/algebraic_combinatorics/berczy.py`
+  validates Latin squares and counts even and odd squares in supplied batches.
+  `verify_rota_basis_exchange` checks a supplied row permutation per basis
+  using exact integer arithmetic. The input rows and rearranged columns must
+  be bases over the rationals with integer coordinates. It does not search
+  for a witness or establish a general existence result.
+
 - Available today: `problems/benchmarks/marl_coordination.py` simulates
   two-player repeated matrix games with local seeded randomness and reports
   mean team reward and cumulative external regret. It is not registered as a
-  benchmark and does not implement grid worlds or held-out evaluation.
+  benchmark and does not include held-out evaluation.
+- Available today: `problems/benchmarks/marl_grid_coordination.py` runs bounded,
+  seeded grid episodes for two agents with local observations, separate policy
+  state and simultaneous movement. It reports a deterministic trace and mean
+  team reward for a shared goal. Benchmark registration and held-out evaluation
+  remain planned.
 - Available today: `problems/benchmarks/matrix_results.py` reads bounded matrix sweep spaces, scalar fields and near-integrality diagnostics as canonical offline records. Approximate diagnostics do not certify a scheme; exact certification remains a separate check.
 - Available today: `tools.witness_export.export_witness` rechecks supplied
   tensor witness records and claims and exports a standalone exact verifier
   bundle. Saved-run witness discovery and CLI integration remain planned.
 
+- Available today: the [finite sums and differences example (C6)](../libreevolve/problems/benchmarks/sums_differences/README.md)
+  checks lists or tuples of 2–512 distinct nonnegative built-in integers including
+  zero. `verify` computes `|U+U|`, `|U-U|` and `max(U)` exactly. The objective is
+  to maximize the floating-point approximation of `theta`. `evaluate` runs
+  candidate source and encodes maxima longer than 640 decimal digits losslessly
+  in Base64 for JSON. This example does not cover the asymptotic sequence problem.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   A bounded standalone Hadamard verifier checks integer signs, exact
@@ -442,14 +526,18 @@ offline tests and the "Available today" lists are updated.
   A standalone cache-policy simulator supports set-associative traces and a
   reference LRU policy. A runnable cache benchmark is still planned.
   The standalone MOLS verifier checks Latin squares and pairwise orthogonality
-  exactly and reports pair coverage. A bundled MOLS task is still planned.
+  exactly and reports pair coverage. The bundled `latin_squares_mols` task
+  targets 3, 4, 6 and 2 squares at orders 4, 5, 7 and 10 respectively. It
+  requires symbols `0..n-1` and scores mean pair coverage separately from
+  exact success. The seed falls short of orthogonality at order 10.
   The standalone binary codebook verifier checks exact Hamming distances and
   optional constant weight; it is not a runnable benchmark example.
   A standalone integer van der Waerden coloring verifier checks supplied
   two-color length-four and length-five and three-color length-three instances;
   it does not provide a registered benchmark or search. Standalone verifiers
-  `verify_sphere_packing` and `verify_hypergraph` check exact unit-cube sphere
-  packings and bounded clique witnesses in uniform hypergraphs, respectively
+  `verify_sphere_packing`, `verify_disc_packing` and `verify_hypergraph` check
+  supplied unit-cube sphere packings, supplied disc packings in strictly convex
+  polygons, and bounded clique witnesses in uniform hypergraphs, respectively
   (`libreevolve/problems/benchmarks/math_67_packing_and_hypergraph.py`);
   they do not provide registered benchmarks or searches. A standalone regular
   graph verifier checks simple 3- and 4-regular graphs of up to 64 vertices,
@@ -462,10 +550,17 @@ offline tests and the "Available today" lists are updated.
   packings of eleven or twelve unit regular hexagons using exact
   quadratic-field rotations. It does not search for packings or prove
   optimality.
+  For B.8, `verify_distance_ratio` checks the exact ratio of maximum to
+  minimum squared pairwise distance. `appendix_b_validators.verify_witness`
+  binds `DistanceRatioWitness` to 16 points in 2D or 14 in 3D. For B.9–B.10,
+  `verify_heilbronn` normalizes the minimum triangle area by the containing
+  triangle's area (11 points) or the points' convex hull area (13 or 14 points).
+  These checks do not supply an NLP optimizer or reproduce the reported bounds.
   A standalone radial Fourier verifier checks strict positivity at the origin
   and half-line signs for bounded rational Laguerre coefficients in dimensions
-  4, 8 and 24. Root isolation can be inconclusive when the subdivision budget
-  is exhausted. The verifier supplies no density score or registered benchmark.
+  4, 8 and 24. Root isolation can be inconclusive when it reaches the
+  subdivision budget or the bit limit for Sturm remainder arithmetic.
+  The verifier supplies no density score or registered benchmark.
   Research dossiers under
   [docs](README.md#research) are documentation only.
 - Available today: a standalone online bin-covering helper simulates causal
@@ -477,7 +572,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: the standalone [symbolic regression scorer](../libreevolve/problems/benchmarks/symbolic_regression.py)
   scores bounded arithmetic expressions by negative RMSE and inverse node count.
   Callers supply samples, choose training and holdout splits, and handle archive
-  integration.
+  integration. The bundled `symbolic_regression` example supplies fixed splits,
+  declares both maximization objectives and reserves `evaluate_holdout` for
+  post-search reporting.
 - Available today: the offline register-allocation scoring kernel validates explicit
   synthetic interference graphs and allocations, and reports weighted spill costs
   and move savings with a deterministic greedy baseline. CFG extraction, packaged
@@ -485,6 +582,10 @@ offline tests and the "Available today" lists are updated.
 - Available today: `libreevolve.tools.nlp_baseline.run_circle_packing` runs
   offline SciPy SLSQP starts under a cooperative elapsed-time budget. It only
   detects SCIP availability and runs separately from the ablation runner.
+- Available today: standalone `libreevolve.tools.nlp_polisher.refine_circle_packing`
+  refines a supplied feasible circle packing with SLSQP, retaining the best
+  verified result under a cooperative time budget. A native solver call can
+  overrun that budget.
 - Available today: a standalone offline Ramsey verifier checks two-color
   constructions for forbidden cliques and includes an editable five-cycle seed.
   It is not integrated into the optimization workflow or a held-out evaluator.
@@ -507,7 +608,9 @@ offline tests and the "Available today" lists are updated.
   generation and bundled CLI integration remain planned.
 - Available today: opt-in offline bin-packing distribution comparisons in
   `problems/benchmarks/binpacking_distributions.py` generate separate seeded
-  training and reporting cases and compare verified packings to L1/L2 bounds.
+  training and reporting cases for uniform, Weibull and exact-fill triplet
+  distributions. Per-family reports compare verified packings to L1/L2 bounds
+  and first-fit and best-fit baselines, one split at a time.
   They do not change onboarding scores or supply search feedback; see the
   [distribution comparison notes](binpacking-distributions.md).
 - Available today: the standalone job-shop simulator provides deterministic
@@ -522,8 +625,11 @@ offline tests and the "Available today" lists are updated.
   evaluator are still planned.
 - Available today: `problems/benchmarks/graph_layout.py` scores supplied
   vertex orderings exactly for bandwidth and profile and provides a
-  deterministic Cuthill–McKee baseline. Graph generation, held-out
-  evaluation and runnable graph benchmark packaging remain planned.
+  deterministic Cuthill–McKee baseline. `score_layout` accepts a permutation of
+  integer vertex IDs as a list, tuple, `range`, `collections.UserList`, or
+  another non-text sequence. Strings, `bytes`, and `bytearray` are invalid
+  orderings. Graph generation, held-out evaluation and runnable graph benchmark
+  packaging remain planned.
 - Available today: `problems/benchmarks/resilient_routing.py` provides a bounded
   synthetic routing evaluator with failure sampling and an equal-cost baseline.
   It does not include a training task or held-out topology corpus.
@@ -531,6 +637,12 @@ offline tests and the "Available today" lists are updated.
   correlated training and stress returns using distinct seeds, allocation
   validation and empirical CVaR scoring offline. The executable problem
   and candidate seed are still planned.
+- Available today: the internal `problems/benchmarks/grid_dispatch_adapter.py`
+  runs `dispatch_generators` offline on copied scenario inputs and checks the
+  length and finiteness of the returned generator vector. A caller-supplied
+  verifier determines feasibility and generation cost. Feasible dispatches
+  score by negative verified cost. The power-flow solver, runnable benchmark
+  and held-out evaluation remain planned.
 - Planned: Kuhn poker training and task registration.
 - Planned: register the DNA consensus example and integrate it with search.
 - Planned: mathematical-construction and systems tasks with documented
@@ -547,7 +659,8 @@ offline tests and the "Available today" lists are updated.
 - Available today: Python callers can pass `GZeroCoevolutionPlugin` to
   `evolve()` for [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics).
   This internal Python-only hook uses caller-supplied callbacks to compare
-  labels with and without hints. It reports coverage and rejection counts
+  labels with and without hints. It rejects batches where all valid case
+  labels are true or all are false, reports coverage and rejection counts,
   and leaves evaluator scores unchanged. The hook has no registry activation
   and performs no live generation or training.
 - Available today: the standalone offline advisor
@@ -555,11 +668,17 @@ offline tests and the "Available today" lists are updated.
   current settings. It uses rolling best-fitness gains and archive occupancy
   entropy to return bounded policy proposals with reasons and supporting
   evidence. It does not apply or persist changes or validate them against
-  live models.
+  live models. The internal `_replay_advice` helper simulates these proposals
+  across generations and returns a separate evidence snapshot for each changed
+  field without writing to the run manifest or history.
 - Available today: an explicit, standalone TTT-Discover-inspired state selector
   and entropic reward weighting helper (`libreevolve/plugins/ttt_discover.py`).
   These helpers do not register a plugin, alter default sampling, train a model,
   or use held-out evaluation.
+- Available today: the offline `ParentSelector`
+  (`libreevolve/plugins/ttt_discover_parents.py`) selects among caller-supplied
+  eligible retained Programs and tracks public offspring rewards per parent.
+  It has no runtime sampling or archive integration.
 - Available today: a declaration-only
   [model-update contract](model-update-contract.md) validator
   (`libreevolve/model_update_contract.py`) checks proposed ThetaEvolve-style
@@ -571,11 +690,16 @@ offline tests and the "Available today" lists are updated.
 - Available today: the standalone [CoralKB repository](../libreevolve/plugins/coral_kb.py)
   lets islands share caller-distilled training notes in bounded, process-local
   memory. Persistence and plugin integration remain outside its scope.
-- Available today: the offline reward shaping gate
-  (`libreevolve/plugins/adaptive_reward_shaping.py`) checks supplied paired
-  observations before promoting a rule. It rolls back on a later loss of
-  validity or strict primary ordering. It does not execute rules, train
-  models or change archive fitness.
+- Available today: the reward shaping gate
+  (`libreevolve/plugins/adaptive_reward_shaping.py`) accepts an injected offline
+  critic. `diagnose()` sends it a synthetic summary of up to 4,096 characters
+  and validates the reported bottleneck and proposed inert reward term.
+  The bottleneck and term description each allow up to 1,024 characters,
+  and the term identifier allows up to 256. Diagnosis leaves the gate unchanged.
+  `promote_diagnosis()` requires explicit paired evidence from control and
+  proposed observations. The gate rolls back on a later loss of validity or
+  strict primary ordering. It does not execute rules, train models or change
+  archive fitness.
 - Planned: separately installed ThetaEvolve-style extensions.
 
 ### 10. Observability & Provenance
@@ -587,13 +711,25 @@ offline tests and the "Available today" lists are updated.
   the [artifact contract](run-artifacts.md). The offline
   `tools/benchmark_bundle.py` library serializes explicit problem identities
   and validated run records after paired fairness checks, separating held-out
-  scores and effects from run identities and recording artifact hashes. It
-  does not ingest run directories or publish bundles. In its CSV files, text
-  beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe gets
-  one leading apostrophe; remove that first apostrophe to recover the text.
+  scores and effects from run identities and recording artifact hashes.
+  The `heldout_paired_comparisons` section of `summary.json` uses the same
+  rows as `paired_stats.csv`, with `null` for an unavailable permutation
+  p-value or non-finite derived statistic; CSV uses empty cells and Markdown
+  shows "not computed" for unavailable values it displays. The Markdown report
+  shows metric direction alongside paired effects.
+  It does not ingest run directories or publish bundles. In its CSV files,
+  text beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe
+  gets one leading apostrophe; remove that first apostrophe to recover the text.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.
+- Available today: `tools/granularity_sweep.py` replays scripted responses
+  offline across matched seeds, varying proposals per generation, parse retry
+  limits and critique on/off under the same call ceiling per cell. It breaks
+  down the gaps between requested, parsed and accepted proposals, separating
+  parse failures and rejections from unfinished or unreached slots. Hallucination
+  and over-pruning rates use explicit fixture labels only; missing labels are
+  counted separately. This is not a live model evaluation or a paper reproduction.
 - Planned: lineage views, dashboards and cross-run comparison that read the
   same artifacts.
 

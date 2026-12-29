@@ -150,6 +150,23 @@ def test_negative_declarations(path: str, value: Any, reason: str) -> None:
     assert _reason(data)[0] == reason
 
 
+@pytest.mark.parametrize(
+    "path", ["evaluator.tolerance", "rollouts.temperature", "resources.max_accelerator_hours"]
+)
+def test_oversized_integer_is_rejected_as_nonfinite(path: str) -> None:
+    data = _declaration()
+    _set(data, path, 10**400)
+    assert _reason(data) == ("nonfinite_number", path)
+
+
+def test_large_finite_integer_is_accepted() -> None:
+    data = _declaration()
+    tolerance = 2**1023
+    data["evaluator"]["tolerance"] = tolerance
+    summary = contract.validate(data)
+    assert summary["identity"]["evaluator.tolerance"] == tolerance
+
+
 def test_reward_clip_order_and_section_shapes() -> None:
     data = _declaration()
     data["reward"]["clip_min"] = 1
@@ -228,6 +245,21 @@ def test_cli_receipt_and_failures(tmp_path: Path) -> None:
         check=False,
     )
     assert missing.returncode == 1
+
+
+@pytest.mark.parametrize("as_baseline", [False, True], ids=["proposal", "baseline"])
+def test_cli_rejects_oversized_integer(tmp_path: Path, as_baseline: bool) -> None:
+    data = _declaration()
+    data["evaluator"]["tolerance"] = 10**400
+    invalid = _raw(data)
+    payloads = (EXAMPLE.read_bytes(), invalid) if as_baseline else (invalid,)
+    result = _cli(tmp_path, *payloads)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.startswith("invalid model-update declaration: evaluator.tolerance: nonfinite_number:")
+    assert "[reason=nonfinite_number]" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_documentation_states_boundaries() -> None:

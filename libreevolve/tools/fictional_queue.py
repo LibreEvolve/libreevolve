@@ -10,6 +10,7 @@ no concurrency or atomicity guarantees.
 """
 
 from collections import deque
+from dataclasses import dataclass
 
 from libreevolve.tools.lease_contract import Lease, renew_expired, satisfy
 
@@ -22,6 +23,12 @@ def _text(value: object) -> bool:
     return isinstance(value, str) and bool(value) and value == value.strip()
 
 
+@dataclass(frozen=True)
+class _Claim:
+    lease: Lease
+    issued_at: int
+
+
 class FictionalQueue:
     """Bound pending and claimed work together; completed work frees a slot."""
 
@@ -30,7 +37,7 @@ class FictionalQueue:
             raise ValueError("capacity must be a positive integer")
         self._capacity = capacity
         self._pending: deque[str] = deque()
-        self._claimed: dict[str, Lease] = {}
+        self._claimed: dict[str, _Claim] = {}
         self._expired: dict[str, Lease] = {}
         self._completed: dict[str, Lease] = {}
         self._generations: dict[str, int] = {}
@@ -45,7 +52,7 @@ class FictionalQueue:
 
     @property
     def claimed(self) -> tuple[Lease, ...]:
-        return tuple(self._claimed.values())
+        return tuple(claim.lease for claim in self._claimed.values())
 
     def enqueue(self, work_id: str) -> None:
         """Append a unique live identifier, or reject without changing state."""
@@ -72,14 +79,16 @@ class FictionalQueue:
         self._pending.popleft()
         self._expired.pop(work_id, None)
         self._generations[work_id] = lease.generation
-        self._claimed[work_id] = lease
+        self._claimed[work_id] = _Claim(lease, issued_at=now)
         return lease
 
     def expire(self, *, now: int) -> tuple[Lease, ...]:
         """Return claims expiring at or before now to the pending tail."""
         if not _tick(now):
             raise ValueError("invalid tick")
-        expired = tuple(lease for lease in self._claimed.values() if now >= lease.expires_at)
+        expired = tuple(
+            claim.lease for claim in self._claimed.values() if now >= claim.lease.expires_at
+        )
         for lease in expired:
             del self._claimed[lease.work_id]
             self._expired[lease.work_id] = lease
@@ -87,15 +96,18 @@ class FictionalQueue:
         return expired
 
     def complete(self, *, work_id: str, generation: int, receipt_id: str, now: int) -> Lease:
-        """Satisfy the current claim or replay its exact completed receipt."""
+        """Satisfy a claim from issuance until expiry, or replay its exact receipt."""
         if not _text(work_id):
             raise ValueError("invalid work identifier")
-        lease = self._claimed.get(work_id) or self._completed.get(work_id)
+        claim = self._claimed.get(work_id)
+        lease = claim.lease if claim is not None else self._completed.get(work_id)
         if lease is None:
             raise ValueError("no matching claim")
+        if claim is not None and _tick(now) and now < claim.issued_at:
+            raise ValueError("receipt predates claim")
         result = satisfy(lease, work_id=work_id, generation=generation,
                          receipt_id=receipt_id, now=now)
-        if work_id in self._claimed:
+        if claim is not None:
             del self._claimed[work_id]
             self._completed[work_id] = result
         return result

@@ -2,12 +2,22 @@ import json
 
 import pytest
 
+from libreevolve.core.budget import CONTROLLER_BUDGET_EVENT_SCHEMA
 from libreevolve.tools.watch_tui import SnapshotError, WatchReader, render_snapshot
 
 
 def append(path, record):
     with path.open("ab") as stream:
         stream.write((json.dumps(record, ensure_ascii=False) + "\n").encode())
+
+
+def budget_event(sequence, kind, **fields):
+    return {
+        "schema": CONTROLLER_BUDGET_EVENT_SCHEMA,
+        "sequence": sequence,
+        "kind": kind,
+        **fields,
+    }
 
 
 def test_incremental_snapshot_and_read_only(tmp_path):
@@ -150,6 +160,142 @@ def test_completed_generations_uses_recorded_limit(tmp_path):
     output = render_snapshot(WatchReader(tmp_path).snapshot())
     assert "generations_completed: 3 / 10" in output
     assert "generations_started: 4 / unknown" in output
+
+
+def test_live_budget_reads_complete_events_until_manifest_has_counters(tmp_path):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('{"config":{"max_generations":10}}')
+    journal = tmp_path / "controller_budget_events.jsonl"
+    append(journal, budget_event(0, "generation_started"))
+    append(journal, budget_event(1, "generation_completed"))
+    reader = WatchReader(tmp_path)
+
+    startup = reader.snapshot()
+    assert startup.stream_status[journal.name] == "available"
+    assert startup.consumed["generations_started"] == 1
+    assert startup.consumed["generations_completed"] == 1
+    assert "runtime_seconds" not in startup.consumed
+    output = render_snapshot(startup)
+    assert "Budget consumed (controller events; current segment only):" in output
+    assert "generations_completed: 1\n" in output
+    assert "runtime_seconds: unknown" in output
+
+    append(journal, budget_event(
+        2, "candidate_evaluation", elapsed_sec=0.25,
+        accounting={"subprocess_attempts": 2},
+    ))
+    append(journal, budget_event(
+        3, "candidate_evaluation_cache_hit", cache_key_sha256="a" * 64,
+        workspace_sha256="b" * 64, source_program_id="candidate",
+    ))
+    llm_call = budget_event(
+        4, "llm_call", role="mutation", provider_attempts=2,
+        tokens=42, cost_microusd=17, seconds=0.5,
+    )
+    with journal.open("ab") as stream:
+        stream.write(json.dumps(llm_call).encode())
+
+    partial = reader.snapshot()
+    assert partial.consumed["evaluations"] == 1
+    assert partial.consumed["candidate_evaluations"] == 1
+    assert partial.consumed["evaluator_seconds"] == 0.25
+    assert partial.consumed["evaluator_subprocess_attempts"] == 2
+    assert partial.consumed["llm_calls"] == 0
+    assert reader.snapshot() == partial
+
+    with journal.open("ab") as stream:
+        stream.write(b"\n")
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    complete = reader.snapshot()
+    assert complete.consumed["llm_calls"] == 1
+    assert complete.consumed["llm_provider_attempts"] == 2
+    assert complete.consumed["llm_tokens"] == 42
+    assert complete.consumed["llm_cost_microusd"] == 17
+    assert complete.consumed["llm_seconds"] == 0.5
+    assert reader.snapshot() == complete
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+    append(journal, {"invalid": "controller event"})
+    recorded = {"generations_completed": 3, "runtime_seconds": 4}
+    manifest.write_text(json.dumps({
+        "config": {"max_generations": 10},
+        "runtime": {"consumed": recorded},
+    }))
+    finished = reader.snapshot()
+    assert finished.consumed == recorded
+    output = render_snapshot(finished)
+    assert "controller events" not in output
+    assert "generations_completed: 3 / 10" in output
+    assert "runtime_seconds: 4 / unknown" in output
+
+
+def test_resumed_journal_is_segment_only_until_manifest_is_final(tmp_path):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"config": {"max_generations": 10, "max_evaluations": 20}}))
+    journal = tmp_path / "controller_budget_events.jsonl"
+    append(journal, budget_event(0, "generation_started"))
+    append(journal, budget_event(1, "generation_completed"))
+    append(journal, budget_event(2, "candidate_evaluation", elapsed_sec=0.25, accounting={}))
+    reader = WatchReader(tmp_path)
+
+    # Four earlier generations and prior evaluations are absent from this journal.
+    segment = reader.snapshot()
+    assert segment.consumed["generations_completed"] == 1
+    assert segment.consumed["evaluations"] == 1
+    assert segment.limits == {}
+    output = render_snapshot(segment)
+    assert "current segment only" in output
+    assert "generations_completed: 1\n" in output
+    assert "evaluations: 1\n" in output
+    assert " / " not in output.split("Budget consumed", 1)[1]
+    assert reader.snapshot() == segment
+
+    manifest.write_text(json.dumps({"runtime": {
+        "consumed": {"generations_completed": 5, "evaluations": 9},
+        "limits": {"max_generations": 10, "max_evaluations": 20}}}))
+    final = reader.snapshot()
+    assert final.budget_source == "manifest"
+    output = render_snapshot(final)
+    assert "current segment only" not in output
+    assert "generations_completed: 5 / 10" in output
+    assert "evaluations: 9 / 20" in output
+
+
+@pytest.mark.parametrize("sequence", [1, True])
+def test_live_budget_requires_integer_sequence_starting_at_zero(tmp_path, sequence):
+    journal = tmp_path / "controller_budget_events.jsonl"
+    append(journal, budget_event(sequence, "generation_started"))
+    with pytest.raises(SnapshotError, match=r"controller_budget_events\.jsonl.*line 1"):
+        WatchReader(tmp_path).snapshot()
+
+
+@pytest.mark.parametrize("invalid", [
+    budget_event(1, "llm_call"),
+    budget_event(3, "llm_call"),
+    budget_event(2, "llm_call", tokens=-1),
+])
+def test_live_budget_retries_failed_refresh_without_double_counting(tmp_path, invalid):
+    journal = tmp_path / "controller_budget_events.jsonl"
+    append(journal, budget_event(0, "generation_started"))
+    reader = WatchReader(tmp_path)
+    first = reader.snapshot()
+    append(journal, budget_event(1, "generation_completed"))
+    valid_prefix = journal.read_bytes()
+    append(journal, invalid)
+    invalid_bytes = journal.read_bytes()
+    for _ in range(2):
+        with pytest.raises(SnapshotError, match=r"controller_budget_events\.jsonl.*line 3"):
+            reader.snapshot()
+    assert journal.read_bytes() == invalid_bytes
+    assert first.consumed["generations_completed"] == 0
+
+    journal.write_bytes(valid_prefix)
+    append(journal, budget_event(2, "llm_call", tokens=42))
+    recovered = reader.snapshot()
+    assert recovered.consumed["generations_started"] == 1
+    assert recovered.consumed["generations_completed"] == 1
+    assert recovered.consumed["llm_calls"] == 1
+    assert recovered.consumed["llm_tokens"] == 42
 
 
 def test_rewrite_during_accumulation_is_detected_on_next_refresh(tmp_path, monkeypatch):

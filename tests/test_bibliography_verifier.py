@@ -14,7 +14,8 @@ def fixtures(tmp_path):
         candidate = {"title": f"Imaginary title {n}", "authors": ["A Example", "B Example"], "doi": f"10.1234/example-{n}", "edition": "1"}
         raw = json.dumps({"message": {"title": [candidate["title"]], "author": [{"given": "A", "family": "Example"}, {"given": "B", "family": "Example"}], "DOI": candidate["doi"], "edition-number": "1"}}).encode()
         (tmp_path / ident).write_bytes(raw)
-        expected[ident] = {"doi": f"10.1234/example-{n}", "edition": "1",
+        expected[ident] = {"title": candidate["title"], "authors": list(candidate["authors"]),
+                           "doi": f"10.1234/example-{n}", "edition": "1",
                            "license_evidence": f"fictional license {n}"}
         records.append({"id": ident, "identity": {"status": "verified", "candidate": candidate, "receipt": {"url": "https://api.crossref.org/works/" + candidate["doi"], "sha256": hashlib.sha256(raw).hexdigest()}, "path": ident}, "license": {"status": "verified", "declared": f"fictional license {n}"}})
     return expected, records
@@ -78,6 +79,35 @@ def test_complete_citation_substitution_and_expected_edition(tmp_path):
     assert not report["ok"] and report["verified_count"] == 52
     assert "fictional-00: identity: expected identity mismatch" in report["errors"]
 
+
+@pytest.mark.parametrize("field,value", [("title", "A self-consistent replacement"),
+                                          ("authors", ["B Example", "A Example"])])
+def test_candidate_and_receipt_must_match_independent_citation(tmp_path, field, value):
+    expected, records = fixtures(tmp_path)
+    candidate = records[0]["identity"]["candidate"]
+    candidate[field] = value
+    raw = json.loads((tmp_path / records[0]["identity"]["path"]).read_text())
+    if field == "title":
+        raw["message"]["title"] = [value]
+    else:
+        raw["message"]["author"].reverse()
+    encoded = json.dumps(raw).encode()
+    (tmp_path / records[0]["identity"]["path"]).write_bytes(encoded)
+    records[0]["identity"]["receipt"]["sha256"] = hashlib.sha256(encoded).hexdigest()
+    report = bibliography(expected, records, tmp_path, 53)
+    assert not report["ok"] and report["verified_count"] == 52
+    assert "fictional-00: identity: expected identity mismatch" in report["errors"]
+
+
+@pytest.mark.parametrize("field", ["title", "authors"])
+def test_missing_expected_citation_field_is_invalid(tmp_path, field):
+    expected, records = fixtures(tmp_path)
+    del expected["fictional-00"][field]
+    with pytest.raises(ValueError):
+        bibliography(expected, records, tmp_path, 53)
+
+
+def test_expected_edition_must_match(tmp_path):
     expected, records = fixtures(tmp_path)
     expected["fictional-00"]["edition"] = "2"
     report = bibliography(expected, records, tmp_path, 53)

@@ -28,6 +28,7 @@ def inspect_assembled_prompt(
     No prompt body, seed text, context or guard findings are returned. The
     selected seed is unevaluated and there are no inspirations or plugins.
     A supplied counter must be local; the helper never discovers a backend.
+    The final token fit is None when no token limit is configured.
     """
     if problem.initial_workspaces:
         workspace = problem.initial_workspaces[0]
@@ -76,16 +77,24 @@ def inspect_assembled_prompt(
         )}
         for decision in packing["decisions"]
     ]
+    estimated_tokens = metadata["estimated_tokens"]
+    provider_tokens = metadata.get("provider_tokens")
+    final_token_count = estimated_tokens if provider_tokens is None else provider_tokens
+    token_limit = sampler.max_prompt_estimated_tokens
     return {
         "sections": sections,
+        "token_count_policy": report["token_count_policy"],
+        "provider_token_counter": report.get("provider_token_counter"),
+        "max_estimated_tokens": token_limit,
         "template_literal_chars_before_cap": report["template_overhead_chars"],
         "section_chars_before_cap": report["required_section_chars"] + report["optional_section_chars"],
         "prompt_chars_before_cap": report["rendered_chars_before_cap"],
         "estimated_tokens_before_cap": report["estimated_tokens_before_cap"],
         "provider_tokens_before_cap": report.get("provider_tokens_before_cap"),
         "prompt_chars": len(prompt),
-        "estimated_tokens": metadata["estimated_tokens"],
-        "provider_tokens": metadata.get("provider_tokens"),
+        "estimated_tokens": estimated_tokens,
+        "provider_tokens": provider_tokens,
+        "final_tokens_fit": None if token_limit is None else final_token_count <= token_limit,
         "packing": {"status": report["packing_status"], "decisions": decisions},
         "final_truncated": metadata["truncated"],
         "holdout_guard": "passed" if guard.active else "not_active",

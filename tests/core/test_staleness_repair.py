@@ -1,14 +1,111 @@
+import asyncio
 from dataclasses import FrozenInstanceError
+import json
+import threading
 
-import pytest
 import numpy as np
+import pytest
 
+from libreevolve.core.async_sampler import (
+    AsyncLLMSamplerController,
+    SamplerRequest,
+    validate_async_sampler_report,
+)
 from libreevolve.core.staleness_policy import (
     ArchiveSnapshot,
     StalenessAction,
     StalenessPolicy,
     decide_staleness,
+    offline_staleness_report,
 )
+from tests.core.test_async_sampler import FakeLLM
+
+
+def test_sampler_keeps_each_dispatch_snapshot_across_reverse_completions():
+    gate = threading.Event()
+    records = []
+
+    def finished(record):
+        records.append(record)
+        if record["request_id"] == "fast":
+            gate.set()
+
+    async def scenario():
+        workers = [FakeLLM("a", gates={"old": gate}), FakeLLM("b")]
+        async with AsyncLLMSamplerController(
+            workers, queue_capacity=2, execution_record_sink=finished
+        ) as sampler:
+            slow = await sampler.submit(SamplerRequest(
+                "slow", "old", base_snapshot=ArchiveSnapshot(1, 2**53 + 1)
+            ))
+            fast = await sampler.submit(SamplerRequest(
+                "fast", "new", base_snapshot=ArchiveSnapshot(4, None)
+            ))
+        return slow, fast, await sampler.collect(), sampler.snapshot()
+
+    slow, fast, outcomes, report = asyncio.run(scenario())
+    assert (slow.base_archive_epoch, slow.base_best_fitness) == (1, 2**53 + 1)
+    assert (fast.base_archive_epoch, fast.base_best_fitness) == (4, None)
+    assert [row["task_id"] for row in records] == [fast.task_id, slow.task_id]
+    assert report["validation"]["ok"]
+    assert [outcome.status for outcome in outcomes] == ["succeeded", "succeeded"]
+    # The sink sees completion order, the report and outcomes use submission order.
+    assert report["task_records"] == json.loads(json.dumps(records[::-1], allow_nan=False))
+    assert [outcome.execution for outcome in outcomes] == report["task_records"]
+    assert [(row["base_archive_epoch"], row["base_best_fitness"]) for row in records] == [
+        (4, None), (1, 2**53 + 1),
+    ]
+    current = ArchiveSnapshot(4, 2**53 + 2)
+    decisions = offline_staleness_report(
+        [(outcome.request.base_snapshot, current) for outcome in outcomes],
+        StalenessPolicy.REBASE_IF_DOMINATED,
+    )
+    assert [(row["staleness_lag"], row["action"]) for row in decisions["rows"]] == [
+        (3, "request_fresh"), (0, "admit"),
+    ]
+
+
+def test_cancelled_dispatch_keeps_snapshot_and_failed_retry_does_not_invent_one():
+    async def scenario():
+        async with AsyncLLMSamplerController([FakeLLM("a")], queue_capacity=1) as sampler:
+            failed, = await sampler.sample_all([SamplerRequest("a", "fail", max_attempts=2)])
+            await sampler.submit(SamplerRequest("b", "queued", base_snapshot=ArchiveSnapshot(0, 0)))
+            await sampler.aclose(cancel_pending=True)
+            cancelled, = await sampler.collect()
+        return failed.execution, cancelled.execution, sampler.snapshot()
+
+    failed, cancelled, report = asyncio.run(scenario())
+    assert report["validation"]["ok"]
+    assert (failed["status"], failed["attempt_count"]) == ("failed", 2)
+    assert (failed["base_archive_epoch"], failed["base_best_fitness"]) == (None, None)
+    assert cancelled["status"] == "cancelled"
+    assert (cancelled["base_archive_epoch"], cancelled["base_best_fitness"]) == (0, 0)
+
+
+def test_sampler_rejects_invalid_snapshots_but_accepts_legacy_records():
+    with pytest.raises(ValueError, match="base_snapshot"):
+        SamplerRequest("a", "prompt", base_snapshot={"epoch": 0})
+
+    async def scenario():
+        async with AsyncLLMSamplerController([FakeLLM("a")], queue_capacity=1) as sampler:
+            await sampler.sample_all([SamplerRequest("a", "prompt")])
+        return sampler.snapshot()
+
+    report = asyncio.run(scenario())
+    row = report["task_records"][0]
+    del row["base_archive_epoch"], row["base_best_fitness"]
+    assert validate_async_sampler_report(report)["ok"]
+    for fields in [
+        {"base_archive_epoch": 1},
+        {"base_best_fitness": None},
+        {"base_archive_epoch": None, "base_best_fitness": 1},
+        {"base_archive_epoch": True, "base_best_fitness": None},
+        {"base_archive_epoch": 1, "base_best_fitness": float("inf")},
+    ]:
+        report["task_records"] = [row | fields]
+        assert [i["code"] for i in validate_async_sampler_report(report)["issues"]] == [
+            "invalid_base_snapshot"
+        ]
 
 
 def test_snapshot_is_immutable():
@@ -111,6 +208,71 @@ def test_reverse_completions_are_deterministic_and_countable():
         assert sum(d.action is StalenessAction.DROP for d in decisions) == actions.count(StalenessAction.DROP)
         assert decisions == [decide_staleness(base, current, policy) for current in completions]
     assert base == ArchiveSnapshot(0, 1.0)
+
+
+def test_offline_report_uses_each_dispatch_completion_pair():
+    pairs = [
+        (ArchiveSnapshot(2, 1.0), ArchiveSnapshot(3, 2.0)),
+        (ArchiveSnapshot(0, 2.0), ArchiveSnapshot(3, 2.0)),
+        (ArchiveSnapshot(3, None), ArchiveSnapshot(3, 2.0)),
+    ]
+    expected_rows = [
+        {
+            "base_archive_epoch": 2,
+            "base_best_fitness": 1.0,
+            "completion_epoch": 3,
+            "staleness_lag": 1,
+            "dominated": True,
+            "action": "request_fresh",
+        },
+        {
+            "base_archive_epoch": 0,
+            "base_best_fitness": 2.0,
+            "completion_epoch": 3,
+            "staleness_lag": 3,
+            "dominated": False,
+            "action": "admit",
+        },
+        {
+            "base_archive_epoch": 3,
+            "base_best_fitness": None,
+            "completion_epoch": 3,
+            "staleness_lag": 0,
+            "dominated": None,
+            "action": "admit",
+        },
+    ]
+
+    report = offline_staleness_report(pairs, StalenessPolicy.REBASE_IF_DOMINATED)
+
+    assert report == {
+        "rows": expected_rows,
+        "totals_by_action": {"admit": 2, "drop": 0, "request_fresh": 1},
+    }
+    assert json.loads(json.dumps(report, allow_nan=False)) == report
+    assert offline_staleness_report(pairs, StalenessPolicy.DROP_STALE)[
+        "totals_by_action"
+    ] == {"admit": 1, "drop": 2, "request_fresh": 0}
+    assert offline_staleness_report(pairs, StalenessPolicy.ADMIT_ALWAYS)[
+        "totals_by_action"
+    ] == {"admit": 3, "drop": 0, "request_fresh": 0}
+
+
+def test_offline_report_empty_input_has_zero_totals():
+    assert offline_staleness_report([], StalenessPolicy.ADMIT_ALWAYS) == {
+        "rows": [],
+        "totals_by_action": {"admit": 0, "drop": 0, "request_fresh": 0},
+    }
+
+
+def test_offline_report_rejects_invalid_policy_and_backward_epoch():
+    with pytest.raises(ValueError):
+        offline_staleness_report([], "unknown")
+    with pytest.raises(ValueError):
+        offline_staleness_report(
+            [(ArchiveSnapshot(2, 1.0), ArchiveSnapshot(1, 2.0))],
+            StalenessPolicy.ADMIT_ALWAYS,
+        )
 
 
 @pytest.mark.parametrize("epoch", [-1, True, 1.5, '1', None])

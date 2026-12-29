@@ -18,9 +18,23 @@ NS = {'s': 'http://www.w3.org/2000/svg'}
 TITLE = '</title><script>alert("x")</script><image href="https://example.org/x"/>&'
 
 
+# Fixed sample construction: 26 equal disks in the unit square.
+UNIT_SQUARE_CIRCLES = [
+    (column / 5 + 0.1, row * 0.16 + 0.1, 0.04)
+    for row in range(6) for column in range(5)
+][:26]
+
+# The unit right triangle has vertices (0, 0), (1, 0), and (0, 1).
+# These distinct points lie on a shallow parabola strictly inside it.
+UNIT_TRIANGLE = ((0, 0), (1, 0), (0, 1))
+UNIT_TRIANGLE_POINTS = [
+    (x, x * (1 - x) / 4) for x in (i / 12 for i in range(1, 12))
+]
+
+
 def fixtures():
-    circles = [(i % 6 / 6, i // 6 / 5, 0.04) for i in range(26)]
-    points = [(i / 10, (i % 4) / 4) for i in range(11)]
+    circles = UNIT_SQUARE_CIRCLES
+    points = UNIT_TRIANGLE_POINTS
     bins = [(i, i + 1, (i % 7) / 7) for i in range(600)]
     hexagons = [[(i * 3 + math.cos(math.pi * j / 3),
                   math.sin(math.pi * j / 3)) for j in range(6)] for i in range(11)]
@@ -50,6 +64,44 @@ def test_fixtures_are_deterministic_safe_svg(render, data, tag, count):
     assert root.attrib['preserveAspectRatio'] == 'xMidYMid meet'
 
 
+def test_sample_circles_are_contained_and_pairwise_separated():
+    for x, y, radius in UNIT_SQUARE_CIRCLES:
+        assert radius > 0
+        assert radius <= x <= 1 - radius
+        assert radius <= y <= 1 - radius
+    for index, (x1, y1, r1) in enumerate(UNIT_SQUARE_CIRCLES):
+        for x2, y2, r2 in UNIT_SQUARE_CIRCLES[index + 1:]:
+            assert math.hypot(x1 - x2, y1 - y2) >= r1 + r2
+
+
+def test_sample_circle_svg_preserves_all_circle_geometry():
+    root = ET.fromstring(render_circle_packing_svg(UNIT_SQUARE_CIRCLES).svg)
+    circles = root.findall('s:circle', NS)
+    assert [(float(circle.get('cx')), float(circle.get('cy')),
+             float(circle.get('r'))) for circle in circles] == UNIT_SQUARE_CIRCLES
+
+
+def test_sample_points_are_inside_triangle_and_every_triple_is_non_collinear():
+    (ax, ay), (bx, by), (cx, cy) = UNIT_TRIANGLE
+    assert (ax, ay, bx, by, cx, cy) == (0, 0, 1, 0, 0, 1)
+    for x, y in UNIT_TRIANGLE_POINTS:
+        assert x >= 0 and y >= 0 and x + y <= 1
+    for i, (x1, y1) in enumerate(UNIT_TRIANGLE_POINTS):
+        for j in range(i + 1, len(UNIT_TRIANGLE_POINTS)):
+            x2, y2 = UNIT_TRIANGLE_POINTS[j]
+            for x3, y3 in UNIT_TRIANGLE_POINTS[j + 1:]:
+                determinant = ((x2 - x1) * (y3 - y1)
+                               - (y2 - y1) * (x3 - x1))
+                assert determinant != 0
+
+
+def test_sample_point_svg_preserves_all_point_centers():
+    root = ET.fromstring(render_point_set_svg(UNIT_TRIANGLE_POINTS).svg)
+    markers = root.findall('s:circle', NS)
+    assert [(float(marker.get('cx')), float(marker.get('cy')))
+            for marker in markers] == UNIT_TRIANGLE_POINTS
+
+
 def test_geometry_coordinates_and_viewbox_preserve_scale():
     artifact = render_circle_packing_svg([(2, 3, 1), (7, 5, 2)])
     root = ET.fromstring(artifact.svg)
@@ -67,6 +119,20 @@ def test_circle_viewbox_encloses_extents_at_large_offsets(x, y, radius):
     x, y, radius = map(Fraction, (x, y, radius))
     assert left <= x - radius and left + width >= x + radius
     assert top <= y - radius and top + height >= y + radius
+
+
+@pytest.mark.parametrize('circle', [(0, 0, 8.5e307), (-1.69e308, 0, 1e307)])
+def test_circle_viewbox_falls_back_when_padding_overflows(circle):
+    root = ET.fromstring(render_circle_packing_svg([circle]).svg)
+    left, top, width, height = map(Fraction, root.attrib['viewBox'].split())
+    assert all(math.isfinite(value) for value in (left, top, width, height))
+    assert width > 0 and height > 0
+    shape = root.find('s:circle', NS)
+    assert shape is not None
+    x, y, radius = (Fraction(shape.attrib[key]) for key in ('cx', 'cy', 'r'))
+    assert tuple(map(float, (x, y, radius))) == circle
+    assert left <= x - radius and x + radius <= left + width
+    assert top <= y - radius and y + radius <= top + height
 
 
 def test_point_markers_retain_centers_and_have_positive_radii():
@@ -191,6 +257,7 @@ def test_steps_and_hexagons_retain_explicit_coordinates():
 @pytest.mark.parametrize('render,data', [
     (render_circle_packing_svg, [(0, 0, -1)]),
     (render_circle_packing_svg, [(float('nan'), 0, 1)]),
+    (render_circle_packing_svg, [(0, 0, 9.1e307)]),
     (render_point_set_svg, [(0, float('inf'))]),
     (render_step_function_svg, [(1, 0, 2)]),
     (render_step_function_svg, [(0, 1, 1), (2, 3, 2)]),

@@ -132,3 +132,12 @@ def test_roadmap_links_available_cluster_benchmark():
     assert "synthetic training traces" in section
     assert "`evaluate_evaluation(code)`" in section
     assert (PROBLEM.parents[3] / "docs" / "../libreevolve/problems/benchmarks/cluster_scheduling/README.md").is_file()
+
+
+def test_roadmap_keeps_cluster_and_nikodym_entries():
+    roadmap = (PROBLEM.parents[3] / "docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
+    assert "[cluster scheduling benchmark]" in section
+    assert "`verify_nikodym`" in section
+    assert "punctured line" in section
+    assert "<<<<<<<" not in roadmap and ">>>>>>>" not in roadmap

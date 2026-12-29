@@ -1,4 +1,4 @@
-"""Finite approximate unit-distance certificates, independent of the benchmark runner.
+"""Finite approximate unit-distance certificates and public benchmark entry points.
 
 Coordinates are finite decimal numbers (integers, floats, Decimal or decimal
 strings); floats use their shortest decimal representation. Squared distances
@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import Literal, TypedDict
 
+MINIMUM_BOUND = 4
 MAX_VERTICES = 64
 MAX_SEARCH_NODES = 1_000_000
 DEFAULT_SEARCH_NODES = 100_000
@@ -150,3 +151,76 @@ def verify_graph(
         'chromatic_lower_bound': requested_colors if status == 'proved' else None,
         'score': requested_colors / len(points) if status == 'proved' else 0.0,
     }
+
+
+class BenchmarkResult(TypedDict):
+    is_valid: bool
+    score: float
+    chromatic_lower_bound: int
+    outputs: dict[str, str | None]
+
+
+def _reject(reason: str) -> BenchmarkResult:
+    return {
+        'is_valid': False,
+        'score': 0.0,
+        'chromatic_lower_bound': 0,
+        'outputs': {'reason': reason},
+    }
+
+
+def _score_witness(witness: object) -> BenchmarkResult:
+    if type(witness) is not dict or witness.keys() != {'points', 'edges', 'requested_colors'}:
+        return _reject('invalid_witness')
+    requested = witness['requested_colors']
+    if type(requested) is not int or requested < MINIMUM_BOUND:
+        return _reject('invalid_requested_colors')
+    points = witness['points']
+    result = verify_graph(points, witness['edges'], requested)
+    bound = result['chromatic_lower_bound']
+    if bound is None:
+        return _reject(result['reason'] or result['status'])
+    # The standalone verifier accepts Decimal, but the reference runner transports
+    # witnesses as JSON. Use strings for higher precision in either benchmark path.
+    if any(type(value) is Decimal for point in points for value in point):
+        return _reject('non_json_coordinate')
+    # Keep a higher bound preferable even if its proof needs more vertices.
+    return {
+        'is_valid': True,
+        'score': bound + 1 / len(points),
+        'chromatic_lower_bound': bound,
+        'outputs': {'reason': None},
+    }
+
+
+def evaluate(code: str) -> BenchmarkResult:
+    """Run one candidate on the public minimum bound in the task evaluator."""
+    namespace: dict[str, object] = {'__name__': '_libreevolve_candidate'}
+    try:
+        exec(compile(code, '<candidate>', 'exec'), namespace)  # noqa: S102
+        solve = namespace.get('solve')
+        if not callable(solve):
+            return _reject('missing_solve')
+        witness = solve(MINIMUM_BOUND)
+    except (Exception, SystemExit) as error:
+        return _reject(f'candidate_raised:{type(error).__name__}')
+    return _score_witness(witness)
+
+
+def reference_cases(root: str) -> list[int]:
+    """The reference runner supplies the same public target as the evaluator."""
+    return [MINIMUM_BOUND]
+
+
+def reference_score(root: str, cases: list[int], outputs: list[object]) -> BenchmarkResult:
+    """Recheck the candidate's JSON witness, never a candidate-reported score."""
+    if (
+        type(cases) is not list
+        or len(cases) != 1
+        or type(cases[0]) is not int
+        or cases != reference_cases(root)
+        or type(outputs) is not list
+        or len(outputs) != 1
+    ):
+        return _reject('unexpected_reference_cases_or_outputs')
+    return _score_witness(outputs[0])

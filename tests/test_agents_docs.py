@@ -137,7 +137,7 @@ def test_evaluation_roadmap_separates_comparison_from_workload_recovery():
 def test_roadmap_keeps_evaluator_diagnostic_and_unit_distance_verifier():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     assert roadmap.count("`tools/evaluator_equivalence.py`") == 1
-    assert roadmap.count("`unit_distance_graph`") == 1
+    assert _available_today_section(roadmap).count("`unit_distance_graph`") == 1
     assert not re.search(r"^(<<<<<<<|=======|>>>>>>>)", roadmap, re.MULTILINE)
 
 
@@ -281,7 +281,7 @@ def test_roadmap_overview_lists_hint_diagnostics_alongside_standalone_tools():
     assert "`erdos_szekeres_points`" in available
     graph = next(item for item in available.split("\n- ") if "`unit_distance_graph`" in item)
     assert "standalone verifier" in graph
-    assert "benchmark registration remains planned" in graph
+    assert "registered benchmark" in graph
 
 
 def test_synthetic_hint_diagnostics_are_listed_as_available_today():
@@ -352,15 +352,21 @@ def test_gym_and_lattice_verifier_remain_separate_after_merge():
     assert "standalone" in lattice[0] and "not a registered benchmark" in lattice[0]
 
 
-def test_unit_distance_graph_roadmap_describes_standalone_scope():
-    available = _available_today_section(Path("docs/roadmap.md").read_text(encoding="utf-8"))
+def test_unit_distance_graph_roadmap_describes_bundled_and_standalone_scope():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    inventory = _available_today_section(roadmap).split("Bundled example tasks:", 1)[1]
+    assert "`unit_distance_graph`" in inventory.split("\n- ", 1)[0]
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("\n### ", 1)[0]
+    available = section.split("- Planned:", 1)[0]
     entries = [item for item in available.split("\n- ") if "`unit_distance_graph`" in item]
     assert len(entries) == 1
     entry = " ".join(entries[0].split())
     assert "`cyclic_difference_set`" not in entry
     assert "standalone verifier" in entry
     assert "bounded coloring search" in entry
-    assert "benchmark registration remains planned" in entry
+    assert "registered benchmark" in entry
+    assert "`benchmark verify`" in entry
+    assert "chromatic lower bound of at least four" in entry
 
 
 def test_roadmap_keeps_standalone_benchmarks():

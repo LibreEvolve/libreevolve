@@ -123,6 +123,12 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         quality_rule="sum of radii must be positive",
     ),
     BenchmarkSpec(
+        "consistent_hashing_lb", "consistent_hashing_lb", "solve",
+        "Bounded-load shard routing under synthetic Zipf traffic and node churn.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="every public trace must respect capacity and routing score must be positive",
+    ),
+    BenchmarkSpec(
         "matrix_multiplication", "matrix_multiplication", "solve",
         "2x2 matrix multiplication rank decomposition; exact tensor check.",
         min_score=0.0, min_score_inclusive=False,

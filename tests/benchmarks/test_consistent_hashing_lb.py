@@ -1,16 +1,27 @@
-"""Offline checks for the standalone synthetic routing simulator."""
-import importlib.util
-from pathlib import Path
+"""Offline checks for the synthetic simulator and bundled shard-routing task."""
+import json
 import random
 import sys
 
+from click.testing import CliRunner
 import pytest
 
-PATH = (Path(__file__).resolve().parents[2] /
-        "libreevolve/problems/examples/consistent_hashing_lb/validate.py")
-spec = importlib.util.spec_from_file_location("routing_validator", PATH)
-sim = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sim)
+from libreevolve.cli import cli
+from libreevolve.cli_benchmarks import (
+    build_reference_bundle, get_benchmark, problem_source, scaffold_problem,
+)
+from libreevolve.problems.examples.consistent_hashing_lb import validate as sim
+from libreevolve.problems.examples.consistent_hashing_lb.held_out.validate_holdout import (
+    evaluate_holdout, held_out_cases,
+)
+from libreevolve.problems.examples.consistent_hashing_lb.initial_programs.seed import (
+    assign_shard, solve,
+)
+from libreevolve.problems.loader import load_problem
+
+
+NAME = "consistent_hashing_lb"
+SEED = (problem_source(NAME) / "initial_programs" / "seed.py").read_text(encoding="utf-8")
 
 
 def test_hand_computed_loads_and_unique_key_churn():
@@ -156,3 +167,129 @@ def test_imbalance_uses_capacity_weighted_cluster_utilization():
 def test_trace_generator_rejects_invalid_parameters(args):
     with pytest.raises(ValueError):
         sim.generate_trace(*args)
+
+
+def test_ring_seed_is_reproducible_and_scores_each_trace_independently():
+    before = random.getstate()
+    results = []
+    for case in sim.TRAINING:
+        states = case.states()
+        assert states == case.states()
+        result = sim.simulate(assign_shard, states, case.seed)
+        assert result.error is None
+        for loads in result.loads:
+            assert sum(load for _, load in loads) == 1024
+            assert max(load for _, load in loads) <= 512
+        results.append(result)
+
+    verdict = sim.evaluate(SEED)
+    assert verdict == sim.evaluate(SEED)
+    assert random.getstate() == before
+    assert verdict["is_valid"] is True
+    assert verdict["outputs"]["trace_count"] == len(results) == 3
+    imbalance = sum(r.p99_load_imbalance for r in results) / len(results)
+    churn = sum(r.remapping_churn_fraction for r in results) / len(results)
+    assert 1 <= imbalance <= 2.5 and 0 < churn < 1
+    assert verdict["p99_load_imbalance"] == pytest.approx(imbalance)
+    assert verdict["remapping_churn_fraction"] == pytest.approx(churn)
+    assert verdict["routing_score"] == pytest.approx(1 / (imbalance + churn))
+
+
+def test_ring_only_moves_keys_to_new_node_when_load_limit_is_inactive():
+    nodes = [{"id": n, "capacity": 512, "load": 0} for n in range(5)]
+    moved = set()
+    for key, _, seed in sim.reference_cases("")[0]["requests"]:
+        old = assign_shard(key, nodes[:-1], seed)
+        new = assign_shard(key, nodes, seed)
+        if new != old:
+            moved.add(new)
+    assert moved == {4}
+
+
+@pytest.mark.parametrize("code, reason", [
+    ("def assign_shard(*args): return 0", "capacity exceeded"),
+    ("def assign_shard(*args): return -1", "nonexistent node"),
+    ("def assign_shard(*args): return True", "nonexistent node"),
+    ("def assign_shard(*args): raise ValueError()", "callback failed"),
+    ("def solve(case): return []", "missing assign_shard"),
+    ("def assign_shard(", "candidate load failed"),
+])
+def test_public_policy_failures_earn_no_credit(code, reason):
+    verdict = sim.evaluate(code)
+    assert verdict["is_valid"] is False
+    assert verdict["routing_score"] == 0
+    assert reason in verdict["outputs"]["reason"]
+
+
+def test_reference_replays_public_witnesses_and_rejects_bad_assignments():
+    cases = sim.reference_cases("")
+    outputs = [solve(case) for case in cases]
+    public = sim.evaluate(SEED)
+    reference = sim.reference_score("", cases, outputs)
+    assert reference["is_valid"] is True
+    assert reference["score"] == public["routing_score"]
+    for metric in ("p99_load_imbalance", "remapping_churn_fraction"):
+        assert reference[metric] == public[metric]
+
+    # Invalidate only the last trace: the verifier must discard earlier successes.
+    last = outputs[-1]
+    for bad in (last[:-1], [0] * len(last), [False] + last[1:], [99] + last[1:], {"score": 1}):
+        rejected = sim.reference_score("", cases, outputs[:-1] + [bad])
+        assert not rejected["is_valid"] and rejected["score"] == 0
+    cases[0]["memberships"][0][0] = False
+    assert not sim.reference_score("", cases, outputs)["is_valid"]
+
+
+def test_holdout_is_disjoint_and_scored_only_on_request(monkeypatch):
+    held = held_out_cases()
+    assert {c.seed for c in held}.isdisjoint(c.seed for c in sim.TRAINING)
+    assert {c.skew for c in held}.isdisjoint(c.skew for c in sim.TRAINING)
+    assert max(c.skew for c in held) > max(c.skew for c in sim.TRAINING)
+    generated = []
+    generate = sim.generate_trace
+
+    def record(seed, keys, count, skew):
+        generated.append((seed, skew))
+        return generate(seed, keys, count, skew)
+
+    monkeypatch.setattr(sim, "generate_trace", record)
+    assert sim.evaluate(SEED)["is_valid"]
+    cases = sim.reference_cases("")
+    assert sim.reference_score("", cases, [solve(c) for c in cases])["is_valid"]
+    assert set(generated) == {(c.seed, c.skew) for c in sim.TRAINING}
+    generated.clear()
+    report = evaluate_holdout(assign_shard)
+    assert generated == [(c.seed, c.skew) for c in held]
+    assert report["is_valid"] is True, report
+    assert report == evaluate_holdout(assign_shard)
+    assert report["outputs"]["trace_count"] == len(held)
+    assert report["routing_score"] == pytest.approx(
+        1 / (report["p99_load_imbalance"] + report["remapping_churn_fraction"])
+    )
+    assert not evaluate_holdout(lambda *args: 0)["is_valid"]
+
+
+def test_holdout_stays_out_of_prompts_scaffold_and_reference_bundle(tmp_path):
+    problem = load_problem(problem_source(NAME))
+    assert problem.held_out is not None
+    material = str(problem.prompt_material())
+    assert "validate_holdout" not in material and "held_out" not in material
+    scaffold = tmp_path / "task"
+    scaffold_problem(NAME, scaffold)
+    assert not (scaffold / "held_out").exists()
+    assert load_problem(scaffold).prompt_material() == problem.prompt_material()
+    bundle = tmp_path / "reference"
+    build_reference_bundle(get_benchmark(NAME), bundle)
+    assert {p.name for p in bundle.iterdir()} == {"verify.py"}
+    for case in held_out_cases():
+        assert repr(case.skew) not in material
+        assert repr(case.skew) not in (bundle / "verify.py").read_text(encoding="utf-8")
+
+
+def test_cli_verifies_seed_on_public_traces():
+    result = CliRunner().invoke(cli, ["benchmark", "verify", NAME, "--json"])
+    assert result.exit_code == 0, result.output
+    verdict = json.loads(result.output)
+    assert verdict["accepted"] is True
+    assert verdict["reference_verification"]["execution"]["case_count"] == len(sim.TRAINING)
+    assert verdict["quality"]["observed"] == sim.evaluate(SEED)["routing_score"]

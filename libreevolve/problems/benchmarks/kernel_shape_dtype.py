@@ -1,7 +1,8 @@
 """Offline dtype-aware comparison for the partial-block matrix fixtures.
 
 The binary32 policy converts each valid input value to IEEE-754 binary32
-(round-to-nearest, ties-to-even) before evaluating the reference. The
+(round-to-nearest, ties-to-even), including integers without intermediate
+binary64 rounding, before evaluating the reference. The
 binary64 policy converts values to Python binary64 floats. The reference is
 an independent untiled dot product using ``math.fsum`` over converted-input
 products, so its accumulation is high precision; it models rounded inputs,
@@ -74,7 +75,8 @@ def compare_output(case: Case, candidate_output: Sequence[Sequence[object]],
 
     ``dtype`` is exactly ``'binary32'`` or ``'binary64'``. Only the in-bounds
     ``case.a[:m, :k]`` and ``case.b[:k, :n]`` values are read; poisoned padding
-    is intentionally outside the reference. Every output cell is checked.
+    is intentionally outside the reference. Dimensions must be nonnegative
+    integers, excluding booleans. Every output cell is checked.
     """
     try:
         rtol, atol = _POLICIES[dtype]

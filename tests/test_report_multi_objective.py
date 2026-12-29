@@ -162,3 +162,97 @@ def test_subnormal_ranges_and_actual_evotrace_summary():
     html = render_edit_counts(summary)
     assert '>hyperparameter_tweak</td><td>1</td>' in html
     assert 'x = 1' not in html and 'x = 2' not in html
+
+
+def test_report_connects_bounded_history_and_separates_recorded_search(tmp_path, monkeypatch):
+    import json
+    from libreevolve import alpha_report
+
+    (tmp_path / "manifest.json").write_text(json.dumps({
+        "config": {"fitness_aggregation": {"objectives": [
+            {"name": "quality", "direction": "maximize"},
+            {"name": "cost", "direction": "minimize"},
+        ]}},
+        "runtime": {"status": "completed", "consumed": {"llm_calls": 0}},
+    }), encoding="utf-8")
+    rows = [
+        {"id": 'root<script>alert(1)</script>', "parent_id": None,
+         "metrics": {"quality": 2, "cost": 4}, "metadata": {}},
+        {"id": "child", "parent_id": 'root<script>alert(1)</script>',
+         "metrics": {"quality": 3, "cost": 2},
+         "metadata": {"backend_idx": 1, "backend_reward": {"backend_idx": 1, "reward": 0.5}}},
+    ]
+    (tmp_path / "history.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    (tmp_path / "archive_events.jsonl").write_text(json.dumps({
+        "event_type": "migration", "program_id": "child", "source_island": 0,
+        "target_island": 1, "admitted": True,
+    }) + "\n", encoding="utf-8")
+    (tmp_path / "llm_calls.jsonl").write_text("", encoding="utf-8")
+    verification_calls = []
+    monkeypatch.setattr(alpha_report, "_verify_splits", lambda *args: (verification_calls.append(args) or {
+        "training": {"status": "completed", "correctness": True, "score": 1},
+        "holdout": {"status": "completed", "correctness": True, "score": 1},
+    }))
+    report = alpha_report.build_report(tmp_path)
+    page = alpha_report.render_html(report)
+
+    panels = report["private_panels"]
+    assert panels["history_status"] == "available"
+    assert panels["objectives"]["count"] == 2
+    assert panels["island_movements"]["attributed"] == 1
+    assert panels["backend_rewards"]["denominator"] == 1
+    assert panels["backend_rewards"]["status"] == "available"
+    assert report["status"] == "no_result"
+    assert len(verification_calls) == 1
+    assert "Recorded search summaries" in page
+    assert "Fresh bundled verification" in page
+    assert "Pareto objectives" in page and "Parent lineage" in page
+    assert "Attributed rewards" in page and "1 of 1 recorded migration events" in page
+    assert "&lt;script&gt;" in page and "<script>alert" not in page
+    assert "<script" not in page and "<iframe" not in page
+    assert 'href="http:' not in page and 'src="http:' not in page
+
+
+def test_report_panels_unavailable_when_history_missing_and_support_single_objective(tmp_path, monkeypatch):
+    import json
+    from libreevolve import alpha_report
+
+    (tmp_path / "manifest.json").write_text(json.dumps({
+        "config": {"fitness_aggregation": {"objectives": [
+            {"name": "quality", "direction": "maximize"},
+        ]}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(alpha_report, "_verify_splits", lambda *args: {
+        "training": {"status": "completed", "correctness": True, "score": 1},
+        "holdout": {"status": "completed", "correctness": True, "score": 1},
+    })
+    report = alpha_report.build_report(tmp_path)
+    assert report["private_panels"]["history_status"] == "unavailable"
+    assert report["private_panels"]["backend_rewards"]["status"] == "unavailable"
+    assert "Unavailable" in alpha_report.render_html(report)
+
+    (tmp_path / "history.jsonl").write_text(json.dumps({
+        "id": "one", "metrics": {"quality": 3}, "metadata": {},
+    }) + "\n", encoding="utf-8")
+    report = alpha_report.build_report(tmp_path)
+    assert report["private_panels"]["history_status"] == "available"
+    assert report["private_panels"]["objectives"]["count"] == 1
+    assert report["private_panels"]["backend_rewards"]["status"] == "unavailable"
+    assert "Recorded objective: quality (maximize)" in alpha_report.render_html(report)
+
+
+def test_report_panels_degrade_on_damaged_optional_streams(tmp_path, monkeypatch):
+    import json
+    from libreevolve import alpha_report
+
+    (tmp_path / "manifest.json").write_text(json.dumps({"config": {}}), encoding="utf-8")
+    (tmp_path / "history.jsonl").write_text("{broken\n", encoding="utf-8")
+    (tmp_path / "archive_events.jsonl").write_text("{broken\n", encoding="utf-8")
+    monkeypatch.setattr(alpha_report, "_verify_splits", lambda *args: {
+        "training": {"status": "completed", "correctness": True, "score": 1},
+        "holdout": {"status": "completed", "correctness": True, "score": 1},
+    })
+    report = alpha_report.build_report(tmp_path)
+    assert report["private_panels"]["history_status"] == "unavailable"
+    assert report["private_panels"]["island_movements"]["status"] == "unavailable"
+    assert report["status"] == "no_result"

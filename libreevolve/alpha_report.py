@@ -7,6 +7,7 @@ it is not attestation or a hostile-code security boundary.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 import difflib
 from enum import Enum
@@ -29,6 +30,10 @@ import time
 from libreevolve.core.jsonl import strict_json_dumps, strict_json_loads_object
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.run_inspection import inspect_run
+from libreevolve.report_render import (
+    render_backend_rewards, render_edit_counts, render_island_movements,
+    render_lineage, render_objectives,
+)
 from libreevolve.core.evaluator import (
     _assign_windows_kill_job, _close_windows_job, _terminate_process_tree,
     _validator_env,
@@ -39,6 +44,8 @@ MAX_OUTPUT_BYTES = 65536
 MAX_SOURCE_BYTES = 1_000_000
 MAX_MANIFEST_BYTES = 16_000_000
 MAX_LLM_STREAM_RECORDS = 100_000
+MAX_PRIVATE_HISTORY_ROWS = 200
+MAX_PRIVATE_ARCHIVE_EVENTS = 100_000
 MAX_ATTEMPT_FAILURE_GROUPS = 8
 MAX_ATTEMPT_LABEL_CHARS = 80
 BUNDLED_PROBLEM = Path(__file__).parent / "problems" / "examples" / "bin_packing"
@@ -401,6 +408,129 @@ def _usage(run_dir: Path, manifest: dict, issues: list) -> dict:
     return result
 
 
+def _read_report_jsonl(path: Path, limit: int, *, keep_tail: bool = False) -> list[dict]:
+    """Read a strictly bounded optional report stream without repairing it."""
+    rows = []
+    records = 0
+    with path.open("rb") as stream:
+        while line := stream.readline(MAX_SOURCE_BYTES + 1):
+            if len(line) > MAX_SOURCE_BYTES:
+                raise ValueError("record exceeds report limit")
+            if not line.strip():
+                continue
+            records += 1
+            if records > MAX_LLM_STREAM_RECORDS:
+                raise ValueError("stream exceeds report record limit")
+            if len(rows) >= limit and not keep_tail:
+                raise ValueError("stream exceeds report record limit")
+            row = strict_json_loads_object(line.decode("utf-8"), source=path.name)
+            strict_json_dumps(row)
+            if len(rows) >= limit:
+                rows.pop(0)
+            rows.append(row)
+    return rows
+
+
+def _private_panels(run_dir: Path, manifest: dict, issues: list) -> dict:
+    """Build bounded private HTML summaries from saved records only."""
+    panels = {
+        "history_status": "unavailable", "recorded_search": {"status": "unavailable"},
+        "objectives": {"status": "unavailable", "count": 0},
+        "island_movements": {"status": "unavailable", "attributed": 0, "rows": []},
+        "backend_rewards": {"status": "unavailable", "denominator": 0, "rows": []},
+        "evotrace": {"status": "unavailable"},
+    }
+    history_path = run_dir / "history.jsonl"
+    try:
+        history = _read_report_jsonl(history_path, MAX_PRIVATE_HISTORY_ROWS, keep_tail=True)
+        if not history:
+            raise ValueError("history is empty")
+    except (OSError, ValueError, UnicodeError) as exc:
+        issues.append({"artifact": "history.jsonl", "status": "unavailable", "detail": str(exc)[:500]})
+        return panels
+    panels["history_status"] = "available"
+    metrics = next((row.get("metrics") for row in history if isinstance(row.get("metrics"), dict)), {})
+    config = _object(manifest.get("config"))
+    aggregation = _object(config.get("fitness_aggregation"))
+    raw_objectives = aggregation.get("objectives")
+    if not isinstance(raw_objectives, list):
+        raw_objectives = list(metrics)[:2] if isinstance(metrics, dict) else []
+    metric_specs = _object(_object(manifest.get("problem")).get("metrics"))
+    objectives = []
+    objective_names = []
+    for item in raw_objectives[:2]:
+        if isinstance(item, str):
+            name = item
+            direction = _object(metric_specs.get(name)).get("direction")
+        elif isinstance(item, dict):
+            name = item.get("name")
+            direction = item.get("direction") or _object(metric_specs.get(name)).get("direction")
+        else:
+            continue
+        if isinstance(name, str):
+            objective_names.append(name)
+            if direction in ("maximize", "minimize"):
+                objectives.append((name, direction))
+    panels["objectives"] = {"status": "available" if objectives else "unavailable", "count": len(objective_names),
+                            "names": objective_names}
+    render_history = []
+    seen_ids = set()
+    for row in history:
+        pid, parent = row.get("id"), row.get("parent_id")
+        if (not isinstance(pid, str) or not pid or len(pid) > 120 or pid in seen_ids
+                or (parent is not None and (not isinstance(parent, str) or not parent or len(parent) > 120))):
+            continue
+        seen_ids.add(pid)
+        render_history.append({key: row.get(key) for key in ("id", "parent_id", "metrics")})
+    panels["_render_data"] = {
+        "history": render_history,
+        "objectives": objectives,
+    }
+    panels["recorded_search"] = {"status": "available", "history_rows": len(history),
+                                 "history_window": "latest bounded records",
+                                 "objective_names": objective_names}
+    try:
+        from libreevolve.tools.evotrace import analyze_history_rows
+        panels["evotrace"] = {"status": "available", **analyze_history_rows(history).report}
+    except Exception as exc:
+        panels["evotrace"] = {"status": "unavailable"}
+        issues.append({"artifact": "history.jsonl", "status": "evotrace_unavailable", "detail": str(exc)[:500]})
+
+    archive_path = run_dir / "archive_events.jsonl"
+    try:
+        archive_rows = _read_report_jsonl(archive_path, MAX_PRIVATE_ARCHIVE_EVENTS)
+        movements = []
+        observed_migrations = 0
+        for row in archive_rows:
+            pid = row.get("program_id")
+            source, target = row.get("source_island"), row.get("target_island")
+            if row.get("event_type") == "migration":
+                observed_migrations += 1
+            if (row.get("event_type") == "migration" and isinstance(pid, str)
+                    and all(type(value) is int and value >= 0 for value in (source, target))):
+                movements.append({"program_id": pid, "source_island": source, "target_island": target})
+        panels["island_movements"] = {"status": "available" if movements else "unavailable",
+                                      "attributed": len(movements), "denominator": observed_migrations,
+                                      "rows": movements[:MAX_PRIVATE_HISTORY_ROWS]}
+    except (OSError, ValueError, UnicodeError) as exc:
+        issues.append({"artifact": "archive_events.jsonl", "status": "unavailable", "detail": str(exc)[:500]})
+
+    reward_counts = Counter()
+    reward_wins = Counter()
+    for row in history:
+        reward = _object(_object(row.get("metadata")).get("backend_reward"))
+        backend, value = reward.get("backend_idx"), reward.get("reward")
+        if type(backend) is int and backend >= 0 and _number(value) is not None:
+            reward_counts[backend] += 1
+            if value > 0:
+                reward_wins[backend] += 1
+    reward_rows = [{"backend_idx": idx, "wins": reward_wins[idx], "denominator": count}
+                   for idx, count in sorted(reward_counts.items())]
+    panels["backend_rewards"] = {"status": "available" if reward_rows else "unavailable",
+                                 "denominator": sum(reward_counts.values()), "rows": reward_rows}
+    return panels
+
+
 def read_exported_primary(run_dir: Path, primary: str) -> bytes:
     """Read ``best_workspace/<primary>`` of a run, confined to the run directory.
 
@@ -467,8 +597,10 @@ def build_report(run_dir: Path) -> dict:
               "baseline": None, "best": None, "export_status": "absent",
               "search_outcome": "No exported result was independently verified.",
               "recoverable_history": None,
+              "private_panels": None,
               "score_delta": {"training": None, "holdout": None},
               "diff": None, "scope": "Bundled bin_packing training and heldout reevaluation; local subprocess, not a security sandbox. Holdout is reporting-only, not search fitness."}
+    report["private_panels"] = _private_panels(run_dir, manifest, issues)
     try:
         validator = _bytes(BUNDLED_PROBLEM / "validate.py")
         baseline = _bytes(BUNDLED_PROBLEM / "initial_programs" / "seed.py")
@@ -564,15 +696,44 @@ def render_html(report: dict) -> str:
 
     body = f"<header><p class=eyebrow>Local evidence report · Engineering preview</p><h1>LibreEvolve alpha result</h1><p>{escape(report.get('status'))}</p><p>{escape(report.get('scope'))}</p><p>This local report can contain source code and sensitive run details. It is not a public share export.</p></header>"
     attempts = _object(_object(report.get("usage")).get("attempt_outcomes"))
-    body += '<section><h2>Search and provider attempt outcomes</h2>'
+    body += '<section><h2>Recorded search summaries and provider attempts</h2>'
     body += ''.join(f"<p>{escape(value)}</p>" for value in
-                    (report.get("search_outcome"), attempts.get("summary"), attempts.get("note")))
+                    (attempts.get("summary"), attempts.get("note")))
     candidate_evaluations = _object(_object(report.get("runtime")).get("evaluation_counts")).get("candidate_evaluations")
     if candidate_evaluations == 0:
         body += '<p>The run recorded no generated candidate evaluations.</p>'
     elif candidate_evaluations is not None:
         body += f'<p>Generated candidate evaluations recorded by the run: {escape(candidate_evaluations)}. These counts do not establish validity or archive retention.</p>'
     body += '</section>'
+    panels = _object(report.get("private_panels"))
+    recorded = _object(panels.get("recorded_search"))
+    body += '<section><h2>Recorded search summaries</h2>'
+    if recorded.get("status") == "available":
+        body += (f'<p>Saved history rows: {escape(recorded.get("history_rows"))}; '
+                 f'objectives with recorded directions: {escape(", ".join(recorded.get("objective_names", [])) or "Unavailable")}.</p>')
+    else:
+        body += '<p>Unavailable: saved candidate history could not be read.</p>'
+    body += '</section>'
+    if panels.get("history_status") == "available":
+        rows = _object(panels.get("_render_data"))
+        # Render functions consume only bounded rows retained for this page.
+        body += render_objectives(rows.get("history", []), rows.get("objectives", []))
+        body += render_lineage(rows.get("history", []))
+        movements = _object(panels.get("island_movements"))
+        if movements.get("status") == "available":
+            body += render_island_movements(movements.get("rows", []), movements.get("denominator"))
+        else:
+            body += '<section><h2>Recorded island movements</h2><p>Unavailable: no attributable migration records.</p></section>'
+        rewards = _object(panels.get("backend_rewards"))
+        if rewards.get("status") == "available":
+            body += render_backend_rewards(rewards.get("rows", []))
+        else:
+            body += '<section><h2>Recorded backend wins</h2><p>Unavailable: no attributed backend reward records.</p></section>'
+        trace = _object(panels.get("evotrace"))
+        body += (render_edit_counts(trace) if trace.get("status") == "available" else
+                 '<section><h2>Edit categories</h2><p>Unavailable: saved history could not be summarized.</p></section>')
+    body += '<section><h2>Fresh bundled verification</h2>'
+    body += f'<p>{escape(report.get("search_outcome"))}</p></section>'
     body += block("Run status", report.get("runtime")) + block("Usage and estimated cost", report.get("usage"))
     body += '<section><h2>Independent reevaluation</h2><div class="table-scroll" role="region" aria-label="Independent reevaluation table" tabindex="0"><table><caption>Higher quality is better; correctness is required</caption><thead><tr><th scope="col">Program / split</th><th scope="col">Status</th><th scope="col">Correctness</th><th scope="col">Score</th></tr></thead><tbody>'
     for name in ("baseline", "best"):

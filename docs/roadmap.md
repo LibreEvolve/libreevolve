@@ -57,6 +57,9 @@ on `main`.
 - `erdos_szekeres_points`: standalone bounded exact lattice polygon verifier, not a registered benchmark or search task.
 - The `unit_distance_graph` standalone verifier checks approximate finite
   unit-distance graphs with bounded coloring search. Its benchmark registration remains planned.
+- Standalone `algebraic_combinatorics` verifiers check small Bruhat intervals,
+  Latin-square parity and supplied Rota basis rearrangements. These are not
+  registered search tasks.
 - The `cyclic_difference_set` standalone scorer checks candidate lists for five
   parameter sets. It reports exact matches and the negative L1 deviation of
   ordered difference counts. The runnable benchmark is pending.
@@ -415,6 +418,16 @@ offline tests and the "Available today" lists are updated.
   It checks per-axis block dimensions and per-block shared memory limits.
   Partial warps reserve full warp resources. Address counts average across
   warps using only active lanes. The score is a simulation heuristic.
+
+- Available today: `problems/benchmarks/algebraic_combinatorics/bruhat.py`
+  decodes simple reflections, compares rank matrices in strong Bruhat order
+  and checks supplied Boolean interval isomorphisms under a work limit.
+- Available today: `problems/benchmarks/algebraic_combinatorics/berczy.py`
+  validates Latin squares and counts even and odd squares in supplied batches.
+  `verify_rota_basis_exchange` checks a supplied row permutation per basis
+  using exact integer arithmetic. The input rows and rearranged columns must
+  be bases over the rationals with integer coordinates. It does not search
+  for a witness or establish a general existence result.
 
 - Available today: `problems/benchmarks/marl_coordination.py` simulates
   two-player repeated matrix games with local seeded randomness and reports

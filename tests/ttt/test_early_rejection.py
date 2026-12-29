@@ -1,4 +1,5 @@
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -86,5 +87,17 @@ def test_proposal_must_match_episode_and_parent_before_callbacks():
     with pytest.raises(ValueError, match="episode parent"):
         decide_proposal(task, parent, stale, callbacks)
     assert calls == []
+
+
+def test_roadmap_lists_standalone_proposal_decisions():
+    roadmap = (Path(__file__).resolve().parents[2] / "docs/roadmap.md").read_text()
+    available = roadmap.split("## Available today", 1)[1].split("\n## ", 1)[0]
+    entry = next((item for item in available.split("\n- ")
+                  if "ttt/reward_shaping.py" in item), "")
+    entry = " ".join(entry.split())
+    assert "decide_proposal" in entry
+    assert "separately from `Gym.verify`" in entry
+    assert "ProposalDecision.accepted" in entry
+    assert "negative" in entry and "rejection" in entry
 
 

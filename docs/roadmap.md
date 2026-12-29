@@ -54,7 +54,9 @@ on `main`.
 - `consistent_hashing_lb` is a standalone synthetic simulator for weighted shard
   routing. It measures p99 load imbalance and key remapping as nodes join or
   leave. CLI registration and held-out evaluation remain planned.
-- `erdos_szekeres_points`: standalone bounded exact lattice polygon verifier, not a registered benchmark or search task.
+- `erdos_szekeres_points` is a bundled lattice construction task with an exact
+  verifier and an editable eight-point seed. It is registered for offline CLI
+  verification of the three public cases; held-out evaluation is not included.
 - The `unit_distance_graph` standalone verifier checks approximate finite
   unit-distance graphs with bounded coloring search. Its benchmark registration remains planned.
 - The `cyclic_difference_set` standalone scorer checks candidate lists for five
@@ -427,6 +429,9 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
+  The `erdos_szekeres_points` task scores the mean point count for convex-pentagon,
+  empty-pentagon and convex-hexagon avoidance with exact integer checks. The
+  eight-point seed passes all three public cases; no held-out result is supplied.
   A bounded standalone Hadamard verifier checks integer signs, exact
   orthogonality, off-diagonal penalty, and the skew condition.
   An offline three-tier storage simulator scores caller-supplied synthetic traces;

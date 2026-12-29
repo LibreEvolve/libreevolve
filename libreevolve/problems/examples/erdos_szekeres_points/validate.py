@@ -1,11 +1,15 @@
 """Bounded, exact checks for lattice sets avoiding convex polygons.
 
-``verify_points`` accepts lists or tuples of integer coordinate pairs and
-returns a validity verdict, a reason, and indices witnessing a violation when
-applicable.  Empty-polygon mode is available only for pentagons.  The work
+``verify_points`` accepts a list or tuple of two-element lists or tuples
+(including subclasses such as named tuples) of Python integers, not booleans.
+It returns a validity verdict, a reason, and indices witnessing a violation when
+applicable. Empty-polygon mode is available only for pentagons. The work
 budget conservatively counts orientation operations before enumeration.
+Training and separately staged reference verification use this same oracle
+on the three public polygon-avoidance cases.
 """
 
+from collections.abc import Iterable
 from itertools import combinations
 from math import comb
 from typing import TypedDict
@@ -64,20 +68,36 @@ def verify_points(
         return _invalid("k must be 4, 5 or 6")
     if type(empty_only) is not bool or (empty_only and k != 5):
         return _invalid("empty_only requires a boolean and k=5")
-    if type(points) is not list and type(points) is not tuple:
+    result = _check_points(points, k, empty_only)
+    if isinstance(result, int):
+        return {"is_valid": True, "reason": None, "witness": None}
+    return result
+
+
+def _check_points(points: object, k: int, empty_only: bool) -> int | PointVerdict:
+    """Return the checked point count, or a verdict explaining rejection."""
+    if not isinstance(points, (list, tuple)):
         return _invalid("points must be a list or tuple")
-    n = len(points)
-    if n > MAX_POINTS:
+    if type(points) in (list, tuple) and len(points) > MAX_POINTS:
         return _invalid("point limit exceeded")
     normalized: list[Point] = []
     for point in points:
-        if type(point) not in (tuple, list) or len(point) != 2:
+        if len(normalized) == MAX_POINTS:
+            return _invalid("point limit exceeded")
+        if not isinstance(point, (list, tuple)):
             return _invalid("expected coordinate pair")
-        if any(type(value) is not int for value in point):
+        try:
+            x, y = point
+        except ValueError:
+            return _invalid("expected coordinate pair")
+        if any(not isinstance(value, int) or isinstance(value, bool) for value in (x, y)):
             return _invalid("coordinates must be integer")
-        if any(abs(value) > MAX_COORDINATE for value in point):
+        # Match the reference runner's JSON arrays and underlying integer values.
+        pair = (int.__index__(x), int.__index__(y))
+        if any(abs(value) > MAX_COORDINATE for value in pair):
             return _invalid("coordinate bound exceeded")
-        normalized.append((point[0], point[1]))
+        normalized.append(pair)
+    n = len(normalized)
     if len(set(normalized)) != n:
         return _invalid("duplicate points")
     # Monotone hull uses fewer than 4*k orientations; containment uses up
@@ -102,4 +122,104 @@ def verify_points(
             ):
                 continue
         return _invalid("convex polygon", indices)
-    return {"is_valid": True, "reason": None, "witness": None}
+    return n
+
+
+class PolygonCase(TypedDict):
+    k: int
+    empty_only: bool
+
+
+class EvaluationDetails(TypedDict):
+    reason: str | None
+    failed_case: int | None
+    witness: tuple[int, ...] | None
+
+
+class EvaluationResult(TypedDict):
+    is_valid: bool
+    mean_points: float
+    outputs: EvaluationDetails
+
+
+class ReferenceResult(TypedDict):
+    is_valid: bool
+    score: float
+    reason: str | None
+
+
+def reference_cases(_root: str) -> list[PolygonCase]:
+    """The public cases used by both training and independent verification."""
+    return [
+        {"k": 5, "empty_only": False},
+        {"k": 5, "empty_only": True},
+        {"k": 6, "empty_only": False},
+    ]
+
+
+def _failed(
+    reason: str, case: int | None = None, witness: tuple[int, ...] | None = None
+) -> EvaluationResult:
+    return {
+        "is_valid": False,
+        "mean_points": 0.0,
+        "outputs": {"reason": reason, "failed_case": case, "witness": witness},
+    }
+
+
+def _score(cases: list[PolygonCase], outputs: Iterable[object]) -> EvaluationResult:
+    total = 0
+    for index, (case, points) in enumerate(zip(cases, outputs, strict=True)):
+        checked = _check_points(points, k=case["k"], empty_only=case["empty_only"])
+        if not isinstance(checked, int):
+            return _failed(checked["reason"] or "invalid points", index, checked["witness"])
+        if checked == 0:
+            return _failed("empty construction", index)
+        total += checked
+    return {
+        "is_valid": True,
+        "mean_points": total / len(cases),
+        "outputs": {"reason": None, "failed_case": None, "witness": None},
+    }
+
+
+def evaluate(code: str) -> EvaluationResult:
+    """Evaluate the training cases, checking each output before the next call."""
+    namespace: dict[str, object] = {"__name__": "_libreevolve_candidate"}
+    try:
+        exec(compile(code, "<candidate>", "exec"), namespace)  # noqa: S102
+    except Exception as error:
+        return _failed(f"candidate_load_failed:{type(error).__name__}")
+    solve = namespace.get("solve")
+    if not callable(solve):
+        return _failed("missing_solve")
+    cases = reference_cases("")
+    try:
+        return _score(cases, (solve(case.copy()) for case in cases))
+    except Exception as error:
+        return _failed(f"candidate_raised:{type(error).__name__}")
+
+
+def reference_score(root: str, cases: object, outputs: object) -> ReferenceResult:
+    """Score JSON outputs against the canonical public case order."""
+    expected = reference_cases(root)
+    if (
+        type(cases) is not list
+        or len(cases) != len(expected)
+        or any(
+            type(case) is not dict
+            or type(case.get("k")) is not int
+            or type(case.get("empty_only")) is not bool
+            or case != canonical
+            for case, canonical in zip(cases, expected, strict=True)
+        )
+        or type(outputs) is not list
+        or len(outputs) != len(expected)
+    ):
+        return {"is_valid": False, "score": 0.0, "reason": "unexpected public cases or outputs"}
+    verdict = _score(expected, outputs)
+    return {
+        "is_valid": verdict["is_valid"],
+        "score": verdict["mean_points"],
+        "reason": verdict["outputs"]["reason"],
+    }

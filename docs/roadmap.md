@@ -562,6 +562,12 @@ offline tests and the "Available today" lists are updated.
   correlated training and stress returns using distinct seeds, allocation
   validation and empirical CVaR scoring offline. The executable problem
   and candidate seed are still planned.
+- Available today: the internal `problems/benchmarks/grid_dispatch_adapter.py`
+  runs `dispatch_generators` offline on copied scenario inputs and checks the
+  length and finiteness of the returned generator vector. A caller-supplied
+  verifier determines feasibility and generation cost. Feasible dispatches
+  score by negative verified cost. The power-flow solver, runnable benchmark
+  and held-out evaluation remain planned.
 - Planned: Kuhn poker training and task registration.
 - Planned: register the DNA consensus example and integrate it with search.
 - Planned: mathematical-construction and systems tasks with documented

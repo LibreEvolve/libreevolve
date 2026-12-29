@@ -221,6 +221,108 @@ def test_reinitialization_during_verification_cannot_reuse_an_episode():
     assert child.code == "new child"
 
 
+def test_competing_initial_resets_keep_the_newer_seed_and_task():
+    started, release = Event(), Event()
+
+    def slow_seed(training_task, code):
+        if code == "older seed":
+            started.set()
+            assert release.wait(5)
+        return verifier(training_task, code)
+
+    g = Gym("v1", slow_seed)
+    older_task = Task("older", "older instructions", ("older example",))
+    winning_task = Task("winner", "winning instructions", ("winning example",))
+    outcome = {}
+
+    def reset_older():
+        try:
+            outcome["program"] = g.reset(older_task, 11, "older seed")
+        except Exception as exc:
+            outcome["error"] = exc
+
+    thread = Thread(target=reset_older)
+    thread.start()
+    try:
+        assert started.wait(5)
+        assert g.archive == ()
+        with pytest.raises(RuntimeError):
+            g.sample_parent()
+
+        winner = g.reset(winning_task, 12, "winning seed")
+        assert winner.index == 0
+        assert g.archive == (winner,)
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert not thread.is_alive()
+    assert "program" not in outcome
+    assert isinstance(outcome.get("error"), ValueError)
+    assert "episode was reset" in str(outcome["error"])
+    assert g.archive == (winner,)
+    sampled = g.sample_parent()
+    prompt = g.prepare_prompt(sampled)
+    assert prompt.instructions == "winning instructions"
+    assert prompt.examples == ("winning example",)
+    assert prompt.parent is winner
+
+    child = g.insert(g.verify(g.propose(sampled, "winning child")))
+    assert child.index == 1
+    assert child.parent_index == 0
+    assert g.archive == (winner, child)
+
+
+def test_rejected_competing_reset_still_invalidates_older_seed_verification():
+    started, release = Event(), Event()
+
+    def synthetic(training_task, code):
+        if code == "older seed":
+            started.set()
+            assert release.wait(5)
+        return Evaluation(code != "rejected seed", float(len(code)))
+
+    g = Gym("v1", synthetic)
+    older_task = Task("older", "older instructions", ())
+    rejected_task = Task("rejected", "rejected instructions", ())
+    outcome = {}
+
+    def reset_older():
+        try:
+            outcome["program"] = g.reset(older_task, 21, "older seed")
+        except Exception as exc:
+            outcome["error"] = exc
+
+    thread = Thread(target=reset_older)
+    thread.start()
+    try:
+        assert started.wait(5)
+        assert g.archive == ()
+        with pytest.raises(RuntimeError):
+            g.sample_parent()
+
+        with pytest.raises(ValueError, match="initial program did not verify"):
+            g.reset(rejected_task, 22, "rejected seed")
+        assert g.archive == ()
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert not thread.is_alive()
+    assert "program" not in outcome
+    assert isinstance(outcome.get("error"), ValueError)
+    assert "episode was reset" in str(outcome["error"])
+    assert g.archive == ()
+
+    recovered_task = Task("recovered", "recovered instructions", ())
+    recovered = g.reset(recovered_task, 23, "recovered seed")
+    assert recovered.index == 0
+    assert g.archive == (recovered,)
+    prompt = g.prepare_prompt(g.sample_parent())
+    assert prompt.instructions == "recovered instructions"
+    assert prompt.parent is recovered
+
+
 def test_verifier_failure_and_invalid_score_fail_closed():
     def broken(task, code):
         if code == "raise":

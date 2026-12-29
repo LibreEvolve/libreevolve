@@ -42,6 +42,10 @@ def test_matches_real_sampler(template, budget):
     assert result["packing"]["decisions"] == [
         {k: d[k] for k in ("name", "action", "original_chars", "replacement_chars", "rendered_chars_after")}
         for d in report["packing"]["decisions"]]
+    assert result["token_count_policy"] == report["token_count_policy"]
+    assert result["provider_token_counter"] is None
+    assert result["max_estimated_tokens"] is None
+    assert result["final_tokens_fit"] is None
     assert result["final_truncated"] == sampler.last_metadata["truncated"]
     assert "Improve solve." not in json.dumps(result)
     assert "x = 1" not in json.dumps(result)
@@ -62,6 +66,72 @@ def test_counter_and_local_randomness():
     assert inspect_assembled_prompt(problem(), config) == inspect_assembled_prompt(problem(), config)
 
 
+def test_measured_tokens_can_exceed_limit_without_final_truncation():
+    result = inspect_assembled_prompt(
+        problem(),
+        Config(prompt_max_estimated_tokens=20),
+        token_counter=len,
+        token_counter_name="fixture-char",
+    )
+
+    assert result["token_count_policy"] == "provider_token_counter"
+    assert result["provider_token_counter"] == "fixture-char"
+    assert result["max_estimated_tokens"] == 20
+    assert result["provider_tokens_before_cap"] == result["provider_tokens"] > 20
+    assert result["final_truncated"] is False
+    assert result["final_tokens_fit"] is False
+
+
+def test_measured_tokens_at_limit_fit():
+    item = problem()
+    uncapped = inspect_assembled_prompt(item, Config(), token_counter=len)
+    limit = uncapped["provider_tokens"]
+    result = inspect_assembled_prompt(
+        item,
+        Config(prompt_max_estimated_tokens=limit),
+        token_counter=len,
+        token_counter_name=" fixture-char ",
+    )
+
+    assert result["provider_token_counter"] == "fixture-char"
+    assert result["max_estimated_tokens"] == result["provider_tokens"] == limit
+    assert result["final_tokens_fit"] is True
+
+
+def test_heuristic_token_limit_packs_optional_context():
+    config = Config(
+        prompt_variants=[TEMPLATE],
+        prompt_variant_semantic_policy="compatibility",
+        prompt_max_estimated_tokens=500,
+        mutation_mode="diff",
+    )
+    result = inspect_assembled_prompt(problem("C" * 4000), config)
+
+    assert result["token_count_policy"] == "heuristic_chars_per_token"
+    assert result["provider_token_counter"] is None
+    assert result["provider_tokens"] is None
+    assert result["max_estimated_tokens"] == 500
+    assert result["packing"]["status"] == "packed_optional_sections"
+    assert [decision["name"] for decision in result["packing"]["decisions"]] == ["context"]
+    assert result["estimated_tokens"] <= 500
+    assert result["final_truncated"] is False
+    assert result["final_tokens_fit"] is True
+
+
+def test_character_cap_changes_final_measured_token_fit():
+    result = inspect_assembled_prompt(
+        problem(),
+        Config(prompt_max_chars=80, prompt_max_estimated_tokens=100),
+        token_counter=len,
+    )
+
+    assert result["max_estimated_tokens"] == 100
+    assert result["provider_tokens_before_cap"] == result["prompt_chars_before_cap"] > 100
+    assert result["provider_tokens"] == result["prompt_chars"] <= 80
+    assert result["final_truncated"] is True
+    assert result["final_tokens_fit"] is True
+
+
 def test_guard_blocks_without_exposing_input(capsys):
     marker = "private_holdout_marker_839"
     config = Config(prompt_holdout_labels=[marker])
@@ -80,8 +150,13 @@ def test_workspace_seed_and_zero_counter():
 
     item = problem()
     item.initial_workspaces = [CandidateWorkspace({"main.py": "workspace seed\n", "other.py": "other\n"}, "main.py")]
-    result = inspect_assembled_prompt(item, Config(), token_counter=lambda _: 0)
+    result = inspect_assembled_prompt(
+        item, Config(prompt_max_estimated_tokens=20), token_counter=lambda _: 0
+    )
+    assert result["estimated_tokens"] > 20
+    assert result["provider_tokens_before_cap"] == 0
     assert result["provider_tokens"] == 0
+    assert result["final_tokens_fit"] is True
     assert result["sections"]["parent_code"]["provider_tokens"] == 0
     assert result["sections"]["parent_code"]["chars"] > len("workspace seed\n")
     assert "workspace seed" not in json.dumps(result)

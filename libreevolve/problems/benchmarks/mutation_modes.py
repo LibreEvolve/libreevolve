@@ -187,3 +187,36 @@ def compare_mutation_runs(runs: Sequence[MutationRun]) -> ComparisonReport:
             ))
         result.append(GroupSummary(problem, seed, tuple(summaries)))
     return ComparisonReport(tuple(result))
+
+
+def _budget_report_record(runs: Sequence[MutationRun]) -> dict[str, object]:
+    """Serialize shared contracts and per-arm call usage for validated runs.
+
+    Proposal calls count all attempts. Evaluation calls count every outcome
+    except application failures. The comparison function owns validation and
+    stable group ordering, so this view cannot report mismatched contracts.
+    """
+    report = compare_mutation_runs(runs)
+    by_group: dict[tuple[str, int], dict[str, MutationRun]] = defaultdict(dict)
+    for run in runs:
+        by_group[(run.contract.problem, run.contract.seed)][run.arm] = run
+
+    groups: list[dict[str, object]] = []
+    for summary in report.groups:
+        group_runs = by_group[(summary.problem, summary.seed)]
+        shared_contract = group_runs["diff"].contract
+        arm_records: list[dict[str, object]] = []
+        for arm_summary in summary.arms:
+            run = group_runs[arm_summary.arm]
+            evaluations = sum(
+                attempt.outcome != "application_failure" for attempt in run.attempts
+            )
+            arm_records.append({
+                "arm": run.arm,
+                "consumed_proposal_calls": len(run.attempts),
+                "remaining_proposal_calls": shared_contract.llm_call_limit - len(run.attempts),
+                "consumed_evaluation_calls": evaluations,
+                "remaining_evaluation_calls": shared_contract.evaluation_limit - evaluations,
+            })
+        groups.append({"contract": asdict(shared_contract), "arms": arm_records})
+    return {"schema": "libreevolve.mutation_mode_budget_report.v1", "groups": groups}

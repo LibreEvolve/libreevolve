@@ -32,6 +32,33 @@ class NativeCompileError(RuntimeError):
     """A bounded diagnostic which never includes source or compiler output."""
 
 
+def _effective_compile_timeout(timeout: object, child_timeout_sec: object) -> float:
+    """Validate and cap the compiler deadline before any external work."""
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or timeout <= 0
+    ):
+        raise ValueError("timeout must be finite and positive")
+    if isinstance(timeout, int):
+        effective_timeout = 30.0 if timeout >= 30 else float(timeout)
+    else:
+        if not math.isfinite(timeout):
+            raise ValueError("timeout must be finite and positive")
+        effective_timeout = min(timeout, 30.0)
+
+    if child_timeout_sec is not None:
+        if (
+            isinstance(child_timeout_sec, bool)
+            or not isinstance(child_timeout_sec, (int, float))
+            or not math.isfinite(child_timeout_sec)
+            or child_timeout_sec <= 0
+        ):
+            raise ValueError("child timeout must be finite and positive")
+        effective_timeout = min(effective_timeout, float(child_timeout_sec))
+    return effective_timeout
+
+
 @contextmanager
 def compile_kernel(
     source: str,
@@ -53,11 +80,12 @@ def compile_kernel(
     """
     if os.name != "posix":
         raise NativeCompileError("native compilation requires POSIX")
-    if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("timeout must be finite and positive")
     if not isinstance(symbol, str) or not symbol.isidentifier() or not symbol.isascii():
         raise ValueError("symbol must be an ASCII identifier")
     normalized = normalize_external_command_policy(policy)
+    effective_timeout = _effective_compile_timeout(
+        timeout, normalized["child_timeout_sec"]
+    )
     env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR")
            if key in os.environ}
     executable = shutil.which(compiler, path=env.get("PATH", os.defpath))
@@ -67,9 +95,6 @@ def compile_kernel(
     argv = [executable, "-shared", "-fPIC", "kernel.c", "-o", "kernel.so"]
     if authorize_host_command(argv, normalized, env=env) is not None:
         raise NativeCompileError("compiler blocked by policy")
-    effective_timeout = min(float(timeout), 30.0)
-    if normalized["child_timeout_sec"] is not None:
-        effective_timeout = min(effective_timeout, float(normalized["child_timeout_sec"]))
     with tempfile.TemporaryDirectory(prefix="libreevolve-native-", dir=scratch_parent) as directory:
         root = Path(directory).resolve()
         env.update({key: str(root) for key in ("TMPDIR", "TMP", "TEMP")})

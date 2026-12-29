@@ -59,7 +59,29 @@ def test_affinity_capacity_and_immutable_views():
     assert seen == ["b"]
 
 
-@pytest.mark.parametrize("score", [float("nan"), float("inf"), -float("inf"), True, None, "1"])
+class IntScore(int):
+    def __int__(self):
+        raise AssertionError("integer score conversion was overridden")
+
+    def __float__(self):
+        raise AssertionError("integer score was converted to float")
+
+    def __gt__(self, other):
+        raise AssertionError("integer score comparison was overridden")
+
+
+class FloatScore(float):
+    def __float__(self):
+        raise AssertionError("float score conversion was overridden")
+
+    def __gt__(self, other):
+        raise AssertionError("float score comparison was overridden")
+
+
+@pytest.mark.parametrize("score", [
+    float("nan"), float("inf"), -float("inf"), True, None, "1",
+    pytest.param(FloatScore("nan"), id="nonfinite-float-subclass"),
+])
 def test_invalid_scores_are_rejected(score):
     case = Case((Machine("a", (1, 1, 0)),), (Task("t", 0, 1, (1, 1, 0)),), (1, 1, 0))
     with pytest.raises(ValueError, match="score"):
@@ -113,6 +135,26 @@ def test_numeric_score_selects_best_and_receives_only_feasible_views():
     assert result.placements == (("one", "b"), ("two", "a"))
     assert calls == [("one", "a", (3, 3, 1)), ("one", "b", (4, 4, 1)),
                      ("two", "a", (3, 3, 1))]
+
+
+@pytest.mark.parametrize(("score_a", "score_b", "winner"), [
+    pytest.param(10**400, 10**400 + 1, "b", id="large-integers"),
+    # Both adjacent integers round to the same float as 2**54.
+    pytest.param(2**54 - 1, float(2**54), "b", id="int-below-float"),
+    pytest.param(float(2**54), 2**54 + 1, "b", id="int-above-float"),
+    pytest.param(2**54, float(2**54), "a", id="mixed-tie"),
+    pytest.param(2.0, IntScore(3), "b", id="int-subclass"),
+    pytest.param(2, FloatScore(3.5), "b", id="float-subclass"),
+])
+def test_numeric_score_compares_exact_values(score_a, score_b, winner):
+    case = Case(
+        (Machine("b", (1, 1, 0)), Machine("a", (1, 1, 0))),
+        (Task("t", 0, 1, (1, 1, 0)),),
+        (1, 1, 0),
+    )
+    scores = {"a": score_a, "b": score_b}
+    result = simulate(case, lambda task, placement: scores[placement.machine.id], clock=clock([0, 1]))
+    assert result.placements == (("t", winner),)
 
 
 def test_clock_reversal_is_rejected():

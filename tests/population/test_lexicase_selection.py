@@ -2,7 +2,10 @@ import random
 
 import pytest
 
-from libreevolve.population.lexicase import select_lexicase_parent
+from libreevolve.population.lexicase import (
+    _select_lexicase_parent,
+    select_lexicase_parent,
+)
 from libreevolve.population.program import Program
 
 
@@ -40,6 +43,73 @@ def test_case_scores_and_stable_tie_break():
     tied = [program("z", cases=[1, 1]), program("a", cases=[1, 1])]
     assert select_lexicase_parent(tied, [], random.Random(2), 0).id == "a"
     assert select_lexicase_parent(tied[::-1], [], random.Random(2), 0).id == "a"
+
+
+def test_explicit_case_sources_and_automatic_precedence():
+    pool = [
+        program("a", {"train": 1}, {"train": 0}),
+        program("b", {"train": 0}, {"train": 1}),
+    ]
+    assert _select_lexicase_parent(
+        pool, ["train"], random.Random(0), 0, source="metrics"
+    ).id == "a"
+    assert _select_lexicase_parent(
+        pool, ["train"], random.Random(0), 0, source="case_scores"
+    ).id == "b"
+    assert select_lexicase_parent(pool, ["train"], random.Random(0), 0).id == "b"
+
+
+class UnreadableMapping(dict):
+    def __getitem__(self, key):
+        raise AssertionError(f"unexpected value read: {key}")
+
+
+def test_explicit_metrics_does_not_read_case_scores():
+    pool = [program("a", {"train": 1}), program("b", {"train": 0})]
+    for p in pool:
+        p.evaluation["metadata"] = UnreadableMapping(case_scores={"train": 999})
+    assert _select_lexicase_parent(
+        pool, ["train"], random.Random(0), 0, source="metrics"
+    ).id == "a"
+
+
+def test_explicit_case_scores_does_not_read_normalized_metrics():
+    pool = [program("a", cases={"train": 0}), program("b", cases={"train": 1})]
+    for p in pool:
+        p.metadata["normalized_metrics"] = UnreadableMapping(train=999)
+    assert _select_lexicase_parent(
+        pool, ["train"], random.Random(0), 0, source="case_scores"
+    ).id == "b"
+
+
+def test_explicit_case_scores_screen_held_out_before_reading_values():
+    pool = [
+        program("a", cases=ProtectedDict(train=0, held_out_case=999)),
+        program("b", cases=ProtectedDict(train=1, held_out_case=999)),
+    ]
+    assert _select_lexicase_parent(
+        pool, [], random.Random(0), 0, source="case_scores"
+    ).id == "b"
+
+
+@pytest.mark.parametrize("source", ["other", "case", ""])
+def test_unknown_source_does_not_consume_rng(source):
+    rng = random.Random(3)
+    state = rng.getstate()
+    with pytest.raises(ValueError):
+        _select_lexicase_parent(
+            [program("a", {"x": 1})], ["x"], rng, 0, source=source
+        )
+    assert rng.getstate() == state
+
+
+def test_explicit_case_scores_requires_complete_data_without_fallback():
+    pool = [program("a", cases={"x": 1}), program("b", {"x": 0})]
+    rng = random.Random(3)
+    state = rng.getstate()
+    with pytest.raises(ValueError):
+        _select_lexicase_parent(pool, ["x"], rng, 0, source="case_scores")
+    assert rng.getstate() == state
 
 
 class ProtectedDict(dict):

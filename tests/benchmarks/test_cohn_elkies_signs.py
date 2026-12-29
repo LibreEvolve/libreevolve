@@ -1,6 +1,7 @@
 """Exact, offline tests for the radial polynomial sign verifier."""
 from fractions import Fraction as F
 import inspect
+import random
 from typing import get_type_hints
 
 from libreevolve.problems.benchmarks import cohn_elkies
@@ -51,6 +52,48 @@ def test_exhausted_budget_is_inconclusive():
     # Four distinct positive roots require subdivision to classify.
     assert _nonnegative_on_halfline((F(24), F(-50), F(35), F(-10), F(1)), F(0), 0) == "inconclusive"
     assert verify_signs([-4, -4, 1, 1], 8, 1, max_intervals=0).status == "inconclusive"
+
+
+@pytest.mark.parametrize("cutoff, status, skipped_step", [
+    (10**6, "invalid", "_remainder"),
+    (10**10, "inconclusive", "_variations"),
+])
+def test_large_denominator_input_stops_before_root_isolation(
+    monkeypatch, cutoff, status, skipped_step,
+):
+    rng = random.Random(800)
+    coefficients = [10**12, *(F(1, rng.getrandbits(250) | 1) for _ in range(11))]
+
+    def unexpected_sturm_step(*args):
+        pytest.fail(f"{skipped_step} reached for the large-denominator input")
+
+    monkeypatch.setattr(cohn_elkies, skipped_step, unexpected_sturm_step)
+    # At the smaller cutoff, f is still positive. At the larger one, the
+    # initial checks pass and the Sturm arithmetic reaches its limit.
+    assert verify_signs(coefficients, 8, cutoff, max_intervals=0).status == status
+
+
+def test_small_arithmetic_budget_checks_intermediate_products(monkeypatch):
+    # Dividing x² + 7x + 10 by 2x + 7 yields a remainder of -9/4.
+    # Its numerator fits in four bits, but the product 49/4 does not.
+    polynomial = (F(10), F(7), F(1))
+    assert _nonnegative_on_halfline(polynomial, F(0), 0) == "valid"
+    monkeypatch.setattr(cohn_elkies, "_MAX_STURM_BITS", 4)
+    assert _nonnegative_on_halfline(polynomial, F(0), 0) == "inconclusive"
+
+
+def test_invalid_sign_takes_precedence_over_arithmetic_exhaustion(monkeypatch):
+    monkeypatch.setattr(cohn_elkies, "_MAX_STURM_BITS", 3)
+    assert verify_signs([12, 1], 8, 16).status == "inconclusive"
+    assert verify_signs([12, 1], 8, 15).status == "invalid"
+    assert verify_signs([20, 0, -1], 8, 100).status == "invalid"
+
+
+def test_negative_right_side_of_cutoff_root_precedes_arithmetic_exhaustion(monkeypatch):
+    monkeypatch.setattr(cohn_elkies, "_MAX_STURM_BITS", 3)
+    # (x-1)(x-2) is negative just right of 1. The product 9/4 in its
+    # Sturm division would otherwise exceed the three-bit limit.
+    assert _nonnegative_on_halfline((F(2), F(-3), F(1)), F(1), 0) == "invalid"
 
 
 def test_invalid_tails_and_origin():

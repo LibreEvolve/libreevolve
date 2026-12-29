@@ -164,3 +164,43 @@ def advise(observations: Sequence[Mapping], settings: Mapping, *, window: int = 
     result = {"schema": "libreevolve.evox_advice.v1", "evidence": evidence, "changes": changes}
     json.dumps(result, allow_nan=False)
     return result
+
+
+def _replay_advice(observations: Sequence[Mapping], settings: Mapping,
+                   *, window: int = 5) -> list[dict]:
+    """Replay offline proposals at each generation boundary.
+
+    Settings advance only in a private simulation so later advice reflects
+    earlier proposals. Each returned event snapshots the evidence and values
+    for one changed field; the supplied summaries and settings stay untouched.
+    """
+    # Validate the complete history up front, including ordering between the
+    # rolling windows. ``advise`` also validates settings and window bounds.
+    advise(observations, settings, window=window)
+
+    simulated = dict(settings)
+    if isinstance(simulated.get("model_weights"), (list, tuple)):
+        simulated["model_weights"] = list(simulated["model_weights"])
+    rolling: list[Mapping] = []
+    events: list[dict] = []
+    for record in observations:
+        rolling.append(record)
+        if len(rolling) > window:
+            del rolling[0]
+        result = advise(rolling, simulated, window=window)
+        generation = record["generation"]
+        for change in result["changes"]:
+            event = {
+                "type": "proposed_policy_change",
+                "generation": generation,
+                "field": change["field"],
+                "old": change["old"],
+                "new": change["new"],
+                "reason": change["reason"],
+                "evidence": result["evidence"],
+            }
+            events.append(event)
+            simulated[change["field"]] = change["new"]
+
+    json.dumps(events, allow_nan=False)
+    return events

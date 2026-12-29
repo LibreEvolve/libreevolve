@@ -5,7 +5,8 @@ import pytest
 
 from libreevolve.problems.benchmarks.binpacking_control import HoldoutCase, verify_packing
 from libreevolve.problems.benchmarks.binpacking_distributions import (
-    best_fit, compare_packings, distribution_splits, first_fit, l2_bound, volume_bound,
+    best_fit, compare_against_baselines, compare_packings, distribution_splits,
+    first_fit, l2_bound, volume_bound,
 )
 
 
@@ -98,3 +99,68 @@ def test_fit_choice_and_empty_case():
     assert compare_packings((empty,), ([],))['empty']['ratio'] == 1
     with pytest.raises(ValueError):
         first_fit(HoldoutCase((0,), 10, 'bad'))
+
+
+def test_compare_against_baselines_reports_totals_and_relative_ratios():
+    case = HoldoutCase((2, 2, 7, 2, 6), 10, 'mixed')
+    supplied = [[2, 2, 6], [7, 2]]
+
+    report = compare_against_baselines((case,), (supplied,))
+
+    assert list(report) == ['mixed']
+    family = report['mixed']
+    assert family['cases'] == 1
+    assert family['volume_bound'] == 2
+    assert family['l2_bound'] == 2
+    assert family['first_fit'] == {
+        'bins': 3, 'bins_to_volume': 1.5, 'bins_to_l2': 1.5,
+    }
+    assert family['best_fit'] == {
+        'bins': 2, 'bins_to_volume': 1.0, 'bins_to_l2': 1.0,
+    }
+    assert family['supplied'] == {
+        'bins': 2, 'bins_to_volume': 1.0, 'bins_to_l2': 1.0,
+    }
+    assert family['supplied_to_first_fit'] == pytest.approx(2 / 3)
+    assert family['supplied_to_best_fit'] == 1
+
+    triple = HoldoutCase((6, 6, 6), 10, 'mixed')
+    combined = compare_against_baselines(
+        (case, triple), (supplied, [[6], [6], [6]])
+    )['mixed']
+    assert combined['cases'] == 2
+    assert combined['supplied']['bins'] == 5
+    assert combined['volume_bound'] == 4
+    assert combined['l2_bound'] == 5
+    assert combined['supplied']['bins_to_volume'] == 1.25
+    assert combined['supplied']['bins_to_l2'] == 1
+
+
+def test_compare_against_baselines_is_permutation_invariant_and_sorted():
+    cases = (
+        HoldoutCase((6, 6, 6), 10, 'zeta'),
+        HoldoutCase((2, 2, 7, 2, 6), 10, 'alpha'),
+        HoldoutCase((), 10, 'empty'),
+    )
+    packings = ([[6], [6], [6]], [[2, 2, 6], [7, 2]], [])
+    original = compare_against_baselines(cases, packings)
+    permuted = compare_against_baselines(
+        (cases[2], cases[0], cases[1]), (packings[2], packings[0], packings[1])
+    )
+    assert list(original) == ['alpha', 'empty', 'zeta']
+    assert original == permuted
+    assert original['empty']['supplied']['bins_to_volume'] == 1
+    assert original['empty']['supplied']['bins_to_l2'] == 1
+    assert original['empty']['supplied_to_first_fit'] == 1
+    assert original['empty']['supplied_to_best_fit'] == 1
+
+
+def test_compare_against_baselines_rejects_mismatches_and_invalid_final_packing():
+    case = HoldoutCase((2, 2, 7, 2, 6), 10, 'mixed')
+    with pytest.raises(ValueError, match='one packing'):
+        compare_against_baselines((case,), ())
+    with pytest.raises(ValueError, match='invalid packing at case 1'):
+        compare_against_baselines(
+            (case, HoldoutCase((6, 6, 6), 10, 'mixed')),
+            ([[2, 2, 6], [7, 2]], [[6, 6], [6]]),
+        )

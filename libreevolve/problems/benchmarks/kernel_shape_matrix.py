@@ -143,3 +143,60 @@ def run_matrix(candidate: Callable, *, max_failures: int = 8) -> dict:
         'python': platform.python_version(), 'implementation': sys.implementation.name,
         'passed': all(r['passed'] for r in records), 'cases': records,
     }
+
+
+def _coverage_summary(records: list[dict]) -> dict:
+    """Summarize output-edge and independent K-tail coverage for case records."""
+    if not isinstance(records, (list, tuple)):
+        raise ValueError('records must be a list or tuple')
+
+    labels = ('even', 'partial')
+    combinations = {
+        (m, n, k): {'m': m, 'n': n, 'k': k, 'attempted': 0, 'passed': 0,
+                    'failing_case_ids': []}
+        for m in labels for n in labels for k in labels
+    }
+    quadrants = set()
+    seen_ids = set()
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError('each record must be a dictionary')
+        case_id = record.get('id')
+        if not isinstance(case_id, str) or not case_id:
+            raise ValueError('case IDs must be non-empty strings')
+        if case_id in seen_ids:
+            raise ValueError(f'duplicate case ID: {case_id}')
+        seen_ids.add(case_id)
+
+        shape, block = record.get('shape'), record.get('block')
+        for name, triple in (('shape', shape), ('block', block)):
+            if (not isinstance(triple, (list, tuple)) or len(triple) != 3
+                    or any(not isinstance(value, int) or isinstance(value, bool)
+                           or value <= 0 for value in triple)):
+                raise ValueError(f'{name} must contain three positive integers')
+        passed = record.get('passed')
+        if not isinstance(passed, bool):
+            raise ValueError('passed must be a boolean')
+
+        m, n, k = (dimension % tile == 0 for dimension, tile in zip(shape, block))
+        key = tuple('even' if divisible else 'partial' for divisible in (m, n, k))
+        combinations[key]['attempted'] += 1
+        if passed:
+            combinations[key]['passed'] += 1
+        else:
+            combinations[key]['failing_case_ids'].append(case_id)
+        quadrants.add('/'.join(key[:2]))
+
+    ordered_quadrants = [f'{m}/{n}' for m in labels for n in labels]
+    ordered_combinations = list(combinations.values())
+    for combination in ordered_combinations:
+        combination['failing_case_ids'].sort()
+    covered = [quadrant for quadrant in ordered_quadrants if quadrant in quadrants]
+    return {
+        'complete_quadrant_coverage': len(covered) == len(ordered_quadrants),
+        'covered_quadrants': covered,
+        'complete_combination_coverage': all(
+            combination['attempted'] > 0 for combination in ordered_combinations
+        ),
+        'combinations': ordered_combinations,
+    }

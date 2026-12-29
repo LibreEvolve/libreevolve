@@ -30,6 +30,77 @@ def test_symmetric_progression_and_large_integers():
     assert math.isfinite(verdict["theta"])
 
 
+def test_c6_witness_with_more_sums_than_differences():
+    witness = [0, 2, 3, 4, 7, 11, 12, 14]
+    elements = set(witness)
+    maximum = max(witness)
+
+    # Count representable values by scanning their full ranges independently.
+    sum_count = sum(
+        any(total - element in elements for element in witness)
+        for total in range(2 * maximum + 1)
+    )
+    difference_count = sum(
+        any(offset + element in elements for element in witness)
+        for offset in range(-maximum, maximum + 1)
+    )
+
+    assert (sum_count, difference_count) == (26, 25)
+    expected_theta = 1 + math.log(25 / 26) / math.log(2 * maximum + 1)
+    verdict = validate.verify(witness)
+    assert verdict["is_valid"]
+    assert (verdict["sum_count"], verdict["difference_count"], verdict["maximum"]) == (
+        sum_count,
+        difference_count,
+        maximum,
+    )
+    assert 0 < verdict["theta"] < 1
+    assert verdict["theta"] == pytest.approx(expected_theta, rel=0, abs=1e-15)
+
+    for transformed in (witness[::-1], [maximum - value for value in witness]):
+        transformed_verdict = validate.verify(transformed)
+        assert transformed_verdict["is_valid"]
+        assert (
+            transformed_verdict["sum_count"],
+            transformed_verdict["difference_count"],
+            transformed_verdict["maximum"],
+        ) == (sum_count, difference_count, maximum)
+        assert transformed_verdict["theta"] == pytest.approx(
+            verdict["theta"], rel=0, abs=1e-15
+        )
+
+    scale = 10**1000
+    scaled = [scale * value for value in witness]
+    scaled_verdict = validate.verify(scaled)
+    scaled_maximum = scale * maximum
+    scaled_theta = 1 + math.log(25 / 26) / math.log(2 * scaled_maximum + 1)
+    assert scaled_verdict["is_valid"]
+    assert (
+        scaled_verdict["sum_count"],
+        scaled_verdict["difference_count"],
+        scaled_verdict["maximum"],
+    ) == (sum_count, difference_count, scaled_maximum)
+    assert verdict["theta"] < scaled_verdict["theta"] < 1
+    assert scaled_verdict["theta"] == pytest.approx(scaled_theta, rel=0, abs=1e-15)
+
+    source = f"def solve():\n    return {witness!r}\n"
+    direct = validate.evaluate(source)
+    assert direct["is_valid"]
+    assert direct["theta"] == pytest.approx(verdict["theta"], rel=0, abs=1e-15)
+    assert direct["outputs"] == verdict
+
+    result = CascadeEvaluator(load_problem(PROBLEM)).evaluate(source, None)
+    assert result.is_valid, (result.error, result.metadata, result.stderr)
+    assert result.metrics["theta"] == pytest.approx(verdict["theta"], rel=0, abs=1e-15)
+    outputs = result.metadata["program_outputs"]["value"]
+    assert (outputs["sum_count"], outputs["difference_count"], outputs["maximum"]) == (
+        sum_count,
+        difference_count,
+        maximum,
+    )
+    assert outputs["theta"] == pytest.approx(verdict["theta"], rel=0, abs=1e-15)
+
+
 @pytest.mark.parametrize("raw", [None, [], [0], [1, 2], [-1, 0, 2], [0, 1, 1], [0, True], [0, 1.0], [0, float('nan')], '01', {0, 1}, range(2), [0, 1] * 1000])
 def test_rejects_malformed_witnesses(raw):
     verdict = validate.verify(raw)

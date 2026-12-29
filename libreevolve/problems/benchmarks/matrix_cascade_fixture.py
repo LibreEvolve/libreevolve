@@ -275,10 +275,20 @@ Case = tuple[tuple[int, ...], tuple[int, ...]]
 def load_case_sets(directory: Path = MATRIX_EXAMPLE_FIXTURES) -> dict[str, tuple[Case, ...]]:
     """Load the bundled problem's public 2x2 case sets, failing closed."""
 
-    out: dict[str, tuple[Case, ...]] = {}
+    case_sets, _ = _load_case_sets_with_digests(directory)
+    return case_sets
+
+
+def _load_case_sets_with_digests(
+    directory: Path,
+) -> tuple[dict[str, tuple[Case, ...]], dict[str, str]]:
+    """Parse and hash the same normalized text for each public case set."""
+
+    case_sets: dict[str, tuple[Case, ...]] = {}
+    digests: dict[str, str] = {}
     for name in ("smoke_cases", "main_cases"):
-        text = (directory / f"{name}.json").read_text(encoding="utf-8")
-        document = json.loads(text.replace("\r\n", "\n"))
+        text = (directory / f"{name}.json").read_text(encoding="utf-8").replace("\r\n", "\n")
+        document = json.loads(text)
         if (
             type(document) is not dict
             or document.get("schema") != CASE_SET_SCHEMA
@@ -298,8 +308,9 @@ def load_case_sets(directory: Path = MATRIX_EXAMPLE_FIXTURES) -> dict[str, tuple
                     raise ValueError(f"{name} case {index} {key} is not a 2x2 integer matrix")
                 flat.append(tuple(x for r in rows for x in r))
             cases.append((flat[0], flat[1]))
-        out[name] = tuple(cases)
-    return out
+        case_sets[name] = tuple(cases)
+        digests[name] = _sha256(text)
+    return case_sets, digests
 
 
 def _naive_product(a: Sequence[int], b: Sequence[int]) -> tuple[int, ...]:
@@ -462,7 +473,7 @@ def run_matrix_cascade_fixture(
 ) -> tuple[dict[str, Any], dict[int, dict[str, Any]]]:
     """Execute every control for every seed; return ``(report, traces_by_seed)``."""
 
-    case_sets = load_case_sets()
+    case_sets, case_set_digests = _load_case_sets_with_digests(MATRIX_EXAMPLE_FIXTURES)
     controls = control_decompositions()
     traces: dict[int, dict[str, Any]] = {}
     observed: dict[str, list[dict[str, Any]]] = {name: [] for name in controls}
@@ -500,14 +511,7 @@ def run_matrix_cascade_fixture(
         "shape": list(SHAPE),
         "seeds": list(seeds),
         "stages": [dict(stage) for stage in MATRIX_CASCADE_STAGES],
-        "case_set_sha256": {
-            name: _sha256(
-                (MATRIX_EXAMPLE_FIXTURES / f"{name}.json")
-                .read_text(encoding="utf-8")
-                .replace("\r\n", "\n")
-            )
-            for name in ("smoke_cases", "main_cases")
-        },
+        "case_set_sha256": case_set_digests,
         "controls": [
             {
                 "name": item.name,

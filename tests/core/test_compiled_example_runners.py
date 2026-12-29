@@ -197,6 +197,41 @@ def test_completed_run_requires_null_failure_fields(injected_run, section, field
     }
 
 
+@pytest.mark.parametrize("section", ["build", "runner"])
+@pytest.mark.parametrize("template", [None, ["echo", "42"]], ids=["missing", "mismatch"])
+def test_completed_run_requires_configured_command(injected_run, section, template):
+    _, validator, record, _ = injected_run
+    if template is None:
+        del record[section]["command_template"]
+    else:
+        record[section]["command_template"] = template
+    assert validator.evaluate("", "", {"candidate_runner": record}) == {
+        "score": 0.0, "is_valid": False,
+    }
+
+
+def test_missing_rustup_toolchain_fails_offline(tmp_path, monkeypatch):
+    _, problem, config, stage, validator = _example("rust")
+    monkeypatch.setenv("RUSTUP_TOOLCHAIN", "missing")
+    monkeypatch.setenv("RUSTUP_AUTO_INSTALL", "1")
+
+    def rustup_proxy(argv, cwd, timeout_sec, env):
+        assert argv[-1] == "--version"
+        assert env["RUSTUP_TOOLCHAIN"] == "missing"
+        assert env.get("RUSTUP_AUTO_INSTALL") == "0"
+        return ProcessOutcome(1, "", "toolchain is not installed")
+
+    executor = _executor(config, rustup_proxy,
+                         lambda name, **kwargs: sys.executable if name == "rustc" else None)
+    record = _run(executor, problem, stage, tmp_path / "missing").to_dict()
+    assert record["failure_reason"] == "candidate_runner_toolchain_unavailable"
+    assert record["toolchain"]["attempts"][0]["status"] == "probe_failed"
+    assert record["build"] is None and record["runner"] is None
+    assert validator.evaluate("", "", {"candidate_runner": record}) == {
+        "score": 0.0, "is_valid": False,
+    }
+
+
 def test_rustup_uses_nonstandard_home_when_rustup_home_unset(tmp_path, monkeypatch):
     _, problem, config, stage, validator = _example("rust")
     custom_home = tmp_path / "custom-home"
@@ -267,6 +302,7 @@ def test_compiled_example_filters_environment(injected_run, tmp_path):
         for _, env in calls[:2]:
             assert env["RUSTUP_HOME"] == str(tmp_path / "rustup")
             assert env["RUSTUP_TOOLCHAIN"] == "stable"
+            assert env.get("RUSTUP_AUTO_INSTALL") == "0"
 
 
 @pytest.mark.parametrize(

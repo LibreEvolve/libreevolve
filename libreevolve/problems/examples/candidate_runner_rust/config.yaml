@@ -40,7 +40,7 @@ candidate_build_systems:
     dependency_lock_sha256:
       toolchain.lock: beaf2fbc6e95bea8f6143ad945f974e06c23af9b80502fb950bfb5a305d8f9d1  # pragma: allowlist secret
     execution_status: executable_local_subprocess
-    notes: Uses dependency-free source and a locally installed rustc; no downloads occur.
+    notes: Requires an installed rustc. The host executor disables rustup auto-install for the probe and build.
 eval_stages:
   - name: run_rust
     role: main_test

@@ -10,6 +10,10 @@ if loader := globals().get("_load_candidate_path_normalizer"):
 else:
     from libreevolve.core.candidate import normalize_candidate_path
 
+_BUILD_COMMAND = [
+    "{toolchain}", "--edition=2021", "-D", "warnings", "src/main.rs", "-o", "program",
+]
+_RUNNER_COMMAND = ["{workspace}/program"]
 _LOCK = "toolchain.lock"
 _LOCK_SHA256 = "beaf2fbc6e95bea8f6143ad945f974e06c23af9b80502fb950bfb5a305d8f9d1"  # pragma: allowlist secret
 
@@ -95,6 +99,8 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
         execution.get("schema") != "libreevolve.candidate_runner_execution.v1"
         or build.get("schema") != "libreevolve.candidate_runner_process.v1"
         or runner.get("schema") != "libreevolve.candidate_runner_process.v1"
+        or build.get("command_template") != _BUILD_COMMAND
+        or runner.get("command_template") != _RUNNER_COMMAND
         or execution.get("status") != "completed"
         or "failure_reason" not in execution
         or execution["failure_reason"] is not None

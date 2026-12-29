@@ -48,6 +48,22 @@ def test_binary32_rounding_is_accepted():
     assert compare_output(c, rounded, dtype='binary32')
 
 
+def test_input_rounding_changes_cancellation():
+    original = cases()[0]
+    a = [[0.0] * original.k for _ in range(original.m)]
+    b = [[0.0] * original.n for _ in range(original.k)]
+    a[0][0], a[0][1] = 16777217, 16777216
+    b[0][0], b[1][0] = 1, -1
+    c = replace(original, a=a, b=b)
+    zero = [[0.0] * c.n for _ in range(c.m)]
+    one = [row[:] for row in zero]
+    one[0][0] = 1.0
+    assert compare_output(c, zero, dtype='binary32')
+    assert not compare_output(c, one, dtype='binary32')
+    assert compare_output(c, one, dtype='binary64')
+    assert not compare_output(c, zero, dtype='binary64')
+
+
 def test_near_zero_uses_absolute_tolerance():
     original = cases()[0]
     a = [list(row) for row in original.a]
@@ -81,10 +97,35 @@ def test_poisoned_padding_is_ignored_and_truncated_k_is_rejected():
             assert not compare_output(c, truncated, dtype='binary64')
 
 
-@pytest.mark.parametrize('output', [[], [[1.0]], [[float('nan')]], [[float('inf')]]])
-def test_malformed_shapes_and_nonfinite_candidates_raise(output):
+@pytest.mark.parametrize('output', [[], [[1.0]]])
+def test_malformed_candidate_shapes_raise(output):
     with pytest.raises(ValueError):
         compare_output(cases()[0], output)
+
+
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), -float('inf')])
+def test_nonfinite_candidates_raise(value):
+    c = cases()[0]
+    output = masked_matmul(c)
+    output[0][0] = value
+    with pytest.raises(ValueError, match='candidate output must be finite'):
+        compare_output(c, output)
+
+
+@pytest.mark.parametrize('operand, defect', [
+    ('a', 'rows'), ('a', 'columns'), ('b', 'rows'), ('b', 'columns'),
+])
+def test_missing_operand_dimensions_raise(operand, defect):
+    c = cases()[0]
+    output = masked_matmul(c)
+    rows = [list(row) for row in getattr(c, operand)]
+    height, width = (c.m, c.k) if operand == 'a' else (c.k, c.n)
+    if defect == 'rows':
+        rows = rows[:height - 1]
+    else:
+        rows[height - 1] = rows[height - 1][:width - 1]
+    with pytest.raises(ValueError, match=f'case.{operand}.*malformed'):
+        compare_output(replace(c, **{operand: rows}), output)
 
 
 def test_unknown_dtype_raises():

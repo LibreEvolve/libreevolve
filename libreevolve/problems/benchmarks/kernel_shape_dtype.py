@@ -46,6 +46,14 @@ def _binary32(value: float) -> float:
         raise ValueError('input is outside finite binary32 range') from exc
 
 
+def _check_operand_shape(operand: object, height: int, width: int, label: str) -> None:
+    if not isinstance(operand, (list, tuple)) or len(operand) < height:
+        raise ValueError(f'{label} has malformed row count')
+    for row in operand[:height]:
+        if not isinstance(row, (list, tuple)) or len(row) < width:
+            raise ValueError(f'{label} has malformed column count')
+
+
 def compare_output(case: Case, candidate_output: Sequence[Sequence[object]],
                    dtype: str = 'binary64') -> bool:
     """Compare candidate values with an untiled, dtype-input-aware reference.
@@ -65,6 +73,8 @@ def compare_output(case: Case, candidate_output: Sequence[Sequence[object]],
         if not isinstance(row, (list, tuple)) or len(row) != case.n:
             raise ValueError('candidate output has malformed column count')
         rows.append([_number(value, 'candidate output') for value in row])
+    _check_operand_shape(case.a, case.m, case.k, 'case.a')
+    _check_operand_shape(case.b, case.k, case.n, 'case.b')
     convert = _binary32 if dtype == 'binary32' else float
     a = [[convert(_number(case.a[i][p], 'case.a')) for p in range(case.k)] for i in range(case.m)]
     b = [[convert(_number(case.b[p][j], 'case.b')) for j in range(case.n)] for p in range(case.k)]

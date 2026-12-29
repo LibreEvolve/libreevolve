@@ -3227,7 +3227,11 @@ def validate_prompt_variants(
         raise PromptTemplateError("prompt variants must be a list of template strings")
     options = validate_prompt_format_options(prompt_format_options or {})
     policy = validate_prompt_variant_semantic_policy(semantic_policy)
+    # Imported lazily because meta_prompt imports this module's validators.
+    from libreevolve.core.meta_prompt import semantic_template_key
+
     normalized: list[str] = []
+    seen: dict[str, int] = {}
     for index, template in enumerate(variants):
         if not isinstance(template, str):
             raise PromptTemplateError(
@@ -3242,6 +3246,12 @@ def validate_prompt_variants(
             validate_prompt_format_markers(template, options)
         except PromptTemplateError as exc:
             raise PromptTemplateError(f"prompt variants[{index}]: {exc}") from exc
+        key = semantic_template_key(template)
+        if key in seen:
+            raise PromptTemplateError(
+                f"prompt variants[{index}] duplicates prompt variants[{seen[key]}]"
+            )
+        seen[key] = index
         normalized.append(template)
     return normalized
 

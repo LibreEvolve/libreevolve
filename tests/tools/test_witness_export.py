@@ -9,7 +9,7 @@ from fractions import Fraction
 
 import pytest
 
-from libreevolve.tools.witness_export import export_witness
+from libreevolve.tools.witness_export import _export_matrix_fixture_run, export_witness
 
 
 def witness():
@@ -252,3 +252,47 @@ def test_fraction_digit_limit(tmp_path, extra):
             assert result.returncode == 0, result.stderr
     finally:
         sys.set_int_max_str_digits(old_limit)
+
+
+def _matrix_fixture_run():
+    root = Path(__file__).resolve().parents[2]
+    fixture = (root / 'libreevolve/problems/benchmarks/artifacts/matrix_evolution_fixture/'
+               'matrix/mm_2x2x2/evolution_seed_0.json')
+    return json.loads(fixture.read_text())
+
+
+def test_matrix_fixture_run_exports_and_verifies_in_isolated_process(tmp_path):
+    run = _matrix_fixture_run()
+    out = _export_matrix_fixture_run(run, tmp_path / 'bundle')
+    unrelated = tmp_path / 'unrelated'
+    unrelated.mkdir()
+    result = subprocess.run([sys.executable, '-I', '-S', str(out / 'verify.py')],
+                            cwd=unrelated, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == 'Verified upper bound: rank(<2,2,2>) <= 7 over Z\n'
+
+
+@pytest.mark.parametrize('mutation', [
+    'factor', 'stale_rank', 'missing_final', 'conflicting_field',
+    'certificate_shape', 'certificate_rank', 'boolean_rank',
+])
+def test_matrix_fixture_run_refusal_has_no_output(tmp_path, mutation):
+    run = _matrix_fixture_run()
+    if mutation == 'factor':
+        run['final']['decomposition']['u'][0][0] = 0
+    elif mutation == 'stale_rank':
+        run['final']['rank'] = 8
+    elif mutation == 'missing_final':
+        del run['final']
+    elif mutation == 'conflicting_field':
+        run['final']['certificate']['field'] = 'Q'
+    elif mutation == 'certificate_shape':
+        run['final']['certificate']['shape'] = [2, 2, 3]
+    elif mutation == 'certificate_rank':
+        run['final']['certificate']['claimed_rank'] = 8
+    else:
+        run['final']['rank'] = True
+    destination = tmp_path / 'bundle'
+    with pytest.raises(ValueError):
+        _export_matrix_fixture_run(run, destination)
+    assert not destination.exists()

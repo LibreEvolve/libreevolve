@@ -5,8 +5,15 @@ import json
 from fractions import Fraction
 from pathlib import Path
 import shutil
-from typing import Any
+from typing import Any, Mapping
 
+from libreevolve.problems.benchmarks.matrix_certification import (
+    CertificationError,
+    decomposition_from_record,
+)
+from libreevolve.problems.benchmarks.matrix_evolution_fixture import (
+    EVOLUTION_SEED_RUN_SCHEMA,
+)
 from libreevolve.problems.benchmarks import tensor_rank_witness
 from libreevolve.tools import witness_check
 
@@ -87,3 +94,55 @@ def export_witness(witness: dict[str, Any], claim: dict[str, Any],
         shutil.rmtree(destination)
         raise
     return destination
+
+
+def _export_matrix_fixture_run(run: Mapping[str, Any], destination: str | Path) -> Path:
+    """Export one explicitly supplied matrix evolution fixture seed record."""
+    if not isinstance(run, Mapping):
+        raise ValueError("fixture run must be a mapping")
+    if run.get("schema") != EVOLUTION_SEED_RUN_SCHEMA or run.get("fixture") is not True:
+        raise ValueError("record is not a marked matrix evolution seed fixture")
+
+    final = run.get("final")
+    if not isinstance(final, Mapping):
+        raise ValueError("fixture run requires a final record")
+    try:
+        decomposition = decomposition_from_record(final.get("decomposition"))
+    except (CertificationError, TypeError, ValueError) as exc:
+        raise ValueError(f"invalid final decomposition: {exc}") from exc
+
+    rank = final.get("rank")
+    if type(rank) is not int or type(decomposition.claimed_rank) is not int:
+        raise ValueError("final rank and decomposition claimed_rank must be integers")
+    if (decomposition.n, decomposition.m, decomposition.p, decomposition.field) != (2, 2, 2, "Z"):
+        raise ValueError("fixture export supports only the integer <2,2,2> task")
+    if rank != decomposition.claimed_rank:
+        raise ValueError("final rank does not match decomposition claimed_rank")
+
+    certificate = final.get("certificate")
+    if not isinstance(certificate, Mapping) or certificate.get("certified") is not True:
+        raise ValueError("final certificate must be present and certified")
+    if (certificate.get("field") != decomposition.field
+            or certificate.get("shape") != [decomposition.n, decomposition.m, decomposition.p]
+            or type(certificate.get("claimed_rank")) is not int
+            or certificate.get("claimed_rank") != rank):
+        raise ValueError("final certificate conflicts with decomposition")
+
+    witness = {
+        "schema": tensor_rank_witness.WITNESS_SCHEMA,
+        "version": tensor_rank_witness.WITNESS_VERSION,
+        "field": decomposition.field,
+        "n": decomposition.n,
+        "m": decomposition.m,
+        "p": decomposition.p,
+        "rank": rank,
+        "u": decomposition.u,
+        "v": decomposition.v,
+        "w": decomposition.w,
+    }
+    claim = {
+        "field": decomposition.field,
+        "expected_shape": [decomposition.n, decomposition.m, decomposition.p],
+        "claimed_rank": rank,
+    }
+    return export_witness(witness, claim, destination)

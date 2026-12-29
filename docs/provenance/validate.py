@@ -88,6 +88,41 @@ def validate(graph):
             parent = record.get('parent')
             if not isinstance(parent, str) or parent not in records or records[parent].get('kind') != EDGES[kind]:
                 errors.append(f'{ident}: parent must reference a {EDGES[kind]}')
+    relations = graph.get('relations', [])
+    if not isinstance(relations, list):
+        errors.append('relations must be an array')
+    else:
+        seen_pairs = set()
+        for index, relation in enumerate(relations):
+            if not isinstance(relation, dict):
+                errors.append(f'relation {index}: expected object')
+                continue
+            kind = relation.get('kind')
+            kind_valid = kind in ('duplicate', 'contradiction') if isinstance(kind, str) else False
+            if not kind_valid:
+                errors.append(f'relation {index}: invalid kind')
+            endpoints = []
+            for side in ('left', 'right'):
+                ident = relation.get(side)
+                valid = (isinstance(ident, str) and ID.fullmatch(ident) is not None
+                         and ident in records and records[ident].get('kind') == 'interpretation')
+                if not valid:
+                    errors.append(f'relation {index}: invalid {side} interpretation')
+                else:
+                    endpoints.append(ident)
+            disposition = relation.get('disposition')
+            if not isinstance(disposition, str) or not disposition.strip():
+                errors.append(f'relation {index}: disposition required')
+            if len(endpoints) == 2:
+                left, right = endpoints
+                if left == right:
+                    errors.append(f'relation {index}: self-link')
+                elif kind_valid:
+                    pair = (kind, *sorted((left, right)))
+                    if pair in seen_pairs:
+                        errors.append(f'relation {index}: repeated pair')
+                    else:
+                        seen_pairs.add(pair)
     # Each promoted interpretation must lead all the way to a validation.
     for ident, record in records.items():
         if record.get('promoted') is True:

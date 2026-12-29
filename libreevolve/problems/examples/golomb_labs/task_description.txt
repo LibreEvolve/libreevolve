@@ -1,0 +1,12 @@
+Implement solve(kind: str, size: int) -> list[int]. Return exactly size plain
+Python integers, not booleans. Return only the construction, not its score.
+
+For "golomb", start at 0 and strictly increase to at most 1,000,000,000.
+All pairwise positive differences must be distinct. Minimize the last mark.
+For "labs", use only -1 and +1. Minimize the sum E of squared aperiodic
+correlations at every positive lag, maximizing the merit factor size^2/(2E).
+
+Pass orders 4 and 5 and sequence length 5 before the scored stage: orders 8,
+9, 10 and sequence length 13. Every case must be valid. Maximize the mean of
+the four target ratios: number of mark pairs divided by ruler length for
+each ruler, and floor(size/2) divided by E for the sign sequence.

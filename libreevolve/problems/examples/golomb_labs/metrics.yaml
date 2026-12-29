@@ -1,0 +1,9 @@
+metrics:
+  - name: quality
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: total_length
+    direction: minimize
+  - name: merit_factor
+    direction: maximize

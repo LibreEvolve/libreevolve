@@ -217,6 +217,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Record repeated-seed results and score attribution artifacts.",
     ),
     _scope(
+        "golomb_labs",
+        "toy",
+        "exact_discrete_construction_control",
+        "Small public Golomb rulers and binary sign sequences with exact verification; "
+        "fixed sizes allow table lookup and do not establish generalization.",
+        "Evaluate larger held-out orders and sequence lengths with independent witnesses.",
+    ),
+    _scope(
         "graceful_labeling",
         "toy",
         "exact_graph_labeling_control",

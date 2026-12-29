@@ -33,6 +33,9 @@ def valid(declaration):
         for field in fields:
             if not isinstance(obj.get(field), str) or not obj[field].strip():
                 return False
+    # This examples-only checker treats the moving branch alias as unpinned.
+    if declaration["evaluator"]["revision"] == "main":
+        return False
     for section, field in (("source", "pdf_sha256"), ("input", "sha256"), ("output", "artifact_sha256")):
         digest = declaration[section][field]
         if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
@@ -125,6 +128,29 @@ def test_schema_and_numeric_tolerance():
     right["objective"]["tolerance"] = "0.0"
     assert compatible(left, right)
     right["schema"] = "unknown"
+    assert not compatible(left, right)
+
+
+def test_immutable_evaluator_pin_examples():
+    left = copy.deepcopy(cases()[0]["left"])
+    right = copy.deepcopy(left)
+
+    # The existing fictional revision convention and the contract's lowercase
+    # 64-character digest form are both accepted as immutable revision claims.
+    assert left["evaluator"]["revision"] == "fictional-revision-1"
+    assert compatible(left, right)
+    left["evaluator"]["revision"] = "a" * 64
+    right["evaluator"]["revision"] = "a" * 64
+    assert compatible(left, right)
+
+    # Equal moving aliases do not become a pin through string equality.
+    left["evaluator"]["revision"] = "main"
+    right["evaluator"]["revision"] = "main"
+    assert not compatible(left, right)
+
+    # Two well-formed but distinct digest pins are a mismatch.
+    left["evaluator"]["revision"] = "a" * 64
+    right["evaluator"]["revision"] = "b" * 64
     assert not compatible(left, right)
 
 

@@ -3,7 +3,16 @@
 This is a proposed, declaration-only comparison contract, not an evaluator, a
 certificate, a runtime feature, or evidence of compatible implementations or
 benchmark results. [Fictional pairs](verifier-cases.json) and their offline
-tests exercise the rules below. They do not execute verifiers. The existing
+tests exercise the rules below. They are small examples of the immutable
+evaluator requirement: an evaluator must be named at a fixed revision before
+two declarations can match. Equal moving branch aliases such as `main` do not
+establish that pin, while distinct valid pins remain a mismatch. The examples
+accept the existing fictional revision label and lowercase 64-character
+SHA-256 digest form as declaration values; accepting their syntax does not
+verify that either identifies real or immutable bytes. The checker is local to
+these examples and does not define a production grammar. It checks declaration
+syntax and field agreement only; it neither verifies an evaluator nor says
+anything about evaluator runtime or training behavior. The existing
 [source dossier](README.md) pins ThetaEvolve arXiv 2511.23473 v1, PDF SHA-256
 `8e74933b2a4dddbf80a063fb88438c95b62b982a5167bbb77213ce1e3839715d`;
 the [source comparison](../2511-23473-comparison/README.md) pins upstream
@@ -20,7 +29,7 @@ characters; they identify claimed bytes, not authenticated provenance.
 | Object | Required fields | Meaning |
 | --- | --- | --- |
 | `source` | `paper_id`, `version`, `pdf_sha256`, `locator` | Source identity and precise section, figure, or other locator. |
-| `evaluator` | `identifier`, `revision` | Evaluator identity and immutable revision or digest; a task name alone is insufficient. |
+| `evaluator` | `identifier`, `revision` | Evaluator identity and immutable revision or digest; a moving alias such as `main` is not a pin, and a task name alone is insufficient. |
 | `objective` | `convention`, `direction`, `tolerance` | Named semantics, optimization direction and nonnegative finite decimal string. |
 | `input` | `identifier`, `sha256` | Identity and digest of exact input bytes, including any relevant task configuration. |
 | `output` | `claim_id`, `producer`, `artifact_sha256` | Claimed output identity, producer and digest of exact output bytes. |

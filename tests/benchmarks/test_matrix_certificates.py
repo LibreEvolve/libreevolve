@@ -115,6 +115,15 @@ def _one_by_one(field, u=1, v=1, w=1):
     return MatrixDecomposition(1, 1, 1, field, 1, [[u]], [[v]], [[w]])
 
 
+def test_integral_float_preserves_its_residue_at_zero_tolerance():
+    result = certify_approximate_decomposition(
+        _one_by_one("F7", u=float(2**60), v=2, w=1), tolerance=0
+    )
+    assert result.exact_decomposition.u == [[Fraction(2**60)]]
+    assert not result.certificate.certified
+    assert result.certificate.reason is F.RECONSTRUCTION_MISMATCH
+
+
 def test_snapping_is_exact_for_large_integers_and_low_decimal_precision():
     from decimal import localcontext
 

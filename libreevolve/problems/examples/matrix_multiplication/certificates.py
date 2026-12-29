@@ -39,6 +39,9 @@ def _as_finite_decimal(value: object) -> Decimal:
     if type(value) in (int, float):
         if type(value) is float and not math.isfinite(value):
             raise ValueError("approximate coefficients must be finite")
+        # The shortest round-trip decimal can denote a different integer.
+        if type(value) is float and value.is_integer():
+            return Decimal(int(value))
         raw = repr(value) if type(value) is float else str(value)
     else:
         raise ValueError("approximate coefficients must be ints, floats or complex values")

@@ -1,0 +1,4 @@
+initial_program_validity_policy: alphaevolve_strict
+eval_stages:
+  - name: stage_1
+  - name: stage_2

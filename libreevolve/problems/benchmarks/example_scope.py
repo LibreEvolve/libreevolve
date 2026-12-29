@@ -227,6 +227,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Record repeated-seed, equal-budget results with held-out verification artifacts.",
     ),
     _scope(
+        "hadamard_matrix",
+        "toy",
+        "exact_sign_matrix_construction",
+        "Four small public orders with known constructions and exact integer checks; "
+        "no held-out or repeated-run evidence.",
+        "Evaluate generalization to unseen orders with independent verification.",
+        "Record repeated-seed, equal-budget results before comparisons.",
+    ),
+    _scope(
         "hello_world",
         "smoke",
         "quickstart_end_to_end_fixture",

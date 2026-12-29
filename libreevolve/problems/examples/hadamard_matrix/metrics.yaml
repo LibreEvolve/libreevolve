@@ -1,0 +1,13 @@
+metrics:
+  - name: quality
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: hadamard_fraction
+    direction: maximize
+    primary: false
+    bounds: [0.0, 1.0]
+  - name: skew_hadamard_fraction
+    direction: maximize
+    primary: false
+    bounds: [0.0, 1.0]

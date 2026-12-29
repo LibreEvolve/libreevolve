@@ -36,6 +36,13 @@ CASES = {
         "malformed_comparator",
         "network_score",
     ),
+    "hadamard_matrix": (
+        "def solve(n):\n    print('quality=1.0')\n    return [[0] * n] * n\n",
+        "invalid_matrix",
+        "def solve(n):\n    return [[1] * (n - 1)] * n\n",
+        "invalid_matrix",
+        "quality",
+    ),
     "graceful_labeling": (
         "def solve(graph):\n    print('distinct_weight_fraction=1.0')\n    return [0] * graph['vertices']\n",
         "duplicate_vertex_label",

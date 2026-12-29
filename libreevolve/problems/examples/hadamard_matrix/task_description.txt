@@ -1,0 +1,13 @@
+Implement solve(n) to return an n by n matrix of integer signs (-1 or +1).
+Use plain lists or tuples of rows, not an array. Each pair of distinct rows
+should have dot product zero, so H times its transpose equals n times I.
+
+Stage 1 checks n = 8 and 12. Stage 2 checks n = 20 and 28. A malformed
+matrix fails the stage. Otherwise maximize the mean quality for the orders
+in each stage. The final fitness comes from stage 2. Quality for one order
+is 1 - P / (n*n*(n-1)), where P sums the absolute dot products of all
+ordered pairs of different rows. A perfect matrix has P = 0.
+
+The validator separately reports the fraction of exact Hadamard matrices
+and the fraction that are also skew-Hadamard (H + H transpose = 2 I).
+Skew symmetry is optional and does not change the primary score.

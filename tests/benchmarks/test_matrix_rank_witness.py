@@ -7,6 +7,7 @@ or a deliberately corrupted copy of one. No new rank result is claimed.
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
 from fractions import Fraction
 import json
 from pathlib import Path
@@ -387,6 +388,75 @@ def test_malformed_factor_containers_return_verdict() -> None:
             assert result.mismatch_count == 0
             assert result.first_mismatch is None
             assert result.issues
+
+
+class _NoIterator(list):
+    __iter__ = None
+
+
+class _BrokenIterator(list):
+    def __iter__(self):
+        yield from super().__iter__()
+        raise RuntimeError("failed while checking for extra items")
+
+
+class _BrokenLength(list):
+    def __len__(self):
+        raise RuntimeError("length unavailable")
+
+
+@pytest.mark.parametrize("container", [_NoIterator, _BrokenIterator, _BrokenLength])
+@pytest.mark.parametrize("level", ["matrix", "row", "pair"])
+@pytest.mark.parametrize("recorded", [False, True])
+def test_unreadable_sequences_return_verdict(container, level, recorded) -> None:
+    unit = naive_witness(1, 1, 1)
+    factor = {
+        "matrix": container([[1]]),
+        "row": [container([1])],
+        "pair": [[container([1, 0])]],
+    }[level]
+    if recorded:
+        result = verify_witness_record({**unit.to_record("C"), "u": factor})
+    else:
+        result = verify_witness(_replace(unit, u=factor), "C")
+    assert not result.valid
+    assert result.mismatch_count == 0
+    assert result.first_mismatch is None
+    assert result.issues[0].startswith("u")
+
+
+@pytest.mark.parametrize("field", ["Z", "C"])
+def test_record_snapshots_each_factor_before_next_lookup(field: str) -> None:
+    buffer = [[[0, 0]]] if field == "C" else [[0]]
+
+    class SharedFactors(dict):
+        def __getitem__(self, key):
+            if key in ("u", "v", "w"):
+                row = buffer[0][0] if field == "C" else buffer[0]
+                row[0] = int(key != "u")
+                return buffer
+            return super().__getitem__(key)
+
+    record = SharedFactors(naive_witness(1, 1, 1).to_record(field))
+    result = verify_witness_record(record)
+    assert not result.valid
+    assert result.mismatch_count == 1
+    assert result.first_mismatch == (0, 0, 0)
+
+
+@pytest.mark.parametrize("invalid", [{"n": 0}, {"rank": 0}])
+def test_record_checks_bounds_before_mapping_lookups(invalid) -> None:
+    class GuardedRecord(dict):
+        __contains__ = Mapping.__contains__
+
+        def __getitem__(self, key):
+            if key in ("u", "v", "w"):
+                pytest.fail("read a factor before validating dimensions and rank")
+            return super().__getitem__(key)
+
+    record = GuardedRecord(naive_witness(1, 1, 1).to_record("Z"))
+    record.update(invalid)
+    assert not verify_witness_record(record).valid
 
 
 class _MiscountedList(list):

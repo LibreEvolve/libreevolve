@@ -50,7 +50,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 import re
-from typing import Any, Iterator, Literal, Mapping, Sequence, Union
+from typing import Any, Callable, Iterator, Literal, Mapping, Sequence, Union
 
 Field = Literal["Z", "Q", "R", "C", "F2"]
 FIELDS: tuple[Field, ...] = ("Z", "Q", "R", "C", "F2")
@@ -211,18 +211,23 @@ def _parse_rational(value: object, where: str) -> Fraction:
 def _sequence_length(items: Sequence[object], where: str) -> int:
     try:
         return len(items)
-    except (OverflowError, TypeError, ValueError) as exc:
+    except Exception as exc:
         raise _WitnessError(f"{where} has an invalid sequence length") from exc
 
 
 def _exact_items(items: Sequence[object], expected: int, where: str) -> Iterator[object]:
     """Check iteration independently of len(), stopping at the first extra item."""
     count = 0
-    for item in items:
-        if count == expected:
-            raise _WitnessError(f"{where} yielded more than {expected} items")
-        count += 1
-        yield item
+    try:
+        for item in items:
+            if count == expected:
+                raise _WitnessError(f"{where} yielded more than {expected} items")
+            count += 1
+            yield item
+    except _WitnessError:
+        raise
+    except Exception as exc:
+        raise _WitnessError(f"{where} failed during iteration") from exc
     if count != expected:
         raise _WitnessError(f"{where} yielded {count} items, expected {expected}")
 
@@ -355,7 +360,7 @@ def verify_witness(witness: TensorRankWitness, field: Field) -> WitnessVerificat
         witness.m,
         witness.p,
         witness.rank,
-        (witness.u, witness.v, witness.w),
+        lambda name: getattr(witness, name),
         field,
     )
 
@@ -365,7 +370,7 @@ def _verify_factors(
     raw_m: object,
     raw_p: object,
     rank: object,
-    factors: tuple[object, object, object],
+    get_factor: Callable[[str], object],
     field: Field,
 ) -> WitnessVerification:
     shape: tuple[int, int, int] | None = None
@@ -381,23 +386,21 @@ def _verify_factors(
         if claimed is None or not 1 <= claimed <= MAX_RANK:
             raise _WitnessError(f"rank must be an integer in [1, {MAX_RANK}]")
         names = ("u", "v", "w")
-        matrices = tuple(
-            _factor_sequence(value, f"{name} must be a list of rows")
-            for name, value in zip(names, factors)
-        )
-        counts = tuple(
-            _sequence_length(rows, name) for rows, name in zip(matrices, names)
-        )
+        counts: list[int] = []
+        checked: list[list[list[object]]] = []
+        for name, width in zip(names, (n * m, m * p, n * p)):
+            # A lookup can overwrite the previous matrix's backing storage.
+            rows = _factor_sequence(get_factor(name), f"{name} must be a list of rows")
+            counts.append(_sequence_length(rows, name))
+            # After a rank mismatch only collect counts for the verdict.
+            if all(count == claimed for count in counts):
+                checked.append(_check_factor_rows(rows, name, claimed, width, field))
         factor_count = counts[0] if len(set(counts)) == 1 else None
         for name, count in zip(names, counts):
             if count != claimed:
                 raise _WitnessError(
                     f"{name} has {count} rows but the claimed rank is {claimed}"
                 )
-        checked = [
-            _check_factor_rows(rows, name, claimed, width, field)
-            for rows, name, width in zip(matrices, names, (n * m, m * p, n * p))
-        ]
         u, v, w = (_parse_factor(rows, name, field) for rows, name in zip(checked, names))
     except _WitnessError as exc:
         return WitnessVerification(
@@ -476,10 +479,12 @@ def verify_witness_record(
     if type(version) is not int or version != WITNESS_VERSION:
         return fail(f"witness record version must be {WITNESS_VERSION}")
     allowed = {"schema", "version", "n", "m", "p", "rank", "field", "u", "v", "w"}
-    unknown = sorted(str(key) for key in record if key not in allowed)
+    # Mapping.__contains__ may read values, including the factor buffers.
+    keys = set(record)
+    unknown = sorted(str(key) for key in keys if key not in allowed)
     if unknown:
         return fail(f"witness record has unknown keys: {', '.join(unknown)}")
-    missing = sorted(key for key in ("n", "m", "p", "rank", "u", "v", "w") if key not in record)
+    missing = sorted(key for key in ("n", "m", "p", "rank", "u", "v", "w") if key not in keys)
     if missing:
         return fail(f"witness record is missing keys: {', '.join(missing)}")
     recorded = record.get("field")
@@ -495,7 +500,7 @@ def verify_witness_record(
         record["m"],
         record["p"],
         record["rank"],
-        (record["u"], record["v"], record["w"]),
+        record.__getitem__,
         used,
     )
 

@@ -145,6 +145,80 @@ def test_threshold_boundaries_and_copy_on_admission():
     assert r.retained == ("x", "y")
 
 
+def test_primary_agreement_uses_exact_pair_counts_at_rounded_cutoff():
+    primary = scores([1, 2, 3, 4])
+    swapped = scores([2, 1, 3, 4])
+    rows = [("near", swapped), ("peer-a", primary), ("peer-b", primary)]
+    cutoff = 5 / 6
+    results = []
+    for reverse in (False, True):
+        p = CriterionPool([name for name, _ in rows])
+        p.add_batch(batch("b", tuple(reversed(primary)) if reverse else primary,
+                          [(name, tuple(reversed(values)) if reverse else values)
+                           for name, values in rows]))
+        results.append(p.prune(PruningPolicy(min_observations=4, min_pairs=3,
+                                             min_primary_agreement=cutoff)))
+
+    assert results[0] == results[1]
+    diagnostic = {d.criterion: d for d in results[0].diagnostics}["near"]
+    assert diagnostic.primary_pairs == 6
+    assert diagnostic.primary_agreement == cutoff
+    assert diagnostic.reason == "primary_disagreement"
+
+    lower = math.nextafter(cutoff, 0)
+    p = CriterionPool([name for name, _ in rows])
+    p.add_batch(batch("b", primary, rows))
+    diagnostic = {d.criterion: d for d in p.prune(PruningPolicy(
+        min_observations=4, min_pairs=3, min_primary_agreement=lower
+    )).diagnostics}["near"]
+    assert diagnostic.reason == "retained"
+
+
+def test_peer_agreement_uses_exact_pair_counts_and_strict_equality():
+    primary = scores([1, 2, 3, 4])
+    swapped = scores([2, 1, 3, 4])
+    rows = [("target", primary), ("near-a", swapped),
+            ("near-b", swapped), ("peer", primary)]
+    cutoff = 5 / 6
+    p = CriterionPool([name for name, _ in rows])
+    p.add_batch(batch("b", primary, rows))
+    result = p.prune(PruningPolicy(min_observations=4, min_pairs=3,
+                                   min_peer_agreement=cutoff))
+    diagnostic = {d.criterion: d for d in result.diagnostics}["target"]
+    assert diagnostic.primary_agreement == 1
+    assert diagnostic.peer_pairs == 6
+    assert diagnostic.peer_agreement == cutoff
+    assert diagnostic.reason == "peer_disagreement"
+
+    p = CriterionPool([name for name, _ in rows])
+    p.add_batch(batch("b", primary, rows))
+    result = p.prune(PruningPolicy(min_observations=4, min_pairs=3,
+                                   min_peer_agreement=math.nextafter(cutoff, 0)))
+    assert {d.criterion: d.reason for d in result.diagnostics}["target"] == "retained"
+
+    exact_rows = scores([2, 4, 1, 3])
+    p = CriterionPool(["a", "b", "c"])
+    p.add_batch(batch("b", primary, [(name, exact_rows) for name in ("a", "b", "c")]))
+    result = p.prune(PruningPolicy(min_observations=4, min_pairs=3,
+                                   min_primary_agreement=0.5, min_peer_agreement=0.5))
+    assert all(d.primary_agreement == 0.5 for d in result.diagnostics)
+    assert all(d.reason == "retained" for d in result.diagnostics)
+
+
+def test_agreement_counts_pool_across_batches():
+    primary = scores([1, 2, 3, 4])
+    swapped = scores([2, 1, 3, 4])
+    p = CriterionPool(["x", "peer"])
+    p.add_batch(batch("a", primary, [("x", swapped), ("peer", primary)]))
+    p.add_batch(batch("b", primary, [("x", swapped), ("peer", primary)]))
+    diagnostic = {d.criterion: d for d in p.prune(PruningPolicy(
+        min_observations=4, min_pairs=3, min_primary_agreement=5 / 6
+    )).diagnostics}["x"]
+    assert diagnostic.primary_pairs == 12
+    assert diagnostic.primary_agreement == 5 / 6
+    assert diagnostic.reason == "primary_disagreement"
+
+
 def test_single_candidate_batches_do_not_prove_zero_variance():
     p = CriterionPool(["x"])
     for i in range(4):

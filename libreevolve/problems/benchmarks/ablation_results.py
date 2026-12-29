@@ -11,8 +11,8 @@ Figure 8 panel coverage.
 Comparisons affected by a receipt rejected here are omitted, since the
 runner's saved statistics still include that receipt. A derived seed baseline
 also makes all seed comparisons dependent on every completed receipt.
-Saved pairs require a scored completion on both sides for each paired seed.
-Seed baseline counts must match the arm's retained scores.
+Both build and validation recompute comparisons from retained scores and
+provider spend. Seed comparisons require the source's saved seed score.
 
 This is a new record family. It does not change any of the frozen cross-tier
 contracts in ``docs/adr/alphaevolve_data_contracts.md``; it only reads runner
@@ -193,7 +193,7 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
     duplicate_identities = {key for key, count in identity_counts.items() if count > 1}
     runs: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
-    scored: dict[str, set[int]] = {}
+    scored: dict[str, dict[int, _runner.RunRecord]] = {}
     rejected_arms: set[str] = set()
     rejected_completed = False
     for raw in raw_runs:
@@ -208,7 +208,7 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
                 rejected_arms.add(raw["arm"])
         if run["status"] == _runner.STATUS_COMPLETED:
             if run["best_public_score"] is not None:
-                scored.setdefault(run["variant_id"], set()).add(run["seed"])
+                _index_score(scored, run)
             records.extend(_fraction_records(run, raw.get("best_so_far"), max_evals))
     original_evidence = recompute_runner_evidence(report)
     evidence = recompute_runner_evidence({
@@ -225,6 +225,9 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
             gaps.append({"variant_id": variant.variant_id, "runner_arm": gap["name"],
                          "target_id": source.target_id,
                          "reason": str(gap.get("gap_reason") or "not run")})
+    seed_score = report.get("seed_public_score")
+    if not _finite(seed_score) or (rejected_completed and report.get("seed_public_score_source") != "supplied"):
+        seed_score = None
     comparisons = {}
     raw_comparisons = report.get("comparisons") if isinstance(report.get("comparisons"), Mapping) else {}
     for key, table in raw_comparisons.items():
@@ -232,15 +235,14 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
             continue
         baseline_arm = key[3:] if key.startswith("vs_") else key
         baseline = baseline_arm if baseline_arm == "seed" else _variant_for_arm(registry, baseline_arm).variant_id
-        if baseline_arm in rejected_arms or (baseline_arm == "seed" and rejected_completed
-                and report.get("seed_public_score_source") != "supplied"):
+        if baseline_arm in rejected_arms:
             continue
         retained = {}
         for arm, summary in sorted(table.items()):
             if arm in rejected_arms:
                 continue
             variant_id = _variant_for_arm(registry, arm).variant_id
-            if _comparison_supported(summary, variant_id, baseline, scored):
+            if _comparison_supported(summary, variant_id, baseline, scored, seeds, seed_score):
                 retained[variant_id] = _runner._json_safe(summary)
         if retained:
             comparisons[f"vs_{baseline}"] = retained
@@ -258,6 +260,7 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
             "max_llm_calls": max_calls,
             "max_evaluations": max_evals,
             "seeds": list(seeds),
+            "seed_public_score": seed_score,
             "shared_budget_sha256": budget.get("shared_budget_sha256"),
             "evaluator_identity_sha256": budget.get("evaluator_identity_sha256"),
             "evidence_label": evidence["evidence_label"],
@@ -273,19 +276,36 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
     }
 
 
+def _index_score(scored: dict[str, dict[int, _runner.RunRecord]], run: Mapping[str, Any]) -> None:
+    """Restore the fields used by the runner's pairing and evaluation accounting."""
+    usage = {field: run.get(field) for field in (*_runner._SPEND_FIELDS, *_runner._EVALUATION_FIELDS)}
+    scored.setdefault(run["variant_id"], {})[run["seed"]] = _runner.RunRecord(
+        arm=run["variant_id"], seed=run["seed"], status=_runner.STATUS_COMPLETED,
+        provider_models=[], best_public_score=run["best_public_score"], **usage)
+
+
 def _comparison_supported(summary: object, variant: str, baseline: str,
-                          scored: Mapping[str, set[int]]) -> bool:
+                          scored: Mapping[str, Mapping[int, _runner.RunRecord]],
+                          seeds: Sequence[int], seed_score: Any) -> bool:
     if not isinstance(summary, Mapping) or type(summary.get("n")) is not int:
         return False
-    arm_seeds = scored.get(variant, set())
-    if baseline == "seed":
-        return summary["n"] == len(arm_seeds)
-    # Unequal spend can exclude a seed even when both runs scored.
-    pairs = summary.get("paired_seeds")
-    baseline_seeds = scored.get(baseline, set())
-    return (isinstance(pairs, list) and summary["n"] == len(pairs)
-            and all(type(seed) is int and seed in arm_seeds and seed in baseline_seeds for seed in pairs)
-            and len(set(pairs)) == len(pairs))
+    arm = scored.get(variant, {})
+    try:
+        if baseline == "seed":
+            if not _finite(seed_score):
+                return False
+            expected = _runner.summarize([r.best_public_score - seed_score for r in arm.values()
+                                          if r.best_public_score is not None])
+        else:
+            pairs = summary.get("paired_seeds")
+            if not isinstance(pairs, list) or any(type(seed) is not int for seed in pairs):
+                return False
+            expected = _runner._paired(arm, scored.get(baseline, {}), seeds)
+    except (OverflowError, ValueError):
+        return False
+    return summary == expected and all(
+        value is None or _finite(summary[key]) for key, value in expected.items()
+        if key in ("mean", "std", "ci95_low", "ci95_high"))
 
 
 def _variant_for_arm(registry: AblationRegistry, arm: str):
@@ -309,7 +329,7 @@ def _run_receipt(raw: Mapping[str, Any], target_id: str, registry: AblationRegis
         reason = _runner.REASON_UNKNOWN_STATUS
     counts = {name: raw.get(name) for name in ("llm_calls_used", "provider_attempts_used",
                                                 "provider_responses", "evaluations_used",
-                                                "evaluation_cache_hits")}
+                                                "evaluation_cache_hits", "evaluator_subprocess_attempts_used")}
     curve = raw.get("best_so_far")
     best = raw.get("best_public_score")
     if status != _runner.STATUS_INVALID:
@@ -460,7 +480,8 @@ def validate_ablation_results(record: object, *,
     sources = record.get("sources") if isinstance(record.get("sources"), list) else []
     source_maps = [s for s in sources if isinstance(s, Mapping)]
     limits: dict[str, Any] = {}
-    declared_seeds: dict[str, set[int]] = {}
+    declared_seeds: dict[str, list[int]] = {}
+    seed_scores: dict[str, Any] = {}
     duplicate_sources = False
     for source in source_maps:
         source_target = source.get("target_id")
@@ -470,20 +491,21 @@ def validate_ablation_results(record: object, *,
         if source_target in limits:
             duplicate_sources = True
         limits[source_target] = source.get("max_evaluations")
+        seed_scores[source_target] = source.get("seed_public_score")
         source_seeds = source.get("seeds")
         if not isinstance(source_seeds, list) or not source_seeds or any(type(seed) is not int for seed in source_seeds) \
                 or len(source_seeds) != len(set(source_seeds)):
             issue("invalid_source_seeds", "each source needs distinct integer seeds")
-            declared_seeds[source_target] = set()
+            declared_seeds[source_target] = []
         else:
-            declared_seeds[source_target] = set(source_seeds)
+            declared_seeds[source_target] = source_seeds
     if duplicate_sources or set(limits) != target_ids or len(source_maps) != len(target_ids):
         issue("invalid_sources", "every target needs exactly one source")
     variant_ids = set(registry.variant_ids)
     runs = record.get("runs") if isinstance(record.get("runs"), list) else []
     records = record.get("records") if isinstance(record.get("records"), list) else []
     _validate_evidence(record.get("evidence"), sources, runs, records, issue)
-    scored_by_target: dict[str, dict[str, set[int]]] = {}
+    scored_by_target: dict[str, dict[str, dict[int, _runner.RunRecord]]] = {}
     completed: set[tuple[str, str, int]] = set()
     for run in runs:
         if not isinstance(run, Mapping):
@@ -498,7 +520,7 @@ def validate_ablation_results(record: object, *,
             if not isinstance(variant_id, str) or variant_id not in variant_ids or not isinstance(target_id, str) \
                     or target_id not in target_ids:
                 issue("invalid_run_identity", "completed run needs a registered variant and declared target")
-            target_seeds = declared_seeds.get(target_id, set()) if isinstance(target_id, str) else set()
+            target_seeds = declared_seeds.get(target_id, []) if isinstance(target_id, str) else []
             if type(seed) is not int or seed not in target_seeds:
                 issue("invalid_run_seed", "completed run seed must be a declared integer seed for its target")
             if isinstance(variant_id, str) and isinstance(target_id, str) and type(seed) is int:
@@ -508,7 +530,10 @@ def validate_ablation_results(record: object, *,
                 completed.add(identity)
                 if _finite(run.get("best_public_score")):
                     scored = scored_by_target.setdefault(target_id, {})
-                    scored.setdefault(variant_id, set()).add(seed)
+                    if any(type(run.get(field)) is not int or run[field] < 0 for field in _runner._SPEND_FIELDS):
+                        issue("invalid_run_spend", "scored runs require non-negative integer provider spend")
+                    else:
+                        _index_score(scored, run)
     comparisons = record.get("comparisons", {})
     for target_id in target_ids:
         tables = comparisons.get(target_id, {}) if isinstance(comparisons, Mapping) else None
@@ -521,7 +546,8 @@ def validate_ablation_results(record: object, *,
                 issue("unsupported_comparison", "expected a comparison table keyed by baseline")
                 continue
             for variant, summary in table.items():
-                if not _comparison_supported(summary, variant, key[3:], scored):
+                if not _comparison_supported(summary, variant, key[3:], scored,
+                                             declared_seeds.get(target_id, []), seed_scores.get(target_id)):
                     issue("unsupported_comparison", f"{target_id} {variant} {key} lacks matching scored runs")
     seen = set()
     for row in records:
@@ -535,7 +561,7 @@ def validate_ablation_results(record: object, *,
             issue("invalid_record_identity", "fraction row needs string variant/target ids and an integer seed")
         if key is None or key not in completed:
             issue("record_without_completed_run", "every record must come from a completed run")
-        if key is not None and seed not in declared_seeds.get(target_id, set()):
+        if key is not None and seed not in declared_seeds.get(target_id, []):
             issue("invalid_record_seed", "fraction row seed must be declared for its target")
         fraction = row.get("budget_fraction")
         if not _is_budget_fraction(fraction):

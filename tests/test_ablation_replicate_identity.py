@@ -293,3 +293,90 @@ def test_invalid_saved_pair_identities_and_counts_are_omitted(pairs, count):
     table = _record(report)["comparisons"]["target"]["vs_full_system"]
     assert "no_evolution" not in table
     assert table["small_base_llm_only"]["n"] == 3
+
+
+def test_replacement_at_same_seed_invalidates_old_statistics():
+    report = fx.runner_report()
+    report["seed_public_score_source"] = "supplied"
+    old = _record(report)["comparisons"]["target"]
+    for run in report["runs"]:
+        if run["seed"] == 1:
+            if run["arm"] == "full":
+                run["arm"] = "no_meta_prompt"
+            elif run["arm"] == "small_llm_only":
+                run["arm"] = "full"
+
+    record = _record(report)
+    tables = record["comparisons"]["target"]
+    assert res.validate_ablation_results(record).ok
+    assert tables["vs_seed"]["no_evolution"] == old["vs_seed"]["no_evolution"]
+    for table, variant in [("vs_full_system", "no_evolution"),
+                           ("vs_no_evolution", "full_system"), ("vs_seed", "full_system")]:
+        entries = tables.setdefault(table, {})
+        assert variant not in entries
+        entries[variant] = old[table][variant]
+        assert "unsupported_comparison" in _codes(record)
+        del entries[variant]
+
+    # A summary recomputed from all three retained pairs is still supported.
+    corrected = dict(old["vs_full_system"]["no_evolution"])
+    corrected.update(ar.summarize([-0.125, -0.375, -0.375]))
+    report["comparisons"]["vs_full"]["no_evolution"] = corrected
+    rebuilt = _record(report)
+    assert rebuilt["comparisons"]["target"]["vs_full_system"]["no_evolution"] == corrected
+    assert res.validate_ablation_results(rebuilt).ok
+
+
+@pytest.mark.parametrize("field", ["llm_calls_used", "provider_attempts_used"])
+def test_old_pairs_require_equal_provider_spend(field):
+    report = fx.runner_report()
+    record = _record(report)
+    report["runs"][0][field] -= 1
+    assert "vs_full_system" not in _record(report)["comparisons"]["target"]
+    record["runs"][0][field] -= 1
+    assert "unsupported_comparison" in _codes(record)
+
+
+@pytest.mark.parametrize("field", ["std", "ci95_low", "ci95_high"])
+def test_comparison_statistics_checked_independently_of_mean(field):
+    report = fx.runner_report()
+    record = _record(report)
+    report["comparisons"]["vs_full"]["no_evolution"][field] += 1
+    assert "no_evolution" not in _record(report)["comparisons"]["target"]["vs_full_system"]
+    record["comparisons"]["target"]["vs_full_system"]["no_evolution"][field] += 1
+    assert "unsupported_comparison" in _codes(record)
+
+
+def test_seed_differences_use_supplied_target_baseline():
+    report = fx.runner_report()
+    report["seed_public_score_source"] = "supplied"
+    report["seed_public_score"] = 0.5
+    assert "vs_seed" not in _record(report)["comparisons"]["target"]
+    expected = ar.summarize([run["best_public_score"] - 0.5 for run in report["runs"]
+                             if run["arm"] == "full"])
+    report["comparisons"]["vs_seed"]["full"] = expected
+    record = _record(report)
+    assert record["comparisons"]["target"]["vs_seed"] == {"full_system": expected}
+    assert res.validate_ablation_results(record).ok
+    record["sources"][0]["seed_public_score"] = 0.25
+    assert "unsupported_comparison" in _codes(record)
+
+
+def test_saved_spend_must_be_an_integer_even_when_numerically_equal():
+    record = _record()
+    record["runs"][0]["llm_calls_used"] = float(fx.MAX_CALLS)
+    assert "invalid_run_spend" in _codes(record)
+
+
+def test_pair_evaluation_usage_is_checked_separately_from_provider_spend():
+    def extra_attempt(run):
+        if run.arm == "full" and run.seed == 1:
+            run.evaluator_subprocess_attempts_used = 2
+
+    report = fx.runner_report(mutate=extra_attempt)
+    record = _record(report)
+    summary = record["comparisons"]["target"]["vs_full_system"]["no_evolution"]
+    assert summary["paired_seeds"] == [1, 2, 3]
+    assert res.validate_ablation_results(record).ok
+    summary["paired_evaluation_use"][0]["baseline"]["evaluator_subprocess_attempts_used"] = 0
+    assert "unsupported_comparison" in _codes(record)

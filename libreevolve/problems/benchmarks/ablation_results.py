@@ -291,6 +291,7 @@ class _OriginalV1Comparisons:
     """Cross-check values that the original writer omitted, within one target."""
 
     seed_score: float | None = None
+    seed_tolerance: float = _ABS_TOL
     attempts: dict[tuple[str, int], int] = field(default_factory=dict)
 
     def seed_matches(self, summary: Mapping[str, Any], scores: list[float]) -> bool:
@@ -299,11 +300,18 @@ class _OriginalV1Comparisons:
         if not _finite(summary.get("mean")):
             return False
         if self.seed_score is None:
-            self.seed_score = math.fsum(scores) / len(scores) - summary["mean"]
-        expected = _runner.summarize([score - self.seed_score for score in scores])
-        # The saved mean used to infer the baseline was rounded to 12 places.
+            # Average offsets so a large common score cannot swamp a small gain.
+            anchor = scores[0]
+            offset = math.fsum(score - anchor for score in scores) / len(scores)
+            self.seed_score = math.fsum((anchor, offset, -summary["mean"]))
+            # The runner rounds the mean to 12 places. For large gains, allow
+            # a few floating-point steps for averaging and reversing the shift.
+            self.seed_tolerance = max(_ABS_TOL, 4 * math.ulp(summary["mean"]))
+        differences = [score - self.seed_score for score in scores]
+        expected = _runner.summarize(differences)
+        tolerance = max(self.seed_tolerance, 4 * max(map(math.ulp, differences)))
         return (summary.keys() == expected.keys() and summary["n"] == expected["n"]
-                and all(summary[k] is None if v is None else _close(summary[k], v)
+                and all(summary[k] is None if v is None else _close(summary[k], v, tolerance)
                         for k, v in expected.items() if k != "n"))
 
     def restore_attempts(self, expected: dict[str, Any], summary: Mapping[str, Any],
@@ -343,6 +351,13 @@ def _comparison_supported(summary: object, variant: str, baseline: str,
             pairs = summary.get("paired_seeds")
             if not isinstance(pairs, list) or any(type(seed) is not int for seed in pairs):
                 return False
+            for field_name in ("excluded", "paired_evaluation_use"):
+                entries = summary.get(field_name)
+                if not isinstance(entries, list) or any(
+                    not isinstance(entry, Mapping) or type(entry.get("seed")) is not int
+                    for entry in entries
+                ):
+                    return False
             expected = _runner._paired(arm, scored.get(baseline, {}), seeds)
             if original is not None and not original.restore_attempts(expected, summary, variant, baseline):
                 return False
@@ -749,5 +764,5 @@ def _finite(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def _close(a: object, b: object) -> bool:
-    return _finite(a) and _finite(b) and math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=_ABS_TOL)
+def _close(a: object, b: object, tolerance: float = _ABS_TOL) -> bool:
+    return _finite(a) and _finite(b) and math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=tolerance)

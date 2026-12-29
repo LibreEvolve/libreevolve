@@ -270,18 +270,36 @@ def test_saved_comparisons_require_scored_completions(table):
     assert "unsupported_comparison" in _codes(record)
 
 
-def test_unequal_spend_exclusion_preserves_supported_pairs():
+def _unequal_spend_report():
     def spend_less(run):
         if run.arm == "full" and run.seed == 1:
             run.llm_calls_used -= 1
             run.provider_attempts_used -= 1
             run.provider_responses -= 1
 
-    record = _record(fx.runner_report(mutate=spend_less))
+    return fx.runner_report(mutate=spend_less)
+
+
+def test_unequal_spend_exclusion_preserves_supported_pairs():
+    record = _record(_unequal_spend_report())
     summary = record["comparisons"]["target"]["vs_full_system"]["no_evolution"]
     assert summary["paired_seeds"] == [2, 3]
     assert summary["excluded"] == [{"seed": 1, "reason": ar.REASON_UNEQUAL_ACTUAL_SPEND}]
     assert res.validate_ablation_results(record).ok
+
+
+@pytest.mark.parametrize("field", ["excluded", "paired_evaluation_use"])
+@pytest.mark.parametrize("seed", [True, 1.0])
+def test_nested_comparison_seeds_require_integers(field, seed):
+    report = _unequal_spend_report() if field == "excluded" else fx.runner_report()
+    record = _record(report)
+    saved = record["comparisons"]["target"]["vs_full_system"]["no_evolution"]
+    assert saved[field][0]["seed"] == 1
+    saved[field][0]["seed"] = seed
+    assert "unsupported_comparison" in _codes(record)
+
+    report["comparisons"]["vs_full"]["no_evolution"][field][0]["seed"] = seed
+    assert "no_evolution" not in _record(report)["comparisons"]["target"]["vs_full_system"]
 
 
 @pytest.mark.parametrize("pairs, count", [
@@ -382,12 +400,12 @@ def test_pair_evaluation_usage_is_checked_separately_from_provider_spend():
     assert "unsupported_comparison" in _codes(record)
 
 
-def _original_v1():
+def _original_v1(report=None):
     def extra_attempt(run):
         if run.arm == "full":
             run.evaluator_subprocess_attempts_used = 2
 
-    record = _record(fx.runner_report(mutate=extra_attempt))
+    record = _record(report if report is not None else fx.runner_report(mutate=extra_attempt))
     # The original writer saved these values only indirectly in comparisons.
     del record["sources"][0]["seed_public_score"]
     for run in record["runs"]:
@@ -406,6 +424,24 @@ def test_original_v1_results_render_figure8(tmp_path):
     manifest = exhibits.write_figure8_exhibits(loaded, tmp_path)
     assert exhibits.verify_exhibit_artifacts(manifest, tmp_path)["ok"]
     assert loaded == original
+
+
+@pytest.mark.parametrize("start, finals", [
+    (100000000.0, [100000000.1] * 3),
+    (0.1, [100000000.1, 100000000.2, 100000001.4]),
+])
+def test_original_v1_large_scores_render_figure8(tmp_path, start, finals):
+    def large_scores(run):
+        run.best_public_score = finals[run.seed - 1]
+        run.best_so_far = [start] * (fx.MAX_EVALS - 1) + [run.best_public_score]
+
+    original = _original_v1(fx.runner_report(mutate=large_scores))
+    summary = original["comparisons"]["target"]["vs_seed"]["full_system"]
+    assert summary == ar.summarize([score - start for score in finals])
+    manifest = exhibits.write_figure8_exhibits(original, tmp_path)
+    assert exhibits.verify_exhibit_artifacts(manifest, tmp_path)["ok"]
+    summary["mean"] += 0.001
+    assert "unsupported_comparison" in _codes(original)
 
 
 @pytest.mark.parametrize("edit", ["mean", "std", "usage", "attempts", "conflict", "partial"])

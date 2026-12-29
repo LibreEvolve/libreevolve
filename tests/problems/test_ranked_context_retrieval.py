@@ -180,6 +180,68 @@ def test_prefix_truncation_is_replaced_by_relevant_chunks_under_budget():
     assert "Relevance-Rank: 1" in result.text
 
 
+def test_tight_budget_retrieves_relevant_tail_and_keeps_policy_record():
+    tail = "Quokka calibration needs a spectral phase correction.\n"
+    doc = document_from_text("notes.md", _filler("alpha", 40) + tail)
+    policy = ContextRetrievalPolicy(budget_chars=100)
+
+    first = retrieve_context([doc], task="quokka spectral calibration", policy=policy)
+    second = retrieve_context([doc], task="quokka spectral calibration", policy=policy)
+
+    assert "Quokka calibration" in first.text
+    assert first.text == second.text
+    assert first.manifest == second.manifest
+    assert policy.chunk_max_chars == 2000  # retrieval does not mutate its policy
+    assert first.manifest["selected_chars"] <= 100
+    source = first.manifest["sources"][0]
+    spans = source["selected_chunks"] + source["omitted_chunks"]
+    assert source["chunk_count"] == len(spans)
+    for span in spans:
+        assert 0 <= span["start_char"] < span["end_char"] <= len(doc.text)
+        piece = doc.text[span["start_char"] : span["end_char"]]
+        assert piece
+        assert span["chars"] == len(piece) <= 100
+        assert hashlib.sha256(piece.encode("utf-8")).hexdigest() == span[
+            "chunk_sha256"
+        ]
+        assert span["start_line"] <= span["end_line"]
+
+
+def test_tight_budget_splits_long_line_for_tail_candidate():
+    prefix = "unrelatedword " * 45
+    relevant = "quokka spectral calibration"
+    doc = document_from_text("wide.txt", prefix + relevant + "\n")
+    policy = ContextRetrievalPolicy(budget_chars=100)
+
+    result = retrieve_context([doc], task="quokka spectral calibration", policy=policy)
+
+    assert relevant in result.text
+    assert result.manifest["selected_chars"] <= 100
+    source = result.manifest["sources"][0]
+    spans = source["selected_chunks"] + source["omitted_chunks"]
+    assert len(spans) == source["chunk_count"]
+    assert any(span["chars"] <= 100 for span in spans)
+    for span in spans:
+        assert 0 <= span["start_char"] < span["end_char"] <= len(doc.text)
+        piece = doc.text[span["start_char"] : span["end_char"]]
+        assert len(piece) == span["chars"] <= 100
+        assert hashlib.sha256(piece.encode("utf-8")).hexdigest() == span[
+            "chunk_sha256"
+        ]
+        assert span["start_line"] == span["end_line"] == 1
+
+
+def test_zero_budget_selects_no_context():
+    doc = document_from_text("notes.md", _filler("alpha", 5))
+    result = retrieve_context(
+        [doc], task="alpha", policy=ContextRetrievalPolicy(budget_chars=0)
+    )
+
+    assert result.selected == []
+    assert result.manifest["selected_chars"] == 0
+    assert result.manifest["selected_chunk_count"] == 0
+
+
 def test_error_trace_changes_ranking_toward_failing_symbol():
     text = (
         _filler("alpha", 30)

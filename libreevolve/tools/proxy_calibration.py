@@ -5,6 +5,7 @@ provide an exact as_integer_ratio(). Comparisons preserve their ordering.
 
 Observations must have unique, matching candidate IDs. Rank correlations use
 average ranks for tied scores, after orienting each objective independently.
+The diagnostic also reports Kendall tau-b, counting ties on either score axis.
 Top-k contains exactly k candidates per stage: ties at the boundary are broken
 by candidate ID in ascending lexical order. Recall is the overlap divided by k.
 At least two pairs and variation in both stages are required for correlation;
@@ -16,6 +17,7 @@ is explicit. Unknown costs are reported separately and never used for dominance.
 These descriptive calculations make no model calls or routing decisions.
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 import math
@@ -38,6 +40,7 @@ class ProxyDiagnostic:
     spearman: float | None
     top_k_recall: float
     status: Literal["insufficient_evidence", "below_threshold", "meets_threshold"]
+    kendall_tau_b: float | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,37 @@ def _meets_threshold(dot: int, norm_product_squared: int, threshold: _Number) ->
     return left <= right if dot < 0 else left >= right
 
 
+def _kendall_tau_b(x: dict[str, int], y: dict[str, int]) -> float:
+    """Compute tau-b in O(n log n) for two varying, oriented rank series."""
+    # Sorting by y within equal x means strict y inversions are precisely
+    # discordant pairs, excluding ties on either axis.
+    pairs = sorted((x[key], y[key]) for key in x)
+    n = len(pairs)
+    discordant = 0
+    # A Fenwick tree stores counts of prior y ranks. Twice-centered ranks
+    # range from 1 - n to n - 1, so adding n gives a one-based index.
+    tree = [0] * (2 * n)
+    for seen, (_, rank) in enumerate(pairs):
+        index = rank + n
+        at_or_below = 0
+        while index:
+            at_or_below += tree[index]
+            index -= index & -index
+        discordant += seen - at_or_below
+
+        index = rank + n
+        while index < len(tree):
+            tree[index] += 1
+            index += index & -index
+
+    total = math.comb(n, 2)
+    x_ties = sum(math.comb(count, 2) for count in Counter(x.values()).values())
+    y_ties = sum(math.comb(count, 2) for count in Counter(y.values()).values())
+    joint_ties = sum(math.comb(count, 2) for count in Counter(pairs).values())
+    comparable = total - x_ties - y_ties + joint_ties
+    return (comparable - 2 * discordant) / math.sqrt((total - x_ties) * (total - y_ties))
+
+
 def evaluate_proxy(
     proxy: Iterable[ScoreObservation],
     full: Iterable[ScoreObservation],
@@ -138,8 +172,9 @@ def evaluate_proxy(
 ) -> ProxyDiagnostic:
     """Compare the exact rank correlation with the supplied threshold.
 
-    The returned Spearman value is rounded for display. Use a Fraction for
-    an exact rational threshold such as 7/10.
+    The returned Spearman value is rounded for display. Kendall tau-b is an
+    additional diagnostic and does not affect threshold status. Use a Fraction
+    for an exact rational threshold such as 7/10.
     """
     _direction(proxy_direction)
     _direction(full_direction)
@@ -154,7 +189,7 @@ def evaluate_proxy(
         raise ValueError("k must be an integer between 1 and sample size")
     recall = len(_top(cheap, proxy_direction, k) & _top(expensive, full_direction, k)) / k
     if n < 2 or len(set(cheap.values())) < 2 or len(set(expensive.values())) < 2:
-        return ProxyDiagnostic(n, None, recall, "insufficient_evidence")
+        return ProxyDiagnostic(n, None, recall, "insufficient_evidence", None)
     x = _centered_ranks(cheap, proxy_direction)
     y = _centered_ranks(expensive, full_direction)
     dot = sum(x[i] * y[i] for i in cheap)
@@ -168,7 +203,8 @@ def evaluate_proxy(
     correlation = max(-1.0, min(1.0, correlation))
     meets = _meets_threshold(dot, norm_product_squared, threshold)
     status = "meets_threshold" if meets else "below_threshold"
-    return ProxyDiagnostic(n, correlation, recall, status)
+    kendall_tau_b = _kendall_tau_b(x, y)
+    return ProxyDiagnostic(n, correlation, recall, status, kendall_tau_b)
 
 
 def compare_configurations(

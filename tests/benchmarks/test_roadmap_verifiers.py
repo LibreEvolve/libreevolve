@@ -23,6 +23,7 @@ def test_standalone_tools_have_separate_roadmap_entries() -> None:
     assert not any(line.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for line in lines)
     for name in (
         "`libreevolve.tools.nlp_baseline.run_circle_packing` runs",
+        "the standalone `verify_nikodym`",
         "a standalone offline Ramsey verifier",
         "the offline Kuhn poker oracle",
         "`problems/benchmarks/vehicle_routing.py`",

@@ -313,6 +313,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit hardening reports and certification artifacts.",
     ),
     _scope(
+        "symbolic_regression",
+        "toy",
+        "expression_accuracy_simplicity_control",
+        "A single small polynomial fit with separate extrapolation samples tests "
+        "the accuracy versus expression size tradeoff, not scientific discovery.",
+        "Use a broader target family and independently verify repeated equal-budget runs.",
+    ),
+    _scope(
         "workspace_math",
         "smoke",
         "workspace_packaging_fixture",

@@ -51,7 +51,7 @@ def main(argv=None) -> int:
         )
         plan_manifest.validate(plan)
         result = validate_dependencies(_plan_declarations(plan))
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError, RecursionError):
         print("invalid plan", file=sys.stderr)
         return 1
 

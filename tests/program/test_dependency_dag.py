@@ -157,3 +157,13 @@ def test_manifest_cli_rejects_unreadable_input_without_success_output(tmp_path):
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == "invalid plan\n"
+
+
+@pytest.mark.parametrize("contents", ["[" * 10000, '{"x":' * 10000 + "0" + "}" * 10000])
+def test_manifest_cli_rejects_excessively_nested_json(tmp_path, contents):
+    path = tmp_path / "deep.json"
+    path.write_text(contents, encoding="utf-8")
+    result = run_manifest(path)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == "invalid plan\n"

@@ -46,7 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
-  and the `candidate_runner` examples
+  `online_knapsack_adversarial` (offline toy task), and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
@@ -516,8 +516,10 @@ offline tests and the "Available today" lists are updated.
   references and scores a documented simulated cycle and spill model. It is not
   a measurement of TPU performance or a security assurance.
 - Available today: a bounded online knapsack simulator and exact offline integer
-  oracle can score caller-supplied streams; the example task and held-out
-  evaluator are still planned.
+  oracle score caller-supplied streams. The bundled offline toy task
+  [`online_knapsack_adversarial`](../libreevolve/problems/examples/online_knapsack_adversarial/README.md)
+  reports worst and mean competitive ratios on fixed synthetic arrivals, with a
+  separate held-out evaluator for reporting only.
 - Available today: `problems/benchmarks/graph_layout.py` scores supplied
   vertex orderings exactly for bandwidth and profile and provides a
   deterministic Cuthill–McKee baseline. Graph generation, held-out

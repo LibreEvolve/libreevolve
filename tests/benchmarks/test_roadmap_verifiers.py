@@ -14,7 +14,7 @@ def test_roadmap_describes_standalone_benchmarks() -> None:
     assert "deterministic Cuthill–McKee baseline" in roadmap
 
     assert "bounded online knapsack simulator and exact offline integer oracle" in roadmap
-    assert "example task and held-out evaluator are still planned" in roadmap
+    assert "separate held-out evaluator for reporting only" in roadmap
 
 
 def test_standalone_tools_have_separate_roadmap_entries() -> None:

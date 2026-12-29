@@ -221,7 +221,7 @@ def test_ramsey_verifier_is_listed_in_math_benchmarks():
     assert "not a measurement of tpu performance" in fhe and "security assurance" in fhe
     knapsack = next((item for item in entries if "online knapsack" in item), "")
     assert "exact offline integer oracle" in knapsack
-    assert "held-out evaluator" in knapsack and "planned" in knapsack
+    assert "online_knapsack_adversarial" in knapsack and "separate held-out evaluator" in knapsack
 
 
 def test_ramsey_dossier_documents_standalone_verifier_and_limits():
@@ -440,7 +440,8 @@ def test_roadmap_lists_standalone_benchmark_tools():
     assert "simulated cycle and spill model" in scheduling
     assert "not a measurement of TPU performance or a security assurance" in scheduling
     knapsack = entry_for("online knapsack simulator and exact offline integer oracle")
-    assert "example task and held-out evaluator are still planned" in knapsack
+    assert "worst and mean competitive ratios" in knapsack
+    assert "separate held-out evaluator for reporting only" in knapsack
     packing = entry_for("binpacking_distributions.py")
     assert len({circle, packing, scheduling, knapsack}) == 4
 

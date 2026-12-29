@@ -9,5 +9,4 @@ metrics:
   - name: elapsed_seconds
     direction: minimize
     primary: false
-    observational: true
     bounds: [0.0, 3600.0]

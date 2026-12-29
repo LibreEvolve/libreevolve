@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from libreevolve.problems.benchmarks.sql_query_opt import validate as sql
+from libreevolve.problems.loader import _load_metrics_yaml, _normalize_metric_schema
 
 
 CTE = """
@@ -41,6 +42,18 @@ def test_seed_query_scores_every_fixture_repeatably():
     ]
     assert all(fixture.steps > 0 for fixture in first.fixtures)
     assert all(fixture.elapsed_seconds >= 0 for fixture in first.fixtures)
+
+
+def test_metrics_yaml_passes_metric_schema_with_observational_elapsed_seconds():
+    problem_dir = Path(sql.__file__).parent
+    metrics_path = problem_dir / "metrics.yaml"
+
+    raw_metrics = _load_metrics_yaml(metrics_path)
+    metrics, _, _ = _normalize_metric_schema(raw_metrics["metrics"], problem_dir)
+
+    elapsed = next(metric for metric in metrics if metric["name"] == "elapsed_seconds")
+    assert elapsed["primary"] is False
+    assert elapsed["direction"] == "minimize"
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])

@@ -184,3 +184,42 @@ def test_root_overflow_at_binary64_midpoint():
     midpoint_squared = Fraction(2**1024 - 2**970) ** 2
     assert cascade_stats._sqrt_fraction(midpoint_squared - 1) == sys.float_info.max
     assert cascade_stats._sqrt_fraction(midpoint_squared) is None
+
+
+@pytest.mark.parametrize("sign, field", [(1, "upper_bound"), (-1, "lower_bound")])
+@pytest.mark.parametrize("perturbation", [2**510, 2**520], ids=["finite", "overflow"])
+def test_lcb_bound_overflow_in_record_and_trace(sign, field, perturbation):
+    spec = GateSpec.from_config(
+        "one_sided_lcb",
+        {"min": 0, "alpha": 0.001, "beta": 0.001, "min_samples": 4},
+        planned_samples=4,
+    )
+    z = Fraction(cascade_stats.normal_quantile(Fraction(999, 1000)))
+    midpoint = 2**1024 - 2**970
+    scale = 2**1020
+    mean = midpoint - int(z * scale) - 1
+    offsets = (-scale - perturbation, -scale + perturbation, -scale, 3 * scale)
+    samples = [sign * (mean + offset) for offset in offsets]
+
+    # Both roots truncate to scale, but only the larger perturbation
+    # pushes the exact bound past the overflow midpoint.
+    se_squared = scale**2 + Fraction(perturbation**2, 6)
+    overflows = z**2 * se_squared >= (midpoint - mean) ** 2
+    assert overflows == (perturbation == 2**520)
+    expected = None if overflows else sign * sys.float_info.max
+
+    decision, trace = sequential_gate(spec, samples)
+    record = cascade_stats.gate_record(spec, decision, trace, executed_samples=4)
+    assert record[field] == expected
+    assert record["trace"][-1][field] == expected
+    json.dumps(record, allow_nan=False)
+
+
+@pytest.mark.parametrize("upper", [True, False])
+def test_bound_opposing_mean_just_below_overflow(upper):
+    sign = 1 if upper else -1
+    mean = Fraction(-sign * 2**1020)
+    distance = 2**1024 - 2**970 + abs(mean)
+    bound = cascade_stats._confidence_bound(mean, distance**2 - 1, 1.0, upper=upper)
+    assert bound == sign * sys.float_info.max
+    assert cascade_stats._confidence_bound(mean, distance**2, 1.0, upper=upper) is None

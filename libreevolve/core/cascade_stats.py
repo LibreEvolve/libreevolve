@@ -43,6 +43,7 @@ each record says which case applies.
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass, field
 from fractions import Fraction
 from statistics import NormalDist
@@ -57,6 +58,8 @@ REJECT = "reject"
 CONTINUE = "continue"
 
 GATE_RECORD_SCHEMA = "libreevolve.cascade_statistical_gate.v1"
+
+_OVERFLOW_MIDPOINT = 2**1024 - 2**970
 
 _COMMON_KEYS = frozenset({"metric", "min_samples", "early_stopping"})
 _POLICY_KEYS: dict[str, frozenset[str]] = {
@@ -123,7 +126,7 @@ def _sqrt_fraction(value: Fraction) -> float | None:
     root_exponent = exponent // 2
     # Rounding the scaled square can hide overflow at the midpoint
     # between the largest finite binary64 value and 2**1024.
-    if root_exponent > 1023 or (root_exponent == 1023 and value >= (2**1024 - 2**970) ** 2):
+    if root_exponent > 1023 or (root_exponent == 1023 and value >= _OVERFLOW_MIDPOINT**2):
         return None
     if root_exponent < -1022:
         # Round once in units of 2**-1074. Compare squared values at
@@ -169,14 +172,25 @@ def _sqrt_fraction_for_bound(value: Fraction) -> Fraction:
 def _confidence_bound(mean: Fraction, se_squared: Fraction, z: float, *, upper: bool) -> float | None:
     """Compute a bound without losing a small difference to cancellation."""
     z_fraction = Fraction(z)
+    # The mean is finite and the margin is nonnegative. Only the midpoint
+    # in the direction of the margin can be crossed, including an exact tie.
+    distance = _OVERFLOW_MIDPOINT - mean if upper else _OVERFLOW_MIDPOINT + mean
+    margin_squared = z_fraction**2 * se_squared
+    if margin_squared >= distance**2:
+        return None
+
     margin = z_fraction * _sqrt_fraction_for_bound(se_squared)
     if (upper and mean < 0) or (not upper and mean > 0):
         # Rationalize the difference; the numerator must remain exact even
         # when the approximate square root is indistinguishable from the mean.
-        magnitude = (mean * mean - z_fraction * z_fraction * se_squared) / (abs(mean) + margin)
+        magnitude = (mean * mean - margin_squared) / (abs(mean) + margin)
         bound = -magnitude if upper else magnitude
     else:
         bound = mean + margin if upper else mean - margin
+    # A truncated denominator in the rationalized difference can push an
+    # exactly finite result just over the midpoint.
+    if abs(bound) >= _OVERFLOW_MIDPOINT:
+        return sys.float_info.max if upper else -sys.float_info.max
     return _finite_float(bound)
 
 

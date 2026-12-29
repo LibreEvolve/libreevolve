@@ -2,11 +2,17 @@ import copy
 import hashlib
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 
 import pytest
 
 from libreevolve.core.candidate import CandidateWorkspace, workspace_tree_sha256
-from libreevolve.core.remote_artifact_stream import WorkspaceBlobManifest
+from libreevolve.core.remote_artifact_stream import (
+    ArtifactStreamStore,
+    MissingChunksResponse,
+    NegotiateBlobsRequest,
+    WorkspaceBlobManifest,
+)
 
 
 def digest(value):
@@ -353,3 +359,163 @@ def test_reader_rejects_dictionary_that_hides_extra_fields():
     record = WorkspaceBlobManifest.from_files({}).to_dict()
     with pytest.raises(ValueError):
         WorkspaceBlobManifest.from_dict(HiddenField(record, extra=True))
+
+
+def test_second_generation_uploads_only_changed_tail(monkeypatch):
+    store = ArtifactStreamStore()
+    uploads = []
+    upload = store.upload
+
+    def record(request, chunks):
+        uploads.append(chunks.copy())
+        return upload(request, chunks)
+
+    monkeypatch.setattr(store, "upload", record)
+    files = {"asset.bin": b"\xffPNGDATA!", "main.py": "keepold", "sibling.py": b"util", "empty": b""}
+    first = store.transfer(files, chunk_size=4)
+    assert (first.bytes_sent, first.bytes_saved) == (20, 0)
+    assert uploads[0] == {digest(c): c for c in (b"\xffPNG", b"DATA", b"!", b"keep", b"old", b"util")}
+
+    files["main.py"] = "keepnew"
+    request = NegotiateBlobsRequest(WorkspaceBlobManifest.from_files(files, chunk_size=4))
+    assert store.negotiate(request) == MissingChunksResponse((digest(b"new"),))
+    second = store.transfer(files, chunk_size=4)
+    assert uploads[1] == {digest(b"new"): b"new"}
+    assert second.uploaded_chunks == (digest(b"new"),)
+    assert (second.bytes_sent, second.bytes_saved) == (3, 17)
+    assert second.files == {**files, "main.py": b"keepnew"}
+    assert second.tree_sha256 == workspace_tree_sha256(CandidateWorkspace(files=files))
+    assert first.tree_sha256 != second.tree_sha256
+    again = store.transfer(files, chunk_size=4)
+    assert uploads[2] == {}
+    assert (again.bytes_sent, again.bytes_saved) == (0, 20)
+    assert (store.cache_bytes, store.cache_chunks) == (23, 7)
+
+
+def test_repeated_references_and_binary_snapshot_are_accounted_once():
+    store = ArtifactStreamStore()
+    buffer = bytearray(b"abab")
+    result = store.transfer({"a": buffer, "b": "ab", "c": "€"}, chunk_size=2)
+    buffer.clear()
+    assert result.files == {"a": b"abab", "b": b"ab", "c": "€".encode()}
+    assert result.uploaded_chunks == (digest(b"ab"), digest(b"\xe2\x82"), digest(b"\xac"))
+    assert (result.bytes_sent, result.bytes_saved) == (5, 4)
+    assert (store.cache_chunks, store.cache_bytes) == (3, 5)
+    assert store.transfer({"renamed": "ab"}).bytes_sent == 0
+    empty = store.transfer({})
+    assert empty.files == {} and empty.bytes_saved == empty.bytes_sent == 0
+
+
+def test_lru_refresh_byte_eviction_and_working_set_larger_than_cache():
+    store = ArtifactStreamStore(max_cache_bytes=4)
+    store.transfer({"f": b"aabb"}, chunk_size=2)
+    store.transfer({"f": b"aa"})  # refresh aa, making bb oldest
+    request = NegotiateBlobsRequest(WorkspaceBlobManifest.from_files({"f": b"aabbcc"}, chunk_size=2))
+    assert store.negotiate(request).missing_chunks == (digest(b"cc"),)  # read only
+    store.transfer({"f": b"cc"})
+    assert store.negotiate(request).missing_chunks == (digest(b"bb"),)
+    assert (store.cache_bytes, store.cache_chunks) == (4, 2)
+    # Inserting bb first would evict aa, which is still needed in this tree.
+    result = store.transfer({"f": b"bbaacc"}, chunk_size=2)
+    assert result.files == {"f": b"bbaacc"}
+    assert (result.bytes_sent, result.bytes_saved) == (2, 4)
+    assert store.negotiate(request).missing_chunks == (digest(b"bb"),)
+    store.transfer({"f": b"xyz"})
+    assert (store.cache_bytes, store.cache_chunks) == (3, 1)
+    store.transfer({"f": b"oversized"})
+    assert store.transfer({"f": b"xyz"}).bytes_saved == 3
+
+
+def test_lru_chunk_limit_tracks_last_reference_including_repeats():
+    store = ArtifactStreamStore(max_cache_chunks=1)
+    result = store.transfer({"f": b"aba"}, chunk_size=1)
+    assert (result.bytes_sent, result.bytes_saved) == (2, 1)
+    assert (store.cache_chunks, store.cache_bytes) == (1, 1)
+    assert store.transfer({"f": b"a"}).bytes_sent == 0
+
+
+@pytest.mark.parametrize("limit", ["max_cache_bytes", "max_cache_chunks"])
+def test_cache_limits_are_nonnegative_plain_integers(limit):
+    for invalid in (False, -1, 1.5, "1"):
+        with pytest.raises(ValueError, match=limit):
+            ArtifactStreamStore(**{limit: invalid})
+    store = ArtifactStreamStore(**{limit: 0})
+    for _ in range(2):
+        assert store.transfer({"a": b"abc"}).bytes_sent == 3
+        assert store.cache_bytes == store.cache_chunks == 0
+
+
+def test_corrupt_upload_or_file_digest_does_not_change_cache():
+    store = ArtifactStreamStore(max_cache_bytes=4)
+    store.transfer({"seed": b"seed"})
+    manifest = WorkspaceBlobManifest.from_files({"f": b"abcd"}, chunk_size=2)
+    request = NegotiateBlobsRequest(manifest)
+    chunks = {digest(b"ab"): b"ab", digest(b"cd"): b"XX"}
+    with pytest.raises(ValueError, match="chunk digest mismatch"):
+        store.upload(request, chunks)
+    # Reordered references have valid sizes and individual digests, but the
+    # actual file does not match the digest committed by the manifest.
+    record = manifest.to_dict()
+    record["files"][0]["chunks"].reverse()
+    wrong = NegotiateBlobsRequest(WorkspaceBlobManifest.from_dict(record))
+    chunks[digest(b"cd")] = b"cd"
+    with pytest.raises(ValueError, match="file digest mismatch"):
+        store.upload(wrong, chunks)
+    assert store.negotiate(request).missing_chunks == tuple(chunks)
+    assert store.transfer({"seed": b"seed"}).bytes_sent == 0
+    assert store.upload(request, chunks).files == {"f": b"abcd"}
+
+
+def test_cached_chunk_is_verified_on_reuse():
+    store = ArtifactStreamStore()
+    store.transfer({"a": b"ab"})
+    store._cache[digest(b"ab")] = b"xx"
+    with pytest.raises(ValueError, match="chunk digest mismatch"):
+        store.transfer({"b": b"ab"})
+
+
+@pytest.mark.parametrize("chunks", [
+    {}, {digest(b"ab"): b"a"}, {digest(b"ab"): bytearray(b"ab")},
+    {digest(b"ab"): b"ab", digest(b"x"): b"x"}, {"invalid": b"ab"}, [],
+])
+def test_upload_requires_exact_delta_and_immutable_payloads(chunks):
+    store = ArtifactStreamStore()
+    request = NegotiateBlobsRequest(WorkspaceBlobManifest.from_files({"f": b"ab"}))
+    with pytest.raises(ValueError):
+        store.upload(request, chunks)
+    assert store.cache_chunks == store.cache_bytes == 0
+
+
+def test_stale_delta_is_rejected_after_eviction_or_fill():
+    store = ArtifactStreamStore(max_cache_chunks=1)
+    request = NegotiateBlobsRequest(WorkspaceBlobManifest.from_files({"f": b"a"}))
+    store.transfer({"f": b"a"})
+    with pytest.raises(ValueError, match="exactly"):
+        store.upload(request, {digest(b"a"): b"a"})
+    assert store.negotiate(request).missing_chunks == ()
+    store.transfer({"f": b"b"})
+    with pytest.raises(ValueError, match="exactly"):
+        store.upload(request, {})
+
+
+def test_store_validates_direct_manifest_inputs_and_local_limits():
+    store = ArtifactStreamStore()
+    manifest = WorkspaceBlobManifest.from_files({"f": b"ab"})
+    entry = manifest.files[0]
+    for invalid in (
+        None, replace(manifest, tree_sha256="0" * 64),
+        replace(manifest, files=(replace(entry, path="../f"),)),
+        replace(manifest, files=(replace(entry, chunks=list(entry.chunks)),)),
+        replace(manifest, files=[entry]),
+        WorkspaceBlobManifest.from_files({str(i): b"" for i in range(257)}, max_files=257),
+    ):
+        request = NegotiateBlobsRequest(invalid)
+        with pytest.raises(ValueError):
+            store.negotiate(request)
+        with pytest.raises(ValueError):
+            store.upload(request, {digest(b"ab"): b"ab"})
+    with pytest.raises(ValueError):
+        store.transfer({"../f": b"ab"})
+    with pytest.raises(ValueError):
+        store.transfer({"f": b"ab"}, chunk_size=True)
+    assert store.cache_bytes == 0

@@ -447,7 +447,12 @@ offline tests and the "Available today" lists are updated.
 - Available today: `problems/benchmarks/marl_coordination.py` simulates
   two-player repeated matrix games with local seeded randomness and reports
   mean team reward and cumulative external regret. It is not registered as a
-  benchmark and does not implement grid worlds or held-out evaluation.
+  benchmark and does not include held-out evaluation.
+- Available today: `problems/benchmarks/marl_grid_coordination.py` runs bounded,
+  seeded grid episodes for two agents with local observations, separate policy
+  state and simultaneous movement. It reports a deterministic trace and mean
+  team reward for a shared goal. Benchmark registration and held-out evaluation
+  remain planned.
 - Available today: `problems/benchmarks/matrix_results.py` reads bounded matrix sweep spaces, scalar fields and near-integrality diagnostics as canonical offline records. Approximate diagnostics do not certify a scheme; exact certification remains a separate check.
 - Available today: `tools.witness_export.export_witness` rechecks supplied
   tensor witness records and claims and exports a standalone exact verifier

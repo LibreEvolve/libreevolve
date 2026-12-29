@@ -676,7 +676,8 @@ def test_roadmap_distinguishes_offline_comparisons_from_held_out_results():
     ]
     for tool, scope in (
         ("`llm/model_mix.py`", "shared fixture seeds and declared compute limits"),
-        ("`problems/benchmarks/marl_coordination.py`", "does not implement grid worlds or held-out evaluation"),
+        ("`problems/benchmarks/marl_coordination.py`", "does not include held-out evaluation"),
+        ("`problems/benchmarks/marl_grid_coordination.py`", "held-out evaluation remain planned"),
         ("`tools/benchmark_bundle.py`", "separating held-out scores and effects from run identities"),
     ):
         assert any(tool in entry and scope in entry for entry in entries), tool
@@ -1162,7 +1163,7 @@ def test_roadmap_keeps_advisor_and_ttt_selector_after_merge():
     assert "model-update-contract.md" in available
 
 
-def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():
+def test_math_roadmap_preserves_coordination_simulators_and_witness_export_limits():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
     available = section.split("- Planned:", 1)[0]
@@ -1172,12 +1173,17 @@ def test_math_roadmap_preserves_matrix_game_results_and_witness_export_limits():
         if item.startswith("Available today: `")
     }
     game = entries["problems/benchmarks/marl_coordination.py"]
+    grid = entries["problems/benchmarks/marl_grid_coordination.py"]
     results = entries["problems/benchmarks/matrix_results.py"]
     witness = entries["tools.witness_export.export_witness"]
     assert "local seeded randomness" in game
     assert "mean team reward and cumulative external regret" in game
     assert "not registered as a benchmark" in game
-    assert "grid worlds or held-out evaluation" in game
+    assert "does not include held-out evaluation" in game
+    assert "local observations" in grid
+    assert "simultaneous movement" in grid
+    assert "mean team reward" in grid
+    assert "Benchmark registration and held-out evaluation remain planned." in grid
     assert "near-integrality diagnostics" in results
     assert "Approximate diagnostics do not certify a scheme" in results
     assert "standalone exact verifier bundle" in witness

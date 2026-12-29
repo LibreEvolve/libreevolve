@@ -398,6 +398,7 @@ class ReproducibilityTests(unittest.TestCase):
         import subprocess
         import sys
         import tarfile
+        import zipfile
 
         # Exercise the project's real backend and build the wheel from its sdist.
         checkout = Path(__file__).resolve().parents[1]
@@ -433,6 +434,15 @@ class ReproducibilityTests(unittest.TestCase):
             wheel, = output.glob('*.whl')
             sdist, = output.glob('*.tar.gz')
             digests.append({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (wheel, sdist)})
+            with zipfile.ZipFile(wheel) as archive:
+                wheel_modes = {
+                    name: info.external_attr >> 16 & 0o777
+                    for name, info in ((item.filename, item) for item in archive.infolist())
+                    if not info.is_dir()
+                }
+            self.assertTrue(wheel_modes)
+            self.assertTrue(all(mode in (0o644, 0o755) for mode in wheel_modes.values()))
+            self.assertEqual(wheel_modes['libreevolve/__init__.py'], 0o644)
             self.assertEqual(int.from_bytes(sdist.read_bytes()[4:8], 'little'), epoch)
             with tarfile.open(sdist) as archive:
                 self.assertTrue(all(member.mtime == epoch for member in archive))
@@ -445,8 +455,7 @@ class ReproducibilityTests(unittest.TestCase):
                     for member in files.values()
                 ))
 
-        self.assertEqual(digests[0][next(name for name in digests[0] if name.endswith('.tar.gz'))],
-                         digests[1][next(name for name in digests[1] if name.endswith('.tar.gz'))])
+        self.assertEqual(digests[0], digests[1])
         self.assertEqual(digests[0], digests[2])
         self.assertEqual(self.compare(records[0], records[2], epoch=epoch), {'match': True, 'differences': []})
 

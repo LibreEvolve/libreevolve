@@ -4,8 +4,10 @@ import gzip
 import os
 from pathlib import Path
 import tarfile
+import zipfile
 
 from setuptools import setup
+from setuptools.command.bdist_wheel import bdist_wheel
 from setuptools.command.sdist import sdist
 
 
@@ -39,4 +41,29 @@ class ReproducibleSdist(sdist):
         return str(output)
 
 
-setup(cmdclass={"sdist": ReproducibleSdist})
+class ReproducibleWheel(bdist_wheel):
+    def run(self) -> None:
+        super().run()
+        if os.environ.get("SOURCE_DATE_EPOCH") is None:
+            return
+
+        impl_tag, abi_tag, plat_tag = self.get_tag()
+        wheel_path = Path(self.dist_dir) / (
+            f"{self.wheel_dist_name}-{impl_tag}-{abi_tag}-{plat_tag}.whl"
+        )
+        temporary = wheel_path.with_suffix(".whl.tmp")
+        with zipfile.ZipFile(wheel_path, "r") as source, zipfile.ZipFile(temporary, "w") as target:
+            target.comment = source.comment
+            for original in source.infolist():
+                member = original
+                mode = original.external_attr >> 16
+                if original.is_dir():
+                    permissions = 0o755
+                else:
+                    permissions = 0o755 if mode & 0o111 else 0o644
+                member.external_attr = ((mode & 0o170000) | permissions) << 16 | (original.external_attr & 0xFFFF)
+                target.writestr(member, source.read(original.filename))
+        os.replace(temporary, wheel_path)
+
+
+setup(cmdclass={"bdist_wheel": ReproducibleWheel, "sdist": ReproducibleSdist})

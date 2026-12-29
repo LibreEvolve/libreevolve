@@ -120,6 +120,8 @@ from libreevolve.core.sandbox_oci import (
     OciRuntime,
     OciRuntimeUnavailableError,
     OciSandboxConfig,
+    OciSandboxError,
+    PrivateSeccompProfile,
     build_oci_run_command,
     required_isolation_options,
 )
@@ -1354,7 +1356,12 @@ def _classify_oci_launch_option(
     return None
 
 
-def check_untrusted_oci_launch(argv: list[str] | tuple[str, ...], config: OciSandboxConfig) -> tuple[str, ...]:
+def check_untrusted_oci_launch(
+    argv: list[str] | tuple[str, ...],
+    config: OciSandboxConfig,
+    *,
+    seccomp_profile_path: str | None = None,
+) -> tuple[str, ...]:
     """Check a built ``<runtime> run`` argv against the strict boundary.
 
     Returns the argv as a tuple, or raises :class:`UntrustedBoundaryError`
@@ -1379,7 +1386,10 @@ def check_untrusted_oci_launch(argv: list[str] | tuple[str, ...], config: OciSan
         raise UntrustedBoundaryError(
             "malformed_launch", "OCI argv does not contain the configured image"
         ) from None
-    required = required_isolation_options(config)
+    try:
+        required = required_isolation_options(config, seccomp_profile_path=seccomp_profile_path)
+    except OciSandboxError as exc:
+        raise UntrustedBoundaryError("isolation_option_missing", str(exc)) from exc
     allowed_tmpfs = frozenset(opt for opt in required if opt.startswith("--tmpfs="))
     # The strict boundary only admits a read-only workspace mount.
     allowed_mounts = {CONTAINER_WORKSPACE_PATH: True}
@@ -1509,17 +1519,17 @@ class UntrustedEvaluatorBoundary:
         runtime = self.require_isolated_runtime()
         assert self.runner is not None
         config = self.runner.config
-        check_untrusted_oci_launch(
-            build_oci_run_command(
+        with PrivateSeccompProfile(config) as profile_path:
+            argv = build_oci_run_command(
                 config,
                 runtime,
                 workspace_dir=Path(tempfile.gettempdir()),
                 command=list(command),
                 container_name="libreevolve-boundary-check",
                 interactive=stdin_text is not None,
-            ),
-            config,
-        )
+                seccomp_profile_path=profile_path,
+            )
+            check_untrusted_oci_launch(argv, config, seccomp_profile_path=profile_path)
         try:
             result = run_candidate_workspace_in_oci(
                 workspace,

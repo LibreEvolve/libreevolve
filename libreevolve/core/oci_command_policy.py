@@ -149,6 +149,40 @@ def enforce_oci_run_policy(
             f"OCI argv is missing required isolation options: {missing}"
         )
     required_ulimits = {opt for opt in required_options if opt.startswith("--ulimit=")}
+    required_seccomp = tuple(
+        opt
+        for opt in required_options
+        if opt.startswith("--security-opt=seccomp=")
+    )
+    if len(required_seccomp) > 1:
+        raise OciCommandPolicyError("policy must select at most one seccomp profile")
+    actual_seccomp = tuple(
+        opt for opt in options if opt.startswith("--security-opt=seccomp=")
+    )
+    if actual_seccomp != required_seccomp:
+        raise OciCommandPolicyError(
+            "OCI argv must contain exactly the configured seccomp security option"
+        )
+    required_security_opts = tuple(
+        opt
+        for opt in required_options
+        if opt.startswith("--security-opt=")
+    )
+    actual_security_opts = tuple(
+        opt for opt in options if opt.startswith("--security-opt")
+    )
+    if actual_security_opts != required_security_opts:
+        raise OciCommandPolicyError(
+            "OCI argv must contain exactly the configured security options"
+        )
+    required_no_new_privileges = "--security-opt=no-new-privileges" in required_options
+    actual_no_new_privileges = sum(
+        opt == "--security-opt=no-new-privileges" for opt in options
+    )
+    if actual_no_new_privileges != int(required_no_new_privileges):
+        raise OciCommandPolicyError(
+            "OCI argv must contain exactly the configured no-new-privileges option"
+        )
     seen_ulimits: set[str] = set()
     for option in options:
         if option == "--ulimit" or option.startswith("--ulimit="):

@@ -1,0 +1,9 @@
+metrics:
+  - name: score
+    direction: maximize
+    primary: true
+    bounds: [0.0, 65.0]
+  - name: chromatic_lower_bound
+    direction: maximize
+    primary: false
+    bounds: [0.0, 64.0]

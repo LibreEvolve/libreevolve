@@ -46,6 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
+  `unit_distance_graph` (registered benchmark and standalone verifier using bounded coloring search),
   and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
@@ -55,8 +56,6 @@ on `main`.
   routing. It measures p99 load imbalance and key remapping as nodes join or
   leave. CLI registration and held-out evaluation remain planned.
 - `erdos_szekeres_points`: standalone bounded exact lattice polygon verifier, not a registered benchmark or search task.
-- The `unit_distance_graph` standalone verifier checks approximate finite
-  unit-distance graphs with bounded coloring search. Its benchmark registration remains planned.
 - The `cyclic_difference_set` standalone scorer checks candidate lists for five
   parameter sets. It reports exact matches and the negative L1 deviation of
   ordered difference counts. The runnable benchmark is pending.
@@ -424,6 +423,13 @@ offline tests and the "Available today" lists are updated.
 - Available today: `tools.witness_export.export_witness` rechecks supplied
   tensor witness records and claims and exports a standalone exact verifier
   bundle. Saved-run witness discovery and CLI integration remain planned.
+
+- Available today: the `unit_distance_graph` registered benchmark and standalone
+  verifier use exact rational comparisons of decimal coordinates within stated
+  tolerances, then bounded coloring search on the supplied edges. `benchmark verify`
+  checks the seven-vertex Moser spindle seed or a supplied construction. The
+  benchmark requires a proved chromatic lower bound of at least four and favors
+  fewer vertices at equal bounds. This is not a proof about coloring the plane.
 
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.

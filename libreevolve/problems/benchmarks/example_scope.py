@@ -297,6 +297,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit hardening reports and certification artifacts.",
     ),
     _scope(
+        "unit_distance_graph",
+        "toy",
+        "bounded_unit_distance_coloring_control",
+        "The seven-vertex Moser spindle seed meets the public target. The verifier checks "
+        "finite decimal geometry within tolerance, not an exact plane-coloring theorem.",
+        "Check larger constructions with independent exact geometric certificates.",
+        "Record equal-budget repeated searches and independently verified witnesses.",
+    ),
+    _scope(
         "workspace_math",
         "smoke",
         "workspace_packaging_fixture",

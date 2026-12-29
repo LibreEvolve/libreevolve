@@ -163,6 +163,12 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         quality_rule="every public graph must have an exact graceful labeling",
     ),
     BenchmarkSpec(
+        "unit_distance_graph", "unit_distance_graph", "solve",
+        "Finite approximate unit-distance graph with a certified chromatic lower bound.",
+        min_score=4.0, min_score_inclusive=True,
+        quality_rule="prove a chromatic lower bound of at least four by bounded coloring search",
+    ),
+    BenchmarkSpec(
         "workspace_math", "workspace_math", "solve",
         "Multi-file workspace; every reference case must return its answer.",
         min_score=1.0, min_score_inclusive=True,

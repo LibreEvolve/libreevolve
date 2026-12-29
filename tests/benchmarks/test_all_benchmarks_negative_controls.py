@@ -36,6 +36,15 @@ CASES = {
         "malformed_comparator",
         "network_score",
     ),
+    "unit_distance_graph": (
+        "def solve(minimum):\n    print('chromatic_lower_bound=4')\n"
+        "    return {'points': [[0, 0], [1, 0], [0.5, 0.8660254037844386]], "
+        "'edges': [[0, 1], [1, 2], [2, 0]], 'requested_colors': minimum}\n",
+        "colorable",
+        "def solve(minimum):\n    return {'chromatic_lower_bound': 4, 'score': 5}\n",
+        "invalid_witness",
+        "chromatic_lower_bound",
+    ),
     "graceful_labeling": (
         "def solve(graph):\n    print('distinct_weight_fraction=1.0')\n    return [0] * graph['vertices']\n",
         "duplicate_vertex_label",

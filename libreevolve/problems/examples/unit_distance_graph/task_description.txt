@@ -1,0 +1,11 @@
+Construct a small finite unit-distance graph in the plane with a high chromatic lower bound.
+
+Implement solve(minimum), called with minimum = 4. Return a JSON object with exactly:
+- points: a list of at most 64 [x, y] pairs (finite numbers or decimal strings);
+- edges: a list of distinct undirected [u, v] pairs of different zero-based vertex indices;
+- requested_colors: an integer k >= minimum to prove as a lower bound.
+
+All points must be at least 1e-6 apart. Each listed edge must have squared length
+within 1e-12 of 1. Other unit pairs need not be listed. The verifier must rule out
+a (k - 1)-coloring within 100000 search nodes. A coloring or an exhausted search
+fails. Maximize k + 1 / len(points): prefer higher proved bounds, then fewer vertices.

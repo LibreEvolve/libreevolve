@@ -96,7 +96,8 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
         or build.get("schema") != "libreevolve.candidate_runner_process.v1"
         or runner.get("schema") != "libreevolve.candidate_runner_process.v1"
         or execution.get("status") != "completed"
-        or execution.get("failure_reason") is not None
+        or "failure_reason" not in execution
+        or execution["failure_reason"] is not None
         or "failure_detail" not in execution
         or execution["failure_detail"] is not None
         or not _has_executable(execution.get("artifacts"))
@@ -112,13 +113,15 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
         or type(build.get("returncode")) is not int
         or build.get("returncode") != 0
         or build.get("timed_out") is not False
-        or build.get("spawn_error") is not None
+        or "spawn_error" not in build
+        or build["spawn_error"] is not None
         or not _locks_match(execution)
         or type(runner.get("returncode")) is not int
         or runner.get("returncode") != 0
         or not isinstance(runner.get("stdout"), str)
         or runner.get("timed_out") is not False
-        or runner.get("spawn_error") is not None
+        or "spawn_error" not in runner
+        or runner["spawn_error"] is not None
         or runner.get("stdout_truncated") is not False
     ):
         return {"score": 0.0, "is_valid": False}

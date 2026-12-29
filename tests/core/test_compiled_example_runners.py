@@ -182,6 +182,53 @@ def test_completed_run_rejects_failure_detail(injected_run, detail):
     }
 
 
+@pytest.mark.parametrize(("section", "field"), [
+    ("execution", "failure_reason"),
+    ("build", "spawn_error"),
+    ("runner", "spawn_error"),
+])
+def test_completed_run_requires_null_failure_fields(injected_run, section, field):
+    _, validator, record, _ = injected_run
+    target = record if section == "execution" else record[section]
+    assert target[field] is None
+    del target[field]
+    assert validator.evaluate("", "", {"candidate_runner": record}) == {
+        "score": 0.0, "is_valid": False,
+    }
+
+
+def test_rustup_uses_nonstandard_home_when_rustup_home_unset(tmp_path, monkeypatch):
+    _, problem, config, stage, validator = _example("rust")
+    custom_home = tmp_path / "custom-home"
+    toolchain = custom_home / ".rustup" / "toolchains" / "stable"
+    toolchain.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(custom_home))
+    monkeypatch.delenv("RUSTUP_HOME", raising=False)
+    monkeypatch.delenv("RUSTUP_TOOLCHAIN", raising=False)
+    calls = []
+
+    def rustup_proxy(argv, cwd, timeout_sec, env):
+        calls.append((argv, env.copy()))
+        if argv[0] == sys.executable:
+            home = env.get("HOME", "")
+            if not home or not (Path(home) / ".rustup" / "toolchains" / "stable").is_dir():
+                return ProcessOutcome(1, "", "rustup toolchain not found")
+            if argv[-1] == "--version":
+                return ProcessOutcome(0, "rustc fake 1\n", "")
+            (cwd / argv[argv.index("-o") + 1]).write_bytes(b"fake executable")
+            return ProcessOutcome(0, "", "")
+        return ProcessOutcome(0, "42\n", "")
+
+    executor = _executor(config, rustup_proxy,
+                         lambda name, **kwargs: sys.executable if name == "rustc" else None)
+    record = _run(executor, problem, stage, tmp_path / "run").to_dict()
+    assert validator.evaluate("", "", {"candidate_runner": record})["is_valid"]
+    assert len(calls) == 3
+    for _, env in calls[:2]:
+        assert env["HOME"] == str(custom_home)
+        assert "RUSTUP_HOME" not in env
+
+
 @pytest.mark.parametrize("change", [
     None, {"path": "other"}, {"sha256": "z" * 64}, {"sha256": None},
     {"bytes": 0}, {"bytes": True}, {"bytes": -1}, {"bytes": "10"},

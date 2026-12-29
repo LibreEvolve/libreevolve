@@ -17,6 +17,9 @@ on `main`.
 
 - CPU-only tiled matmul shape harness: `problems/benchmarks/kernel_shape_matrix.py` checks all output-axis divisibility quadrants and independent contraction tails against an untiled oracle, with poisoned padding and negative controls. It does not validate accelerator execution or performance.
 - Source installation from the public checkout.
+- Multi-objective archive snapshots and run manifests report exact Pareto
+  hypervolume and generation deltas over eligible logged evaluations, subject
+  to calculation limits. These diagnostics do not affect search.
 - A standalone offline single-task gym contract (`ttt/gym_contract.py`) binds
   an injected trusted verifier and run-local seed to each episode, verifies
   the initial program and gates archive insertion on episode-bound results.
@@ -291,6 +294,13 @@ offline tests and the "Available today" lists are updated.
 - Available today: `ProgramDatabase` combines an island model with migration
   and MAP-Elites cell retention (`population/islands.py`,
   `population/map_elites.py`). Admission and sampling eligibility are distinct.
+- Available today: `population/pareto.py` computes exact hypervolume by a 2D
+  sweep or bounded higher-dimensional slicing. With multiple declared metrics,
+  `population/hypervolume_history.py` groups complete, normalized vectors from
+  eligible logged programs by generation, including valid candidates that lost
+  cell retention. [Archive snapshots](run-artifacts.md#archive-event-replay)
+  report cumulative volume from the origin and changes since the preceding
+  recorded generation. Over-limit calculations report an error, not an estimate.
 - Available today: the TF-IDF `diversity` descriptor is snapped onto a fixed
   1e-9 grid (exact half-to-even rounding; NaN maps to 0.5, infinities clamp)
   before binning, admission events and archive snapshots. Cells and snapshot
@@ -593,6 +603,9 @@ offline tests and the "Available today" lists are updated.
   does not ingest run directories or publish bundles. In its CSV files, text
   beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe gets
   one leading apostrophe; remove that first apostrophe to recover the text.
+- Available today: archive event replay recomputes `pareto_hypervolume` and
+  its per-generation deltas when present in `runtime.history.archive_state`.
+  Older manifests without these diagnostics remain replayable.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.

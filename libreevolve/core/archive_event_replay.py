@@ -15,8 +15,8 @@ state from those rows and the corresponding history snapshots:
 * an optional producer commitment (see
   :meth:`ProgramDatabase.admission_stream_commitment`) proves the admission
   rows are complete and unaltered;
-* an optional expected archive state (``IslandModel.state_snapshot()``) must
-  equal the replayed state on every surface and counter.
+* an optional expected archive state must equal the replayed island state
+  and, when present, the hypervolume diagnostics recomputed from history.
 
 Descriptor drift and outcome divergence raise
 :class:`ArchiveEventReplayMismatchError`. Replay never writes, repairs or
@@ -34,7 +34,7 @@ import copy
 import hashlib
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -48,15 +48,19 @@ from libreevolve.core.database import (
     ARCHIVE_ADMISSION_COMMITMENT_SCHEMA,
     HistoryRestoreError,
     _archive_admission_event_record,
+    _metric_order_from_objective_schema,
     _program_from_history_record,
     admission_stream_commitment_record,
     admission_stream_line,
+    load_failure_history_records,
+    validate_objective_schema,
 )
 from libreevolve.core.jsonl import (
     StrictJsonlError,
     iter_strict_jsonl_objects,
     strict_json_loads_object,
 )
+from libreevolve.population.hypervolume_history import hypervolume_snapshot
 from libreevolve.population.islands import IslandModel
 from libreevolve.population.program import Program, validate_program_identity
 
@@ -197,6 +201,7 @@ class ArchiveEventReplayEngine:
         programs_by_id: Mapping[str, Program] | Sequence[Program],
         *,
         expected_state: Mapping[str, object] | None = None,
+        failed_program_ids: Iterable[str] = (),
         admission_stream_commitment: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
         """Replay already-loaded rows against checked Program snapshots."""
@@ -242,6 +247,16 @@ class ArchiveEventReplayEngine:
         actual_state = _json_normalized(model.state_snapshot(), "replayed archive state")
         state_match: bool | None = None
         if comparison_state is not None:
+            # Old manifests and bare IslandModel snapshots have no diagnostics.
+            # When present, recompute them rather than trusting the manifest.
+            if "pareto_hypervolume" in comparison_state:
+                actual_state.update(
+                    hypervolume_snapshot(
+                        list(programs.values()),
+                        self.metric_order,
+                        failed_program_ids=failed_program_ids,
+                    )
+                )
             _compare_final_state(comparison_state, actual_state)
             state_match = True
         committed = admission_stream_commitment is not None
@@ -282,11 +297,38 @@ class ArchiveEventReplayEngine:
         the run persisted both.
         """
         run_path = Path(run_dir)
-        history = _manifest_runtime_history(run_path / "manifest.json")
-        return self.replay_paths(
+        manifest = _load_manifest(run_path / "manifest.json")
+        history = _manifest_runtime_history(manifest)
+        state = history.get("archive_state")
+        has_volume = isinstance(state, Mapping) and "pareto_hypervolume" in state
+        engine = self
+        if has_volume and not self.metric_order:
+            problem = manifest.get("problem")
+            schema = problem.get("objective_schema") if isinstance(problem, Mapping) else None
+            try:
+                order = _metric_order_from_objective_schema(validate_objective_schema(schema))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ArchiveEventReplayError(
+                    "manifest.json needs a valid objective schema for hypervolume replay",
+                    code="manifest_unreadable",
+                ) from exc
+            engine = ArchiveEventReplayEngine(
+                self.config, perf_bounds=self.perf_bounds, metric_order=order
+            )
+        failed_ids: set[str] = set()
+        failures = run_path / "failure_history.jsonl"
+        if has_volume and failures.exists():
+            try:
+                failed_ids = {row["program_id"] for row in load_failure_history_records(failures)}
+            except (HistoryRestoreError, OSError) as exc:
+                raise ArchiveEventReplayError(
+                    _bounded_text(str(exc)), code="failure_history_unreadable"
+                ) from exc
+        return engine.replay_paths(
             run_path / "archive_events.jsonl",
             run_path / "history.jsonl",
-            expected_state=history.get("archive_state"),
+            expected_state=state,
+            failed_program_ids=failed_ids,
             admission_stream_commitment=history.get(
                 "archive_admission_stream_commitment"
             ),
@@ -301,6 +343,7 @@ def replay_archive_events(
     perf_bounds: tuple[float, float] = (0.0, 1.0),
     metric_order: Sequence[str] | None = None,
     expected_state: Mapping[str, object] | None = None,
+    failed_program_ids: Iterable[str] = (),
     admission_stream_commitment: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Replay archive event rows into a fresh island model and verify them."""
@@ -311,6 +354,7 @@ def replay_archive_events(
         records,
         programs_by_id,
         expected_state=expected_state,
+        failed_program_ids=failed_program_ids,
         admission_stream_commitment=admission_stream_commitment,
     )
 
@@ -929,7 +973,7 @@ def _first_difference(
     return None
 
 
-def _manifest_runtime_history(path: Path) -> dict[str, object]:
+def _load_manifest(path: Path) -> dict[str, object]:
     try:
         manifest = strict_json_loads_object(
             path.read_text(encoding="utf-8"), source="manifest.json"
@@ -941,6 +985,10 @@ def _manifest_runtime_history(path: Path) -> dict[str, object]:
             f"manifest.json is unreadable: {_bounded_text(str(exc))}",
             code="manifest_unreadable",
         ) from exc
+    return manifest
+
+
+def _manifest_runtime_history(manifest: dict[str, object]) -> dict[str, object]:
     if "runtime" not in manifest:
         return {}
     runtime = manifest["runtime"]

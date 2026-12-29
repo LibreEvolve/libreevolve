@@ -52,6 +52,16 @@ def validate_pareto_cell_bound(value: object) -> int:
     return value
 
 
+class HypervolumeLimitError(ValueError):
+    """An exact calculation would exceed the supported input or work limits."""
+
+
+def _check_hypervolume_limits(dimensions: int, count: int) -> None:
+    if dimensions >= 3 and (
+        dimensions > 8 or count > 256 or count ** (dimensions - 2) > 100_000
+    ):
+        raise HypervolumeLimitError("hypervolume input is too large or expensive")
+
 
 def pareto_hypervolume(
     vectors: Sequence[ObjectiveVector],
@@ -99,11 +109,7 @@ def pareto_hypervolume(
         points.append(tuple(coordinate(vector[name]) for name in order))
 
     dimensions = len(order)
-    count = len(points)
-    if dimensions >= 3 and (
-        dimensions > 8 or count > 256 or count ** (dimensions - 2) > 100_000
-    ):
-        raise ValueError("hypervolume input is too large or expensive")
+    _check_hypervolume_limits(dimensions, len(points))
     points = [
         tuple(value - base for value, base in zip(point, reference))
         for point in points

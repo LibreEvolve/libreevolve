@@ -545,6 +545,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 9. Optional Plugins/ThetaEvolve
 
+- Available today: the Python [entry-point registry](plugins.md#third-party-plugins)
+  validates declared constructor schemas and package versions before construction.
+  Run provenance records the entry-point identity and constructor policy without
+  option values, using the package version when no `__version__` is declared.
 - Available today: Python callers can pass `GZeroCoevolutionPlugin` to
   `evolve()` for [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics).
   This internal Python-only hook uses caller-supplied callbacks to compare

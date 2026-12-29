@@ -1,0 +1,15 @@
+Implement select_tier(obj_features, tier_free_bytes, tier_specs) -> int.
+Place each arriving object once. Return the index of a tier with enough free
+bytes: 0 = NVMe, 1 = SSD, 2 = HDD. A non-integer, boolean, out-of-range index,
+overflow or policy exception invalidates the entire run.
+
+obj_features has attributes size_bytes, read_freq, write_freq (operations per
+tick) and ttl (ticks). tier_free_bytes is a tuple of current free capacities
+after expirations. Each record in tier_specs has name, capacity_bytes,
+latency_us and write_amplification. Do not mutate inputs. The object stays in
+that tier for ttl ticks; every write rewrites the whole object. Candidate
+state resets for each trace. Future arrivals are unknown.
+
+Maximize negative_cost, the negative mean over traces of (operation-weighted
+p95 latency in microseconds + physical/logical write bytes). A fast tier can
+have higher write amplification. Consider preserving space for hot objects.

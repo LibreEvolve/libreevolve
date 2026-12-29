@@ -2623,7 +2623,7 @@ def _apply_ast_block_diff(
     start, end = block.content_start, block.content_end
     # Resolve every hunk inside the declared interior. A file-wide search
     # may explain a miss, but can never redirect the edit to another block.
-    result = apply_diff_detailed(block.content, hunks)
+    result = apply_diff_detailed(block.content, hunks, reject_overlapping_matches=True)
     if result.error is not None:
         if result.error == "search_not_found" and diagnostics is not None:
             search, _ = parse_diff_blocks(hunks)[result.blocks[-1].index]

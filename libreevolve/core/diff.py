@@ -358,6 +358,7 @@ def apply_diff_detailed(
     *,
     fuzzy: FuzzyMatchPolicy | None = None,
     editable_regions: list[tuple[int, int]] | None = None,
+    reject_overlapping_matches: bool = False,
 ) -> DiffApplication:
     """Apply SEARCH/REPLACE blocks and report how every block matched.
 
@@ -377,6 +378,9 @@ def apply_diff_detailed(
     fails with a ``skeleton_violation:*`` code and is never applied. Regions
     are shifted as earlier blocks change the text, so later blocks are checked
     against the same interiors.
+
+    ``reject_overlapping_matches`` also treats overlapping exact occurrences
+    as ambiguous. The default preserves ordinary diff matching behavior.
     """
     blocks = parse_diff_blocks(diff_text)
     consumed_error = validate_diff_payload_shape(diff_text)
@@ -392,7 +396,9 @@ def apply_diff_detailed(
     for index, (search, replace) in enumerate(blocks):
         if not search.strip():
             return fail("search_not_found", DiffBlockMatch(index, "none"))
-        exact_count = _line_ending_tolerant_matches(result, search)
+        exact_count = _line_ending_tolerant_matches(
+            result, search, reject_overlapping_matches=reject_overlapping_matches
+        )
         if exact_count > 1:
             return fail("ambiguous_search_match", DiffBlockMatch(index, "none"))
         if exact_count == 1:
@@ -609,15 +615,17 @@ def skeleton_violation(detail: str) -> str:
     return f"{SKELETON_VIOLATION}:{detail}"
 
 
-def _line_ending_tolerant_matches(code: str, search: str) -> int:
-    """Distinguish missing, unique and ambiguous matches, including overlaps."""
+def _line_ending_tolerant_matches(
+    code: str, search: str, *, reject_overlapping_matches: bool = False
+) -> int:
+    """Distinguish missing, unique and ambiguous matches."""
     text = _normalize_line_endings(code)
     needle = _normalize_line_endings(search)
     first = text.find(needle)
     if first < 0:
         return 0
-    # Starting one character later also catches both spans of '11' in '111'.
-    return 2 if text.find(needle, first + 1) >= 0 else 1
+    step = 1 if reject_overlapping_matches else len(needle)
+    return 2 if text.find(needle, first + step) >= 0 else 1
 
 
 def _replace_line_ending_tolerant(code: str, search: str, replace: str) -> str:

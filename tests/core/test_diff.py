@@ -169,6 +169,13 @@ def test_rejects_ambiguous_search_match_without_partial_apply():
     assert err == "ambiguous_search_match"
 
 
+def test_overlapping_search_keeps_legacy_first_match():
+    code = "x = 111\r\n"
+    diff = "<<<SEARCH\n11\n===\n22\n>>>REPLACE"
+
+    assert apply_diff(code, diff) == ("x = 221\r\n", None)
+
+
 def test_mixed_compact_and_canonical_blocks():
     code = "a = 1\nb = 2"
     diff = (

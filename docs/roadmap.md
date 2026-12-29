@@ -593,6 +593,24 @@ offline tests and the "Available today" lists are updated.
   does not ingest run directories or publish bundles. In its CSV files, text
   beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe gets
   one leading apostrophe; remove that first apostrophe to recover the text.
+- Available today: `tools/proposal_lifecycle_report.py` provides the offline
+  `build_proposal_lifecycle_report(run_dir)` diagnostic
+  (`libreevolve.proposal_lifecycle_report.v1`). It joins `history.jsonl` and
+  optional `failure_history.jsonl` by program ID. It skips seeds and held-out
+  labeled failure or evaluation evidence, counting each remaining attempt once
+  overall and by candidate family (`metadata.candidate_family`, otherwise
+  root seed), mutation mode and backend index. When a failed proposal lacks a
+  backend index, the report uses its complete call list only if all mutation
+  calls identify the same backend. Otherwise it groups the proposal under
+  `unknown`. Diff, syntax, timeout, runtime, invariant, accepted (archive
+  admission), valid but not admitted and other outcomes share the same
+  denominator within each group. Timeouts include toolchain probes, builds
+  and candidate runs. Nonzero candidate run exits and embedded `evaluate()`
+  exceptions recorded as `evaluate_raised` count as runtime failures. Other
+  `malformed_metrics` results count as `other`. Distance counts editable files
+  added, removed or changed from the root seed; its mean covers only
+  comparable workspaces, excluding failed diffs. This is not a fitness
+  or functional novelty measure. No candidate or provider is run.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.

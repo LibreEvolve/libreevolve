@@ -1258,3 +1258,15 @@ def test_roadmap_keeps_gym_and_symbolic_regression_as_separate_entries():
     assert "injected trusted verifier" in gym[0]
     assert "negative RMSE and inverse node count" in symbolic[0]
     assert "training and holdout splits" in symbolic[0]
+
+
+def test_roadmap_distinguishes_reward_diagnosis_from_promotion():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    entry, = (item for item in roadmap.split("\n- ") if "adaptive_reward_shaping.py" in item)
+    entry = " ".join(entry.split())
+    assert entry.startswith("Available today:")
+    assert "injected offline critic" in entry
+    assert "synthetic summary" in entry
+    assert "inert reward term" in entry
+    assert "promote_diagnosis()" in entry
+    assert "requires explicit paired evidence" in entry

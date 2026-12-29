@@ -188,8 +188,13 @@ offline tests and the "Available today" lists are updated.
   caching for an exact supplied prompt prefix. This is tested with a fake SDK;
   prompt boundary discovery and configuration integration remain planned.
 - Available today: standalone UCB1-Tuned and epsilon-greedy selection helpers
-  in `llm/bandit_policies.py` are tested offline; ensemble integration and
-  role-specific exploration settings remain planned.
+  in `llm/bandit_policies.py` are tested offline; they are not registered as
+  ensemble strategies.
+- Available today (direct Python use): `LLMEnsemble` accepts exact-role
+  exploration coefficients for bandit selection in `role_scoped` mode.
+  Unlisted roles and `shared` mode use the ensemble-wide coefficient. This
+  does not change reward accounting or override weighted role routes. The
+  overrides are not exposed through run configuration.
 - Available today: `llm/ensemble.py` schedules calls across configured backends
   with per-role limits and an `llm_calls.jsonl` ledger. Alongside UCB1 and
   throughput/depth strategies, `LLMEnsemble` supports `lane_schedule` for

@@ -596,6 +596,13 @@ offline tests and the "Available today" lists are updated.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.
+- Available today: `tools/granularity_sweep.py` replays scripted responses
+  offline across matched seeds, varying proposals per generation, parse retry
+  limits and critique on/off under the same call ceiling per cell. It breaks
+  down the gaps between requested, parsed and accepted proposals, separating
+  parse failures and rejections from unfinished or unreached slots. Hallucination
+  and over-pruning rates use explicit fixture labels only; missing labels are
+  counted separately. This is not a live model evaluation or a paper reproduction.
 - Planned: lineage views, dashboards and cross-run comparison that read the
   same artifacts.
 

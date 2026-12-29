@@ -1,0 +1,20 @@
+Implement seller_cdf() in initial_programs/seed.py. It must return a tuple of
+three finite numeric cumulative probabilities, one for each seller value in the
+fixed, strictly increasing support (0, 1, 2). The CDF starts from zero before
+the first support value, must be nondecreasing, must stay in [0, 1], and its
+last entry must equal one. The validator converts adjacent CDF differences to
+seller probability masses.
+
+The validator supplies the fixed Equal Revenue buyer distribution on values
+(1, 2), with probability masses (1/2, 1/2). Do not provide a buyer distribution,
+mechanism, gains, or score. The trusted validator checks the CDF and calls the
+exact bilateral trade oracle. The score compares first-best gains from trade
+(GFT) with Random-Offerer GFT and reports fb_over_ro = first_best_gft /
+random_offerer_gft. The primary fitness direction is maximize. If both gains
+are zero, fb_over_ro is defined as 0.0 so fitness stays finite; positive
+first-best gains with a zero Random-Offerer denominator are rejected by the
+oracle and receive invalid fitness.
+
+The evaluator returns a mapping with numeric fields fb_over_ro,
+first_best_gft, and random_offerer_gft, plus boolean is_valid. Invalid
+candidates receive zero for all numeric fields and is_valid=false.

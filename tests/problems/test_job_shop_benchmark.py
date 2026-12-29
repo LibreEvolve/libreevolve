@@ -1,10 +1,15 @@
 from fractions import Fraction
 import math
+from pathlib import Path
 import random
 
 import numpy as np
 import pytest
 
+from libreevolve.cli_benchmarks import scaffold_problem
+from libreevolve.core.evaluator import CascadeEvaluator
+from libreevolve.problems.examples.job_shop_scheduling import validate
+from libreevolve.problems.loader import load_problem
 from libreevolve.problems.benchmarks.job_shop import (
     Instance, evaluate, fifo, generate_instance, most_work_remaining,
     shortest_processing_time, simulate,
@@ -168,3 +173,80 @@ def test_evaluate_mean_of_individual_ratios_and_empty_corpus():
     assert result.mean_fifo_ratio == pytest.approx((9 / 7 + 1) / 2)
     with pytest.raises(ValueError):
         evaluate([], fifo)
+
+
+EXAMPLE = Path(validate.__file__).parent
+MWKR = "def priority(duration, remaining, load, index, due): return remaining"
+
+
+def test_training_and_reporting_use_disjoint_deterministic_instances() -> None:
+    training = validate.training_cases()
+    reporting = validate.holdout_cases()
+    assert training == validate.training_cases()
+    assert reporting == validate.holdout_cases()
+    assert len(set(training + reporting)) == 16
+    for cases in (training, reporting):
+        assert [(len(case.routes), case.machine_count) for case in cases] == (
+            [(6, 6)] * 4 + [(10, 10)] * 4
+        )
+    problem = load_problem(EXAMPLE)
+    assert problem.held_out is not None
+    prompt = str(problem.prompt_material())
+    for seed in (EXAMPLE / "held_out/seeds.txt").read_text(encoding="utf-8").split():
+        assert seed not in prompt
+    # The search runner denies reads of held_out/ even when it is present.
+    result = CascadeEvaluator(problem).evaluate(MWKR, None)
+    assert result.is_valid, (result.error, result.stderr)
+    assert result.metrics == validate.evaluate(MWKR)
+    assert result.metrics != validate.evaluate_holdout(MWKR)
+
+
+def test_dispatch_scores_match_each_split_and_improve_on_seed() -> None:
+    problem = load_problem(EXAMPLE)
+    seed, = problem.initial_programs
+    assert problem.primary_metric == "mean_spt_ratio"
+    assert validate.evaluate(seed)["mean_spt_ratio"] == 1.0
+    assert validate.evaluate("def priority(*args): return 0")["mean_fifo_ratio"] == 1.0
+    for score, cases in (
+        (validate.evaluate, validate.training_cases()),
+        (validate.evaluate_holdout, validate.holdout_cases()),
+    ):
+        expected = evaluate(cases, most_work_remaining)
+        assert score(MWKR) == {
+            "is_valid": True,
+            "mean_spt_ratio": expected.mean_spt_ratio,
+            "mean_fifo_ratio": expected.mean_fifo_ratio,
+        }
+    assert validate.evaluate(MWKR)["mean_spt_ratio"] > 1.0
+
+
+@pytest.mark.parametrize("code", [
+    "priority = None",
+    "def priority(): return 5",
+    "def priority(*args): raise RuntimeError",
+    "def priority(*args): return float('inf')",
+    "def priority(*args): return float('-inf')",
+    "def priority(d, r, load, index, due): return float('nan') if index == 9 else 0",
+])
+def test_invalid_rule_gets_no_partial_score(code: str) -> None:
+    invalid = {"is_valid": False, "mean_spt_ratio": 0.0, "mean_fifo_ratio": 0.0}
+    assert validate.evaluate(code) == invalid
+    assert validate.evaluate_holdout(code) == invalid
+
+
+def test_scaffold_runs_without_reporting_data_and_preserves_headroom(tmp_path: Path) -> None:
+    target = tmp_path / "shop"
+    report = scaffold_problem("job_shop_scheduling", target)
+    assert report.seed_count == 1
+    assert not (target / "held_out").exists()
+    problem = load_problem(target)
+    assert problem.held_out is None
+    evaluator = CascadeEvaluator(problem)
+    seed, = problem.initial_programs
+    baseline = evaluator.evaluate(seed, None)
+    assert baseline.is_valid, (baseline.error, baseline.stderr)
+    assert baseline.metrics == validate.evaluate(seed)
+    better = evaluator.evaluate(MWKR, None)
+    assert better.is_valid and better.fitness > baseline.fitness
+    bad = evaluator.evaluate("def priority(*args): return float('nan')", None)
+    assert not bad.is_valid and bad.error == "domain_invalid"

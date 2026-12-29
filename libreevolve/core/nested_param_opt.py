@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from bisect import bisect_right
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 import io
@@ -14,6 +15,7 @@ from libreevolve.core.candidate import CandidateWorkspace, _lone_cr_as_lf, extra
 from libreevolve.core.text_edit_regions import PYTHON_GRAMMAR, comment_grammar_for_path
 
 
+_DECLARATION_KEYWORD = re.compile(r"EVOLVE-PARAM\b")
 _DECLARATION = re.compile(
     r"EVOLVE-PARAM[ \t]+([A-Za-z_][A-Za-z0-9_]*)=([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
     r"[ \t]+bounds=\(([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?),"
@@ -63,8 +65,9 @@ def _char_column(line: str, byte_column: int) -> int:
 def _absolute(source: str, offsets: list[int], row: int, byte_column: int) -> int:
     # The normalized tokenizer view uses LF-delimited lines, unlike str.splitlines(),
     # which also splits on form feeds and Unicode separators in comments.
-    line = source.split("\n")[row - 1]
-    return offsets[row - 1] + _char_column(line, byte_column)
+    start = offsets[row - 1]
+    end = offsets[row] if row < len(offsets) else len(source)
+    return start + _char_column(source[start:end], byte_column)
 
 
 def _token_absolute(offsets: list[int], row: int, column: int) -> int:
@@ -72,11 +75,11 @@ def _token_absolute(offsets: list[int], row: int, column: int) -> int:
     return offsets[row - 1] + column
 
 
-def _numeric_assignment(node: ast.stmt, source: str) -> tuple[str, int, int, int | float] | None:
-    if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+def _numeric_assignment(node: ast.Assign, name: str) -> int | float | None:
+    if len(node.targets) != 1:
         return None
     target = node.targets[0]
-    if not isinstance(target, ast.Name):
+    if not isinstance(target, ast.Name) or target.id != name:
         return None
     value = node.value
     sign = 1
@@ -89,13 +92,18 @@ def _numeric_assignment(node: ast.stmt, source: str) -> tuple[str, int, int, int
     if isinstance(value, ast.UnaryOp):
         # Reject spans containing parentheses, comments or whitespace: replacing
         # the whole unary expression would otherwise erase unrelated bytes.
-        sign_text = "-" if sign == -1 else "+"
-        if ast.get_source_segment(source, value) != sign_text + ast.get_source_segment(source, numeric):
+        # Both signs occupy exactly one UTF-8 byte in AST columns.
+        if (
+            numeric.lineno != value.lineno
+            or numeric.col_offset != value.col_offset + 1
+            or numeric.end_lineno != value.end_lineno
+            or numeric.end_col_offset != value.end_col_offset
+        ):
             return None
     number = sign * numeric.value
     if isinstance(number, float) and not math.isfinite(number):
         return None
-    return target.id, value.lineno, value.col_offset, number
+    return number
 
 
 def _bindings(tree: ast.AST) -> dict[ast.AST, tuple[str, str]]:
@@ -137,27 +145,34 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
     # Match the block parser's same-length view so all offsets still address
     # the original bytes, including for mixed and lone-CR line endings.
     view = _lone_cr_as_lf(source)
+    offsets = _line_offsets(view)
+    declarations = []
+    name_ends = []
     try:
         tree = ast.parse(view, filename=path)
-        tokens = list(tokenize.generate_tokens(io.StringIO(view).readline))
+        for token in tokenize.generate_tokens(io.StringIO(view).readline):
+            if token.type == tokenize.COMMENT and _DECLARATION_KEYWORD.match(token.string[1:].lstrip()):
+                declarations.append(token)
+            elif token.type == tokenize.NAME:
+                name_ends.append(_token_absolute(offsets, *token.end))
         error = validate_evolve_blocks(source, path=path)
         if error is not None:
             raise ValueError(f"malformed_evolve_blocks:{error}")
+        if not declarations:
+            return []
         blocks = extract_evolve_blocks(source, path=path)
     except (SyntaxError, tokenize.TokenError, IndentationError, ValueError) as exc:
         raise ValueError(f"cannot safely parse {path}: {exc}") from exc
-    offsets = _line_offsets(view)
     bindings = _bindings(tree)
-    assignments = []
+    # Only the declaration line and the next line can supply an assignment.
+    assignments: dict[int, list[ast.Assign]] = {
+        row: [] for token in declarations for row in (token.end[0], token.end[0] + 1)
+    }
     for node in ast.walk(tree):
-        if isinstance(node, ast.stmt):
-            found = _numeric_assignment(node, view)
-            if found is not None:
-                assignments.append((node, *found))
+        if isinstance(node, ast.Assign) and node.lineno in assignments:
+            assignments[node.lineno].append(node)
     result: list[Parameter] = []
-    for token in tokens:
-        if token.type != tokenize.COMMENT or "EVOLVE-PARAM" not in token.string:
-            continue
+    for token in declarations:
         match = _DECLARATION.fullmatch(token.string[1:].strip())
         if match is None:
             raise ValueError(f"malformed EVOLVE-PARAM comment in {path}")
@@ -175,13 +190,14 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
         if containing is None:
             raise ValueError(f"EVOLVE-PARAM {name} is outside an editable block")
         candidates = []
-        for node, assigned_name, row, col, value in assignments:
-            if assigned_name != name:
-                continue
-            start = _absolute(view, offsets, node.value.lineno, node.value.col_offset)
-            end = _absolute(view, offsets, node.value.end_lineno, node.value.end_col_offset)
-            if containing.content_start <= start < end <= containing.end_marker_start:
-                if node.lineno in (token.end[0], token.end[0] + 1):
+        for row in (token.end[0], token.end[0] + 1):
+            for node in assignments[row]:
+                value = _numeric_assignment(node, name)
+                if value is None:
+                    continue
+                start = _absolute(view, offsets, node.value.lineno, node.value.col_offset)
+                end = _absolute(view, offsets, node.value.end_lineno, node.value.end_col_offset)
+                if containing.content_start <= start < end <= containing.end_marker_start:
                     candidates.append((node, value, start, end))
         if len(candidates) != 1:
             raise ValueError(f"EVOLVE-PARAM {name} has no unambiguous assignment")
@@ -202,11 +218,7 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
                 # its first statement is the exception target.
                 first = binding.body[0]
                 suite = _absolute(view, offsets, first.lineno, first.col_offset)
-                stop = next(
-                    _token_absolute(offsets, *item.end)
-                    for item in reversed(tokens)
-                    if item.type == tokenize.NAME and _token_absolute(offsets, *item.start) < suite
-                )
+                stop = name_ends[bisect_right(name_ends, suite) - 1]
             if position < containing.end_marker_start and stop > containing.content_start:
                 raise ValueError(f"EVOLVE-PARAM {name} has no unambiguous assignment")
         # A comment consumes the rest of its line.

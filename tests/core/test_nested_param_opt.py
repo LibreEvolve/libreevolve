@@ -46,6 +46,75 @@ real = 1
     assert parameter.name == "real"
 
 
+def test_parameter_keyword_is_a_valid_block_name():
+    source = (
+        "# EVOLVE-BLOCK-START EVOLVE-PARAM\n"
+        "# EVOLVE-PARAM x=1 bounds=(0, 2)\n"
+        "x=1\n"
+        "# EVOLVE-BLOCK-END\n"
+    )
+    candidate = workspace(source)
+    assert [p.name for p in extract_parameters(candidate)] == ["x"]
+    assert rewrite_parameters(candidate, {"x": 2}).code == source.replace("x=1", "x=2")
+
+
+@pytest.mark.parametrize("comment", [
+    "# See EVOLVE-PARAM for adjustable values.",
+    "# EVOLVE-PARAMETERS are optional.",
+    "#EVOLVE-PARAM_extra",
+])
+def test_ignores_parameter_mentions_in_helper_comments(comment):
+    source = "# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 2)\nx=1\n# EVOLVE-BLOCK-END\n"
+    helper = f"{comment}\ny=-1\n"
+    candidate = CandidateWorkspace({"main.py": source, "helper.py": helper}, "main.py")
+    assert [p.name for p in extract_parameters(candidate)] == ["x"]
+    assert rewrite_parameters(candidate, {"x": 2}).files == {
+        "main.py": source.replace("x=1", "x=2"),
+        "helper.py": helper,
+    }
+
+
+@pytest.mark.parametrize("comment", ["#EVOLVE-PARAM", "# \tEVOLVE-PARAM: x=1", "# EVOLVE-PARAM x=1"])
+def test_rejects_malformed_parameter_keyword_comments(comment):
+    with pytest.raises(ValueError, match="malformed EVOLVE-PARAM"):
+        extract_parameters(workspace(comment + "\n"))
+
+
+def test_skips_assignment_analysis_without_declarations(monkeypatch):
+    def unexpected_analysis(*args):
+        pytest.fail("analyzed assignments in a file without declarations")
+
+    monkeypatch.setattr(nested_param_opt, "_bindings", unexpected_analysis)
+    monkeypatch.setattr(nested_param_opt, "_numeric_assignment", unexpected_analysis)
+    source = 'message = "# EVOLVE-PARAM x=-1 bounds=(-2, 2)"\n' + "x=-1\n" * 100
+    assert extract_parameters(workspace(source)) == ()
+
+
+def test_ast_positions_use_precomputed_line_offsets():
+    class NoSplit(str):
+        def split(self, *args, **kwargs):
+            pytest.fail("split the entire source for an AST position")
+
+    source = NoSplit("# first\n'界'; x=-1\n# last")
+    offsets = nested_param_opt._line_offsets(source)
+    column = len("'界'; x=".encode("utf-8"))
+    assert nested_param_opt._absolute(source, offsets, 2, column) == source.index("-1")
+
+
+def test_signed_assignments_do_not_rescan_source(monkeypatch):
+    def unexpected_scan(*args):
+        pytest.fail("ast.get_source_segment splits the whole file on each call")
+
+    monkeypatch.setattr(nested_param_opt.ast, "get_source_segment", unexpected_scan)
+    source = "x=-1\r\n" * 100 + (
+        "# EVOLVE-BLOCK-START\r\n"
+        "# EVOLVE-PARAM x=+1 bounds=(-2, 2)\r\n"
+        "'界'; x=+1  # keep\r\n"
+        "# EVOLVE-BLOCK-END\r\n"
+    )
+    assert rewrite_parameters(workspace(source), {"x": -2}).code == source.replace("x=+1", "x=-2")
+
+
 @pytest.mark.parametrize(
     "declaration, assignment",
     [

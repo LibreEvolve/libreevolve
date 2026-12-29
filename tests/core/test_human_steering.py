@@ -105,6 +105,61 @@ def test_size_io_errors_and_context_revalidation(tmp_path):
     assert read(path, previous).decision is previous
 
 
+def test_lineages_are_materialized_only_after_bounded_read(tmp_path, monkeypatch):
+    class CountingCollection:
+        def __init__(self, values):
+            self.values = values
+            self.iterations = 0
+
+        def __iter__(self):
+            self.iterations += 1
+            return iter(self.values)
+
+        def __len__(self):
+            return len(self.values)
+
+    path = tmp_path / "steering.json"
+    write(path, {"hint": "accepted", "pin": ["a"]})
+    previous = read(path).decision
+
+    missing = tmp_path / "missing.json"
+    known = CountingCollection(["a", "b"])
+    for _ in range(60):
+        result = read(missing, previous, known=known)
+        assert result.status is SteeringStatus.ABSENT
+        assert result.decision is previous
+    assert known.iterations == 0
+
+    def read_error(*args, **kwargs):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr("builtins.open", read_error)
+    failed = read(path, previous, known=known)
+    assert failed.status is SteeringStatus.REJECTED
+    assert failed.decision is previous
+    assert known.iterations == 0
+
+    monkeypatch.undo()
+    path.write_bytes(b"x" * (MAX_STEERING_BYTES + 1))
+    oversized = read(path, previous, known=known)
+    assert oversized.status is SteeringStatus.REJECTED
+    assert oversized.decision is previous
+    assert known.iterations == 0
+
+    write(path, {"pin": ["a"], "ban": ["b"]})
+    accepted = read(path, previous, known=known)
+    assert accepted.status is SteeringStatus.ACCEPTED
+    assert accepted.decision.pin == ("a",)
+    assert accepted.decision.ban == ("b",)
+    assert known.iterations == 1
+
+    missing_b = CountingCollection(["a"])
+    rejected = read(path, previous, known=missing_b)
+    assert rejected.status is SteeringStatus.REJECTED
+    assert rejected.decision is previous
+    assert missing_b.iterations == 1
+
+
 def test_prompt_guard_is_rechecked_for_unchanged_bytes(tmp_path):
     path = tmp_path / "steering.json"
     write(path, {"hint": "secret-case-label"})

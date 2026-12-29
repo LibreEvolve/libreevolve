@@ -153,3 +153,54 @@ def compare_packings(cases: Sequence[HoldoutCase], packings: Sequence[object]) -
     return {family: {**entry, "ratio": entry["bins"] / entry["stronger_bound"]
                      if entry["stronger_bound"] else 1.0}
             for family, entry in sorted(totals.items())}
+
+
+def compare_against_baselines(
+    cases: Sequence[HoldoutCase], packings: Sequence[object]
+) -> dict[str, dict[str, int | float | dict[str, int | float]]]:
+    """Compare supplied packings with first-fit and best-fit on one split.
+
+    Family totals are aggregated before ratios are divided. Each strategy
+    reports bins divided by the summed volume and L2 bounds. Relative ratios
+    are supplied bins divided by the corresponding baseline's bins. Empty
+    families have no bins or bound volume, so all their ratios are 1.0. All
+    supplied packings are verified before a report is assembled.
+    """
+    if len(cases) != len(packings):
+        raise ValueError("one packing is required for each case")
+
+    supplied = compare_packings(cases, packings)
+    first = compare_packings(cases, [first_fit(case) for case in cases])
+    best = compare_packings(cases, [best_fit(case) for case in cases])
+
+    def strategy_totals(
+        totals: dict[str, int | float], volume: int, l2: int
+    ) -> dict[str, int | float]:
+        bins = totals["bins"]
+        return {
+            "bins": bins,
+            "bins_to_volume": bins / volume if volume else 1.0,
+            "bins_to_l2": bins / l2 if l2 else 1.0,
+        }
+
+    report: dict[str, dict[str, int | float | dict[str, int | float]]] = {}
+    for family in sorted(supplied):
+        supplied_totals = supplied[family]
+        first_totals = first[family]
+        best_totals = best[family]
+        volume = supplied_totals["volume_bound"]
+        l2 = supplied_totals["l2_bound"]
+        supplied_bins = supplied_totals["bins"]
+        first_bins = first_totals["bins"]
+        best_bins = best_totals["bins"]
+        report[family] = {
+            "cases": supplied_totals["cases"],
+            "volume_bound": volume,
+            "l2_bound": l2,
+            "first_fit": strategy_totals(first_totals, volume, l2),
+            "best_fit": strategy_totals(best_totals, volume, l2),
+            "supplied": strategy_totals(supplied_totals, volume, l2),
+            "supplied_to_first_fit": supplied_bins / first_bins if first_bins else 1.0,
+            "supplied_to_best_fit": supplied_bins / best_bins if best_bins else 1.0,
+        }
+    return report

@@ -44,6 +44,7 @@ MANIFEST_NAME = "figure8_exhibit.json"
 CURVES_NAME = "figure8_curves.csv"
 SUMMARY_NAME = "figure8_summary.md"
 ARTIFACT_KINDS = ("panel_svg", "curve_table_csv", "summary_markdown")
+ARTIFACT_SUFFIXES = {"panel_svg": ".svg", "curve_table_csv": ".csv", "summary_markdown": ".md"}
 RENDERING = {
     "renderer": "libreevolve_builtin_svg_v1",
     "interactive_backend": False,
@@ -425,6 +426,8 @@ def validate_figure8_exhibit(manifest: object) -> list[str]:
                 if path in artifact_kinds:
                     issues.append("duplicate_artifact_path")
                 artifact_kinds[path] = kind if kind in ARTIFACT_KINDS else None
+                if kind in ARTIFACT_KINDS and path.suffix != ARTIFACT_SUFFIXES[kind]:
+                    issues.append("artifact_kind_mismatch")
             if not isinstance(artifact.get("sha256"), str) or not _SHA256_RE.fullmatch(artifact["sha256"]):
                 issues.append("invalid_artifact_sha256")
             size = artifact.get("bytes")
@@ -464,7 +467,7 @@ def validate_figure8_exhibit(manifest: object) -> list[str]:
                 issues.append("panel_artifact_missing")
             else:
                 panel_references.append(panel_path)
-                if artifact_kinds.get(panel_path) != "panel_svg":
+                if artifact_kinds.get(panel_path) != "panel_svg" or panel_path.suffix != ".svg":
                     issues.append("panel_artifact_kind_mismatch")
 
             series = panel.get("series", [])
@@ -476,7 +479,7 @@ def validate_figure8_exhibit(manifest: object) -> list[str]:
                     issues.append("invalid_series_status")
                     break
 
-    panel_svg_paths = {path for path, kind in artifact_kinds.items() if kind == "panel_svg"}
+    panel_svg_paths = {path for path in artifact_kinds if path.suffix == ".svg"}
     if len(panel_references) != len(set(panel_references)):
         issues.append("duplicate_panel_artifact")
     if panel_svg_paths - set(panel_references):

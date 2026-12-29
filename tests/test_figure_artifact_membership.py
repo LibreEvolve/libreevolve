@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
 
 import pytest
 
@@ -112,3 +113,32 @@ def test_membership_and_kind_checks_use_relative_paths(manifest):
     assert ex.validate_figure8_exhibit(manifest) == [
         "artifact_kind_mismatch", "orphan_panel_svg", "panel_artifact_kind_mismatch",
     ]
+
+
+@pytest.mark.parametrize("kind, path", [
+    ("panel_svg", "notes.csv"),
+    ("curve_table_csv", "notes.md"),
+    ("summary_markdown", "notes.csv"),
+    ("summary_markdown", "notes.svg"),
+    ("panel_svg", "notes.SVG"),
+])
+def test_extra_artifact_kind_must_match_extension(manifest, kind, path):
+    changed = deepcopy(manifest)
+    changed["artifacts"].append({**changed["artifacts"][0], "kind": kind, "path": path})
+    assert "artifact_kind_mismatch" in ex.validate_figure8_exhibit(changed)
+
+
+def test_misdeclared_paths_are_not_panels_and_cannot_hide_orphans(tmp_path):
+    manifest = ex.write_figure8_exhibits(_results(), tmp_path)
+    contents = b"some artifact bytes\n"
+    for path, kind in [("notes.csv", "panel_svg"), ("orphan.svg", "summary_markdown")]:
+        (tmp_path / path).write_bytes(contents)
+        manifest["artifacts"].append({"path": path, "kind": kind,
+                                      "sha256": hashlib.sha256(contents).hexdigest(),
+                                      "bytes": len(contents)})
+    manifest["panels"].append({**manifest["panels"][0], "panel_id": "extra", "artifact": "./notes.csv"})
+    assert ex.verify_exhibit_artifacts(manifest, tmp_path)["ok"]
+    codes = ex.validate_figure8_exhibit(manifest)
+    assert "artifact_kind_mismatch" in codes
+    assert "panel_artifact_kind_mismatch" in codes
+    assert "orphan_panel_svg" in codes

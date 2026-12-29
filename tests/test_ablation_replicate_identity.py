@@ -527,6 +527,71 @@ def test_original_v1_large_scores_render_figure8(tmp_path, monkeypatch, start, f
         assert "unsupported_comparison" in _codes(original)
 
 
+@pytest.mark.parametrize("edit", ["collapsed", "narrowed", "endpoint"])
+def test_original_v1_large_float_interval_requires_reproducible_gains(tmp_path, monkeypatch, edit):
+    monkeypatch.setattr(fx, "SEEDS", (1, 2))
+    scores = [1e18, 1e18 + 512]
+
+    def large_scores(run):
+        run.best_public_score = scores[run.seed - 1]
+        run.best_so_far = [0.0] * (fx.MAX_EVALS - 1) + [run.best_public_score]
+
+    original = _original_v1(fx.runner_report(arms=("full",), mutate=large_scores))
+    table = original["comparisons"]["target"]["vs_seed"]
+    saved = table["full_system"]
+    assert saved == ar.summarize(scores)
+    assert saved["ci95_low"] < saved["ci95_high"]
+    assert res.validate_ablation_results(original).ok
+
+    if edit == "endpoint":
+        saved["ci95_high"] += 128
+    else:
+        radius = 0 if edit == "collapsed" else 128
+        table["full_system"] = ar.summarize([saved["mean"] - radius, saved["mean"] + radius])
+    assert "unsupported_comparison" in _codes(original)
+    with pytest.raises(exhibits.AblationExhibitError, match="unsupported_comparison"):
+        exhibits.write_figure8_exhibits(original, tmp_path)
+
+
+def test_original_v1_float_variants_need_the_same_rounding_baseline(monkeypatch):
+    monkeypatch.setattr(fx, "SEEDS", (1, 2))
+    scores = [1e18, 1e18 + 128]
+
+    def adjacent_scores(run):
+        run.best_public_score = scores[run.seed - 1]
+        run.best_so_far = [0.0] * (fx.MAX_EVALS - 1) + [run.best_public_score]
+
+    original = _original_v1(fx.runner_report(mutate=adjacent_scores))
+    table = original["comparisons"]["target"]["vs_seed"]
+    # Subtracting 64 rounds both gains to the same float. Either summary is
+    # possible in isolation, but identical scores must agree across variants.
+    collapsed = ar.summarize([score - 64.0 for score in scores])
+    assert collapsed["mean"] == table["full_system"]["mean"]
+    assert collapsed["std"] == 0 < table["full_system"]["std"]
+    table["full_system"] = collapsed
+    assert "unsupported_comparison" in _codes(original)
+    for variant in table:
+        table[variant] = collapsed
+    assert res.validate_ablation_results(original).ok
+
+
+def test_original_v1_tiny_gains_at_decimal_rounding_boundary():
+    baseline = -9.4e-13
+    scores = [0.0, 5e-13, 1e-12]
+
+    def tiny_scores(run):
+        run.best_public_score = scores[run.seed - 1]
+        run.best_so_far = [baseline] * (fx.MAX_EVALS - 1) + [run.best_public_score]
+
+    original = _original_v1(fx.runner_report(arms=("full",), mutate=tiny_scores))
+    summary = original["comparisons"]["target"]["vs_seed"]["full_system"]
+    assert summary == ar.summarize([score - baseline for score in scores])
+    assert summary["std"] == 1e-12
+    assert res.validate_ablation_results(original).ok
+    summary["std"] = 2e-12
+    assert "unsupported_comparison" in _codes(original)
+
+
 @pytest.mark.parametrize("baseline", [10**18, 10**18 + 17])
 def test_original_v1_integer_gains_render_figure8(tmp_path, monkeypatch, baseline):
     monkeypatch.setattr(fx, "SEEDS", (1, 2))

@@ -13,8 +13,9 @@ runner's saved statistics still include that receipt. A derived seed baseline
 also makes all seed comparisons dependent on every completed receipt.
 Both build and validation recompute comparisons from retained scores and
 provider spend. New records save the seed score and subprocess counts.
-For original v1 files, validation checks that comparisons imply a common
-seed score and consistent per-run counts, without changing the file.
+For original v1 files, validation requires a common seed score reproducing
+all saved seed comparisons and consistent per-run counts. A bounded search
+that finds no such score leaves the comparisons unsupported.
 
 This is a new record family. It does not change any of the frozen cross-tier
 contracts in ``docs/adr/alphaevolve_data_contracts.md``; it only reads runner
@@ -33,9 +34,11 @@ import copy
 import json
 import math
 import re
+import struct
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from libreevolve.problems.benchmarks.ablation_registry import (
     AblationRegistry,
@@ -65,6 +68,7 @@ REASON_RECEIPT_UNEXPECTED = "receipt_unexpected_arm_or_seed"
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _FAMILY_RE = re.compile(r"[a-z][a-z0-9_]{1,79}")
 _ABS_TOL = 1e-9
+_MAX_BASELINE_TRIALS = 4096
 _SUBPROCESS_ATTEMPTS = "evaluator_subprocess_attempts_used"
 
 
@@ -295,7 +299,7 @@ def _index_score(scored: dict[str, dict[int, _runner.RunRecord]], run: Mapping[s
         provider_models=[], best_public_score=run["best_public_score"], **usage)
 
 
-def _gains_at_bound(scores: list[float], seed: int) -> tuple[list[float], float]:
+def _gains_at_bound(scores: list[float], seed: int | float) -> tuple[list[float], float]:
     """Compute the runner's unrounded mean even when the trial seed is far off."""
     try:
         gains = [score - seed for score in scores]
@@ -307,113 +311,122 @@ def _gains_at_bound(scores: list[float], seed: int) -> tuple[list[float], float]
         return [], math.inf if positive else -math.inf
 
 
-def _could_change_summary(scores: list[float], mean: float, low: int, high: int) -> bool:
-    """Can another seed in this interval match a summary that failed at its midpoint?"""
-    # Gains and their mean are non-increasing as the integer baseline rises.
-    # Use the runner's conversions, including subtraction before rounding ints.
-    left, upper = _gains_at_bound(scores, low)
-    right, lower = _gains_at_bound(scores, high)
-    if not _runner._r(lower) <= mean <= _runner._r(upper):
+def _could_match_summary(scores: list[float], summary: Mapping[str, Any],
+                         low: int | float, high: int | float) -> bool:
+    """Rule out ranges of baselines without assuming the deviation is monotone."""
+    # Gains and their unrounded mean are non-increasing as the baseline rises.
+    largest, upper = _gains_at_bound(scores, low)
+    smallest, lower = _gains_at_bound(scores, high)
+    if not _runner._r(lower) <= summary["mean"] <= _runner._r(upper):
         return False
-    if lower != upper:
+    n = len(scores)
+    if n == 1 or not (math.isfinite(lower) and math.isfinite(upper)):
         return True
-    # With the unrounded mean fixed, each deviation is also monotone. If
-    # none changes, neither the sample deviation nor the interval can change.
-    return any(a - upper != b - lower for a, b in zip(left, right))
+
+    # A mean rounded to 12 places can cover many distinct floats. Bound
+    # each residual, then propagate the bounds through the runner's sample
+    # deviation and interval calculations to prune even tiny gains.
+    nearest, farthest = [], []
+    for small, large in zip(smallest, largest):
+        a, b = small - upper, large - lower
+        nearest.append(max(a, -b, 0.0))
+        farthest.append(max(abs(a), abs(b)))
+
+    def deviation(residuals: list[float]) -> float:
+        try:
+            return math.sqrt(math.fsum(x ** 2 for x in residuals) / (n - 1))
+        except OverflowError:
+            return math.inf
+
+    std_low, std_high = deviation(nearest), deviation(farthest)
+    if not _runner._r(std_low) <= summary["std"] <= _runner._r(std_high):
+        return False
+    t = _runner.t_critical_95(n - 1)
+    half_low, half_high = t * std_low / math.sqrt(n), t * std_high / math.sqrt(n)
+    return (_runner._r(lower - half_high) <= summary["ci95_low"] <= _runner._r(upper - half_low)
+            and _runner._r(lower + half_low) <= summary["ci95_high"] <= _runner._r(upper + half_high))
 
 
-def _matches_integer_baseline(table: Mapping[str, Any],
-                              scored: Mapping[str, Mapping[int, _runner.RunRecord]]) -> bool:
-    """Find one supplied integer baseline reproducing the entire original v1 table."""
-    by_variant = {}
-    limit = None
+def _float_at_index(index: int) -> float:
+    """Index consecutive finite binary64 values in increasing order, centered on zero."""
+    magnitude = struct.unpack(">d", struct.pack(">Q", abs(index)))[0]
+    return -magnitude if index < 0 else magnitude
+
+
+def _search_baselines(samples: list[tuple[list[float], Mapping[str, Any]]],
+                      limit: int, decode: Callable[[int], int | float]) -> bool:
+    """Search representable baselines, accepting only a full runner replay."""
+    # Very small deviations near a decimal rounding boundary can leave
+    # trillions of indistinguishable candidates. Explore both sides fairly
+    # and fail closed if we cannot establish a witness in bounded work.
+    pending = deque([(-limit, limit)])
+    for _ in range(_MAX_BASELINE_TRIALS):
+        if not pending:
+            break
+        low, high = pending.popleft()
+        # After zero, split at a third. Repeated halving of binary64
+        # indices samples the same low bits near decimal rounding ties.
+        pivot = 0 if low < 0 < high else low + (high - low) // 3
+        seed = decode(pivot)
+        try:
+            if all(_runner.summarize([score - seed for score in scores]) == summary
+                   for scores, summary in samples):
+                return True
+        except OverflowError:
+            # Trial baselines can overflow even when the original one did not.
+            pass
+        for start, end in ((low, pivot - 1), (pivot + 1, high)):
+            if start > end:
+                continue
+            first, last = decode(start), decode(end)
+            if all(_could_match_summary(scores, summary, first, last) for scores, summary in samples):
+                pending.append((start, end))
+    return False
+
+
+def _matches_original_seed_table(table: Mapping[str, Any],
+                                 scored: Mapping[str, Mapping[int, _runner.RunRecord]]) -> bool:
+    """Find one integer or floating-point baseline for all variants of a v1 target."""
+    samples = []
+    integer_limit = None
+    empty = _runner.summarize([])
     for variant, summary in table.items():
         scores = [r.best_public_score for r in scored.get(variant, {}).values()
                   if r.best_public_score is not None]
+        if (not isinstance(summary, Mapping) or summary.keys() != empty.keys()
+                or not _is_count(summary["n"]) or summary["n"] != len(scores)):
+            return False
         if not scores:
-            if not _comparison_supported(summary, variant, "seed", scored, (), 0):
+            if summary != empty:
                 return False
             continue
-        if not isinstance(summary, Mapping) or not _finite(summary.get("mean")):
+        if not _finite(summary["mean"]):
             return False
-        by_variant[variant] = scores
-        # Outside this bound all gains have the same sign and exceed the
-        # magnitude of the saved mean, even after float conversion.
-        if limit is None and any(type(score) is int for score in scores):
-            limit = 2 * (1 + math.ceil(max(map(abs, scores))) + math.ceil(abs(summary["mean"])))
-    if limit is None:
-        return False
+        interval = (summary["std"], summary["ci95_low"], summary["ci95_high"])
+        if len(scores) == 1:
+            if any(value is not None for value in interval):
+                return False
+        elif not all(map(_finite, interval)):
+            return False
+        samples.append((scores, summary))
+        # Only integer scores can distinguish integer subtraction from float
+        # subtraction. Beyond this bound all gains exceed the saved mean in
+        # magnitude and have the same sign.
+        if integer_limit is None and any(type(score) is int for score in scores):
+            integer_limit = 2 * (1 + math.ceil(max(map(abs, scores))) + math.ceil(abs(summary["mean"])))
 
-    # A rounded mean can hide many integer baselines. Bisect instead of
-    # enumerating them, discarding whole ranges on the first failed variant.
-    pending = [(-limit, limit)]
-    while pending:
-        low, high = pending.pop()
-        seed = (low + high) // 2
-        for variant, scores in by_variant.items():
-            summary = table[variant]
-            if _comparison_supported(summary, variant, "seed", scored, (), seed):
-                continue
-            if low < high and _could_change_summary(scores, summary["mean"], low, high):
-                if low < seed:
-                    pending.append((low, seed - 1))
-                pending.append((seed + 1, high))
-            break
-        else:
-            return True
-    return False
+    if integer_limit is not None and _search_baselines(samples, integer_limit, int):
+        return True
+    # Positive finite double bit patterns are contiguous up to the last
+    # exponent before infinity. Include negative baselines symmetrically.
+    return _search_baselines(samples, 0x7FEFFFFFFFFFFFFF, _float_at_index)
 
 
 @dataclass
 class _OriginalV1Comparisons:
-    """Cross-check values that the original writer omitted, within one target."""
+    """Cross-check subprocess counts omitted by the original writer, within one target."""
 
-    seed_low: float = -math.inf
-    seed_high: float = math.inf
     attempts: dict[tuple[str, int], int] = field(default_factory=dict)
-
-    def float_seed_matches(self, summary: Mapping[str, Any], scores: list[float]) -> bool:
-        if not scores:
-            return summary == _runner.summarize([])
-        if not _finite(summary.get("mean")):
-            return False
-        # A floating-point baseline converts integer scores before subtraction.
-        scores = [float(score) for score in scores]
-        # Average offsets so a large common score cannot swamp a small gain.
-        n = len(scores)
-        anchor = scores[0]
-        offset = math.fsum(score - anchor for score in scores) / n
-        seed = math.fsum((anchor, offset, -summary["mean"]))
-        differences = [score - seed for score in scores]
-        expected = _runner.summarize(differences)
-
-        # Each variant implies a range of possible baselines. Large gains
-        # can cancel in the rounded mean, so use their individual precision.
-        # Require one common baseline regardless of comparison order.
-        tolerance = max(_ABS_TOL, 4 * max(map(math.ulp, differences)))
-        self.seed_low = max(self.seed_low, seed - tolerance)
-        self.seed_high = min(self.seed_high, seed + tolerance)
-        if self.seed_low > self.seed_high:
-            return False
-        if summary.keys() != expected.keys() or summary["n"] != n:
-            return False
-        mean, std = summary["mean"], summary["std"]
-        if not _close(mean, expected["mean"], tolerance):
-            return False
-        if n == 1:
-            return std is None and summary["ci95_low"] is None and summary["ci95_high"] is None
-        if not _close(std, expected["std"], tolerance) or std < 0:
-            return False
-
-        # Subtracting the inferred baseline can round adjacent gains to the
-        # same float. The t multiplier amplifies that error for small samples.
-        # Use the saved mean and standard deviation checked above.
-        half = _runner.t_critical_95(n - 1) * std / math.sqrt(n)
-        low, high = mean - half, mean + half
-        # The runner rounds to 12 decimal places. Rounding std before scaling
-        # can also move a large endpoint by one floating-point step.
-        return (_close(summary["ci95_low"], low, max(_ABS_TOL, math.ulp(low)))
-                and _close(summary["ci95_high"], high, max(_ABS_TOL, math.ulp(high))))
 
     def restore_attempts(self, expected: dict[str, Any], summary: Mapping[str, Any],
                          variant: str, baseline: str) -> bool:
@@ -438,8 +451,6 @@ def _comparison_supported(summary: object, variant: str, baseline: str,
     try:
         if baseline == "seed":
             scores = [r.best_public_score for r in arm.values() if r.best_public_score is not None]
-            if original is not None:
-                return original.float_seed_matches(summary, scores)
             if not _finite(seed_score):
                 return False
             expected = _runner.summarize([score - seed_score for score in scores])
@@ -716,7 +727,9 @@ def validate_ablation_results(record: object, *,
             if not isinstance(key, str) or not key.startswith("vs_") or not isinstance(table, Mapping):
                 issue("unsupported_comparison", "expected a comparison table keyed by baseline")
                 continue
-            if original is not None and key == "vs_seed" and _matches_integer_baseline(table, scored):
+            if original is not None and key == "vs_seed":
+                if not _matches_original_seed_table(table, scored):
+                    issue("unsupported_comparison", f"{target_id} vs_seed could not verify a common seed score")
                 continue
             for variant, summary in table.items():
                 if not _comparison_supported(summary, variant, key[3:], scored,
@@ -872,5 +885,5 @@ def _finite(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def _close(a: object, b: object, tolerance: float = _ABS_TOL) -> bool:
-    return _finite(a) and _finite(b) and math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=tolerance)
+def _close(a: object, b: object) -> bool:
+    return _finite(a) and _finite(b) and math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=_ABS_TOL)

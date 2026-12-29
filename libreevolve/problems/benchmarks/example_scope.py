@@ -279,6 +279,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit per-seed rank hit-rate reports.",
     ),
     _scope(
+        "quantum_syndrome_decoder",
+        "benchmark",
+        "synthetic_quantum_decoding_benchmark_candidate",
+        "Scores logical accuracy under seeded Pauli noise with ideal Z checks. "
+        "Larger codes are evaluated separately; this is not hardware evidence.",
+        "Record repeated-seed, equal-budget searches with a fixed noise model.",
+        "Independently verify held-out logical accuracy for frozen decoders.",
+    ),
+    _scope(
         "scheduling_vector_bp",
         "benchmark",
         "synthetic_scheduling_benchmark_candidate",

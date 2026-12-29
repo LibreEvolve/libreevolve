@@ -1,9 +1,14 @@
 """Offline tests for exact single-component quantum recovery checking."""
 
 from itertools import combinations
+from pathlib import Path
+import random
 
 import pytest
 
+from libreevolve.core.evaluator import CascadeEvaluator, preflight_evaluator_contracts
+from libreevolve.problems.examples.quantum_syndrome_decoder import validate
+from libreevolve.problems.loader import load_problem
 from libreevolve.problems.benchmarks.quantum_decoder import (
     make_code,
     sample_pauli_errors,
@@ -181,3 +186,107 @@ def test_invalid_code(family, distance):
 def test_invalid_noise_arguments(probability, shots, seed):
     with pytest.raises(ValueError):
         sample_pauli_errors(make_code("repetition", 3), probability, shots, seed=seed)
+
+
+EXAMPLE = Path(validate.__file__).parent
+SEED = (EXAMPLE / "initial_programs/seed.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("distance", [3, 5])
+def test_surface_lookup_beats_greedy_on_independent_calibration_shots(distance):
+    # Look up correctable physical X events on just this patch. No shots from
+    # either evaluation split are used to construct or compare the decoders.
+    patch = make_code("surface", distance)
+    n = distance**2
+    lookup = {}
+    for weight in range((distance - 1) // 2 + 1):
+        for flipped in combinations(range(n), weight):
+            error = [int(i in flipped) for i in range(n)]
+            lookup.setdefault(syndrome(patch, error), error)
+    candidate = SEED + f"\nlookup = {lookup!r}\n" + '''
+_greedy = decode_syndrome
+
+def decode_syndrome(syndrome, parity_matrix):
+    if tuple(syndrome) in lookup:
+        return lookup[tuple(syndrome)]
+    return _greedy(syndrome, parity_matrix)
+'''
+    cases = (validate.NoiseCase("surface", distance, 0.08, 7450 + distance),)
+    greedy = validate._evaluate(SEED, cases)
+    matched = validate._evaluate(candidate, cases)
+    assert greedy["is_valid"] and matched["is_valid"]
+    assert matched["logical_accuracy"] > greedy["logical_accuracy"]
+
+
+def test_logical_score_counts_x_and_y_but_not_z(monkeypatch):
+    # The greedy decoder never flips the last chain qubit. Its X and Y faults
+    # therefore leave logical X, even though their recoveries pass the checks.
+    shots = (tuple("IIX"), tuple("IIY"), tuple("IIZ"), tuple("XII"), tuple("III"))
+    monkeypatch.setattr(validate, "sample_pauli_errors", lambda *args, **kwargs: shots)
+    actual = validate._evaluate(SEED, (validate.NoiseCase("repetition", 3, 0.1, 1),))
+    assert actual == {"is_valid": True, "logical_accuracy": 0.6, "logical_error_rate": 0.4}
+
+
+@pytest.mark.parametrize("bad", [
+    "pass",
+    "not valid Python",
+    "def decode_syndrome(s, h): raise ValueError()",
+    SEED + "\noriginal = decode_syndrome\ndef decode_syndrome(s, h): return tuple(original(s, h))",
+    "def decode_syndrome(s, h): return [True] * len(h[0])",
+    # Even after many good shots, overwriting inputs cannot make an
+    # inconsistent recovery valid or preserve a partial score.
+    SEED + '''
+original = decode_syndrome
+
+def decode_syndrome(s, h):
+    if len(h[0]) != 9 or not any(s):
+        return original(s, h)
+    s[:] = [0] * len(s)
+    h.clear()
+    return [0] * 9
+''',
+])
+def test_candidate_errors_invalidate_the_full_training_score(bad):
+    assert validate.evaluate(bad) == {
+        "is_valid": False, "logical_accuracy": 0.0, "logical_error_rate": 1.0,
+    }
+
+
+def test_training_and_post_search_shots_are_isolated(monkeypatch):
+    observed = []
+
+    def record(patch, probability, shots, *, seed):
+        observed.append((patch.family, patch.distance, probability, seed))
+        return sample_pauli_errors(patch, probability, shots, seed=seed)
+
+    monkeypatch.setattr(validate, "sample_pauli_errors", record)
+    state = random.getstate()
+    training = validate.evaluate(SEED)
+    assert training["is_valid"]
+    assert observed == list(validate.TRAINING)
+    assert [(family, d) for family, d, _, _ in observed] == [
+        ("repetition", 3), ("repetition", 5), ("surface", 3),
+    ]
+    observed.clear()
+    report = validate.evaluate_holdout(SEED)
+    assert report["is_valid"]
+    assert report["logical_accuracy"] == 1 - report["logical_error_rate"]
+    assert [(family, d) for family, d, _, _ in observed] == [("repetition", 7), ("surface", 5)]
+    assert min(p for _, _, p, _ in observed) > max(c.probability for c in validate.TRAINING)
+    assert {seed for _, _, _, seed in observed}.isdisjoint(c.seed for c in validate.TRAINING)
+    assert validate.evaluate(SEED) == training
+    assert random.getstate() == state
+
+
+def test_problem_loads_and_search_subprocess_never_needs_held_out_data():
+    problem = load_problem(EXAMPLE)
+    assert problem.primary_metric == "logical_accuracy"
+    assert problem.held_out is not None
+    material = str(problem.prompt_material())
+    assert all(token not in material for token in ("noise_cases.json", "82017", "82018"))
+    preflight_evaluator_contracts(problem)
+    result = CascadeEvaluator(problem).evaluate(SEED, None)
+    assert result.is_valid, (result.error, result.stderr)
+    training = validate.evaluate(SEED)
+    assert result.metrics == training
+    assert result.fitness == training["logical_accuracy"]

@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 import fnmatch
 import shutil
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Callable, Iterator
+from typing import Any, TYPE_CHECKING, Callable, Iterator
 from uuid import uuid4
 
 if TYPE_CHECKING:
@@ -56,6 +56,7 @@ from libreevolve.core.candidate import (
     CandidateMaterializationError,
     CandidateWorkspace,
 )
+from libreevolve.core.evaluator_allowance import EvaluatorAllowance
 from libreevolve.core.compute_budget import (
     RESOURCE_BUDGET_EXHAUSTED_ERROR,
     EvaluatorResourceAllocation,
@@ -1759,6 +1760,7 @@ class CascadeEvaluator:
         operation_context: EvaluationOperationContext | dict | None = None,
         observation_callback: OperationObservationCallback | None = None,
         checkpoint_callback: OperationCheckpointCallback | None = None,
+        evaluator_allowance: EvaluatorAllowance | None = None,
     ) -> "EvaluationResult":
         """Evaluate one candidate and optionally publish an acknowledged observation.
 
@@ -1772,6 +1774,16 @@ class CascadeEvaluator:
         acknowledgement or :class:`EvaluationObservationError` is raised.
         """
 
+        if evaluator_allowance is not None and not isinstance(
+            evaluator_allowance, EvaluatorAllowance
+        ):
+            raise TypeError("evaluator_allowance must be an EvaluatorAllowance")
+        allowance_context = (
+            None
+            if evaluator_allowance is None
+            else _EvaluatorAllowanceContext(evaluator_allowance)
+        )
+        allowance_token = None
         context = normalise_operation_context(
             self._operation_context if operation_context is None else operation_context
         )
@@ -1790,14 +1802,26 @@ class CascadeEvaluator:
                 "callback is configured"
             )
         workspace = code if isinstance(code, CandidateWorkspace) else CandidateWorkspace.from_code(code)
+        if allowance_context is not None:
+            allowance_token = _EVALUATOR_ALLOWANCE_CONTEXT.set(allowance_context)
         if context is None:
-            return self._evaluate_with_exit_reason(workspace, diff_error)
+            try:
+                result = self._evaluate_with_exit_reason(workspace, diff_error)
+            finally:
+                if allowance_token is not None:
+                    _EVALUATOR_ALLOWANCE_CONTEXT.reset(allowance_token)
+            return _attach_evaluator_allowance(result, allowance_context)
         bound_context = context.with_hashes(
             workspace_sha256=canonical_workspace_sha256(workspace),
             evaluator_sha256=evaluator_contract_sha256(self),
         )
         started = time.perf_counter()
-        result = self._evaluate_with_exit_reason(workspace, diff_error)
+        try:
+            result = self._evaluate_with_exit_reason(workspace, diff_error)
+        finally:
+            if allowance_token is not None:
+                _EVALUATOR_ALLOWANCE_CONTEXT.reset(allowance_token)
+        result = _attach_evaluator_allowance(result, allowance_context)
         observation = build_evaluation_observation(
             bound_context,
             result,
@@ -1953,16 +1977,50 @@ class CascadeEvaluator:
     ) -> "EvaluationResult":
         if self._stages:
             return self._run_configured_stages(workspace, syntax_stage)
-        result = self._run_resource_budgeted_attempt(
-            workspace=workspace,
-            validate_path=None,
-            stage_name="validate",
-            stage_context={"name": "validate"},
-            timeout_sec=self._timeout,
-            run=lambda timeout: self._run_subprocess(
-                workspace, stage_name="validate", timeout_sec=timeout
-            ),
-        )
+        stage_context = {"name": "validate", "mode": "external_validator"}
+        allowance_state = _EVALUATOR_ALLOWANCE_CONTEXT.get()
+        reservation = None
+        started_at = time.perf_counter()
+        sample_key = None
+        if allowance_state is not None:
+            sample_key = (allowance_state.evaluation_id, "default", 0)
+            reservation = allowance_state.allowance.reserve(
+                sample_key, self._timeout, configured_sample=False
+            )
+            if reservation is None:
+                result = _allowance_refused_result(
+                    workspace,
+                    self._resolve_validate_path(None),
+                    self._problem,
+                    "validate",
+                    stage_context,
+                    self._validator_network_policy,
+                )
+                result.stages.insert(0, syntax_stage)
+                return result
+        reservation_started = reservation is not None
+        try:
+            result = self._run_resource_budgeted_attempt(
+                workspace=workspace,
+                validate_path=None,
+                stage_name="validate",
+                stage_context=stage_context,
+                timeout_sec=self._timeout,
+                run=lambda timeout: self._run_subprocess(
+                    workspace, stage_name="validate", timeout_sec=timeout
+                ),
+            )
+            if result.error == RESOURCE_BUDGET_EXHAUSTED_ERROR:
+                reservation_started = False
+        finally:
+            if reservation is not None:
+                elapsed = time.perf_counter() - started_at if reservation_started else 0.0
+                reservation.settle(started=reservation_started, elapsed_sec=elapsed)
+                allowance_state.record_attempt(
+                    {"sample_key": repr(sample_key), "stage_name": "validate",
+                     "attempt": 0, "reserved_seconds": self._timeout,
+                     "consumed_seconds": elapsed, "started": reservation_started}
+                )
         result.stages.insert(0, syntax_stage)
         return result
 
@@ -2382,6 +2440,7 @@ class CascadeEvaluator:
             ) as executor:
                 futures = [
                     executor.submit(
+                        contextvars.copy_context().run,
                         self._run_stage_sample,
                         workspace=workspace,
                         validate_path=validate_path,
@@ -2689,14 +2748,57 @@ class CascadeEvaluator:
                         stdin_file=stdin_file,
                         artifact_policy=artifact_policy,
                     )
-            result = self._run_resource_budgeted_attempt(
-                workspace=workspace,
-                validate_path=validate_path,
-                stage_name=stage_name,
-                stage_context=context,
-                timeout_sec=attempt_timeout,
-                run=run_attempt,
-            )
+            allowance_state = _EVALUATOR_ALLOWANCE_CONTEXT.get()
+            reservation = None
+            reservation_started = False
+            reservation_started_at = time.perf_counter()
+            sample_key = None
+            if allowance_state is not None:
+                sample_key = (
+                    allowance_state.evaluation_id,
+                    stage_context.get("stage_index", "default"),
+                    stage_context.get("sample_index", 0),
+                )
+                reservation = allowance_state.allowance.reserve(
+                    sample_key,
+                    attempt_timeout,
+                    configured_sample="stage_index" in stage_context,
+                )
+                if reservation is None:
+                    result = _allowance_refused_result(
+                        workspace, validate_path, self._problem, stage_name, context,
+                        self._validator_network_policy,
+                    )
+                    result.metadata["attempt"] = attempt
+                    result.metadata["attempts"] = attempts + [
+                        _retry_attempt_record(result, attempt, context, self._problem.problem_dir)
+                    ]
+                    result.metadata["attempt_count"] = len(attempts) + 1
+                    return result
+                # A reservation authorizes exactly one launch path. A launcher
+                # exception still consumes the attempt, even if Popen failed.
+                reservation_started = True
+            try:
+                result = self._run_resource_budgeted_attempt(
+                    workspace=workspace, validate_path=validate_path,
+                    stage_name=stage_name, stage_context=context,
+                    timeout_sec=attempt_timeout, run=run_attempt,
+                )
+                if result.error == RESOURCE_BUDGET_EXHAUSTED_ERROR:
+                    reservation_started = False
+            finally:
+                if reservation is not None:
+                    elapsed = (
+                        time.perf_counter() - reservation_started_at
+                        if reservation_started
+                        else 0.0
+                    )
+                    reservation.settle(started=reservation_started, elapsed_sec=elapsed)
+                    allowance_state.record_attempt(
+                        {"sample_key": repr(sample_key), "stage_name": stage_name,
+                         "attempt": attempt, "reserved_seconds": attempt_timeout,
+                         "consumed_seconds": elapsed, "started": reservation_started}
+                    )
             if result.error == RESOURCE_BUDGET_EXHAUSTED_ERROR:
                 result.metadata["attempt"] = attempt
                 attempts.append(
@@ -4266,6 +4368,95 @@ class _AttemptResourceScope:
             measurement="+".join(methods) if methods else "wall_clock_only",
             limit_signals=signals,
         )
+
+
+@dataclass
+class _EvaluatorAllowanceContext:
+    allowance: EvaluatorAllowance
+    evaluation_id: str = field(default_factory=lambda: uuid4().hex)
+    attempts: list[dict] = field(default_factory=list)
+    lock: Any = field(default_factory=__import__("threading").Lock)
+
+    def record_attempt(self, record: dict) -> None:
+        with self.lock:
+            self.attempts.append(record)
+
+
+def _attach_evaluator_allowance(
+    result: "EvaluationResult", context: _EvaluatorAllowanceContext | None
+) -> "EvaluationResult":
+    if context is None:
+        return result
+    with context.lock:
+        attempts = copy.deepcopy(context.attempts)
+    consumed = {
+        "attempts": sum(1 for item in attempts if item["started"]),
+        "samples": len(
+            {
+                item["sample_key"]
+                for item in attempts
+                if item["started"] and item["attempt"] == 0
+            }
+        ),
+        "retries": sum(
+            1 for item in attempts if item["attempt"] > 0 and item["started"]
+        ),
+        "seconds": sum(
+            item["consumed_seconds"] for item in attempts if item["started"]
+        ),
+    }
+    result.metadata = dict(result.metadata)
+    result.metadata["evaluator_allowance"] = {
+        "reservations": attempts,
+        "consumed": consumed,
+    }
+    runtime = result.metadata.get("runtime")
+    if not isinstance(runtime, dict):
+        runtime = {}
+        result.metadata["runtime"] = runtime
+    runtime["consumed"] = copy.deepcopy(consumed)
+    return result
+
+
+def _allowance_refused_result(
+    workspace: CandidateWorkspace,
+    validate_path: Path | None,
+    problem: Problem,
+    stage_name: str,
+    stage_context: dict,
+    network_policy: str,
+) -> "EvaluationResult":
+    metadata = _eval_metadata(
+        workspace, validate_path, problem.problem_dir, stage_context,
+        network_policy=network_policy,
+    )
+    metadata["resource_budget_refusal"] = {
+        "reason": RESOURCE_BUDGET_EXHAUSTED_ERROR,
+        "subprocess_spawned": False,
+        "reservation": "evaluator_allowance",
+    }
+    metadata["synthetic_metrics"] = _synthetic_failure_metric_metadata(problem, -0.2)
+    metrics = _synthetic_failure_metrics(problem, -0.2)
+    return EvaluationResult(
+        fitness=-0.2, metrics=metrics, is_valid=False,
+        stages=[
+            EvaluationStageResult(
+                name=stage_name,
+                passed=False,
+                score=-0.2,
+                metrics=metrics,
+                error=RESOURCE_BUDGET_EXHAUSTED_ERROR,
+                metadata=metadata,
+            )
+        ],
+        error=RESOURCE_BUDGET_EXHAUSTED_ERROR,
+        metadata=metadata,
+    )
+
+
+_EVALUATOR_ALLOWANCE_CONTEXT: contextvars.ContextVar[_EvaluatorAllowanceContext | None] = (
+    contextvars.ContextVar("libreevolve_evaluator_allowance_context", default=None)
+)
 
 
 _ATTEMPT_RESOURCE_SCOPE: contextvars.ContextVar[_AttemptResourceScope | None] = (

@@ -43,6 +43,7 @@ from libreevolve.core.reference_verifier import (
     pin_reference_bundle,
     run_reference_verification,
 )
+from libreevolve.problems.bundled_verifiers import bundled_public_verifier_source
 
 #: Name the staged verifier gets inside every generated reference bundle.
 REFERENCE_VERIFIER_NAME = "verify.py"
@@ -161,6 +162,18 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
         "Graceful graph labeling with exact integer edge differences.",
         min_score=1.0, min_score_inclusive=True,
         quality_rule="every public graph must have an exact graceful labeling",
+    ),
+    BenchmarkSpec(
+        "tcs_ramanujan", "tcs_ramanujan", "solve",
+        "Construct cubic Ramanujan graphs on 10 and 14 vertices; exact certification.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="every graph must be Ramanujan, with a positive certified spectral gap",
+    ),
+    BenchmarkSpec(
+        "tcs_max_k_cut", "tcs_max_k_cut", "solve",
+        "Construct small weighted MAX-CUT gadgets for inequality; exact gap checks.",
+        min_score=0.0, min_score_inclusive=False,
+        quality_rule="every gadget must separate accepting and rejecting assignments",
     ),
     BenchmarkSpec(
         "workspace_math", "workspace_math", "solve",
@@ -343,6 +356,9 @@ def scaffold_problem(
         ignore=shutil.ignore_patterns(*_SCAFFOLD_IGNORE, "held_out"),
     )
     try:
+        helper = bundled_public_verifier_source(source / "validate.py")
+        if helper is not None and helper.parent != source.resolve():
+            shutil.copyfile(helper, destination / helper.name)
         for rel in extra_dirs:
             (destination / rel).mkdir()
         if config_yaml is not None:
@@ -362,20 +378,23 @@ def problem_ships_config(name: str) -> bool:
 
 
 def build_reference_bundle(spec: BenchmarkSpec, bundle_root: Path) -> ReferencePin:
-    """Stage ``spec``'s verifier (and fixtures) into ``bundle_root`` and pin it.
-
-    The bundle holds only the verifier and its fixtures, never a seed program,
-    so a seed candidate cannot hold bundle bytes.
-    """
+    """Stage and pin the verifier, any public helper, and held-out fixtures."""
     source = problem_source(spec.problem)
+    validator = source / "validate.py"
     bundle_root.mkdir(parents=True, exist_ok=False)
-    shutil.copyfile(source / "validate.py", bundle_root / REFERENCE_VERIFIER_NAME)
+    shutil.copyfile(validator, bundle_root / REFERENCE_VERIFIER_NAME)
+    helper = bundled_public_verifier_source(validator)
+    if helper is not None:
+        shutil.copyfile(helper, bundle_root / helper.name)
     for rel in spec.fixture_dirs:
         shutil.copytree(
             source / rel, bundle_root / rel,
             ignore=shutil.ignore_patterns(*_SCAFFOLD_IGNORE),
         )
-    return pin_reference_bundle(bundle_root, REFERENCE_VERIFIER_NAME)
+    return pin_reference_bundle(
+        bundle_root, REFERENCE_VERIFIER_NAME,
+        public_verifier_files=() if helper is None else (helper.name,),
+    )
 
 
 def seed_workspace(spec: BenchmarkSpec) -> CandidateWorkspace:

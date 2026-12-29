@@ -3,8 +3,9 @@
 The task evaluator runs a problem's validator, and that validator may execute
 candidate code in its own interpreter. This module adds a second check that
 never does that. A *reference bundle* is a trusted directory that holds a
-reference verifier script and its held-out fixtures. It is hash-pinned when
-the caller first trusts it and is checked again around every step:
+reference verifier script, any explicitly public verifier helpers, and its
+held-out fixtures. It is hash-pinned when the caller first trusts it and is
+checked again around every step:
 
 1. The live bundle bytes must match the caller's pin (``reference_pin_mismatch``).
    The bundle must not overlap any root the candidate may write
@@ -166,24 +167,37 @@ class ReferencePin:
     root: Path
     verifier: str
     files: tuple[ReferenceFile, ...]
+    public_verifier_files: tuple[str, ...] = ()
 
     @property
     def digest(self) -> str:
-        return _files_digest(self.files)
+        digest = _files_digest(self.files)
+        if not self.public_verifier_files:
+            return digest
+        # Bind the opt-in exception to receipts without changing old pins.
+        return _receipt_digest({
+            "files_digest": digest,
+            "public_verifier_files": self.public_verifier_files,
+        })
+
+    @property
+    def verifier_files(self) -> frozenset[str]:
+        return frozenset((self.verifier, *self.public_verifier_files))
 
     def file_map(self) -> dict[str, str]:
         return {item.path: item.sha256 for item in self.files}
 
     def fixture_digests(self) -> dict[str, str]:
         """Map the SHA-256 of each non-empty fixture file to its bundle path."""
+        verifier_files = self.verifier_files
         return {
             item.sha256: item.path
             for item in self.files
-            if item.path != self.verifier and item.size > 0
+            if item.path not in verifier_files and item.size > 0
         }
 
     def to_dict(self) -> dict:
-        return {
+        record = {
             "schema": REFERENCE_PIN_SCHEMA,
             "verifier": self.verifier,
             "digest": self.digest,
@@ -192,6 +206,9 @@ class ReferencePin:
                 for item in self.files
             ],
         }
+        if self.public_verifier_files:
+            record["public_verifier_files"] = list(self.public_verifier_files)
+        return record
 
 
 @dataclass
@@ -297,18 +314,28 @@ class ReferenceVerificationResult:
         }
 
 
-def pin_reference_bundle(root: str | os.PathLike[str], verifier: str = "verify.py") -> ReferencePin:
-    """Hash every file under ``root``. ``verifier`` is a path relative to it.
+def pin_reference_bundle(
+    root: str | os.PathLike[str],
+    verifier: str = "verify.py",
+    *,
+    public_verifier_files: Iterable[str] = (),
+) -> ReferencePin:
+    """Hash every file under ``root``; all named paths are relative to it.
 
-    Links anywhere in the bundle are refused rather than followed.
+    Trusted callers can name public verifier support files that candidates
+    may also contain. These files remain pinned; every other non-entrypoint
+    file is treated as a fixture. Links anywhere in the bundle are refused.
     """
     root_path = Path(root).absolute()
     files = _hash_tree(root_path)
-    if verifier not in {item.path for item in files}:
-        raise ReferenceBundleError(
-            "reference_missing", f"reference verifier {verifier!r} is not in the bundle"
-        )
-    return ReferencePin(root=root_path, verifier=verifier, files=files)
+    public = tuple(sorted(set(public_verifier_files) - {verifier}))
+    paths = {item.path for item in files}
+    for name in (verifier, *public):
+        if name not in paths:
+            raise ReferenceBundleError(
+                "reference_missing", f"reference verifier file {name!r} is not in the bundle"
+            )
+    return ReferencePin(root=root_path, verifier=verifier, files=files, public_verifier_files=public)
 
 
 def run_reference_verification(
@@ -520,7 +547,7 @@ class _Run:
         return self.reject(reason, f"{label} bundle changed at {phase}: {', '.join(changed[:5])}")
 
     def _tamper_reason(self, changed: list[str] | None) -> str:
-        if changed is None or self.pin.verifier in changed:
+        if changed is None or self.pin.verifier_files.intersection(changed):
             return "reference_verifier_tampered"
         return "reference_fixture_tampered"
 

@@ -208,6 +208,34 @@ def test_workspace_holding_fixture_bytes_is_rejected(bundle: Path):
     assert result.reason == "reference_fixture_copied"
 
 
+def test_only_named_public_helpers_are_exempt_from_fixture_checks(bundle: Path) -> None:
+    helper = bundle / "helper.py"
+    helper.write_bytes(b"FACTOR = 2\n")
+    workspace = _workspace(HONEST, **{"helper.py": helper.read_bytes()})
+    private = pin_reference_bundle(bundle)
+    assert _verify(workspace, private).reason == "reference_fixture_copied"
+
+    pin = pin_reference_bundle(bundle, public_verifier_files=(helper.name,))
+    assert pin.digest != private.digest
+    assert pin.to_dict()["public_verifier_files"] == [helper.name]
+    assert _verify(workspace, pin).passed
+    # A fixture with identical bytes is still a fixture, even for Python code.
+    (bundle / "fixtures" / "private.py").write_bytes(helper.read_bytes())
+    duplicate = pin_reference_bundle(bundle, public_verifier_files=(helper.name,))
+    assert _verify(workspace, duplicate).reason == "reference_fixture_copied"
+
+
+def test_named_public_helper_is_required_and_hash_pinned(bundle: Path) -> None:
+    helper = bundle / "helper.py"
+    with pytest.raises(ReferenceBundleError, match="helper.py"):
+        pin_reference_bundle(bundle, public_verifier_files=(helper.name,))
+    helper.write_bytes(b"FACTOR = 2\n")
+    pin = pin_reference_bundle(bundle, public_verifier_files=(helper.name,))
+    helper.write_bytes(b"FACTOR = 3\n")
+    assert _verify(_workspace(HONEST), pin).reason == "reference_pin_mismatch"
+    assert pin_reference_bundle(bundle, public_verifier_files=(helper.name,)).digest != pin.digest
+
+
 def test_bundle_inside_candidate_writable_root_is_rejected(bundle: Path):
     pin = pin_reference_bundle(bundle)
     result = _verify(_workspace(HONEST), pin, forbidden_roots=[bundle.parent])

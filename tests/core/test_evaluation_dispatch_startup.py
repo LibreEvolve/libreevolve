@@ -116,7 +116,8 @@ def test_dispatcher_normal_lifecycle_accounts_for_collected_work():
     assert validate_dispatch_ledger(ledger)["ok"]
 
 
-def test_interrupted_entry_closes_started_workers(monkeypatch):
+@pytest.mark.parametrize("thread_limit", [False, True], ids=["normal", "no-spare-thread"])
+def test_interrupted_entry_closes_started_workers(monkeypatch, thread_limit):
     dispatcher = ControllerEvaluationDispatcher(_evaluate, worker_count=2, queue_capacity=2)
     initial_ledger = dispatcher.ledger()
     controller = dispatcher._controller
@@ -127,8 +128,14 @@ def test_interrupted_entry_closes_started_workers(monkeypatch):
     failure = KeyboardInterrupt("interrupted while entering")
     interrupted = False
 
+    def refuse_start(thread):
+        raise RuntimeError("can't start new thread")
+
     async def delayed_enter(self):
         result = await original_enter(self)
+        if thread_limit:
+            # The evaluator workers consumed the last available threads.
+            monkeypatch.setattr(threading.Thread, "start", refuse_start)
         workers_started.set()
         # Keep entry in progress after workers start, as an async entry may do.
         await asyncio.sleep(0.1)

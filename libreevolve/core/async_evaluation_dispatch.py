@@ -365,7 +365,13 @@ class ControllerEvaluationDispatcher:
             if self._entry_task is not None:
                 with suppress(BaseException):
                     await self._entry_task
-            await self._controller.aclose(cancel_pending=True)
+            try:
+                await self._controller.aclose(cancel_pending=True)
+            except BaseException:
+                # aclose marks the controller closed before starting its executor
+                # thread. No jobs were submitted, so we can join workers inline
+                # even if there is no capacity to start another thread.
+                self._controller._coordinator.close(cancel_pending=True)
 
         try:
             self._loop = asyncio.new_event_loop()

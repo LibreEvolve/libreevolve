@@ -8,8 +8,9 @@ def test_math_benchmark_roadmap_keeps_standalone_utilities():
     assert "<<<<<<<" not in section
     assert "exact rational 2D star-discrepancy utility supports up to 64 points" in section
     assert "a runnable low-discrepancy example is not yet bundled" in section
-    assert "standalone cache-policy simulator supports set-associative traces" in section
-    assert "A runnable cache benchmark is still planned" in section
+    assert "standalone cache-policy simulator scores trusted policies against LRU" in section
+    assert "separate synthetic development and holdout splits" in section
+    assert "A registered cache benchmark and hardware timing remain unimplemented" in section
     assert "standalone binary codebook verifier checks exact Hamming distances" in section
     assert "optional constant weight; it is not a runnable benchmark example" in section
     assert "standalone integer van der Waerden coloring verifier" in section

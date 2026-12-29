@@ -77,7 +77,10 @@ def evaluate(code: str, workspace: str, stage: dict) -> dict[str, float | bool]:
         return {"score": 0.0, "is_valid": False}
     selected = toolchain.get("selected")
     if (
-        execution.get("status") != "completed"
+        execution.get("schema") != "libreevolve.candidate_runner_execution.v1"
+        or build.get("schema") != "libreevolve.candidate_runner_process.v1"
+        or runner.get("schema") != "libreevolve.candidate_runner_process.v1"
+        or execution.get("status") != "completed"
         or execution.get("failure_reason") is not None
         or execution.get("language_runner") != "rust"
         or execution.get("build_system") != "rustc_compiler"

@@ -98,6 +98,22 @@ def test_compiled_example_config_pipeline_scores_injected_success_and_rejects_bu
         "is_valid": True,
     }
 
+    for section in ("execution", "build", "runner"):
+        original = record if section == "execution" else record[section]
+        wrong_version = original["schema"].removesuffix(".v1") + ".v2"
+        wrong_kind = record["runner"]["schema"] if section == "execution" else record["schema"]
+        for schema in (None, wrong_version, wrong_kind):
+            malformed = copy.deepcopy(record)
+            target = malformed if section == "execution" else malformed[section]
+            if schema is None:
+                del target["schema"]
+            else:
+                target["schema"] = schema
+            assert validator.evaluate("", "", {"candidate_runner": malformed}) == {
+                "score": 0.0,
+                "is_valid": False,
+            }, (section, schema)
+
     def failing_process(argv, cwd, timeout_sec, env):
         if argv[-1] == "--version":
             return ProcessOutcome(0, "local fake compiler 1\n", "")

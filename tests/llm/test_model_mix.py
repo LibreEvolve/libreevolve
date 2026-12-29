@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 import pytest
 
 from libreevolve.llm import model_mix
@@ -166,3 +168,68 @@ def test_zero_reward_is_counted_and_missing_reward_is_skipped(status):
     lane = compare_schedules([schedule], fixtures)["strong"]["lanes"][STRONG_LANE]
     assert lane["rewarded_calls"] == 1
     assert lane["mean_reward"] == lane["admissions"] == lane["breakthroughs"] == 0
+
+
+def test_summarize_schedules_aggregates_whole_mix_without_averaging_rates():
+    budget = Budget((11, 12, 13, 14), {"steps": 10})
+    schedule = Schedule(
+        "three-fast-one-strong", budget, {FAST_LANE: 0.75, STRONG_LANE: 0.25}
+    )
+    fixtures = {
+        11: {FAST_LANE: {"status": "ok", "latency_sec": 1, "reward": 1,
+                         "usage": {"total_tokens": 10}}},
+        12: {FAST_LANE: {"status": "ok", "latency_sec": 1, "reward": 0,
+                         "usage": {"total_tokens": 20}}},
+        13: {STRONG_LANE: {"status": "ok", "latency_sec": 5, "reward": 0.5}},
+        14: {FAST_LANE: {"status": "error", "latency_sec": 1, "reward": 0,
+                         "usage": {"total_tokens": 30}}},
+    }
+    original = deepcopy(fixtures)
+
+    reports = compare_schedules([schedule], fixtures)
+    totals = model_mix._summarize_schedules(reports)[schedule.name]
+
+    assert totals["calls"] == 4
+    assert totals["successes"] == 3
+    assert totals["failures"] == 1
+    assert totals["rewarded_calls"] == 4
+    assert totals["mean_reward"] == 0.375
+    assert totals["wall_clock_seconds"] == 8
+    assert totals["throughput_successes_per_second"] == 0.375
+    assert totals["total_tokens"] is None
+    assert fixtures == original
+
+
+def test_summarize_schedules_distinguishes_missing_and_zero_rewards_and_ignores_idle_lane():
+    budget = Budget((1, 2), {"steps": 1})
+    schedule = Schedule("fast-only", budget, {FAST_LANE: 1, STRONG_LANE: 0})
+    fixtures = {
+        1: {FAST_LANE: {"status": "ok", "latency_sec": 2, "reward": 0,
+                        "usage": {"total_tokens": 0}}},
+        2: {FAST_LANE: {"status": "ok", "latency_sec": 0,
+                        "usage": {"total_tokens": 7}}},
+    }
+
+    totals = model_mix._summarize_schedules(
+        compare_schedules([schedule], fixtures)
+    )[schedule.name]
+
+    assert totals["calls"] == 2 and totals["successes"] == 2 and totals["failures"] == 0
+    assert totals["rewarded_calls"] == 1
+    assert totals["mean_reward"] == 0
+    assert totals["wall_clock_seconds"] == 2
+    assert totals["throughput_successes_per_second"] == 1
+    assert totals["total_tokens"] == 7
+
+
+def test_summarize_schedules_leaves_zero_second_throughput_unknown():
+    budget = Budget((1,), {"steps": 1})
+    schedule = Schedule("instant", budget, {FAST_LANE: 1, STRONG_LANE: 0})
+    fixtures = {1: {FAST_LANE: {"status": "ok", "latency_sec": 0}}}
+
+    totals = model_mix._summarize_schedules(
+        compare_schedules([schedule], fixtures)
+    )[schedule.name]
+
+    assert totals["wall_clock_seconds"] == 0
+    assert totals["throughput_successes_per_second"] is None

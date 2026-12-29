@@ -74,6 +74,71 @@ def test_cutoff_and_maximum_size():
         verify_regular_graph(prism(33), 3, witness=[])
 
 
+class _LengthReportingList(list):
+    def __init__(self, items, reported_length):
+        super().__init__(items)
+        self.reported_length = reported_length
+
+    def __len__(self):
+        return self.reported_length
+
+
+class _SinglePassRow(list):
+    iterated = False
+
+    def __iter__(self):
+        assert not self.iterated, "neighbor validation and graph construction must share a row"
+        self.iterated = True
+        return super().__iter__()
+
+
+_K4 = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
+
+
+@pytest.mark.parametrize(
+    "graph, error",
+    [
+        pytest.param([list(row) for row in _K4], None, id="plain-lists"),
+        pytest.param(_K4, None, id="plain-tuples"),
+        pytest.param(_LengthReportingList(_K4, 5), None, id="outer-length"),
+        pytest.param(
+            _LengthReportingList(_K4, EXACT_SIZE_CUTOFF + 1),
+            None,
+            id="outer-length-above-exact-cutoff",
+        ),
+        pytest.param(
+            [_LengthReportingList(_K4[0], 2), *_K4[1:]], None, id="row-length"
+        ),
+        pytest.param([_SinglePassRow(_K4[0]), *_K4[1:]], None, id="one-pass-row"),
+        pytest.param(
+            _LengthReportingList(_K4[:-1], 4),
+            "neighbor out of range at vertex 0",
+            id="missing-row",
+        ),
+        pytest.param(
+            [_LengthReportingList(_K4[0][:-1], 3), *_K4[1:]],
+            "degree mismatch at vertex 0",
+            id="missing-neighbor",
+        ),
+        pytest.param(
+            _LengthReportingList(prism(33), 1),
+            "graph must contain 1 to 64 vertices",
+            id="too-many-rows",
+        ),
+    ],
+)
+def test_graph_size_and_degree_use_verified_rows(graph, error):
+    if error is not None:
+        with pytest.raises(ValueError, match=f"^{error}$"):
+            verify_regular_graph(graph, 3)
+        return
+
+    result = verify_regular_graph(graph, 3)
+    assert result.kind == "exact"
+    assert result.fraction == Fraction(1, 4)
+    assert result.girth == 3
+
+
 @pytest.mark.parametrize("graph, degree, girth", [
     ([], 3, 3), (prism(4), True, 3), (prism(4), 5, 3),
     (prism(4), 3, True), (prism(4), 3, 2), ("bad", 3, 3),

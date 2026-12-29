@@ -10,6 +10,7 @@ Malformed graphs and witnesses raise ValueError with deterministic diagnostics.
 from collections import deque
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import islice
 
 EXACT_SIZE_CUTOFF = 24
 MAX_VERTICES = 64
@@ -81,15 +82,22 @@ def verify_regular_graph(
         raise ValueError("degree must be 3 or 4")
     if type(min_girth) is not int or min_girth < 3:
         raise ValueError("min_girth must be an integer of at least 3")
-    if not isinstance(adjacency, (list, tuple)) or not 1 <= len(adjacency) <= MAX_VERTICES:
+    if not isinstance(adjacency, (list, tuple)):
         raise ValueError("graph must contain 1 to 64 vertices")
-    n = len(adjacency)
+    # Read one extra item to detect oversized inputs with a bounded snapshot.
+    row_inventory = list(islice(adjacency, MAX_VERTICES + 1))
+    n = len(row_inventory)
+    if not 1 <= n <= MAX_VERTICES:
+        raise ValueError("graph must contain 1 to 64 vertices")
     rows = []
-    for vertex, row in enumerate(adjacency):
-        if not isinstance(row, (list, tuple)) or len(row) != degree:
+    for vertex, row in enumerate(row_inventory):
+        if not isinstance(row, (list, tuple)):
+            raise ValueError(f"degree mismatch at vertex {vertex}")
+        neighbors = tuple(islice(row, degree + 1))
+        if len(neighbors) != degree:
             raise ValueError(f"degree mismatch at vertex {vertex}")
         seen = set()
-        for neighbor in row:
+        for neighbor in neighbors:
             if type(neighbor) is not int or not 0 <= neighbor < n:
                 raise ValueError(f"neighbor out of range at vertex {vertex}")
             if neighbor == vertex:
@@ -97,7 +105,7 @@ def verify_regular_graph(
             if neighbor in seen:
                 raise ValueError(f"repeated edge at vertex {vertex}")
             seen.add(neighbor)
-        rows.append(tuple(sorted(row)))
+        rows.append(tuple(sorted(neighbors)))
     for vertex, row in enumerate(rows):
         for neighbor in row:
             if vertex not in rows[neighbor]:

@@ -51,7 +51,14 @@ def test_roadmap_distinguishes_local_scheduler_from_distributed_workers():
     core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
     available, planned = core.split("- Planned:", 1)
     assert "`FairScheduler`" in available
-    assert "distributed evaluation workers" in " ".join(planned.split())
+    assert "`core/cascade_worker.py`" in available
+    assert "`ProcessWorkerPool`" in available
+    assert "offline spawn tests" in " ".join(available.lower().split())
+    planned = " ".join(planned.split())
+    assert "distributed evaluation workers" in planned
+    assert "route cascade jobs" in planned
+    assert "release results in submission order" in planned
+    assert "`RunBudget`" in planned
 
 
 def test_roadmap_keeps_scheduler_throughput_and_evaluation_patience_available():

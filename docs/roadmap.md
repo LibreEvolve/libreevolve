@@ -257,6 +257,16 @@ offline tests and the "Available today" lists are updated.
   snapshots); it is not yet wired into the prompt or loop (#366).
   `core/context_pruner.py` provides standalone optional-context selection with
   redundancy and stale-detail checks; it is not wired into prompt rendering.
+- Available today (#459): workers sharing one `PromptDatabase` read detached
+  snapshots via `select()` and `all()` without taking the writer lock.
+  `record_result(id, reward)` serializes the use count and normalized reward
+  update, appends a score to `prompt_history.jsonl`, then publishes the snapshot.
+  [Offline tests](../tests/core/test_async_prompt_database.py) check eight workers
+  applying 320 fixed ID/reward pairs in forward and reverse waves. Both schedules
+  give the same per-ID counts and sums for these exact binary fractions, and
+  each history replays to its own final state. Adaptive choices can depend on
+  timing, and floating-point rounding can depend on update order. Separate
+  instances writing the same file are not coordinated.
 - Available today (offline fixtures only): `tools/harness_ladder.py` compares
   H0–H3 scripted callbacks with matched task, repository, seed and call
   budget, isolated progressive context, five outcomes and intervention

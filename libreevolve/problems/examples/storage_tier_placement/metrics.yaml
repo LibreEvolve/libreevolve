@@ -1,0 +1,13 @@
+metrics:
+  - name: negative_cost
+    direction: maximize
+    primary: true
+    bounds: [-16.5, 0.0]
+  - name: tail_latency_us
+    direction: minimize
+    primary: false
+    bounds: [0.0, 14.0]
+  - name: write_amplification
+    direction: minimize
+    primary: false
+    bounds: [0.0, 2.5]

@@ -1,10 +1,19 @@
+from collections.abc import Callable
 from dataclasses import FrozenInstanceError
+import json
+from pathlib import Path
+import shutil
+import sys
+from types import ModuleType
 
 import pytest
 
+from libreevolve.core.evaluator import CascadeEvaluator, preflight_evaluator_contracts
 from libreevolve.problems.benchmarks.storage_tier import (
     ObjectFeatures, TierSpec, TraceEntry, simulate,
 )
+from libreevolve.problems.examples.storage_tier_placement import validate
+from libreevolve.problems.loader import load_problem
 
 
 TIERS = (
@@ -132,3 +141,149 @@ def test_numeric_accounting_overflow_is_rejected():
     tiers = (TierSpec("a", 4, 1, 1e308), *TIERS[1:])
     with pytest.raises(ValueError, match="numeric range"):
         simulate((TraceEntry(0, obj()),), tiers, lambda *_: 0)
+
+
+EXAMPLE = Path(validate.__file__).parent
+SEED = (EXAMPLE / "initial_programs/seed.py").read_text(encoding="utf-8")
+AWARE = """
+def select_tier(obj, free, specs):
+    if obj.read_freq + obj.write_freq < 10:
+        order = (2, 1, 0)
+    elif obj.write_freq > obj.read_freq:
+        order = (1, 0, 2)
+    else:
+        order = (0, 1, 2)
+    return next(i for i in order if free[i] >= obj.size_bytes)
+"""
+
+
+def test_seed_averages_per_trace_costs_not_pooled_operations() -> None:
+    # First-fit p95 lands on HDD, SSD, HDD respectively. Each ratio uses
+    # only the bytes written in its own trace, regardless of trace volume.
+    tail = (14 + 5 + 14) / 3
+    amplification = (
+        (736 * 1.25 + 24) / 760
+        + (2520 * 2.5 + 12 * 1.25) / 2532
+        + (54 * 2.5 + 360) / 414
+    ) / 3
+    result = validate.evaluate(SEED)
+    assert result["tail_latency_us"] == pytest.approx(tail)
+    assert result["write_amplification"] == pytest.approx(amplification)
+    assert result["negative_cost"] == pytest.approx(-tail - amplification)
+
+
+@pytest.mark.parametrize("evaluate", [validate.evaluate, validate.evaluate_holdout])
+def test_typed_dataclass_policy_matches_seed(
+    evaluate: Callable[[str], validate.Metrics], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delitem(sys.modules, "_candidate", raising=False)
+    code = SEED.replace("def select_tier(", """from dataclasses import dataclass
+
+@dataclass
+class State:
+    count: int = 0
+
+
+def select_tier(""")
+    baseline = evaluate(SEED)
+    assert baseline["is_valid"]
+    assert evaluate(code) == baseline
+    assert "_candidate" not in sys.modules
+
+
+def test_candidate_module_is_fresh_and_restored_even_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    previous = ModuleType("_candidate")
+    monkeypatch.setitem(sys.modules, "_candidate", previous)
+    code = """
+import sys
+assert 'seen' not in globals()
+seen = True
+
+def select_tier(*args):
+    assert sys.modules[__name__].__dict__ is globals()
+    return 2
+"""
+    assert validate.evaluate(code)["is_valid"]
+    assert sys.modules["_candidate"] is previous
+    assert not validate.evaluate("def select_tier(*args): raise SystemExit()")["is_valid"]
+    assert sys.modules["_candidate"] is previous
+
+
+@pytest.mark.parametrize("evaluate", [validate.evaluate, validate.evaluate_holdout])
+def test_write_and_frequency_aware_policy_beats_first_fit(
+    evaluate: Callable[[str], validate.Metrics],
+) -> None:
+    baseline = evaluate(SEED)
+    aware = evaluate(AWARE)
+    assert baseline["is_valid"] and aware["is_valid"]
+    assert evaluate(SEED) == baseline
+    assert evaluate(AWARE) == aware
+    assert aware["negative_cost"] > baseline["negative_cost"]
+    assert aware["tail_latency_us"] < baseline["tail_latency_us"]
+    assert aware["write_amplification"] < baseline["write_amplification"]
+    for metrics in (baseline, aware):
+        assert metrics["negative_cost"] == pytest.approx(
+            -metrics["tail_latency_us"] - metrics["write_amplification"]
+        )
+
+
+@pytest.mark.parametrize("evaluate", [validate.evaluate, validate.evaluate_holdout])
+@pytest.mark.parametrize("code", [
+    "select_tier = None",
+    "def select_tier(*args): return True",
+    "def select_tier(*args): return -1",
+    "def select_tier(*args): return 3",
+    "def select_tier(*args): return 0",  # first placement fits, later overflow
+    "def select_tier(*args): raise RuntimeError()",
+    "def select_tier(*args): raise SystemExit()",
+])
+def test_failed_policy_has_no_partial_credit(
+    evaluate: Callable[[str], validate.Metrics], code: str,
+) -> None:
+    assert evaluate(code) == {
+        "negative_cost": -16.5, "tail_latency_us": 14.0,
+        "write_amplification": 2.5, "is_valid": False,
+    }
+
+
+def test_bursts_shift_capacity_pressure_and_do_not_call_training(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    all_hdd = "def select_tier(*args): return 2"
+    assert validate.evaluate(all_hdd) == {
+        "negative_cost": -15.0, "tail_latency_us": 14.0,
+        "write_amplification": 1.0, "is_valid": True,
+    }
+    bursts = json.loads((EXAMPLE / "held_out/bursts.json").read_text(encoding="utf-8"))
+    assert all(len({row[0] for row in trace}) < len(trace) for trace in bursts)
+    assert all(len({e.tick for e in trace}) == len(trace) for trace in validate.training_cases())
+    monkeypatch.setattr(validate, "training_cases", lambda: pytest.fail("training requested"))
+    assert validate.evaluate_holdout(all_hdd)["is_valid"] is False
+    assert validate.evaluate_holdout(SEED)["is_valid"] is True
+
+
+def test_copied_problem_scores_training_only_in_subprocess(tmp_path: Path) -> None:
+    root = shutil.copytree(EXAMPLE, tmp_path / EXAMPLE.name, ignore=shutil.ignore_patterns("__pycache__"))
+    # Any accidental read for scoring would encounter invalid JSON.
+    sentinel = "report-only evidence must not reach candidate inputs or results"
+    (root / "held_out/bursts.json").write_text(sentinel, encoding="utf-8")
+    problem = load_problem(root)
+    assert problem.primary_metric == "negative_cost"
+    assert problem.held_out is not None
+    assert problem.initial_programs == [SEED]
+    assert sentinel not in problem.task_description
+    assert sentinel not in str(problem.context_files)
+    assert sentinel not in str(problem.initial_workspaces)
+    preflight_evaluator_contracts(problem)
+    evaluator = CascadeEvaluator(problem)
+    seed = evaluator.evaluate(problem.initial_programs[0], None)
+    assert seed.is_valid, (seed.error, seed.stderr)
+    assert seed.metrics == validate.evaluate(SEED)
+    assert sentinel not in str(seed.metrics)
+    assert seed.fitness == pytest.approx((16.5 + seed.metrics["negative_cost"]) / 16.5)
+    assert evaluator.evaluate(AWARE, None).fitness > seed.fitness >= 0
+    invalid = evaluator.evaluate("def select_tier(*args): return 0", None)
+    assert not invalid.is_valid and invalid.error == "domain_invalid"
+    assert invalid.fitness < 0

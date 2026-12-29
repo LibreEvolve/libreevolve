@@ -297,6 +297,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit hardening reports and certification artifacts.",
     ),
     _scope(
+        "storage_tier_placement",
+        "toy",
+        "synthetic_storage_placement_control",
+        "Small synthetic traces model p95 latency and write amplification, not device performance.",
+        "Validate against representative workloads and independent device measurements.",
+        "Report repeated-seed comparisons with equal budgets and separate held-out scoring.",
+    ),
+    _scope(
         "workspace_math",
         "smoke",
         "workspace_packaging_fixture",

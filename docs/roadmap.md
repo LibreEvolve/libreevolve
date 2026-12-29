@@ -42,6 +42,7 @@ on `main`.
   accepts alone or in an ensemble and which are tested offline only, with fake
   SDKs.
   Bundled example tasks: `bin_packing`, `scheduling_vector_bp`, `circle_packing`,
+  `storage_tier_placement` (synthetic NVMe/SSD/HDD placement),
   `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`),
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
@@ -429,8 +430,10 @@ offline tests and the "Available today" lists are updated.
   exact integer verification, partial scoring, and a separate held-out evaluator.
   A bounded standalone Hadamard verifier checks integer signs, exact
   orthogonality, off-diagonal penalty, and the skew condition.
-  An offline three-tier storage simulator scores caller-supplied synthetic traces;
-  it is not a registered example or a measurement of real devices.
+  An offline three-tier storage simulator scores caller-supplied synthetic traces.
+  The bundled `storage_tier_placement` example uses it to score p95 latency and
+  write amplification with separate post-search burst traces. This is not a
+  measurement of real devices.
   Exact graph crossing utilities count adjacent-layer inversions and proper
   straight-line segment intersections for a given drawing; these distinct
   models do not establish graph crossing-number optima. They do not include a

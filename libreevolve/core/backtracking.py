@@ -38,6 +38,8 @@ none of the frozen #546 record formats change.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
+import hashlib
+import json
 import math
 from typing import Any, Mapping
 
@@ -712,6 +714,142 @@ class MomentumBacktracker:
         return backtracker
 
 
+# ------------------------------------------------------------ evolve() glue
+
+MOMENTUM_BACKTRACKING_RUNTIME_SCHEMA = "libreevolve.momentum_backtracking_runtime.v1"
+MOMENTUM_BACKTRACKING_PARENT_STRATEGY = "momentum_backtrack"
+
+
+def momentum_backtracking_run_fingerprint(
+    base_fingerprint: str, policy: MomentumBacktrackingPolicy | None
+) -> str:
+    """Fold an enabled policy into a resume fingerprint; disabled is unchanged.
+
+    A run resumed under a different enabled policy (or with the policy turned
+    on or off) then fails the resume fingerprint check.
+    """
+
+    if policy is None or not policy.enabled:
+        return base_fingerprint
+    payload = json.dumps(
+        {
+            "schema": MOMENTUM_BACKTRACKING_POLICY_SCHEMA,
+            "base_run_fingerprint": base_fingerprint,
+            "policy": policy.to_record(),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class EvolveMomentumBacktracking:
+    """Binds a :class:`MomentumBacktracker` to ``evolve()``'s serial loop.
+
+    ``evolve()`` calls :meth:`observe_admission` once per evaluated attempt
+    (seeds at step ``-1``, then generated candidates at their proposal step),
+    right after archive admission, and :meth:`directive` once per proposal
+    before its parent is chosen. A resume replays both in journal order, which
+    rebuilds the identical state without a new checkpoint field.
+    """
+
+    def __init__(self, policy: MomentumBacktrackingPolicy) -> None:
+        if not isinstance(policy, MomentumBacktrackingPolicy) or not policy.enabled:
+            raise MomentumBacktrackingError("evolve() binds only an enabled policy")
+        self.backtracker = MomentumBacktracker(policy)
+        self._parents: dict[str, Any] = {}
+        self.parent_overrides = 0
+        self.parent_override_fallbacks = 0
+        self.exploration_overrides = 0
+
+    def observe_admission(
+        self,
+        step: int,
+        program: Any,
+        admission: object,
+        *,
+        status: object,
+        threshold: float,
+    ) -> dict | None:
+        """Feed one evaluated attempt; ``status`` is ``db.candidate_status()``."""
+
+        event = admission if isinstance(admission, Mapping) else {}
+        if status is not None:
+            valid = bool(getattr(status, "valid"))
+            eligible = bool(getattr(status, "sampling_eligible"))
+        else:
+            eligible = event.get("admitted") is True
+            valid = eligible
+        score = program.fitness
+        finite = (
+            not isinstance(score, bool)
+            and isinstance(score, (int, float))
+            and math.isfinite(score)
+        )
+        valid = valid and finite and score >= threshold
+        eligible = eligible and valid
+        if eligible:
+            self._parents[program.id] = program
+        return self.backtracker.observe(
+            step=step,
+            program_id=program.id,
+            score=float(score) if finite else None,
+            valid=valid,
+            sampling_eligible=eligible,
+            island_id=event.get("island_id"),
+            parent_id=program.parent_id,
+        )
+
+    def directive(self, step: int) -> ParentDirective | None:
+        return self.backtracker.next_directive(step)
+
+    def override_parent(self, directive: ParentDirective | None) -> Any | None:
+        """The earlier elite a ``restore_elite_pool`` directive names, if known."""
+
+        if directive is None or directive.program_id is None:
+            return None
+        parent = self._parents.get(directive.program_id)
+        if parent is None:
+            self.parent_override_fallbacks += 1
+            return None
+        self.parent_overrides += 1
+        return parent
+
+    def explore_ratio(self, directive: ParentDirective | None, base: float) -> float:
+        if directive is None or directive.exploration_ratio is None:
+            return base
+        self.exploration_overrides += 1
+        return max(float(base), directive.exploration_ratio)
+
+    @staticmethod
+    def parent_selection_metadata(directive: ParentDirective, sampled_strategy: str) -> dict:
+        return {
+            "strategy": MOMENTUM_BACKTRACKING_PARENT_STRATEGY,
+            "sampled_strategy": sampled_strategy,
+            "momentum_backtracking": {
+                "backtrack_index": directive.backtrack_index,
+                "scope_key": directive.scope_key,
+                "action": directive.action,
+                "program_id": directive.program_id,
+            },
+        }
+
+    def runtime_record(self) -> dict:
+        """The optional ``runtime.momentum_backtracking`` manifest block."""
+
+        snapshot = self.backtracker.snapshot()
+        return {
+            "schema": MOMENTUM_BACKTRACKING_RUNTIME_SCHEMA,
+            "policy": snapshot["policy"],
+            "backtracks_started": snapshot["backtracks_started"],
+            "parent_overrides": self.parent_overrides,
+            "parent_override_fallbacks": self.parent_override_fallbacks,
+            "exploration_overrides": self.exploration_overrides,
+            "state": snapshot,
+        }
+
+
 __all__ = [
     "ACTION_RAISE_EXPLORATION",
     "ACTION_RESTORE_ELITE_POOL",
@@ -731,10 +869,14 @@ __all__ = [
     "REASON_STAGNATION_DETECTED",
     "SCOPE_GLOBAL",
     "SCOPE_ISLAND",
+    "MOMENTUM_BACKTRACKING_PARENT_STRATEGY",
+    "MOMENTUM_BACKTRACKING_RUNTIME_SCHEMA",
     "EliteEntry",
+    "EvolveMomentumBacktracking",
     "MomentumBacktracker",
     "MomentumBacktrackingError",
     "MomentumBacktrackingPolicy",
     "ParentDirective",
     "ScopeMomentum",
+    "momentum_backtracking_run_fingerprint",
 ]

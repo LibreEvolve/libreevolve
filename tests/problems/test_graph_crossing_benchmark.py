@@ -21,8 +21,9 @@ def test_roadmap_preserves_standalone_benchmark_descriptions():
     assert 'it is not a registered example or a measurement of real devices' in text
     assert "exact rational 2D star-discrepancy utility supports up to 64 points" in text
     assert "a runnable low-discrepancy example is not yet bundled" in text
-    assert 'standalone cache-policy simulator supports set-associative traces' in text
-    assert 'reference LRU policy. A runnable cache benchmark is still planned' in text
+    assert 'standalone cache-policy simulator scores trusted policies against LRU' in text
+    assert 'separate synthetic development and holdout splits' in text
+    assert 'A registered cache benchmark and hardware timing remain unimplemented' in text
     assert 'standalone binary codebook verifier checks exact Hamming distances' in text
     assert 'optional constant weight; it is not a runnable benchmark example' in text
     assert 'standalone integer van der Waerden coloring verifier' in text

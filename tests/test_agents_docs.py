@@ -387,7 +387,7 @@ def test_roadmap_keeps_standalone_benchmarks():
 
     text = " ".join(available.split())
     assert "cache-policy simulator" in text and "LRU" in text
-    assert "runnable cache benchmark is still planned" in text
+    assert "registered cache benchmark and hardware timing remain unimplemented" in text
     assert "van der Waerden coloring verifier" in text
     assert "binary codebook verifier" in text
 
@@ -575,7 +575,7 @@ def test_math_roadmap_retains_standalone_verifiers():
     assert "exact rational 2d star-discrepancy utility supports up to 64 points" in text
     assert "a runnable low-discrepancy example is not yet bundled" in text
     assert "standalone cache-policy simulator" in text
-    assert "a runnable cache benchmark is still planned" in text
+    assert "a registered cache benchmark and hardware timing remain unimplemented" in text
 
 
 def test_roadmap_lists_offline_benchmark_tools_separately():

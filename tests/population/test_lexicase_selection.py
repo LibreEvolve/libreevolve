@@ -36,6 +36,24 @@ def test_fixed_and_adaptive_epsilon():
     assert select_lexicase_parent(pool, ["x"], random.Random(1)).id == "b"
 
 
+@pytest.mark.parametrize("scale", [1, 16])
+def test_adaptive_epsilon_scales_with_survivors_mad(scale, monkeypatch):
+    pool = [
+        program("a", {"x": 1, "y": 10 * scale}),
+        program("b", {"x": 1, "y": 9 * scale}, score=1),
+        program("c", {"x": 1, "y": 8 * scale}, score=2),
+        program("d", {"x": 0, "y": 9 * scale}),
+        program("e", {"x": 0, "y": 9 * scale}),
+    ]
+    rng = random.Random(0)
+    monkeypatch.setattr(rng, "shuffle", lambda cases: None)  # x before y
+
+    # x has MAD 0, leaving a, b, c. Their y deviations are (1, 0, 1) * scale,
+    # so b survives at the boundary and wins the tie. Full-pool y MAD is 0.
+    assert select_lexicase_parent(pool, ["x", "y"], rng, epsilon=None).id == "b"
+    assert select_lexicase_parent(pool, ["x", "y"], rng, epsilon=0).id == "a"
+
+
 def test_case_scores_and_stable_tie_break():
     pool = [program("z", cases={"first": 1, "second": 0}, score=1), program("a", cases={"first": 0, "second": 1}, score=1)]
     rng = random.Random(42)

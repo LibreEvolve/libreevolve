@@ -376,7 +376,7 @@ def test_malformed_factor_containers_return_verdict() -> None:
         {"u": [range(10**100)]},
         {"u": UnreadableList([[1], [1]])},
         {"u": [UnreadableList([1, 1])]},
-        {"u": [UnreadableList([1])], "w": [[1, 0]]},
+        {"u": [[1]], "w": [[1, 0]]},
     ]
     for changes in cases:
         direct = verify_witness(_replace(unit, **changes), "Z")
@@ -424,6 +424,43 @@ def test_inconsistent_factor_lengths_fail_before_contraction(factor: object) -> 
         assert result.mismatch_count == 0
         assert result.first_mismatch is None
         assert result.issues
+
+
+@pytest.mark.parametrize("factor", ["u", "v", "w"])
+@pytest.mark.parametrize("field", ["Z", "C"])
+def test_reused_row_buffers_preserve_yielded_coefficients(factor: str, field: str) -> None:
+    class ReusedRows(list):
+        def __iter__(self):
+            row = [0]
+            yield row
+            row[0] = 1
+            yield row
+
+    factors = {name: [[1], [1]] for name in ("u", "v", "w")}
+    factors[factor] = ReusedRows([None, None])
+    factors[next(name for name in factors if name != factor)] = [[1], [0]]
+    unit = _replace(naive_witness(1, 1, 1), rank=2, **factors)
+    record = {**naive_witness(1, 1, 1).to_record(field), "rank": 2, **factors}
+    for result in (verify_witness(unit, field), verify_witness_record(record)):
+        assert not result.valid
+        assert result.mismatch_count == 1
+
+
+def test_reused_complex_coefficient_buffer_preserves_yielded_values() -> None:
+    class ReusedCoefficients(list):
+        def __iter__(self):
+            pair = [0, 0]
+            yield pair
+            pair[0] = 1
+            yield pair
+
+    # The first u coefficient is zero; the second is multiplied by zero.
+    factors = {"u": [ReusedCoefficients([None, None])], "v": [[1, 0]], "w": [[1]]}
+    unit = _replace(naive_witness(1, 2, 1), rank=1, **factors)
+    record = {**naive_witness(1, 2, 1).to_record("C"), "rank": 1, **factors}
+    for result in (verify_witness(unit, "C"), verify_witness_record(record)):
+        assert not result.valid
+        assert result.first_mismatch == (0, 0, 0)
 
 
 @pytest.mark.parametrize(

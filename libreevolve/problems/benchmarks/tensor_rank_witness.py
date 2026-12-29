@@ -305,20 +305,28 @@ def _factor_sequence(value: object, message: str) -> Sequence[object]:
 
 
 def _check_factor_rows(
-    rows: Sequence[object], name: str, rank: int, width: int
-) -> list[Iterator[object]]:
-    checked: list[Iterator[object]] = []
+    rows: Sequence[object], name: str, rank: int, width: int, field: Field
+) -> list[list[object]]:
+    checked: list[list[object]] = []
     for r, raw in enumerate(_exact_items(rows, rank, name)):
         row = _factor_sequence(raw, f"{name}[{r}] must be a list of coefficients")
         count = _sequence_length(row, f"{name}[{r}]")
         if count != width:
             raise _WitnessError(f"{name}[{r}] has {count} entries, expected {width}")
-        checked.append(_exact_items(row, width, f"{name}[{r}]"))
+        snapshot: list[object] = []
+        for index, value in enumerate(_exact_items(row, width, f"{name}[{r}]")):
+            if field == "C" and isinstance(value, (list, tuple)):
+                where = f"{name}[{r}][{index}]"
+                if _sequence_length(value, where) != 2:
+                    raise _WitnessError(f"{where}: complex coefficient must be [re, im]")
+                value = tuple(_exact_items(value, 2, where))
+            snapshot.append(value)
+        checked.append(snapshot)
     return checked
 
 
 def _parse_factor(
-    rows: Sequence[Iterator[object]], name: str, field: Field
+    rows: Sequence[Sequence[object]], name: str, field: Field
 ) -> list[list[tuple[int, _Scalar]]]:
     """Parse one factor matrix into sparse rows of ``(index, nonzero value)``."""
 
@@ -387,7 +395,7 @@ def _verify_factors(
                     f"{name} has {count} rows but the claimed rank is {claimed}"
                 )
         checked = [
-            _check_factor_rows(rows, name, claimed, width)
+            _check_factor_rows(rows, name, claimed, width, field)
             for rows, name, width in zip(matrices, names, (n * m, m * p, n * p))
         ]
         u, v, w = (_parse_factor(rows, name, field) for rows, name in zip(checked, names))

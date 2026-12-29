@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from libreevolve.core.exploration_schedule import ExplorationScheduler
+from libreevolve.core.exploration_schedule import ExplorationScheduler, _exploration_history
 
 
 @pytest.mark.parametrize("ratio", [0.0, 0.02, 0.5, 0.95, 1.0])
@@ -52,6 +52,46 @@ def test_plateau_threshold_recovery_and_resume():
 def test_plateau_never_reduces_base_ratio():
     policy = ExplorationScheduler(mode="plateau_boost", ratio=0.9, maximum=0.8)
     assert policy.ratio_at(0, 1, 5) == 0.9
+
+
+def test_exploration_history_uses_end_of_generation_results_without_lookahead():
+    policy = ExplorationScheduler(mode="plateau_boost", ratio=0.3, maximum=0.8, plateau_generations=2)
+    rows = _exploration_history(policy, 5, [1, 1, 1, 2, 2])
+    assert [row["generation"] for row in rows] == [0, 1, 2, 3, 4]
+    assert [row["generations_since_improvement"] for row in rows] == [0, 0, 1, 2, 0]
+    assert [row["effective_explore_ratio"] for row in rows] == [0.3, 0.3, 0.3, 0.8, 0.3]
+
+
+@pytest.mark.parametrize("mode", ["linear_decay", "cosine_anneal", "plateau_boost"])
+def test_exploration_history_prefix_is_stable_at_fixed_horizon(mode):
+    policy = ExplorationScheduler(mode=mode, ratio=0.3, minimum=0.1, maximum=0.8, plateau_generations=2)
+    short = _exploration_history(policy, 6, [1, 1, 1])
+    full = _exploration_history(policy, 6, [1, 1, 1, 2, 2, 2])
+    assert full[: len(short)] == short
+
+
+@pytest.mark.parametrize("ratio", [0.0, 0.3, 0.8, 1.0])
+def test_exploration_history_constant_ratio_is_exact(ratio):
+    policy = ExplorationScheduler(mode="constant", ratio=ratio, minimum=0.2, maximum=0.8)
+    rows = _exploration_history(policy, 5, [1, 1, 2, 2, 2])
+    assert [row["effective_explore_ratio"] for row in rows] == [ratio] * 5
+
+
+@pytest.mark.parametrize("horizon", [0, -1, 1.5, True, None])
+def test_exploration_history_rejects_invalid_horizon(horizon):
+    with pytest.raises(ValueError):
+        _exploration_history(ExplorationScheduler(), horizon, [])
+
+
+def test_exploration_history_rejects_too_many_observations():
+    with pytest.raises(ValueError):
+        _exploration_history(ExplorationScheduler(), 2, [1, 1, 1])
+
+
+@pytest.mark.parametrize("bests", [[1, 0], [1, math.nan], [1, math.inf], [1, -math.inf], [True], ["1"]])
+def test_exploration_history_rejects_invalid_best_values(bests):
+    with pytest.raises(ValueError):
+        _exploration_history(ExplorationScheduler(), 5, bests)
 
 
 @pytest.mark.parametrize("setting", ["ratio", "minimum", "maximum"])

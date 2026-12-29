@@ -260,16 +260,20 @@ def rewrite_parameters(
     if not isinstance(values, Mapping):
         raise TypeError("values must be a mapping")
     by_name = {parameter.name: parameter for parameter in parameters}
-    if set(values) - set(by_name):
-        raise ValueError("unknown parameter name")
     replacements: dict[str, list[tuple[int, int, str]]] = {}
     requested: dict[str, int | float] = {}
-    for name, raw in values.items():
+    for key, raw in values.items():
+        parameter = by_name.get(key)
+        if parameter is None:
+            raise ValueError("unknown parameter name")
+        name = parameter.name
+        # Each edit uses original offsets, so applying a span twice can erase adjacent text.
+        if name in requested:
+            raise ValueError(f"duplicate update for {name}")
         if type(raw) not in (int, float) or (
             isinstance(raw, float) and not math.isfinite(raw)
         ):
             raise ValueError(f"updated value for {name} must be finite numeric")
-        parameter = by_name[name]
         value = raw
         if not parameter.lower <= value <= parameter.upper:
             raise ValueError(f"updated value for {name} is outside bounds")

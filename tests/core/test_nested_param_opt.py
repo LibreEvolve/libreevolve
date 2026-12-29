@@ -317,3 +317,21 @@ def test_multiline_capture_inside_block_is_a_binding(header):
     )
     with pytest.raises(ValueError, match="unambiguous"):
         extract_parameters(workspace(source))
+
+
+def test_rejects_repeated_updates_before_shorter_edits_can_remove_comments():
+    class RepeatedItems(dict):
+        def items(self):
+            yield from super().items()
+            yield from super().items()
+
+    source = (
+        "# EVOLVE-BLOCK-START\n"
+        "# EVOLVE-PARAM x=1000    bounds=(0, 2000)\n"
+        "x=1000#hi\n"
+        "# EVOLVE-BLOCK-END\n"
+    )
+    candidate = workspace(source)
+    with pytest.raises(ValueError, match="duplicate"):
+        rewrite_parameters(candidate, RepeatedItems(x=2))
+    assert rewrite_parameters(candidate, {"x": 2}).code == source.replace("1000", "2")

@@ -110,7 +110,8 @@ def eligible_programs(
     return [
         program
         for program in eligible
-        if _duplicate_work_source_id(program) not in eligible_ids - {program.id}
+        if (source := _duplicate_work_source_id(program)) == program.id
+        or source not in eligible_ids
     ]
 
 

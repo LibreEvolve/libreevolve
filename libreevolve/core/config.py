@@ -48,6 +48,9 @@ from libreevolve.population.pareto import (
 )
 from libreevolve.population.program import validate_program_metrics
 
+RESURFACING_STRATEGIES = frozenset({
+    "resurface_metric", "resurface_novelty", "resurface_feedback", "resurface_lineage",
+})
 MAX_LLM_RETRIES = 10
 MAX_LLM_CALL_ATTEMPTS = 32
 MAX_EVAL_STAGE_RETRIES = 10
@@ -143,6 +146,8 @@ class Config:
     novelty_similarity_threshold: float = 0.95
     novelty_max_comparisons: int = 64
     inspiration_strategy:   str = "mixed"
+    resurface_feedback_name: str | None = field(default=None, kw_only=True)
+    resurface_descriptor_name: str | None = field(default=None, kw_only=True)
     mutation_mode:          str   = "full"
     adaptive_mutation_full_max_chars: int = 2000
     adaptive_mutation_full_max_files: int = 1
@@ -385,8 +390,26 @@ class Config:
                 "novelty",
                 "recency",
                 "metric_diverse",
+                *RESURFACING_STRATEGIES,
             },
         )
+        for field_name in ("resurface_feedback_name", "resurface_descriptor_name"):
+            value = getattr(self, field_name)
+            if value is not None:
+                # Keep the archive and its numerical dependencies off the default config path.
+                from libreevolve.population.resurfacing import validate_query_key
+
+                try:
+                    label = validate_query_key(value, field_name)
+                except ValueError as exc:
+                    raise ConfigError(str(exc)) from exc
+                if redact_sensitive_text(label) != label:
+                    raise ConfigError(f"{field_name} must be a manifest-safe label")
+        if (
+            self.inspiration_strategy == "resurface_feedback"
+            and self.resurface_feedback_name is None
+        ):
+            raise ConfigError("resurface_feedback requires resurface_feedback_name")
         _require_enum(
             "mutation_mode",
             self.mutation_mode,

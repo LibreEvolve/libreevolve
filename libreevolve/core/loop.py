@@ -1512,12 +1512,15 @@ def evolve(
                 and inspiration_sample_count > 0
             ):
                 inspiration_pool_count = max(inspiration_sample_count * 5, 20)
-            inspirations = db.sample_diverse(
+            inspirations = db.sample_inspirations(
                 k=inspiration_pool_count,
-                exclude_ids={parent.id},
+                parent=parent,
                 strategy=inspiration_strategy,
             )
             inspiration_selection_metadata = db.last_sample_metadata()
+            if "resurfacing_query" in inspiration_selection_metadata:
+                # Preserve the pool draw separately from later prompt filtering.
+                inspiration_selection_metadata["sampling_decision"] = db.last_sampling_decision()
             if (
                 inspiration_required_metric is not None
                 or inspiration_excluded_metrics

@@ -46,6 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
+  `graph_crossing_number` (four public straight-line drawings),
   and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
@@ -433,8 +434,10 @@ offline tests and the "Available today" lists are updated.
   it is not a registered example or a measurement of real devices.
   Exact graph crossing utilities count adjacent-layer inversions and proper
   straight-line segment intersections for a given drawing; these distinct
-  models do not establish graph crossing-number optima. They do not include a
-  runnable graph crossing task.
+  models do not establish graph crossing-number optima. The bundled
+  `graph_crossing_number` task minimizes total straight-line crossings on
+  K5,5 (target 16), K6,6 (target 36), Q3 and Q4. The CLI verifier checks
+  all four public drawings, not optimality or held-out performance.
   An exact rational 2D star-discrepancy utility supports up to 64 points;
   a runnable low-discrepancy example is not yet bundled.
   A standalone cache-policy simulator supports set-associative traces and a

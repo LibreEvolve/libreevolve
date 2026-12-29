@@ -1,0 +1,15 @@
+Implement solve(name: str) to minimize straight-line crossings. Return a list
+of (x, y) pairs in vertex order, using plain Python integers from -1000000 to
+1000000 inclusive. Vertex indices start at zero. All four cases are public:
+
+* "K5,5" and "K6,6": for part size n = 5 or 6, each vertex 0..n-1 connects
+  to every vertex n..2n-1. Aim for 16 and 36 crossings respectively.
+* "Q3" and "Q4": for dimension d = 3 or 4, vertices 0..2**d-1 are adjacent
+  exactly when their binary labels differ in one bit.
+
+Vertices must be distinct. No vertex may lie inside an edge; overlapping
+edges are invalid. Shared endpoints do not count. Count each pair of edges
+whose interiors cross, even if several pairs cross at the same point.
+The verifier computes crossing_score = 1 / (1 + total crossings across all
+four drawings). Any invalid drawing invalidates the whole submission. The
+secondary metric counts bipartite targets met or beaten (0, 1 or 2).

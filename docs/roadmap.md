@@ -257,6 +257,15 @@ offline tests and the "Available today" lists are updated.
   snapshots); it is not yet wired into the prompt or loop (#366).
   `core/context_pruner.py` provides standalone optional-context selection with
   redundancy and stale-detail checks; it is not wired into prompt rendering.
+- Available today (offline fixtures only): `tools/meta_harness.py` compares
+  prompt, search and mutation settings on matched training tasks and seeds.
+  `run_meta_harness` limits total trials (256 by default), checks reported call
+  and evaluation counts against shared caps and requires matching training
+  counts per task and seed. Only the highest mean training scorer (first on a
+  tie) runs on the disjoint held-out tasks. `meta_harness_report.json` records
+  the winner and separate training and held-out trace rows. Task identities,
+  scores and usage come from the caller and its injected offline evaluator;
+  this is not independent verification or evidence about live models.
 - Available today (offline fixtures only): `tools/harness_ladder.py` compares
   H0–H3 scripted callbacks with matched task, repository, seed and call
   budget, isolated progressive context, five outcomes and intervention

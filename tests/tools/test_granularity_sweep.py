@@ -11,6 +11,12 @@ def spec(**changes):
     return SweepSpec(**values)
 
 
+def assert_gap_breakdowns(metrics):
+    breakdown = metrics['gap_breakdown']
+    assert sum(breakdown['requested_to_parsed'].values()) == metrics['gaps']['requested_to_parsed']
+    assert sum(breakdown['parsed_to_accepted'].values()) == metrics['gaps']['parsed_to_accepted']
+
+
 def test_matched_seeds_and_reproducibility():
     fixture = {(s, 0, 0, 0): {'parsed': True} for s in (2, 7)}
     config = spec(proposals=(1, 2), retries=(0, 1), critiques=(False, True),
@@ -31,6 +37,9 @@ def test_retry_budget_exhaustion_records_partial_and_no_extra_calls():
     assert cell['call_counts'] == {'proposal': 1, 'retry': 1, 'critique': 0}
     assert cell['complete'] is False and cell['reason'] == 'budget_exhausted'
     assert cell['outcomes'][0]['status'] == 'incomplete'
+    assert_gap_breakdowns(cell['metrics'])
+    assert cell['metrics']['gap_breakdown']['requested_to_parsed'] == {
+        'completed_parse_failures': 0, 'incomplete_unparsed_slots': 1, 'slots_without_outcome': 0}
 
 
 def test_critique_consumes_last_call():
@@ -59,6 +68,11 @@ def test_truth_labels_and_stage_attrition_are_measured():
                                'requested_to_accepted': 3}
     assert metrics['hallucination'] == {'positive': 1, 'labeled': 3, 'missing': 1, 'rate': 1 / 3}
     assert metrics['over_pruning'] == {'positive': 1, 'labeled': 3, 'missing': 1, 'rate': 1 / 3}
+    assert_gap_breakdowns(metrics)
+    assert metrics['gap_breakdown']['requested_to_parsed'] == {
+        'completed_parse_failures': 0, 'incomplete_unparsed_slots': 0, 'slots_without_outcome': 0}
+    assert metrics['gap_breakdown']['parsed_to_accepted'] == {
+        'rejections': 3, 'pending_decisions': 0}
 
 
 def test_missing_fixture_and_backend_error_are_incomplete_and_counted():
@@ -66,6 +80,9 @@ def test_missing_fixture_and_backend_error_are_incomplete_and_counted():
     assert not cell['complete'] and cell['reason'] == 'fixture_exhausted'
     assert cell['calls_used'] == 1
     assert cell['metrics']['hallucination']['rate'] is None
+    assert_gap_breakdowns(cell['metrics'])
+    assert cell['metrics']['gap_breakdown']['requested_to_parsed'] == {
+        'completed_parse_failures': 0, 'incomplete_unparsed_slots': 1, 'slots_without_outcome': 0}
 
 
 @pytest.mark.parametrize('changes', [dict(call_budget=0), dict(seeds=()), dict(retries=(-1,)),
@@ -94,6 +111,53 @@ def test_failed_parse_without_retry_completes_slot():
     assert cell['complete'] and cell['outcomes'][0]['status'] == 'parse_failed'
     assert cell['calls_used'] == 1
     assert cell['metrics']['gaps']['requested_to_parsed'] == 1
+    assert_gap_breakdowns(cell['metrics'])
+    assert cell['metrics']['gap_breakdown']['requested_to_parsed'] == {
+        'completed_parse_failures': 1, 'incomplete_unparsed_slots': 0, 'slots_without_outcome': 0}
+
+
+def test_gap_breakdown_counts_rejection_pending_and_slots_without_outcomes():
+    proposals = {
+        (7, 0, 0, 0): {'parsed': True, 'recoverable': True},
+        (7, 0, 1, 0): {'parsed': True},
+    }
+    critiques = {(7, 0, 0): {'accepted': False}}
+    cell = run_sweep(spec(proposals=(4,), critiques=(True,), call_budget=3),
+                     ScriptedBackend(proposals, critiques))['cells'][0]
+    metrics = cell['metrics']
+    assert cell['calls_used'] == 3 and cell['reason'] == 'budget_exhausted'
+    assert metrics['gaps'] == {'requested_to_parsed': 2, 'parsed_to_accepted': 2,
+                               'requested_to_accepted': 4}
+    assert metrics['gap_breakdown'] == {
+        'requested_to_parsed': {'completed_parse_failures': 0,
+                                'incomplete_unparsed_slots': 0,
+                                'slots_without_outcome': 2},
+        'parsed_to_accepted': {'rejections': 1, 'pending_decisions': 1},
+    }
+    assert metrics['over_pruning'] == {'positive': 1, 'labeled': 1, 'missing': 0, 'rate': 1.0}
+    assert_gap_breakdowns(metrics)
+
+
+def test_backend_error_during_critique_is_pending_decision():
+    class BrokenCritique(ScriptedBackend):
+        def critique(self, key):
+            raise RuntimeError('failure')
+
+    backend = BrokenCritique({(7, 0, 0, 0): {'parsed': True}}, {})
+    cell = run_sweep(spec(critiques=(True,)), backend)['cells'][0]
+    assert cell['reason'] == 'backend_error'
+    assert cell['metrics']['gap_breakdown']['parsed_to_accepted'] == {
+        'rejections': 0, 'pending_decisions': 1}
+    assert_gap_breakdowns(cell['metrics'])
+
+
+def test_missing_critique_fixture_is_pending_decision():
+    backend = ScriptedBackend({(7, 0, 0, 0): {'parsed': True}}, {})
+    cell = run_sweep(spec(critiques=(True,)), backend)['cells'][0]
+    assert cell['reason'] == 'fixture_exhausted'
+    assert cell['metrics']['gap_breakdown']['parsed_to_accepted'] == {
+        'rejections': 0, 'pending_decisions': 1}
+    assert_gap_breakdowns(cell['metrics'])
 
 
 def test_backend_failure_counts_call_and_leaves_other_cells():
@@ -105,6 +169,8 @@ def test_backend_failure_counts_call_and_leaves_other_cells():
     assert len(cells) == 2
     assert all(c['reason'] == 'backend_error' and c['calls_used'] == 1 for c in cells)
     assert all(c['calls'][0]['error'] == 'RuntimeError' for c in cells)
+    for cell in cells:
+        assert_gap_breakdowns(cell['metrics'])
 
 
 def test_critique_disabled_does_not_consume_or_infer_pruning():
@@ -113,3 +179,4 @@ def test_critique_disabled_does_not_consume_or_infer_pruning():
     assert cell['complete'] and cell['calls_used'] == 1
     assert cell['metrics']['over_pruning']['rate'] is None
     assert cell['metrics']['hallucination']['missing'] == 1
+    assert_gap_breakdowns(cell['metrics'])

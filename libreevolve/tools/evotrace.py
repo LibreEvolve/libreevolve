@@ -780,6 +780,9 @@ class EvoTraceAnalysis:
         evaluation protocol for the baseline and evolved scores. Attaching a
         comparison records the supplied values; it does not verify them.
         Reporting only reads the completed result and never runs a candidate.
+        After exact comparison, integer scores and evaluation counts exceeding
+        Python's decimal digit limit are stored as hexadecimal strings with
+        a 0x or -0x prefix in the report, JSON and Markdown.
         """
         if not isinstance(result, RetuningResult):
             raise TypeError("result must be a RetuningResult")
@@ -794,9 +797,9 @@ class EvoTraceAnalysis:
             better = evolved_score > baseline_score if maximize else evolved_score < baseline_score
         report = copy.deepcopy(self.report)
         report["retuning_comparison"] = {
-            "baseline_score": baseline_score if baseline_score is not None else "unavailable",
-            "evolved_score": evolved_score if evolved_score is not None else "unavailable",
-            "evaluations": result.evaluations,
+            "baseline_score": _comparison_value(baseline_score),
+            "evolved_score": _comparison_value(evolved_score),
+            "evaluations": _comparison_value(result.evaluations),
             "direction": "maximize" if maximize else "minimize",
             "evolved_better_than_baseline": better,
             "comparability_note": (
@@ -1088,6 +1091,17 @@ def _outcome(parent: _Program | None, child: _Program) -> tuple[str, str | None]
 def _fmt_score(value: float) -> str:
     text = f"{value:.{SCORE_DIGITS}f}"
     return text[1:] if text.startswith("-") and float(text) == 0.0 else text
+
+
+def _comparison_value(value: int | float | None) -> int | float | str:
+    if value is None:
+        return "unavailable"
+    if isinstance(value, int):
+        try:
+            str(value)
+        except ValueError:
+            return hex(value)
+    return value
 
 
 def _comparison_score(value: object, name: str) -> int | float | None:

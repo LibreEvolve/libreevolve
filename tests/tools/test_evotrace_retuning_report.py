@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import sys
 
-from libreevolve.tools.constant_retuning_baseline import RetuningResult
-from libreevolve.tools.evotrace import analyze_history_rows
+import pytest
+
+from libreevolve.tools.constant_retuning_baseline import RetuningResult, retune
+from libreevolve.tools.evotrace import analyze_history_rows, write_outputs
 
 
 def _analysis():
@@ -99,3 +102,45 @@ def test_numeric_subclasses_are_normalized_before_comparison_and_serialization()
             assert type(comparison["evolved_score"]) is (int if score_type is HostileInt else float)
             assert comparison["evolved_better_than_baseline"] is True
             assert json.loads(analysis.report_json())["retuning_comparison"]["evolved_score"] == evolved
+
+
+@pytest.fixture
+def decimal_limit():
+    previous = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(4300)
+        yield 4300
+    finally:
+        sys.set_int_max_str_digits(previous)
+
+
+@pytest.mark.parametrize("oversized_baseline", [True, False])
+def test_oversized_scores_in_saved_reports(decimal_limit, oversized_baseline, tmp_path):
+    huge = 10**decimal_limit
+    baseline, evolved = (huge, huge - 1) if oversized_baseline else (-huge + 1, -huge)
+    result = retune("x = 1", lambda _: baseline, budget=1, maximize=False)
+    analysis = _analysis().with_retuning_comparison(
+        result, evolved_score=evolved, maximize=False
+    )
+    paths = write_outputs(analysis, tmp_path)
+    assert len(paths) == 4 and all(path.is_file() for path in paths)
+    report = json.loads((tmp_path / "evotrace_report.json").read_text(encoding="utf-8"))
+    comparison = report["retuning_comparison"]
+    expected_baseline = hex(baseline) if oversized_baseline else baseline
+    expected_evolved = evolved if oversized_baseline else hex(evolved)
+    assert comparison["baseline_score"] == expected_baseline
+    assert comparison["evolved_score"] == expected_evolved
+    assert comparison["evolved_better_than_baseline"] is True
+    markdown = (tmp_path / "evotrace_summary.md").read_text(encoding="utf-8")
+    assert f"Baseline score: {expected_baseline}." in markdown
+    assert f"Evolved score: {expected_evolved}." in markdown
+    assert "strictly better than baseline: yes" in markdown
+
+
+def test_oversized_evaluation_count(decimal_limit):
+    count = 10**decimal_limit
+    analysis = _analysis().with_retuning_comparison(
+        RetuningResult(None, 1, count, None), evolved_score=2, maximize=True
+    )
+    assert json.loads(analysis.report_json())["retuning_comparison"]["evaluations"] == hex(count)
+    assert f"Evaluations: {hex(count)}." in analysis.markdown()

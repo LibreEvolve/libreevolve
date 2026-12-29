@@ -405,19 +405,28 @@ class ReproducibilityTests(unittest.TestCase):
         (package / 'libreevolve').mkdir(parents=True)
         for name in ('pyproject.toml', 'setup.py', 'MANIFEST.in', 'LICENSE', 'libreevolve/__init__.py'):
             shutil.copyfile(checkout / name, package / name)
+        executable = package / 'release-helper.sh'
+        executable.write_text('#!/bin/sh\n')
+        executable.chmod(0o755)
+        with (package / 'MANIFEST.in').open('a') as manifest:
+            manifest.write('\ninclude release-helper.sh\n')
         epoch = 1700000000
         env = dict(os.environ, SOURCE_DATE_EPOCH=str(epoch), PIP_NO_INDEX='1', UV_OFFLINE='1')
         records = []
         digests = []
-        for index in (1, 2):
+        for index, build_umask in ((1, 0o022), (2, 0o077), (3, 0o022)):
             # Force different source timestamps even if the builds finish in one second.
             mtime = epoch + 10 * index
             os.utime(package / 'libreevolve/__init__.py', (mtime, mtime))
             output = self.root / f'build{index}'
-            subprocess.run(
-                [sys.executable, '-m', 'build', '--no-isolation', '--outdir', str(output), str(package)],
-                env=env, check=True, capture_output=True,
-            )
+            old_umask = os.umask(build_umask)
+            try:
+                subprocess.run(
+                    [sys.executable, '-m', 'build', '--no-isolation', '--outdir', str(output), str(package)],
+                    env=env, check=True, capture_output=True,
+                )
+            finally:
+                os.umask(old_umask)
             record = collect_release_artifact_provenance(package, output)
             self.assertIn('setup.py', record['source']['source_file_sha256'])
             records.append(record)
@@ -427,9 +436,19 @@ class ReproducibilityTests(unittest.TestCase):
             self.assertEqual(int.from_bytes(sdist.read_bytes()[4:8], 'little'), epoch)
             with tarfile.open(sdist) as archive:
                 self.assertTrue(all(member.mtime == epoch for member in archive))
+                members = archive.getmembers()
+                self.assertTrue(all(member.mode == 0o755 for member in members if member.isdir()))
+                files = {member.name.rsplit('/', 1)[-1]: member for member in members if member.isfile()}
+                self.assertEqual(files['release-helper.sh'].mode, 0o755)
+                self.assertTrue(all(
+                    member.mode == (0o755 if member.name.endswith('/release-helper.sh') else 0o644)
+                    for member in files.values()
+                ))
 
-        self.assertEqual(digests[0], digests[1])
-        self.assertEqual(self.compare(*records, epoch=epoch), {'match': True, 'differences': []})
+        self.assertEqual(digests[0][next(name for name in digests[0] if name.endswith('.tar.gz'))],
+                         digests[1][next(name for name in digests[1] if name.endswith('.tar.gz'))])
+        self.assertEqual(digests[0], digests[2])
+        self.assertEqual(self.compare(records[0], records[2], epoch=epoch), {'match': True, 'differences': []})
 
 
 if __name__ == '__main__':

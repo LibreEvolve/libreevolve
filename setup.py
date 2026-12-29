@@ -24,6 +24,10 @@ class ReproducibleSdist(sdist):
             member.mtime = epoch
             member.uid = member.gid = 0
             member.uname = member.gname = ""
+            if member.isdir():
+                member.mode = 0o755
+            elif member.isfile():
+                member.mode = 0o755 if member.mode & 0o111 else 0o644
             return member
 
         output = Path(f"{base_name}.tar.gz")

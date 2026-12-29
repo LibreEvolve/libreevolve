@@ -1,0 +1,10 @@
+Implement solve(n), returning a list of integer [u, v] edges on vertices 0
+through n-1. For each public size n=10 or n=14, construct a connected, simple
+3-regular Ramanujan graph. Each undirected edge must appear once. The verifier
+excludes the trivial eigenvalues 3 and, for bipartite graphs, -3; it certifies
+that the magnitude of each remaining eigenvalue is at most 2*sqrt(2).
+
+Maximize the smaller certified spectral gap over the two sizes. Each gap is
+3 minus a rational upper bound on the largest nontrivial eigenvalue magnitude.
+The seed constructs the classical Petersen and Heawood graphs. Return edges,
+not scores or eigenvalue claims.

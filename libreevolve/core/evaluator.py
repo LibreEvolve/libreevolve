@@ -133,6 +133,7 @@ from libreevolve.population.cvt_elites import (
     DescriptorSpace,
     DescriptorValidationError,
 )
+from libreevolve.problems.bundled_verifiers import bundled_public_verifier_source
 from libreevolve.problems.loader import (
     PRIMARY_FITNESS_METHOD,
     ConstraintSpec,
@@ -6390,6 +6391,17 @@ def _evaluator_source_record(
     record.update(_evaluator_source_path_metadata(path, problem_dir))
     record.update(_evaluator_source_hash_record(path))
     record["companion_sources"] = _evaluator_companion_sources(path, problem_dir)
+    # Installed examples can share a standalone public verifier outside the
+    # problem. Bind its bytes to cache/resume without widening the bounded
+    # problem-local scan or allowlist. Scaffolds use companion_sources above.
+    helper = bundled_public_verifier_source(path)
+    if helper is not None and helper.parent != path.parent:
+        record["bundled_verifier_source"] = {
+            "path": helper.name,
+            "path_scope": "bundled_public_verifier",
+            "source_type": "python",
+            **_evaluator_source_hash_record(helper),
+        }
     record["declared_data_sources"] = _evaluator_declared_data_sources(
         path,
         problem_dir,

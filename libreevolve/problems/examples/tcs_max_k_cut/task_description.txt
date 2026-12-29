@@ -1,0 +1,14 @@
+Implement solve(auxiliary), returning a list of weighted undirected edges for
+a two-label MAX-CUT gadget for x != y. Vertices 0 and 1 are primary and the
+available auxiliary vertices are numbered 2 through auxiliary+1. The two
+public auxiliary budgets are 2 and 4. Return [u, v] for a unit-weight edge or
+[u, v, weight] for an explicit positive integer or rational "p/q" weight.
+Each weight component may have at most nine decimal digits. Loops are invalid;
+sums must fit the verifier's exact scaled-integer bound.
+
+For each primary labeling the verifier maximizes cut weight over the auxiliary
+labels. Completeness is the smallest such maximum with unequal primary labels;
+soundness is the largest such maximum with equal labels. Completeness must
+strictly exceed soundness. Maximize the smaller (completeness - soundness) /
+total edge weight across the cases. This relative gap is unchanged by uniform
+weight rescaling. The seed uses odd paths of lengths 3 and 5.

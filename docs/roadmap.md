@@ -46,6 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
+  `tcs_ramanujan` and `tcs_max_k_cut` (small public construction controls),
   and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
@@ -472,6 +473,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: an internal SQLite scorer compares typed result multisets
   across three fixtures and measures query execution. Candidate packaging and
   CLI registration remain planned.
+- Available today: `tcs_ramanujan` and `tcs_max_k_cut` are bundled construction
+  examples with independent offline CLI verification. They certify cubic
+  Ramanujan graphs and positive weighted MAX-CUT gadget gaps on small public
+  cases using exact arithmetic. The classical baselines are controls, not
+  held-out evidence or a reproduction of published results.
 - Available today: the standalone [symbolic regression scorer](../libreevolve/problems/benchmarks/symbolic_regression.py)
   scores bounded arithmetic expressions by negative RMSE and inverse node count.
   Callers supply samples, choose training and holdout splits, and handle archive

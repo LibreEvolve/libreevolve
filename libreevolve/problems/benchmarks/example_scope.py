@@ -297,6 +297,22 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit hardening reports and certification artifacts.",
     ),
     _scope(
+        "tcs_max_k_cut",
+        "toy",
+        "exact_weighted_cut_gadget_control",
+        "Certifies positive gaps for small public two-label inequality gadgets; "
+        "the odd-path seeds are classical controls, not a hardness result.",
+        "Add distinct, nontrivial constraints and held-out gadget cases.",
+    ),
+    _scope(
+        "tcs_ramanujan",
+        "toy",
+        "exact_cubic_ramanujan_graph_control",
+        "Certifies cubic graphs on 10 and 14 vertices; the classical Petersen "
+        "and Heawood seeds are not discovery evidence.",
+        "Add held-out graph families and repeated-seed construction evidence.",
+    ),
+    _scope(
         "workspace_math",
         "smoke",
         "workspace_packaging_fixture",

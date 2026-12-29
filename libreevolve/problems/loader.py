@@ -68,7 +68,11 @@ class SeedDigestError(ValueError):
         super().__init__(message)
         self.code = code
         self.seed = seed
-_METRICS_YAML_ROOT_FIELDS = frozenset({"metrics", "constraints", "fitness_aggregation"})
+
+
+_METRICS_YAML_ROOT_FIELDS = frozenset(
+    {"metrics", "constraints", "fitness_aggregation", "profiling"}
+)
 
 PRIMARY_FITNESS_METHOD = "primary"
 """Recorded method when metrics.yaml declares no ``fitness_aggregation``."""
@@ -694,8 +698,12 @@ class Problem:
     # normalized form ``core.candidate_runner`` validates and executes.
     candidate_language_runners: list[dict] = field(default_factory=list)
     candidate_build_systems: list[dict] = field(default_factory=list)
+    # Attempt diagnostics only; not an objective or a validator output field.
+    profiling: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.profiling, bool):
+            raise ValueError("metrics.yaml: profiling must be boolean")
         configured_primary_bounds = self.primary_bounds
         metrics, primary_metric, primary_bounds = _normalize_metric_schema(
             self.metrics,
@@ -1190,6 +1198,7 @@ def load_problem(problem_dir: str | Path) -> Problem:
                    seed_pins=seed_pins,
                    constraints=constraints,
                    fitness_aggregation=fitness_aggregation,
+                   profiling=raw.get("profiling", False),
                    candidate_language_runners=language_runners,
                    candidate_build_systems=build_systems,
                    )

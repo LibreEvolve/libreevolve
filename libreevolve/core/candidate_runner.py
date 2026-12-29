@@ -916,6 +916,7 @@ class _Environment:
     """One execution environment: host subprocess or OCI container."""
 
     type: str
+    on_unmeasured_process: Callable[[], None] | None = None
 
     def workspace_token(self) -> str:  # pragma: no cover - abstract
         raise NotImplementedError
@@ -1015,6 +1016,8 @@ class _RestrictedHostEnvironment(_HostEnvironment):
         child_timeout = (self._policy or {}).get("child_timeout_sec")
         if isinstance(child_timeout, (int, float)) and not isinstance(child_timeout, bool):
             timeout_sec = min(timeout_sec, float(child_timeout))
+        if self.on_unmeasured_process is not None:
+            self.on_unmeasured_process()
         result = launch_restricted(
             argv,
             policy=self._worker_policy(timeout_sec),
@@ -1098,6 +1101,8 @@ class _OciEnvironment(_Environment):
             runner = self._factory(self._config(self._selected, writable=writable))
             self._runners[writable] = runner
         started = time.perf_counter()
+        if self.on_unmeasured_process is not None:
+            self.on_unmeasured_process()
         result: OciRunResult = runner.run(self._root, argv, timeout_sec=timeout_sec)
         if self.boundary is None and result.boundary:
             self.boundary = dict(result.boundary)
@@ -1153,6 +1158,7 @@ class CandidateRunnerExecutor:
         *,
         timeout_sec: float,
         env: dict[str, str],
+        on_unmeasured_process: Callable[[], None] | None = None,
     ) -> CandidateRunnerExecution:
         """Materialize ``workspace`` at ``root`` then build and run it.
 
@@ -1175,7 +1181,7 @@ class CandidateRunnerExecutor:
         )
         try:
             self._execute(workspace, language, build, environment_decl, root,
-                          record, started, float(timeout_sec), env)
+                          record, started, float(timeout_sec), env, on_unmeasured_process)
         finally:
             record.elapsed_sec = time.perf_counter() - started
         return record
@@ -1191,6 +1197,7 @@ class CandidateRunnerExecutor:
         started: float,
         timeout_sec: float,
         env: dict[str, str],
+        on_unmeasured_process: Callable[[], None] | None,
     ) -> None:
         primary_path = workspace.materialize(root)
         record.primary_path = primary_path
@@ -1250,6 +1257,8 @@ class CandidateRunnerExecutor:
             environment = _HostEnvironment(
                 root, env, self._host_process_runner, self._policy, self._which
             )
+
+        environment.on_unmeasured_process = on_unmeasured_process
 
         substitutions = {
             "{python}": self._python,

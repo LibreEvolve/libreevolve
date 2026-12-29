@@ -25,6 +25,26 @@ def test_first_shape_eight_tiles_has_pinned_corpus_mean():
     assert result["efficiency"] == (4 + 3 / 5) / 5
 
 
+def test_partial_tiles_reject_broadcastable_product_shape(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(validate, "SHAPES", ((13, 21, 7),))
+    code = "def choose_tiles(m, n, k): return (4, 4, 4)"
+    control = validate.evaluate(code)
+    assert control["is_valid"] and control["efficiency"] > 0
+
+    original_blocked_product = validate.blocked_product
+
+    def extra_axis(a: np.ndarray, b: np.ndarray, tiles: tuple[int, int, int]) -> np.ndarray:
+        # NumPy's allclose broadcasts (1, 13, 21) against (13, 21) without changing any values.
+        return original_blocked_product(a, b, tiles)[None, ...]
+
+    monkeypatch.setattr(validate, "blocked_product", extra_axis)
+    result = validate.evaluate(code)
+
+    assert not result["is_valid"]
+    assert result["efficiency"] == 0.0
+    assert result["outputs"]["reason"] == "incorrect_product"
+
+
 @pytest.mark.parametrize(
     ("array_value", "error", "is_valid"),
     [

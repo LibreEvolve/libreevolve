@@ -500,9 +500,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: offline unsigned multiply and multiply-accumulate vector
   generation and result comparison (`libreevolve/problems/benchmarks/verilog_rtl_harness.py`),
   with exhaustive or sampled coverage and explicit output truncation.
-- Available today: the standalone Schur partition checker verifies exact
-  coverage and sum-free classes for three, four or five classes; seed
-  generation and bundled CLI integration remain planned.
+- Available today: the bundled `schur_triples` benchmark builds sum-free
+  integer partitions into three, four or five classes. It ships a deterministic
+  first-fit seed and shares an exact coverage and sum checker between search
+  scoring and `benchmark verify`. It checks supplied constructions on public
+  cases and does not certify optimality.
 - Available today: opt-in offline bin-packing distribution comparisons in
   `problems/benchmarks/binpacking_distributions.py` generate separate seeded
   training and reporting cases and compare verified packings to L1/L2 bounds.

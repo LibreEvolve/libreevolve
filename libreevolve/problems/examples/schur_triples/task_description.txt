@@ -1,0 +1,9 @@
+Implement solve(k) for k in {3, 4, 5}. Return a JSON-serializable (n, parts),
+where n is a positive integer at most 4096 and parts contains exactly k lists
+of integers. Booleans and floats are not integers. Every integer from 1
+through n must appear exactly once. A class may be empty, but no class may
+contain x, y and x+y, including when x equals y.
+
+Maximize the sum of verified n across all three values of k. An invalid
+construction on any case invalidates the candidate. The literature targets
+are 13, 44 and 160 respectively; shorter valid constructions earn credit.

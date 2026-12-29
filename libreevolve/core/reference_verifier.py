@@ -18,9 +18,9 @@ the caller first trusts it and is checked again around every step:
    list is refused (``reference_cases_empty``): zero observations are not
    evidence for verification, acceptance or export.
 4. **Candidate process.** A separate ``python -I`` process loads the
-   candidate's entry file, calls ``entrypoint(case)`` for each case and returns
-   JSON outputs. It never imports the verifier and never receives the bundle
-   path, the fixture path or the expected answers.
+   candidate's entry file, calls ``entrypoint(case)`` for each case and
+   serializes each output before the next call. It never imports the verifier
+   or receives the bundle path, the fixture path or the expected answers.
 5. Both the original and the staged bundle are re-hashed. Any change fails
    closed with ``reference_verifier_tampered`` or ``reference_fixture_tampered``
    *before* the verifier runs again, so tampered verifier bytes are never
@@ -135,7 +135,10 @@ _CANDIDATE_HARNESS = (
     "try:\n"
     "    ns = runpy.run_path(entry, run_name='_libreevolve_candidate')\n"
     "    fn = ns[name]\n"
-    "    text = json.dumps({'ok': True, 'outputs': [fn(case) for case in cases]}, allow_nan=False)\n"
+    # Snapshot each return value before another call can mutate it. Join the
+    # already encoded values into the reply without a second encode/decode.
+    "    outputs = [json.dumps(fn(case), allow_nan=False) for case in cases]\n"
+    "    text = '{\"ok\": true, \"outputs\": [' + ', '.join(outputs) + ']}'\n"
     "except BaseException as exc:\n"
     "    text = json.dumps({'ok': False, 'error': type(exc).__name__ + ': ' + str(exc)[:400]})\n"
     "out.write(text); out.flush()\n"

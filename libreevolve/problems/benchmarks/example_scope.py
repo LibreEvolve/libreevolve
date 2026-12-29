@@ -262,6 +262,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit per-seed rank hit-rate reports.",
     ),
     _scope(
+        "schur_triples",
+        "benchmark",
+        "schur_sum_free_partition_construction",
+        "Constructs integer partitions with exact coverage and sum-free checks; "
+        "the greedy seed is below the literature targets on all three public cases.",
+        "Record repeated-seed, equal-budget runs with pinned evaluators.",
+        "Keep independent witness receipts for any claimed constructions.",
+    ),
+    _scope(
         "scheduling_vector_bp",
         "benchmark",
         "synthetic_scheduling_benchmark_candidate",

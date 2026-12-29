@@ -250,6 +250,12 @@ offline tests and the "Available today" lists are updated.
 - Available today (standalone, not wired into the loop): `core/strategic_planner.py`
   builds guarded planner requests and checks, bounds and hashes advisory guidance.
   Model role routing, budget accounting and persistence remain planned.
+- Available today (standalone, offline fixtures): `core/basin_hopping.py`
+  runs bounded `generate_config`, `improve`, and `perturb` callbacks. A plateau
+  of rejected local moves triggers a jump. Refinement accepts only higher
+  local scores, while the search retains the best score across jumps. It is
+  not wired into the evolution loop or provider routing and does not reproduce
+  the ImprovEvolve experiments.
 - Planned: further edit strategies and policies for choosing between them.
 
 ### 4. Prompt Evolution

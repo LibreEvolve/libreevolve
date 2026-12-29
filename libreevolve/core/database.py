@@ -4048,6 +4048,8 @@ def _startup_manifest_payload(
         },
         "provenance": run_provenance,
     }
+    if config.adaptive_instruction_variant:
+        manifest["config"]["adaptive_instruction_variant"] = True
     if config.prompt_context_mode != "default":
         # Recorded only off the default so default manifests stay byte-identical.
         manifest["config"]["prompt_context_mode"] = config.prompt_context_mode

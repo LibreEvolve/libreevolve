@@ -1406,7 +1406,8 @@ def select_mutation_instruction_variant(
     * ``"exploit"`` on an elite parent selects ``"depth_refinement"`` (depth);
     * ``"exploit"`` on a non-elite parent keeps ``"default"``.
 
-    It is not yet called by ``core/loop.py``.
+    With ``adaptive_instruction_variant`` enabled, ``evolve`` uses this
+    mapping for default instructions after resolving mixed parent draws.
     """
     if not isinstance(strategy, str) or strategy not in PROMPT_SAMPLING_STRATEGIES:
         allowed = ", ".join(sorted(PROMPT_SAMPLING_STRATEGIES))

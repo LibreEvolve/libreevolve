@@ -1,18 +1,19 @@
 """Depth-refinement vs breadth-exploration instruction variants (issue #368).
 
-Part 1 only: the variants render and validate, ``default`` stays
-byte-identical to the #246 goldens, and a pure selector maps a sampling
-decision to a variant. ``core/loop.py`` does not call the selector yet.
-All tests are offline.
+Offline coverage of variant validation, golden prompts and the optional
+per-proposal selector in ``evolve``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import random
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from libreevolve.core.config import Config, ConfigError
 from libreevolve.core.meta_prompt import PromptDatabase, PromptProgram
 from libreevolve.core.prompt import (
     CROSSOVER_INSTRUCTIONS,
@@ -30,7 +31,9 @@ from libreevolve.core.prompt import (
 from libreevolve.core import prompt_context_policy as policy_module
 from libreevolve.core.prompt_guards import HoldoutLeakGuard, PromptLeakError
 from libreevolve.population.program import Program
+from tests.core.test_loop_characterization import _rows
 from tests.core.test_prompt_characterization import _GOLDEN, _problem
+from tests.core.test_prompt_context_mode_loop import _evolve, _manifest_config
 
 VARIANTS = ("default", "minimal", "exploratory", "depth_refinement", "crossover")
 MODES = ("diff", "full")
@@ -333,6 +336,77 @@ def test_selector_and_rendering_are_deterministic():
             first, _ = _render(mode, variant)
             second, _ = _render(mode, variant)
             assert first == second
+
+
+@pytest.mark.parametrize("value", [1, "true", None])
+def test_adaptive_instruction_variant_requires_boolean(value: object) -> None:
+    with pytest.raises(ConfigError, match="adaptive_instruction_variant"):
+        Config(adaptive_instruction_variant=value)
+
+
+@pytest.mark.parametrize("strategy", ["explore", "exploit", "mixed"])
+def test_loop_adapts_each_prompt_to_the_parent_draw(tmp_path: Path, strategy: str) -> None:
+    prompts, run_dir = _evolve(
+        tmp_path, strategy, adaptive_instruction_variant=True,
+        parent_selection_strategy=strategy, explore_ratio=0.5,
+    )
+    assert _manifest_config(run_dir)["adaptive_instruction_variant"] is True
+    proposals = [
+        row["metadata"] for row in _rows(run_dir, "history.jsonl") if row["generation"]
+    ]
+    assert len(prompts) == len(proposals) == 6
+    draws = {meta["parent_selection"]["strategy"] for meta in proposals}
+    assert draws == ({"explore", "exploit"} if strategy == "mixed" else {strategy})
+    for prompt, meta in zip(prompts, proposals, strict=True):
+        draw = meta["parent_selection"]["strategy"]
+        expected = "exploratory" if draw == "explore" else "depth_refinement"
+        policy = meta["prompt_diagnostics"]["prompt_context_policy"]
+        assert policy["mutation_instruction_variant"] == expected
+        assert _EXPECTED_GUIDANCE[expected, "diff"] in prompt
+    # Adaptation must not change the template arm that receives the reward.
+    (stored,) = PromptDatabase(run_dir).all()
+    assert stored.context_policy["mutation_instruction_variant"] == "default"
+    assert {meta["prompt_program_id"] for meta in proposals} == {stored.id}
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"parent_selection_strategy": "exploit"},
+        {"parent_selection_strategy": "visit_balanced", "adaptive_instruction_variant": True},
+    ],
+)
+def test_loop_keeps_default_instructions_without_an_adaptive_draw(
+    tmp_path: Path, settings: dict[str, object]
+) -> None:
+    prompts, run_dir = _evolve(
+        tmp_path, "unchanged", max_generations=1, proposals_per_generation=1, **settings
+    )
+    if "adaptive_instruction_variant" not in settings:
+        assert "adaptive_instruction_variant" not in _manifest_config(run_dir)
+    (prompt,) = prompts
+    assert "Explore breadth:" not in prompt and "Refine in depth:" not in prompt
+    _, proposal = _rows(run_dir, "history.jsonl")
+    policy = proposal["metadata"]["prompt_diagnostics"]["prompt_context_policy"]
+    assert policy["mutation_instruction_variant"] == "default"
+
+
+def test_loop_preserves_a_prompt_programs_explicit_variant(tmp_path: Path) -> None:
+    select = PromptDatabase.select
+
+    def select_crossover(database: PromptDatabase) -> PromptProgram:
+        program = select(database)
+        program.context_policy["mutation_instruction_variant"] = "crossover"
+        return program
+
+    with patch.object(PromptDatabase, "select", select_crossover):
+        prompts, _ = _evolve(
+            tmp_path, "explicit", max_generations=1, proposals_per_generation=1,
+            parent_selection_strategy="explore", adaptive_instruction_variant=True,
+        )
+    (prompt,) = prompts
+    assert _EXPECTED_GUIDANCE["crossover", "diff"] in prompt
+    assert "Explore breadth:" not in prompt
 
 
 def test_prompt_module_reexports_policy_helpers():

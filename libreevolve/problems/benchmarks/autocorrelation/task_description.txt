@@ -1,0 +1,7 @@
+Improve the exact autocorrelation benchmark for one of three modes: C1, C2, or C3. The seed selects the mode with mode() and supplies rational step heights with heights(). Keep the selected mode and input contract intact while seeking a better admissible shape.
+
+The heights define a piecewise-constant function on equal intervals covering [-1/4, 1/4]. Its integral must be exactly one. C1 and C2 require nonnegative heights; C3 permits signed heights. The validator computes the exact piecewise-linear self-convolution on [-1/2, 1/2] from the knots implementation. Do not approximate it by sampling or quadrature.
+
+C1 minimizes the maximum value of the convolution (its L-infinity norm). C2 maximizes the integral of its square (squared L2 norm). C3 minimizes the integral of its absolute value (L1 norm). The evaluator exposes one maximize-direction score: the negative C1 value, the positive C2 value, or the negative C3 value, according to the selected mode. Return a valid normalized list of rational heights with a strict improvement over the uniform baseline when possible. Invalid, non-normalized, malformed, degenerate, or sign-inadmissible inputs are rejected before scoring.
+
+Inputs are finite sequences of 1 to 4096 rational heights. Floating point values and booleans are not rational inputs. The objective is evaluated exactly and converted to a finite reported metric only at the reporting boundary.

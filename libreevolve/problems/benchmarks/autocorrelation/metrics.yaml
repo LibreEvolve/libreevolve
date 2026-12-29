@@ -1,0 +1,5 @@
+metrics:
+  - name: objective
+    direction: maximize
+    primary: true
+    bounds: [-1.0e300, 1.0e300]

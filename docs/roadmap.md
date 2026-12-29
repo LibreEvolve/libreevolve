@@ -118,8 +118,12 @@ offline tests and the "Available today" lists are updated.
   parent, builds a prompt, requests one proposal, evaluates it and offers it to
   the program database. Local call, evaluation and runtime limits, cancellation
   and run-local seeded randomness are enforced.
-  `core/remote_artifact_stream.py` provides an offline, bounded chunk manifest
-  and strict reader for workspace file trees; transfer and caching are planned.
+  `core/remote_artifact_stream.py` provides a bounded workspace chunk manifest,
+  a strict reader and an offline, in-memory `ArtifactStreamStore`. It negotiates
+  missing chunks, sends each once, and verifies chunk, file and tree digests
+  before returning the rebuilt files or updating its byte- and count-bounded
+  LRU cache. `bytes_saved` counts cached and repeated payload bytes, excluding
+  metadata. Network transport and worker integration remain planned.
   `core/async_coordinator.py` is a standalone building block: it runs
   evaluations on a bounded pool of local worker threads behind a bounded queue,
   rejects unknown, duplicate, stale or mismatched result receipts, and releases

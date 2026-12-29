@@ -95,6 +95,12 @@ from libreevolve.llm.provider_retry import (
     validate_provider_max_retries,
     with_provider_retry_metadata,
 )
+from libreevolve.llm.response_schema import (
+    ResponseSchema,
+    ResponseSchemaError,
+    parse_response,
+    validate_schema,
+)
 
 __all__ = [
     "DEFAULT_OLLAMA_HOST",
@@ -498,7 +504,12 @@ class OllamaBackend:
 
     def generate(self, prompt: str, **kwargs: object) -> str:
         role = kwargs.get("role", "mutation")
-        return self._generate(prompt, role=role, cancel_event=None)
+        return self._generate(
+            prompt,
+            role=role,
+            cancel_event=None,
+            response_json_schema=kwargs.get("response_json_schema"),
+        )
 
     def generate_cancellable(
         self,
@@ -506,10 +517,15 @@ class OllamaBackend:
         *,
         cancel_event: threading.Event,
         role: str = "mutation",
-        **_kwargs: object,
+        **kwargs: object,
     ) -> str:
         """Like ``generate`` but stops between attempts once ``cancel_event`` is set."""
-        return self._generate(prompt, role=role, cancel_event=cancel_event)
+        return self._generate(
+            prompt,
+            role=role,
+            cancel_event=cancel_event,
+            response_json_schema=kwargs.get("response_json_schema"),
+        )
 
     def _generate(
         self,
@@ -517,8 +533,10 @@ class OllamaBackend:
         *,
         role: object,
         cancel_event: threading.Event | None,
+        response_json_schema: object = None,
     ) -> str:
         prompt = validate_llm_prompt(prompt)
+        schema = _validated_response_schema(response_json_schema)
         messages = self._messages(prompt, role)
         request: dict[str, object] = {
             "model": self._model,
@@ -528,6 +546,8 @@ class OllamaBackend:
         }
         if self._keep_alive is not None:
             request["keep_alive"] = self._keep_alive
+        if schema is not None:
+            request["format"] = _response_schema_payload(schema)
         self._provider_response_metadata = {}
         failures: list[dict] = []
         for attempt in range(self._provider_max_retries + 1):
@@ -554,6 +574,18 @@ class OllamaBackend:
             if parsed.error is not None:
                 raise parsed.error
             assert parsed.text is not None
+            if schema is not None:
+                try:
+                    parse_response(parsed.text, schema)
+                except ResponseSchemaError as exc:
+                    error = ProviderResponseError(
+                        f"{OLLAMA_SOURCE} response failed JSON schema validation ({exc.category})",
+                        category="unsupported_completion_state",
+                        source=OLLAMA_SOURCE,
+                    )
+                    failures.append(provider_retry_failure(attempt, error))
+                    self._set_metadata(parsed.metadata, attempts=attempt + 1, failures=failures)
+                    raise error from None
             return parsed.text
         raise AssertionError("unreachable: retry loop always returns or raises")
 
@@ -660,6 +692,31 @@ class _ParsedChat:
     text: str | None
     metadata: dict
     error: ProviderResponseError | None
+
+
+def _validated_response_schema(value: object) -> ResponseSchema | None:
+    if value is None:
+        return None
+    if isinstance(value, ResponseSchema):
+        return value
+    return validate_schema(value)
+
+
+def _response_schema_payload(schema: ResponseSchema) -> dict[str, object]:
+    """Convert the shared bounded schema to Ollama's JSON Schema format."""
+    payload: dict[str, object] = {"type": schema.kind}
+    if schema.kind == "object":
+        payload["properties"] = {
+            key: _response_schema_payload(child) for key, child in schema.properties
+        }
+        payload["required"] = sorted(schema.required)
+        payload["additionalProperties"] = False
+    elif schema.kind == "array":
+        assert schema.items is not None
+        payload["items"] = _response_schema_payload(schema.items)
+    elif schema.enum is not None:
+        payload["enum"] = list(schema.enum)
+    return payload
 
 
 def _fields(value: object) -> dict[str, object] | None:

@@ -1941,6 +1941,10 @@ class CascadeEvaluator:
                 failure.metadata["configured_stage_results"] = copy.deepcopy(
                     configured_results
                 )
+            # Without configured stages the attempt profile lives only on the result.
+            profile = result.metadata.get("profiling_metrics")
+            if isinstance(profile, dict):
+                failure.metadata["profiling_metrics"] = profile.copy()
             return failure
         # Runtime failures inside a stage already carry their own report.
         result.metadata.setdefault(
@@ -1978,10 +1982,10 @@ class CascadeEvaluator:
     ) -> "EvaluationResult":
         """Run one evaluator attempt behind the resource budget gate.
 
-        Without a configured budget this is a direct call.  With one, the
-        allocation check runs before any subprocess is spawned; a refused
-        attempt returns ``resource_budget_exhausted`` without running.  Every
-        attempt, granted or refused, carries ``resource_accounting`` evidence.
+        Profiling shares the attempt's measurements without requiring a budget.
+        With a budget, the allocation check runs before any subprocess is spawned;
+        a refused attempt returns ``resource_budget_exhausted`` without running.
+        Every budgeted attempt carries ``resource_accounting`` evidence.
 
         With a held-out partition, every attempt result is checked for
         held-out-labeled metrics here, before stage thresholds, sequential
@@ -2000,13 +2004,16 @@ class CascadeEvaluator:
                 )
 
         budget = self._resource_budget
-        if budget is None:
+        profiling = getattr(self._problem, "profiling", False) is True
+        if budget is None and not profiling:
             return run(timeout_sec)
-        allocation = budget.allocate(
-            stage_name=stage_name,
-            requested_elapsed_sec=timeout_sec,
-        )
-        if not allocation.granted:
+        allocation = None
+        if budget is not None:
+            allocation = budget.allocate(
+                stage_name=stage_name,
+                requested_elapsed_sec=timeout_sec,
+            )
+        if budget is not None and allocation is not None and not allocation.granted:
             evidence = budget.evidence_for(allocation.allocation_id)
             if validate_path is None and stage_context.get("mode") != "embedded_evaluate":
                 try:
@@ -2023,30 +2030,35 @@ class CascadeEvaluator:
                 self._validator_network_policy,
             )
         scope = _AttemptResourceScope(allocation)
-        token = _ATTEMPT_RESOURCE_SCOPE.set(scope)
         started = time.perf_counter()
+        token = _ATTEMPT_RESOURCE_SCOPE.set(scope)
         try:
-            result = run(float(allocation.elapsed_limit_sec or timeout_sec))
+            limit = allocation.elapsed_limit_sec if allocation is not None else None
+            result = run(float(limit or timeout_sec))
         except BaseException as exc:
-            _ATTEMPT_RESOURCE_SCOPE.reset(token)
-            status = "failed" if isinstance(exc, Exception) else "cancelled"
-            try:
-                budget.settle(
-                    allocation,
-                    scope.usage(time.perf_counter() - started),
-                    status=status,
-                )
-            except Exception:
-                pass  # Preserve the original exception.
+            if budget is not None and allocation is not None:
+                status = "failed" if isinstance(exc, Exception) else "cancelled"
+                try:
+                    budget.settle(
+                        allocation,
+                        scope.usage(time.perf_counter() - started),
+                        status=status,
+                    )
+                except Exception:
+                    pass  # Preserve the original exception.
             raise
-        _ATTEMPT_RESOURCE_SCOPE.reset(token)
-        evidence = budget.settle(
-            allocation,
-            scope.usage(time.perf_counter() - started),
-            status="completed" if result.error is None else "failed",
-        )
+        finally:
+            _ATTEMPT_RESOURCE_SCOPE.reset(token)
+        usage = scope.usage(time.perf_counter() - started)
         result.metadata = dict(result.metadata)
-        result.metadata["resource_accounting"] = evidence
+        if budget is not None and allocation is not None:
+            result.metadata["resource_accounting"] = budget.settle(
+                allocation,
+                usage,
+                status="completed" if result.error is None else "failed",
+            )
+        if profiling and scope.process_usage:
+            result.metadata["profiling_metrics"] = scope.profiling_metrics(usage)
         return result
 
     def _validator_paths(self) -> list[Path]:
@@ -4242,8 +4254,37 @@ class _ValidatorProcessResult:
 class _AttemptResourceScope:
     """Per-attempt limits and process usage, bound to the running thread."""
 
-    allocation: EvaluatorResourceAllocation
+    allocation: EvaluatorResourceAllocation | None
     process_usage: list[dict] = field(default_factory=list)
+
+    def record(self, observation: dict) -> None:
+        # Windows job commit is not resident memory. Only convert RSS readings.
+        peak = observation.get("peak_memory_bytes")
+        reports_rss = observation["measurement"] in {
+            "posix_rusage_children_delta", "warm_worker_wait4"
+        }
+        observation["peak_rss_kb"] = peak / 1024 if reports_rss and peak is not None else None
+        self.process_usage.append(observation)
+
+    def profiling_metrics(
+        self, usage: EvaluatorResourceUsage
+    ) -> dict[str, float | str | None]:
+        """Expose observations, not validator output or scoring inputs."""
+        peaks = (
+            item["peak_rss_kb"] for item in self.process_usage
+            if item.get("peak_rss_kb") is not None
+        )
+        attributions = {
+            item["attribution"] for item in self.process_usage if "attribution" in item
+        }
+        return {
+            "wall_sec": usage.elapsed_sec,
+            "cpu_user_sec": usage.cpu_user_sec,
+            "cpu_system_sec": usage.cpu_system_sec,
+            "peak_rss_kb": max(peaks, default=None),
+            "measurement": usage.measurement,
+            "attribution": "+".join(sorted(attributions)) or None,
+        }
 
     def usage(self, elapsed_sec: float) -> EvaluatorResourceUsage:
         user = system = None
@@ -4590,7 +4631,8 @@ def _run_validator_process(
         ]
     scope = _ATTEMPT_RESOURCE_SCOPE.get()
     process_limits = (
-        scope.allocation.process_limits() if scope is not None
+        scope.allocation.process_limits()
+        if scope is not None and scope.allocation is not None
         else {"cpu_time_sec": None, "memory_bytes": None}
     )
     if os.name != "nt":
@@ -4736,7 +4778,7 @@ def _warm_validator_process_result(
             and -returncode == int(sigxcpu)
         ):
             resource_usage["limit_signals"].append("cpu_time")
-        scope.process_usage.append(resource_usage)
+        scope.record(resource_usage)
     return _ValidatorProcessResult(
         warm.returncode,
         stdout,
@@ -4758,12 +4800,13 @@ def _children_rusage() -> tuple[float, float, int] | None:
         return None
     try:
         import resource
-    except ImportError:
+
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        # ru_maxrss is KiB on Linux and bytes on macOS.
+        scale = 1 if sys.platform == "darwin" else 1024
+        return float(usage.ru_utime), float(usage.ru_stime), int(usage.ru_maxrss) * scale
+    except (ImportError, AttributeError, OSError, ValueError):
         return None
-    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-    # ru_maxrss is KiB on Linux and bytes on macOS.
-    scale = 1 if sys.platform == "darwin" else 1024
-    return float(usage.ru_utime), float(usage.ru_stime), int(usage.ru_maxrss) * scale
 
 
 def _record_process_usage(
@@ -4825,7 +4868,7 @@ def _record_process_usage(
         # The job object could not carry the requested limits; the attempt
         # ran without them and the evidence says so.
         record["limit_enforcement_error"] = job["error"]
-    scope.process_usage.append(record)
+    scope.record(record)
     return record
 
 
@@ -7032,8 +7075,10 @@ def _retry_attempt_record(
         "stage": _stage_context_metadata(context, problem_dir),
         "stages": [stage.to_dict() for stage in result.stages],
     }
-    if isinstance(result.metadata, dict) and "resource_accounting" in result.metadata:
-        record["resource_accounting"] = result.metadata["resource_accounting"]
+    if isinstance(result.metadata, dict):
+        for key in ("resource_accounting", "profiling_metrics"):
+            if key in result.metadata:
+                record[key] = result.metadata[key]
     if threshold_result is not None:
         record["threshold_result"] = threshold_result
         record["metric_thresholds"] = threshold_result["metric_thresholds"]

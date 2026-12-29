@@ -326,6 +326,17 @@ offline tests and the "Available today" lists are updated.
 
 ### 6. Evaluation & Sandboxing
 
+- Available today: set top-level `profiling: true` in `metrics.yaml` to record
+  `wall_sec`, `cpu_user_sec`, `cpu_system_sec` and `peak_rss_kb` (KiB) in
+  `metadata.profiling_metrics` for each evaluator attempt that ran a subprocess.
+  Retry records retain their own profiles; refused attempts have none. These
+  diagnostics are off by default, require no budget and do not affect fitness.
+  Wall time covers the whole attempt. Check `measurement` and `attribution`:
+  cold POSIX child counters are process-wide, can include concurrent children
+  and only reveal RSS when the high-water mark increases. Warm `wait4` readings
+  describe a single child. Unavailable readings are null, and Windows job
+  commit is not reported as RSS.
+
 - Available today: `core/proof_obligations.py` checks standalone declarative
   linear integer obligations over bounded domains using exact interval bounds
   and bounded deterministic enumeration. To keep counterexamples JSON-compatible,

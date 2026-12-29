@@ -402,34 +402,87 @@ def validate_figure8_exhibit(manifest: object) -> list[str]:
         issues.append("parity_claimed")
     artifacts = manifest.get("artifacts")
     paths: set[str] = set()
+    seen_paths: set[str] = set()
+    artifact_kinds: dict[str, str] = {}
     if not isinstance(artifacts, list) or not artifacts:
         issues.append("invalid_artifacts")
     else:
         for artifact in artifacts:
-            if not isinstance(artifact, Mapping) or artifact.get("kind") not in ARTIFACT_KINDS:
-                issues.append("invalid_artifact_kind")
+            if not isinstance(artifact, Mapping):
+                issues.append("invalid_artifact_shape")
                 continue
-            if safe_relative_path(artifact.get("path")) is None:
+            kind = artifact.get("kind")
+            if kind not in ARTIFACT_KINDS:
+                issues.append("invalid_artifact_kind")
+            path = artifact.get("path")
+            if isinstance(path, str):
+                if path in seen_paths:
+                    issues.append("duplicate_artifact_path")
+                seen_paths.add(path)
+            if safe_relative_path(path) is None:
                 issues.append("unsafe_artifact_path")
             else:
-                paths.add(artifact["path"])
+                paths.add(path)
+                if isinstance(kind, str) and kind in ARTIFACT_KINDS:
+                    artifact_kinds[path] = kind
             if not isinstance(artifact.get("sha256"), str) or not _SHA256_RE.fullmatch(artifact["sha256"]):
                 issues.append("invalid_artifact_sha256")
             size = artifact.get("bytes")
             if type(size) is not int or size <= 0:
                 issues.append("invalid_artifact_bytes")
+
+    expected_artifacts = (
+        (CURVES_NAME, "curve_table_csv", "missing_curve_table"),
+        (SUMMARY_NAME, "summary_markdown", "missing_summary"),
+    )
+    for path, kind, missing_code in expected_artifacts:
+        if path not in paths:
+            issues.append(missing_code)
+        elif artifact_kinds.get(path) != kind:
+            issues.append("artifact_kind_mismatch")
+
     panels = manifest.get("panels")
+    panel_ids: set[str] = set()
+    panel_references: list[str] = []
     if not isinstance(panels, list) or not panels:
         issues.append("invalid_panels")
     else:
         for panel in panels:
-            if not isinstance(panel, Mapping) or panel.get("artifact") not in paths:
-                issues.append("panel_artifact_missing")
+            if not isinstance(panel, Mapping):
+                issues.append("invalid_panel_shape")
                 continue
-            for s in panel.get("series", []) if isinstance(panel.get("series"), list) else []:
+            panel_id = panel.get("panel_id")
+            if not isinstance(panel_id, str) or not panel_id:
+                issues.append("invalid_panel_id")
+            elif panel_id in panel_ids:
+                issues.append("duplicate_panel_id")
+            else:
+                panel_ids.add(panel_id)
+
+            panel_path = panel.get("artifact")
+            if safe_relative_path(panel_path) is None or panel_path not in paths:
+                issues.append("panel_artifact_missing")
+            else:
+                panel_references.append(panel_path)
+                if artifact_kinds.get(panel_path) != "panel_svg":
+                    issues.append("panel_artifact_kind_mismatch")
+
+            series = panel.get("series", [])
+            if not isinstance(series, list):
+                issues.append("invalid_series_status")
+                continue
+            for s in series:
                 if not isinstance(s, Mapping) or (s.get("plotted") is True) != (s.get("status") == "plotted"):
                     issues.append("invalid_series_status")
                     break
+
+    panel_svg_paths = {path for path, kind in artifact_kinds.items() if kind == "panel_svg"}
+    if len(panel_references) != len(set(panel_references)):
+        issues.append("duplicate_panel_artifact")
+    if panel_svg_paths - set(panel_references):
+        issues.append("orphan_panel_svg")
+    if set(panel_references) - panel_svg_paths:
+        issues.append("panel_artifact_kind_mismatch")
     return sorted(set(issues))
 
 

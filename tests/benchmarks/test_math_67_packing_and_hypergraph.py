@@ -148,6 +148,7 @@ def test_roadmap_lists_standalone_verifiers():
     section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("### 8.", 1)[0]
     available = section.split("- Planned:", 1)[0]
     assert "verify_sphere_packing" in available
+    assert "verify_disc_packing" in available
     assert "verify_hypergraph" in available
     assert "standalone" in available
     assert "regular\n  graph verifier" in available

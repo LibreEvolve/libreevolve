@@ -104,3 +104,62 @@ def test_annotation_and_assignment_must_agree():
     source = "# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 2)\nx=1.1\n# EVOLVE-BLOCK-END\n"
     with pytest.raises(ValueError, match="mismatch"):
         extract_parameters(workspace(source))
+
+
+@pytest.mark.parametrize("literal", ["-(1  # keep\r\n)", "- 1", "+(1)"])
+def test_rejects_noncontiguous_signed_literals_without_changing_bytes(literal):
+    source = (
+        "# EVOLVE-BLOCK-START\r\n"
+        "# EVOLVE-PARAM x=-1 bounds=(-2, 2)\r\n"
+        f"x = {literal}\r\n"
+        "# EVOLVE-BLOCK-END\r\n"
+    )
+    candidate = workspace(source)
+    with pytest.raises(ValueError):
+        rewrite_parameters(candidate, {"x": 2})
+    assert candidate.code == source
+
+
+def test_declaration_value_offset_skips_digits_in_name_and_whitespace():
+    source = "# EVOLVE-BLOCK-START\n#  EVOLVE-PARAM rate1=1 bounds=(0, 3)  \nrate1 = 1\n# EVOLVE-BLOCK-END\n"
+    changed = rewrite_parameters(workspace(source), {"rate1": 2})
+    assert changed.code == source.replace("rate1=1", "rate1=2").replace("rate1 = 1", "rate1 = 2")
+
+
+@pytest.mark.parametrize("other", ["x = compute()", "x = y = 3", "x += 1", "for x in []:\n    pass", "del x", "import x"])
+def test_rejects_competing_bindings(other):
+    source = f"# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 3)\nx = 1\n{other}\n# EVOLVE-BLOCK-END\n"
+    with pytest.raises(ValueError, match="unambiguous"):
+        extract_parameters(workspace(source))
+
+
+@pytest.mark.parametrize("suffix", ["# EVOLVE-BLOCK-END\n", "# EVOLVE-BLOCK-START\n"])
+def test_rejects_malformed_markers_after_valid_block(suffix):
+    source = "# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 2)\nx=1\n# EVOLVE-BLOCK-END\n" + suffix
+    with pytest.raises(ValueError, match="malformed_evolve_blocks"):
+        rewrite_parameters(workspace(source), {"x": 2})
+
+
+def test_large_integers_are_compared_and_rewritten_exactly():
+    limit = 9007199254740992
+    source = f"# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x={limit} bounds=(0, {limit})\nx={limit}\n# EVOLVE-BLOCK-END\n"
+    with pytest.raises(ValueError, match="mismatch"):
+        extract_parameters(workspace(source.replace(f"x={limit}\n", f"x={limit + 1}\n")))
+    with pytest.raises(ValueError, match="outside bounds"):
+        rewrite_parameters(workspace(source), {"x": limit + 1})
+    wider = source.replace(f"bounds=(0, {limit})", f"bounds=(0, {limit + 2})")
+    child = rewrite_parameters(workspace(wider), {"x": limit + 1})
+    assert extract_parameters(child)[0].value == limit + 1
+    assert child.code == wider.replace(f"x={limit}", f"x={limit + 1}")
+
+
+def test_large_integer_bounds_are_exact():
+    limit = 9007199254740992
+    source = f"# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x={limit + 1} bounds=(0, {limit})\nx={limit + 1}\n# EVOLVE-BLOCK-END\n"
+    with pytest.raises(ValueError, match="bounds"):
+        extract_parameters(workspace(source))
+
+
+def test_unicode_line_separator_in_comment_does_not_shift_assignment_offsets():
+    source = "# note\u2028still a comment\n# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 2)\nx=1\n# EVOLVE-BLOCK-END\n"
+    assert rewrite_parameters(workspace(source), {"x": 2}).code == source.replace("x=1", "x=2")

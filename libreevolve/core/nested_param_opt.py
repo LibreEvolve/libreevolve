@@ -10,7 +10,7 @@ import math
 import re
 import tokenize
 
-from libreevolve.core.candidate import CandidateWorkspace, extract_evolve_blocks
+from libreevolve.core.candidate import CandidateWorkspace, extract_evolve_blocks, validate_evolve_blocks
 
 
 _DECLARATION = re.compile(
@@ -25,9 +25,9 @@ class Parameter:
     """A validated parameter and the source location of its assignment literal."""
 
     name: str
-    value: float
-    lower: float
-    upper: float
+    value: int | float
+    lower: int | float
+    upper: int | float
     path: str
     start: int
     end: int
@@ -35,12 +35,12 @@ class Parameter:
     declaration_end: int
 
 
-def _finite_number(text: str, label: str) -> float:
+def _finite_number(text: str, label: str) -> int | float:
     try:
-        value = float(text)
+        value = float(text) if any(c in text for c in ".eE") else int(text, 10)
     except (OverflowError, ValueError) as exc:
         raise ValueError(f"{label} must be finite") from exc
-    if not math.isfinite(value):
+    if isinstance(value, float) and not math.isfinite(value):
         raise ValueError(f"{label} must be finite")
     return value
 
@@ -60,7 +60,9 @@ def _char_column(line: str, byte_column: int) -> int:
 
 
 def _absolute(source: str, offsets: list[int], row: int, byte_column: int) -> int:
-    line = source.splitlines(keepends=True)[row - 1]
+    # Python's tokenizer counts LF-delimited lines, unlike str.splitlines(),
+    # which also splits on form feeds and Unicode separators in comments.
+    line = source.split("\n")[row - 1]
     return offsets[row - 1] + _char_column(line, byte_column)
 
 
@@ -69,38 +71,64 @@ def _token_absolute(offsets: list[int], row: int, column: int) -> int:
     return offsets[row - 1] + column
 
 
-def _numeric_assignment(node: ast.stmt, source: str) -> tuple[str, int, int, float] | None:
+def _numeric_assignment(node: ast.stmt, source: str) -> tuple[str, int, int, int | float] | None:
     if not isinstance(node, ast.Assign) or len(node.targets) != 1:
         return None
     target = node.targets[0]
     if not isinstance(target, ast.Name):
         return None
     value = node.value
-    sign = 1.0
+    sign = 1
     numeric = value
     if isinstance(value, ast.UnaryOp) and isinstance(value.op, (ast.UAdd, ast.USub)):
-        sign = -1.0 if isinstance(value.op, ast.USub) else 1.0
+        sign = -1 if isinstance(value.op, ast.USub) else 1
         numeric = value.operand
     if not isinstance(numeric, ast.Constant) or isinstance(numeric.value, bool) or not isinstance(numeric.value, (int, float)):
         return None
-    try:
-        number = sign * float(numeric.value)
-    except OverflowError:
-        return None
-    if not math.isfinite(number):
+    if isinstance(value, ast.UnaryOp):
+        # Reject spans containing parentheses, comments or whitespace: replacing
+        # the whole unary expression would otherwise erase unrelated bytes.
+        sign_text = "-" if sign == -1 else "+"
+        if ast.get_source_segment(source, value) != sign_text + ast.get_source_segment(source, numeric):
+            return None
+    number = sign * numeric.value
+    if isinstance(number, float) and not math.isfinite(number):
         return None
     return target.id, value.lineno, value.col_offset, number
+
+
+def _bindings(tree: ast.AST):
+    """Yield binding names and locations, including non-assignment bindings."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            yield node.id, node
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield node.name, node
+        elif isinstance(node, ast.arg):
+            yield node.arg, node
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                yield alias.asname or alias.name.split(".")[0], node
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            yield node.name, node
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            yield node.name, node
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            yield node.rest, node
 
 
 def _scan_file(path: str, source: str) -> list[Parameter]:
     try:
         tree = ast.parse(source, filename=path)
         tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+        error = validate_evolve_blocks(source, path=path)
+        if error is not None:
+            raise ValueError(f"malformed_evolve_blocks:{error}")
         blocks = extract_evolve_blocks(source, path=path)
     except (SyntaxError, tokenize.TokenError, IndentationError, ValueError) as exc:
         raise ValueError(f"cannot safely parse {path}: {exc}") from exc
     offsets = _line_offsets(source)
-    assignments: list[tuple[ast.stmt, str, int, int, float]] = []
+    assignments = []
     for node in ast.walk(tree):
         if isinstance(node, ast.stmt):
             found = _numeric_assignment(node, source)
@@ -120,7 +148,8 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
         if lower > upper or not lower <= declared <= upper:
             raise ValueError(f"invalid bounds or initial value for {name}")
         comment_start = _token_absolute(offsets, token.start[0], token.start[1])
-        declaration_start = comment_start + token.string.find(raw_value)
+        body = token.string[1:]
+        declaration_start = comment_start + 1 + len(body) - len(body.lstrip()) + match.start(2)
         declaration_end = declaration_start + len(raw_value)
         containing = next((b for b in blocks if b.content_start <= comment_start < b.end_marker_start), None)
         if containing is None:
@@ -143,18 +172,18 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
             raise ValueError(f"EVOLVE-PARAM {name} has no unambiguous assignment")
         node, actual, start, end = candidates[0]
         matching_in_block = [
-            item
-            for item in assignments
-            if item[1] == name
+            binding
+            for bound_name, binding in _bindings(tree)
+            if bound_name == name
             and containing.content_start
-            <= _absolute(source, offsets, item[0].value.lineno, item[0].value.col_offset)
+            <= _absolute(source, offsets, binding.lineno, binding.col_offset)
             < containing.end_marker_start
         ]
         if len(matching_in_block) != 1:
             raise ValueError(f"EVOLVE-PARAM {name} has no unambiguous assignment")
         if node.lineno == token.end[0] and node.col_offset < token.end[1]:
             raise ValueError(f"EVOLVE-PARAM {name} assignment precedes its comment")
-        if not math.isclose(actual, declared, rel_tol=0.0, abs_tol=0.0):
+        if actual != declared:
             raise ValueError(f"EVOLVE-PARAM {name} declaration and assignment mismatch")
         result.append(
             Parameter(
@@ -206,17 +235,15 @@ def rewrite_parameters(
         raise ValueError("unknown parameter name")
     replacements: dict[str, list[tuple[int, int, str]]] = {}
     for name, raw in values.items():
-        try:
-            numeric = float(raw) if not isinstance(raw, bool) and isinstance(raw, (int, float)) else math.nan
-        except OverflowError:
-            numeric = math.nan
-        if not math.isfinite(numeric):
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or (
+            isinstance(raw, float) and not math.isfinite(raw)
+        ):
             raise ValueError(f"updated value for {name} must be finite numeric")
         parameter = by_name[name]
-        value = numeric
+        value = raw
         if not parameter.lower <= value <= parameter.upper:
             raise ValueError(f"updated value for {name} is outside bounds")
-        # repr(float) is a safe Python numeric literal and retains adequate precision.
+        # Preserve exact integer values and use Python's round-tripping float representation.
         rendered = repr(value)
         replacements.setdefault(parameter.path, []).extend(
             [

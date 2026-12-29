@@ -258,7 +258,9 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: SEARCH/REPLACE diff and full-rewrite mutation modes over
   `EVOLVE-BLOCK` regions, with strict parsing (`core/diff.py`,
-  `core/string_edit_parser.py`, `core/candidate.py`).
+  `core/string_edit_parser.py`, `core/candidate.py`). Failed SEARCH blocks can
+  include a bounded, redacted closest-window diagnostic against intermediate
+  text; this diagnostic does not authorize edits or change matching.
 - Available today (operator only, not yet wired into the loop): a
   CodeEvolve-style semantic crossover operator (`core/mutation_operators.py`,
   `crossover_probability`, default 0.0) that picks a seeded, distant second

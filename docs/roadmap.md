@@ -520,8 +520,11 @@ offline tests and the "Available today" lists are updated.
   evaluator are still planned.
 - Available today: `problems/benchmarks/graph_layout.py` scores supplied
   vertex orderings exactly for bandwidth and profile and provides a
-  deterministic Cuthill–McKee baseline. Graph generation, held-out
-  evaluation and runnable graph benchmark packaging remain planned.
+  deterministic Cuthill–McKee baseline. `score_layout` accepts a permutation of
+  integer vertex IDs as a list, tuple, `range`, `collections.UserList`, or
+  another non-text sequence. Strings, `bytes`, and `bytearray` are invalid
+  orderings. Graph generation, held-out evaluation and runnable graph benchmark
+  packaging remain planned.
 - Available today: `problems/benchmarks/resilient_routing.py` provides a bounded
   synthetic routing evaluator with failure sampling and an equal-cost baseline.
   It does not include a training task or held-out topology corpus.

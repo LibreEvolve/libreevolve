@@ -82,6 +82,59 @@ def test_touching_circles_pass_exactly_with_zero_tolerance() -> None:
     assert result.sum_of_radii == Fraction(1, 2)
 
 
+@pytest.mark.parametrize(
+    "radius, expected_score",
+    [
+        pytest.param(10**309, None, id="overflowing-score"),
+        pytest.param(Fraction(1, 2), 0.5, id="finite-score"),
+    ],
+)
+def test_tangent_circle_preserves_exact_total_in_json(
+    radius: int | Fraction, expected_score: float | None
+) -> None:
+    result = verify_circle_packing(
+        [(radius, radius, radius)], width=2 * radius, height=2 * radius
+    )
+    assert result.valid, result.issues
+    assert result.sum_of_radii == Fraction(radius)
+    assert result.score == expected_score
+
+    record = json.loads(json.dumps(result.to_record(), allow_nan=False))
+    assert record["valid"] is True
+    assert record["count"] == 1
+    assert record["sum_of_radii"] == str(radius)
+    assert record["score"] == expected_score
+    assert record["tolerance"] == "0"
+    assert record["containment_violations"] == []
+    assert record["overlapping_pairs"] == []
+    assert record["issues"] == []
+
+
+def test_rejected_large_packing_preserves_diagnostics_in_json() -> None:
+    radius = 10**309
+    result = verify_circle_packing(
+        [(radius, radius, radius), (0, radius, radius)],
+        width=2 * radius,
+        height=2 * radius,
+    )
+    assert not result.valid
+    assert result.sum_of_radii == Fraction(2 * radius)
+    assert result.score is None
+    assert result.containment_violations == (1,)
+    assert result.overlapping_pairs == ((0, 1),)
+    assert len(result.issues) == 2
+
+    record = json.loads(json.dumps(result.to_record(), allow_nan=False))
+    assert record["valid"] is False
+    assert record["count"] == 2
+    assert record["sum_of_radii"] == str(2 * radius)
+    assert record["score"] is None
+    assert record["tolerance"] == "0"
+    assert record["containment_violations"] == [1]
+    assert record["overlapping_pairs"] == [[0, 1]]
+    assert record["issues"] == list(result.issues)
+
+
 def test_smallest_overlap_is_rejected_exactly() -> None:
     eps = Fraction(1, 10**30)
     circles = [(Fraction(1, 4), Fraction(1, 4), Fraction(1, 4) + eps), ("3/4", "1/4", "1/4")]

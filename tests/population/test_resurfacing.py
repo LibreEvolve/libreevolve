@@ -109,6 +109,36 @@ def test_duplicate_work_attempts_collapse_into_their_eligible_original():
     assert _ids(eligible_programs([reuse])) == ["reuse"]
 
 
+@pytest.mark.parametrize(
+    ("source_run_id", "original_reason", "expected"),
+    [
+        pytest.param(
+            "other-run", "empty_cell", ["replay", "orig", "peer"], id="cross-run"
+        ),
+        pytest.param("current-run", "empty_cell", ["orig", "peer"], id="same-run"),
+        pytest.param("current-run", None, ["replay", "peer"], id="missing-original"),
+        pytest.param(
+            "current-run", "below_threshold", ["replay", "peer"], id="ineligible-original"
+        ),
+    ],
+)
+def test_metric_resurfacing_collapses_only_eligible_local_sources(
+    source_run_id, original_reason, expected
+):
+    replay = _program("replay", speed=0.9)
+    replay.metadata["duplicate_work_lineage"] = {
+        "attempt": {"run_id": "current-run", "program_id": "replay"},
+        "original_evaluation": {"run_id": source_run_id, "program_id": "orig"},
+    }
+    programs = [_program("peer", speed=0.5), replay]
+    if original_reason is not None:
+        programs.append(_program("orig", speed=0.5, reason=original_reason))
+
+    for order in (programs, list(reversed(programs))):
+        ranked = resurface_by_metric(order, "speed", metric_order=METRICS, k=3)
+        assert _ids(ranked) == expected
+
+
 def test_metric_query_ranks_by_value_then_deterministic_ties():
     programs = [
         _program("b", speed=0.9, selection_score=0.4),

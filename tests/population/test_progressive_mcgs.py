@@ -3,7 +3,9 @@ import math
 import pytest
 
 from libreevolve.core.config import Config
-from libreevolve.core.loop import evolve
+from libreevolve.core.loop import evolve, _metric_diverse_inspiration_record
+from libreevolve.core.prompt import DEFAULT_TEMPLATE, PromptSampler
+from libreevolve.core.prompt_context_snapshot import SnapshotProgram, build_prompt_context_snapshot
 from libreevolve.llm.ensemble import LLMEnsemble
 from libreevolve.plugins.mcgs_plugin import MCGSPlugin
 from libreevolve.population.mcgs import Edge, MCGSGraph, entropy_exploration
@@ -224,6 +226,41 @@ def test_mcgs_plugin_credits_only_lineage_and_visible_references_are_not_rewards
     assert graph.stats("right").visits == 1
     assert {edge.source for edge in graph.incoming("child")} == {"left", "right"}
     assert graph.select_child("right", 0, 1) is None
+
+
+@pytest.mark.parametrize("case", ["disabled", "packed", "section_truncated", "final_truncated", "missing"])
+def test_mcgs_references_follow_final_prompt_evidence(tmp_path, case):
+    parent = Program(id="parent", code="x=1\n", fitness=0.2)
+    inspirations = [Program(id=f"inspiration-{i}", code="x=0\n" + "# padding\n" * 400,
+                            fitness=0.3) for i in range(2)]
+    problem = Problem(name="p", task_description="Improve x", problem_dir=tmp_path,
+                      metrics=[{"name": "score", "primary": True, "bounds": [0.0, 1.0]}],
+                      primary_metric="score", primary_bounds=(0.0, 1.0),
+                      validate_path=tmp_path / "validate.py", initial_programs=["x=1\n"])
+    sampler = PromptSampler(max_prompt_chars=len(DEFAULT_TEMPLATE) + 2500 if case == "packed" else None)
+    sampler.build(parent, inspirations, problem, "", context_policy=(
+        {"disabled_sections": ["inspirations"]} if case == "disabled" else None))
+    metadata = sampler.last_metadata
+    if case == "section_truncated":
+        metadata["prompt_context_snapshot"] = build_prompt_context_snapshot(
+            template_fields={"inspirations"}, channel_names={"inspirations"},
+            render_values={"inspirations": "--- Inspiration 1 (fitness: 0.3)\ncode"},
+            candidates=[SnapshotProgram.from_program(p, "inspiration", i)
+                        for i, p in enumerate(inspirations)],
+            visible_inspiration_count=2, holdout_guard_active=False, score_scan_ran=False)
+    elif case == "final_truncated":
+        metadata["truncated"] = True
+    elif case == "missing":
+        del metadata["prompt_context_snapshot"]
+    record = _metric_diverse_inspiration_record(inspirations, {}, metadata, {})
+    expected = ["inspiration-0"] if case == "section_truncated" else []
+    assert record["visible_program_ids"] == expected
+    assert record["visible_count"] == len(expected)
+    plugin = MCGSPlugin()
+    child = Program(id="child", parent_id="parent", evaluation={"is_valid": True},
+                    metadata={"inspiration_selection": {"metric_diversity": record}})
+    plugin.on_candidate_evaluated(child, 0.5)
+    assert [edge.source for edge in plugin.graph.incoming("child") if edge.kind == "reference"] == expected
 
 
 @pytest.mark.parametrize("valid,score", [(False, 0.5), (True, -0.2), (True, 1.1)])

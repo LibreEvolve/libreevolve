@@ -326,8 +326,10 @@ offline tests and the "Available today" lists are updated.
   instance from `plugins/mcgs_plugin.py` to `evolve(plugins=[...])` in Python
   to inspect its per-run, in-memory `graph`. For valid evaluations with hook
   scores in [0, 1], it credits the program's lineage and records prompt-visible
-  inspirations as reference edges only. The observer has no registry entry and
-  does not change prompts or scores.
+  inspirations evidenced by the bounded prompt snapshot as reference edges.
+  Inspirations beyond the snapshot limit are not credited; if the final prompt
+  is truncated after section packing, no inspiration references are credited.
+  The observer has no registry entry and does not change prompts or scores.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing

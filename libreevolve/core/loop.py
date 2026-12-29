@@ -4515,22 +4515,21 @@ def _metric_diverse_inspiration_record(
     prompt_metadata: Mapping[str, object],
     objective_schema: Mapping[str, object],
 ) -> dict:
-    policy = (
-        prompt_metadata.get("inspiration_policy")
-        if isinstance(prompt_metadata.get("inspiration_policy"), Mapping)
-        else {}
-    )
-    rendered_count = policy.get("rendered_count")
-    if isinstance(rendered_count, bool) or not isinstance(rendered_count, int):
-        limit = policy.get("limit")
-        if isinstance(limit, bool) or not isinstance(limit, int):
-            visible = list(inspirations)
-        elif limit <= 0:
-            visible = []
-        else:
-            visible = list(inspirations)[:limit]
-    else:
-        visible = list(inspirations)[: max(0, rendered_count)]
+    snapshot = prompt_metadata.get("prompt_context_snapshot")
+    entries = snapshot.get("programs") if isinstance(snapshot, Mapping) else None
+    # The bounded snapshot is the evidence for each individual inspiration.
+    # Missing entries (including entries beyond its limit) cannot be credited.
+    included = {
+        (entry.get("visible_index"), entry.get("program_id"))
+        for entry in entries
+        if isinstance(entry, Mapping)
+        and entry.get("role") == "inspiration"
+        and entry.get("included") is True
+        and isinstance(entry.get("visible_index"), int)
+        and isinstance(entry.get("program_id"), str)
+    } if isinstance(entries, list) and not prompt_metadata.get("truncated") else set()
+    visible = [program for index, program in enumerate(inspirations)
+               if (index, program.id) in included]
     metric_order = _metric_diverse_declared_metric_order(objective_schema)
     target_metrics = _metric_diverse_target_metrics(selection_metadata)
     target_metrics_by_program: dict[str, list[str]] = {}
@@ -4572,7 +4571,7 @@ def _metric_diverse_inspiration_record(
         else [],
         "visible_count": len(visible),
         "visible_program_ids": [program.id for program in visible],
-        "rendered_count_source": "prompt_diagnostics.inspiration_policy.rendered_count",
+        "rendered_count_source": "prompt_diagnostics.prompt_context_snapshot.programs",
         "prompt_sha256": prompt_sha256 if isinstance(prompt_sha256, str) else None,
         "declared_metric_order": metric_order,
         "target_metrics": target_metrics,

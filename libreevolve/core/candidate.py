@@ -16,8 +16,13 @@ import tokenize
 import unicodedata
 
 from libreevolve.core.diff import (
+    AST_EVOLVE_BLOCK_DIFF,
+    AstBlockDiagnostic,
     apply_diff,
+    apply_diff_detailed,
+    diagnose_off_target_search,
     find_search_spans,
+    validate_ast_block_edit,
     skeleton_violation,
     span_within_regions,
     parse_diff_blocks,
@@ -45,7 +50,7 @@ from libreevolve.core.path_utils import (
 EVOLVE_BLOCK_START = "# EVOLVE-BLOCK-START"
 EVOLVE_BLOCK_END = "# EVOLVE-BLOCK-END"
 UNTOUCHED_FILE_VIOLATION = "untouched_file_violation"
-MUTATION_MODES = {"diff", "full"}
+MUTATION_MODES = {"diff", "full", AST_EVOLVE_BLOCK_DIFF}
 _BLOCK_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 _NON_PYTHON_EVOLVE_MARKER_PREFIXES = ("#", "//", "/*", "*", "<!--")
 _HOST_INVALID_CHARS = set('<>"|?*')
@@ -1305,6 +1310,7 @@ def apply_candidate_mutation(
     *,
     allow_blank_payload: bool = False,
     path: str | None = None,
+    ast_diagnostics: list[AstBlockDiagnostic] | None = None,
 ) -> tuple[str, str | None]:
     """Apply an LLM mutation response to a candidate program.
 
@@ -1320,6 +1326,10 @@ def apply_candidate_mutation(
     ordered region names and byte-identical text outside region interiors
     (see :func:`validate_skeleton_preserved`); otherwise the mutation is
     rejected and the original code is returned unchanged.
+
+    `ast_evolve_block_diff` requires exactly one named BLOCK section per
+    edited Python file, containing SEARCH/REPLACE hunks. Only complete
+    statement regions are supported; AST failures populate `ast_diagnostics`.
 
     `full` mode replaces the whole candidate when no evolve blocks are present.
     With one evolve block, it replaces only that block's content. With multiple
@@ -1342,6 +1352,10 @@ def apply_candidate_mutation(
         return code, f"malformed_evolve_blocks:{marker_error}"
     if mutation_mode == "diff":
         result, err = _apply_diff_to_candidate(code, mutation_text, path)
+    elif mutation_mode == AST_EVOLVE_BLOCK_DIFF:
+        if path is not None and not path.endswith(".py"):
+            return code, "ast_block_requires_python"
+        result, err = _apply_ast_block_diff(code, mutation_text, ast_diagnostics)
     elif mutation_mode == "full":
         result, err = _apply_full_replacement(code, mutation_text, path)
     else:
@@ -1362,6 +1376,7 @@ def apply_workspace_mutation(
     mutation_mode: str = "diff",
     *,
     editable_paths: Collection[str] | None = None,
+    ast_diagnostics: list[AstBlockDiagnostic] | None = None,
 ) -> tuple[CandidateWorkspace, str | None]:
     """Apply a mutation and optionally enforce untouched-file invariants.
 
@@ -1378,7 +1393,7 @@ def apply_workspace_mutation(
             allowed_reserved_paths=workspace.allowed_reserved_paths,
         )
     child, error = _apply_workspace_mutation_unchecked(
-        workspace, mutation_text, mutation_mode
+        workspace, mutation_text, mutation_mode, ast_diagnostics=ast_diagnostics
     )
     if error is not None or editable is None:
         return child, error
@@ -1389,7 +1404,8 @@ def apply_workspace_mutation(
 
 
 def _apply_workspace_mutation_unchecked(
-    workspace: CandidateWorkspace, mutation_text: object, mutation_mode: str = "diff"
+    workspace: CandidateWorkspace, mutation_text: object, mutation_mode: str = "diff",
+    *, ast_diagnostics: list[AstBlockDiagnostic] | None = None,
 ) -> tuple[CandidateWorkspace, str | None]:
     """Apply a mutation to one or more files in a workspace candidate.
 
@@ -1445,6 +1461,7 @@ def _apply_workspace_mutation_unchecked(
             mutation_text,
             mutation_mode=mutation_mode,
             path=workspace.primary_file,
+            ast_diagnostics=ast_diagnostics,
         )
         if err is not None:
             return workspace, err
@@ -1471,6 +1488,10 @@ def _apply_workspace_mutation_unchecked(
         )
         if err is not None:
             return workspace, err
+        if mutation_mode == AST_EVOLVE_BLOCK_DIFF and (
+            spec["op"] != "edit" or spec["path"] not in workspace.files
+        ):
+            return workspace, "ast_block_requires_existing_file_edit"
         parsed_sections.append((spec, body))
     section_conflict = _find_section_path_conflict(parsed_sections)
     if section_conflict is not None:
@@ -1576,7 +1597,8 @@ def _apply_workspace_mutation_unchecked(
             new_code, err = body, None
         else:
             new_code, err = apply_candidate_mutation(
-                current, body, mutation_mode, allow_blank_payload=True, path=rel_path
+                current, body, mutation_mode, allow_blank_payload=True, path=rel_path,
+                ast_diagnostics=ast_diagnostics,
             )
         if err is not None:
             return workspace, f"{rel_path}:{err}"
@@ -2584,36 +2606,78 @@ def _apply_full_replacement(
     return code, "missing_block_sections"
 
 
-def _apply_named_block_replacement(
-    code: str, blocks: list[EvolveBlock], replacement: str
+def _apply_ast_block_diff(
+    code: str, mutation_text: str, diagnostics: list[AstBlockDiagnostic] | None
 ) -> tuple[str, str | None]:
+    blocks = extract_evolve_blocks(code)
+    if not blocks:
+        return code, "ast_block_requires_evolve_blocks"
+    payload = _strip_fences(mutation_text.replace("\r\n", "\n"))
+    sections, error = _parse_named_block_sections(blocks, payload)
+    if error is not None:
+        return code, error
+    if len(sections) != 1:
+        return code, "ast_block_requires_one_target"
+    name, hunks = next(iter(sections.items()))
+    block = next(block for block in blocks if block.name == name)
+    start, end = block.content_start, block.content_end
+    # Resolve every hunk inside the declared interior. A file-wide search
+    # may explain a miss, but can never redirect the edit to another block.
+    result = apply_diff_detailed(block.content, hunks)
+    if result.error is not None:
+        if result.error == "search_not_found" and diagnostics is not None:
+            search, _ = parse_diff_blocks(hunks)[result.blocks[-1].index]
+            miss = diagnose_off_target_search(code, start, end, search)
+            if miss is not None:
+                diagnostics.append(miss)
+        return code, result.error
+    section = _splice_line_endings(code, block, result.code)
+    diagnostic = validate_ast_block_edit(code, start, end, section)
+    if diagnostic is not None:
+        if diagnostics is not None:
+            diagnostics.append(diagnostic)
+        return code, f"ast_block_diff:{diagnostic.reason}"
+    return code[:start] + section + code[end:], None
 
+
+def _parse_named_block_sections(
+    blocks: list[EvolveBlock], replacement: str
+) -> tuple[dict[str, str], str | None]:
     envelope_error = _validate_section_envelopes(
         replacement, "<<<BLOCK", ">>>BLOCK", "block"
     )
     if envelope_error is not None:
-        return code, envelope_error
+        return {}, envelope_error
     consumed_error = _validate_consumed_section_text(
         replacement, _BLOCK_SECTION_PATTERN, "block"
     )
     if consumed_error is not None:
-        return code, consumed_error
+        return {}, consumed_error
     sections: dict[str, str] = {}
     for raw_name, body in _BLOCK_SECTION_PATTERN.findall(replacement):
         name = raw_name.strip()
         if not name:
-            return code, "malformed_block_sections:empty_name"
+            return {}, "malformed_block_sections:empty_name"
         name_error = _validate_block_name(name)
         if name_error is not None:
-            return code, f"malformed_block_sections:{name_error}"
+            return {}, f"malformed_block_sections:{name_error}"
         if name in sections:
-            return code, "malformed_block_sections:duplicate_name"
+            return {}, "malformed_block_sections:duplicate_name"
         sections[name] = body
     if not sections:
-        return code, "missing_block_sections"
+        return {}, "missing_block_sections"
     known_names = {block.name for block in blocks}
     if any(name not in known_names for name in sections):
-        return code, "malformed_block_sections:unknown_name"
+        return {}, "malformed_block_sections:unknown_name"
+    return sections, None
+
+
+def _apply_named_block_replacement(
+    code: str, blocks: list[EvolveBlock], replacement: str
+) -> tuple[str, str | None]:
+    sections, error = _parse_named_block_sections(blocks, replacement)
+    if error is not None:
+        return code, error
     result = code
     for block in reversed(blocks):
         if block.name not in sections:

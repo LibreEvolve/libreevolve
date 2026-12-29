@@ -10,6 +10,7 @@ on the main thread in submission order.
 from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 import copy
+from dataclasses import asdict
 import hashlib
 import json
 import math
@@ -25,7 +26,10 @@ from libreevolve.core.best_artifacts import (
 )
 from libreevolve.core.budget import RunBudget
 from libreevolve.core.config import Config, MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT
-from libreevolve.core.candidate import CandidateWorkspace, apply_workspace_mutation, validate_evolve_blocks, validate_candidate_workspace_limits
+from libreevolve.core.candidate import (
+    MUTATION_MODES, CandidateWorkspace, apply_workspace_mutation,
+    validate_evolve_blocks, validate_candidate_workspace_limits,
+)
 from libreevolve.core.database import DUPLICATE_WORK_LINEAGE_METADATA_KEY, ProgramDatabase, validate_seed_source_record
 from libreevolve.core.runtime_restore import RuntimeRestorePlan, apply_runtime_restore_plan
 from libreevolve.core.seed_policy import (
@@ -40,7 +44,10 @@ from libreevolve.core.seed_policy import (
     strict_seed_rejection_event,
     warn_initial_program_validity_stop,
 )
-from libreevolve.core.diff import extract_explanatory_preamble, extract_proposal_metadata, strip_proposal_metadata, validate_proposal_metadata_preamble
+from libreevolve.core.diff import (
+    AST_EVOLVE_BLOCK_DIFF, AstBlockDiagnostic, extract_explanatory_preamble,
+    extract_proposal_metadata, strip_proposal_metadata, validate_proposal_metadata_preamble,
+)
 from libreevolve.core.evaluator import (
     CascadeEvaluator,
     EvaluationResult,
@@ -2239,9 +2246,17 @@ def _apply_selected_workspace_mutation(
 ) -> tuple[CandidateWorkspace, str | None, dict]:
     selection = copy.deepcopy(dict(raw_selection))
     mode = selection.get("selected_mode")
-    if mode not in {"diff", "full"}:
+    if not isinstance(mode, str) or mode not in MUTATION_MODES:
         raise RuntimeError("mutation-mode selection is missing a supported mode")
-    child, error = apply_workspace_mutation(workspace, mutation_payload, mutation_mode=mode)
+    if mode == AST_EVOLVE_BLOCK_DIFF:
+        diagnostics: list[AstBlockDiagnostic] = []
+        child, error = apply_workspace_mutation(
+            workspace, mutation_payload, mutation_mode=mode, ast_diagnostics=diagnostics
+        )
+        if diagnostics:
+            selection["ast_diagnostic"] = asdict(diagnostics[0])
+    else:
+        child, error = apply_workspace_mutation(workspace, mutation_payload, mutation_mode=mode)
     return child, error, selection
 
 

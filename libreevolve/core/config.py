@@ -52,7 +52,7 @@ MAX_LLM_RETRIES = 10
 MAX_LLM_CALL_ATTEMPTS = 32
 MAX_EVAL_STAGE_RETRIES = 10
 MAX_EVALUATOR_STDIN_CHARS = 100_000
-# ``adaptive`` picks diff or full per proposal (see mutation_mode_selection).
+# AST-targeted diffs are run-wide only. Adaptive still picks diff or full.
 CONFIGURED_MUTATION_MODES = frozenset({*MUTATION_MODES, "adaptive"})
 ADAPTIVE_MUTATION_TASK_PREFERENCES = frozenset({"auto", "diff", "full"})
 MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT = 5

@@ -519,8 +519,9 @@ offline tests and the "Available today" lists are updated.
   A standalone integer van der Waerden coloring verifier checks supplied
   two-color length-four and length-five and three-color length-three instances;
   it does not provide a registered benchmark or search. Standalone verifiers
-  `verify_sphere_packing` and `verify_hypergraph` check exact unit-cube sphere
-  packings and bounded clique witnesses in uniform hypergraphs, respectively
+  `verify_sphere_packing`, `verify_disc_packing` and `verify_hypergraph` check
+  supplied unit-cube sphere packings, supplied disc packings in strictly convex
+  polygons, and bounded clique witnesses in uniform hypergraphs, respectively
   (`libreevolve/problems/benchmarks/math_67_packing_and_hypergraph.py`);
   they do not provide registered benchmarks or searches. A standalone regular
   graph verifier checks simple 3- and 4-regular graphs of up to 64 vertices,

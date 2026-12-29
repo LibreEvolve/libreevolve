@@ -1,0 +1,13 @@
+Construct a dense bipartite graph without a specified complete bipartite subgraph.
+
+Implement solve(m, n, s, t). Return a list of exactly m rows, each a list of
+exactly n Python integer entries equal to 0 or 1. A 1 denotes an edge from
+that row's left vertex to that column's right vertex. Booleans and floats
+are not binary integers for this task. Return only the matrix, not an edge
+count, score, or auxiliary data.
+
+A graph is K_{s,t}-free if no s rows share at least t columns containing
+ones in every selected row. The public cases are (4, 4, 2, 2) and (7, 7, 2, 2).
+The objective is to maximize the total number of edges over these cases.
+The validator counts edges itself; any malformed matrix or forbidden
+biclique makes the entire evaluation invalid.

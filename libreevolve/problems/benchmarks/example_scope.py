@@ -305,6 +305,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Attach a benchmark target family with non-toy scoring.",
         "Record repeated-seed results and independent verification artifacts.",
     ),
+    _scope(
+        "zarankiewicz",
+        "toy",
+        "exact_bipartite_construction_control",
+        "Counts edges and checks forbidden bicliques exactly on two small public cases; "
+        "it provides no discovery evidence.",
+        "Add larger instances and independently verified equal-budget results.",
+    ),
 )
 
 

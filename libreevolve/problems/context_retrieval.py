@@ -31,7 +31,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
@@ -541,8 +541,17 @@ def retrieve_context(
     eligible = [doc for doc in docs if not is_held_out_path(doc.path)]
     terms = query_terms(task, error_trace, limit=policy.max_query_terms)
     total_chars = sum(len(redact_sensitive_text(doc.text)) for doc in eligible)
+    # When ranking is needed with a smaller positive budget, cap candidate
+    # spans at that budget so at least individual spans can fit selection.
+    # Keep the caller's policy intact for validation and manifest provenance.
+    chunk_policy = policy
+    if (
+        0 < policy.budget_chars < policy.chunk_max_chars
+        and total_chars > policy.budget_chars
+    ):
+        chunk_policy = replace(policy, chunk_max_chars=policy.budget_chars)
     all_chunks: dict[str, list[ContextChunk]] = {
-        doc.path: chunk_document(doc, policy) for doc in eligible
+        doc.path: chunk_document(doc, chunk_policy) for doc in eligible
     }
     guard_dropped: list[ContextChunk] = []
     if holdout_guard is not None:

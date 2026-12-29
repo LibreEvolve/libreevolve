@@ -484,6 +484,59 @@ def test_pair_equality_flag_and_count_have_distinct_types(field, bad):
     assert "unsupported_comparison" in _codes(record)
 
 
+def _check_saved_issue(record, tmp_path, code):
+    path = res.write_ablation_results(record, tmp_path / "results.json")
+    loaded = res.load_ablation_results(path)
+    assert code in _codes(loaded)
+    with pytest.raises(exhibits.AblationExhibitError, match=code):
+        exhibits.build_figure8_exhibits(loaded)
+
+
+@pytest.mark.parametrize("bad", [pytest.param(10**400, id="oversized"), True, "0.5"])
+def test_invalid_receipt_score_without_comparisons(tmp_path, bad):
+    record = _record()
+    record["comparisons"].clear()
+    record["runs"][0]["best_public_score"] = bad
+    _check_saved_issue(record, tmp_path, "invalid_run_score")
+
+
+@pytest.mark.parametrize("field", ["mean", "std", "ci95_low", "ci95_high"])
+def test_original_v1_oversized_statistic(tmp_path, field):
+    record = _original_v1()
+    record["comparisons"]["target"]["vs_seed"]["full_system"][field] = 10**400
+    _check_saved_issue(record, tmp_path, "unsupported_comparison")
+
+
+@pytest.mark.parametrize("section, field, code", [
+    ("sources", "seed_public_score", "invalid_seed_score"),
+    ("records", "score", "invalid_score"),
+    ("curve_summaries", "mean_score", "curve_summary_value_mismatch"),
+])
+def test_oversized_saved_score(tmp_path, section, field, code):
+    record = _record()
+    record[section][0][field] = -(10**400)
+    _check_saved_issue(record, tmp_path, code)
+
+
+def test_oversized_runner_score_rejects_receipt_and_affected_comparisons():
+    report = fx.runner_report()
+    report["runs"][0]["best_public_score"] = 10**400
+    record = _record(report)
+    run = record["runs"][0]
+    assert run["invalid_reason"] == res.REASON_RECEIPT_CURVE
+    assert run["best_public_score"] is None
+    assert "vs_seed" not in record["comparisons"]["target"]
+    assert res.validate_ablation_results(record).ok
+
+
+def test_large_integer_evaluation_limit_preserves_fraction_counts():
+    report = fx.runner_report()
+    report["budget_verification"]["max_evaluations"] = 10**400
+    record = _record(report)
+    assert all(row["consumed_budget"]["consumed"] == fx.MAX_EVALS for row in record["records"])
+    assert res.validate_ablation_results(record).ok
+
+
 def test_original_v1_results_render_figure8(tmp_path):
     original = _original_v1()
     tables = original["comparisons"]["target"]

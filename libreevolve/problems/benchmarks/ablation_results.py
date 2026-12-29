@@ -556,6 +556,12 @@ def _curve_problem(curve: object, best: object, evaluations: int) -> bool:
     return not _finite(best) or not math.isclose(float(best), final, rel_tol=0.0, abs_tol=_ABS_TOL)
 
 
+def _fraction_limit(fraction: float, limit: int) -> int:
+    # Take the ceiling without rounding the integer budget to a float.
+    numerator, denominator = fraction.as_integer_ratio()
+    return (numerator * limit + denominator - 1) // denominator
+
+
 def _fraction_records(run: Mapping[str, Any], curve: Sequence[Any], max_evals: int) -> list[dict[str, Any]]:
     """Best-so-far public score after ``ceil(f * max_evaluations)`` evaluations.
 
@@ -564,7 +570,7 @@ def _fraction_records(run: Mapping[str, Any], curve: Sequence[Any], max_evals: i
     """
     rows = []
     for fraction in BUDGET_FRACTIONS:
-        target = max(1, math.ceil(fraction * max_evals - 1e-12))
+        target = _fraction_limit(fraction, max_evals)
         consumed = min(target, len(curve))
         score = curve[consumed - 1] if consumed > 0 else None
         rows.append({
@@ -664,7 +670,10 @@ def validate_ablation_results(record: object, *,
         if source_target in limits:
             duplicate_sources = True
         limits[source_target] = source.get("max_evaluations")
-        seed_scores[source_target] = source.get("seed_public_score")
+        seed_score = source.get("seed_public_score")
+        if seed_score is not None and not _finite(seed_score):
+            issue("invalid_seed_score", "seed_public_score must be finite or null")
+        seed_scores[source_target] = seed_score
         source_seeds = source.get("seeds")
         if not isinstance(source_seeds, list) or not source_seeds or any(type(seed) is not int for seed in source_seeds) \
                 or len(source_seeds) != len(set(source_seeds)):
@@ -694,6 +703,10 @@ def validate_ablation_results(record: object, *,
             issue("invalid_run_status", "run status must be a runner status")
         if run.get("status") == _runner.STATUS_INVALID and not run.get("invalid_reason"):
             issue("missing_invalid_reason", "an invalid run needs a typed invalid_reason")
+        score = run.get("best_public_score")
+        has_score = _finite(score)
+        if score is not None and not has_score:
+            issue("invalid_run_score", "best_public_score must be finite or null")
         if run.get("status") == _runner.STATUS_COMPLETED:
             variant_id, target_id, seed = run.get("variant_id"), run.get("target_id"), run.get("seed")
             if not isinstance(variant_id, str) or variant_id not in variant_ids or not isinstance(target_id, str) \
@@ -707,7 +720,7 @@ def validate_ablation_results(record: object, *,
                 if identity in completed:
                     issue("duplicate_completed_run", "completed variant/target/seed identities must be unique")
                 completed.add(identity)
-                if _finite(run.get("best_public_score")):
+                if has_score:
                     scored = scored_by_target.setdefault(target_id, {})
                     if not _valid_counts(run, _runner._SPEND_FIELDS):
                         issue("invalid_run_spend", "scored runs require non-negative integer provider spend")
@@ -770,7 +783,7 @@ def validate_ablation_results(record: object, *,
             issue("invalid_consumed_budget", "consumed and limit must be ints")
         elif consumed > limit or (isinstance(target_id, str) and limit != limits.get(target_id)):
             issue("budget_exceeds_limit", "consumed must not exceed the source's max_evaluations")
-        elif _is_budget_fraction(fraction) and consumed > max(1, math.ceil(float(fraction) * limit - 1e-12)):
+        elif _is_budget_fraction(fraction) and consumed > _fraction_limit(fraction, limit):
             issue("budget_fraction_exceeded", "consumed exceeds the budget fraction")
     _validate_summaries(record.get("curve_summaries"), records, issue)
     for gap in record.get("gaps", []) if isinstance(record.get("gaps"), list) else []:
@@ -835,7 +848,7 @@ def _validate_summaries(value: object, records: Sequence[Any], issue) -> None:
              and isinstance(r.get("target_id"), str) and _is_budget_fraction(r.get("budget_fraction"))]
     try:
         expected = curve_summaries(clean)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         issue("invalid_records", "records cannot be summarized")
         return
     if len(expected) != len(value):
@@ -882,7 +895,13 @@ def _is_budget_fraction(value: object) -> bool:
 
 
 def _finite(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # JSON integers may exceed the float range used by the runner.
+        return False
 
 
 def _close(a: object, b: object) -> bool:

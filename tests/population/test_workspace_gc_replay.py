@@ -152,6 +152,51 @@ def test_unmatched_trash_preserves_pinned_workspace(tmp_path, journal_bytes):
         assert (journal.read_bytes() if journal.exists() else None) == journal_bytes
 
 
+@pytest.mark.parametrize("kind", ["directory", "file", "link"])
+def test_unmatched_trash_blocks_live_victim_after_interruption(tmp_path, monkeypatch, kind):
+    store = setup_store(tmp_path)
+    trash = store / f".trash-{GC_ID}-one"
+    if kind != "directory":
+        shutil.rmtree(trash)
+        if kind == "file":
+            trash.write_bytes(b"old")
+        else:
+            _symlink_or_skip(trash, "missing")
+    original_live = snapshot(store / "one")
+    original_trash = snapshot(trash) if kind == "directory" else None
+    staging_bytes = (store / ".staging-test" / "data").stat().st_size
+    two_bytes = (store / "two" / "data").stat().st_size
+    roots = wr.RetentionRoots()
+    dry = wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots, dry_run=True)
+    assert dry.deleted_ids == ("two",)
+    assert dry.retained_ids == ("one",)
+    assert dry.reclaimed_bytes == staging_bytes + two_bytes
+
+    append = wr._append_journal
+
+    def interrupt_after_mark(journal, record):
+        append(journal, record)
+        if record["op"] == "mark":
+            raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as m:
+        m.setattr(wr, "_append_journal", interrupt_after_mark)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots)
+    assert wr.read_workspace_gc_journal(tmp_path)[-1]["victims"] == ["two"]
+    roots = wr.RetentionRoots(pinned_ids=frozenset({"one"}))
+    report = wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots)
+    assert report.recovered[0]["deleted"] == ["two"]
+    assert snapshot(store / "one") == original_live
+    if kind == "directory":
+        assert snapshot(trash) == original_trash
+    elif kind == "file":
+        assert trash.read_bytes() == b"old"
+    else:
+        assert trash.is_symlink()
+    assert wr.collect_workspace_garbage(tmp_path, policy="elites_only", roots=roots).recovered == ()
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_incomplete_normal_commit_preserves_pinned_trash(tmp_path, dry_run):
     store = setup_store(tmp_path)

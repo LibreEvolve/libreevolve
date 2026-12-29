@@ -508,6 +508,7 @@ def _plan(
     candidates: list[str] = []
     staging: list[str] = []
     recovered_trash: list[str] = []
+    unmatched_victims: set[str] = set()
     pending_trash = {
         _trash_name(tx["gc_id"], victim) for tx in pending for victim in tx["victims"]
     }
@@ -517,6 +518,12 @@ def _plan(
             if is_path_link(child):
                 raise WorkspaceRetentionError("workspace GC journal is a link")
             continue
+        # Journal validation checks trash names regardless of entry type. A new
+        # mark for one of these victims would make interrupted recovery fail.
+        if name.startswith(_TRASH_PREFIX) and name not in marked_trash:
+            _, separator, victim = name.removeprefix(_TRASH_PREFIX).partition("-")
+            if separator:
+                unmatched_victims.add(victim)
         if is_path_link(child):
             refused.append({"entry": name, "reason": "link"})
             continue
@@ -557,7 +564,7 @@ def _plan(
     victims: list[str] = []
     reclaimable = 0
     for program_id in indexed:
-        if program_id in retained:
+        if program_id in retained or program_id in unmatched_victims:
             continue
         size = _tree_size_refusing_links(store / program_id)
         if size is None:

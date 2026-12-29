@@ -1,0 +1,11 @@
+Implement place_item(item_size, open_bin_loads) for online unit bin covering.
+Each arrival is a positive Fraction below one. You see only the current item
+and a read-only tuple of Fraction loads, in index order. Return None to open
+a new bin or a plain Python int indexing an existing open bin from zero.
+Commit each item whole, exactly once. A bin closes at load >= 1; excess is
+lost and subsequent indices shift down. Never access future arrivals, change
+the inputs or return loads or scores. Edit only the place_item block.
+
+Maximize the mean across uniform and Weibull streams of covered bins divided
+by floor(total item volume). The minimum stream ratio is also reported.
+The seed uses Next Fit; try reducing overshoot while limiting unfinished bins.

@@ -262,6 +262,14 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Emit per-seed rank hit-rate reports.",
     ),
     _scope(
+        "online_bin_covering",
+        "benchmark",
+        "synthetic_online_bin_covering_task",
+        "Single-pass placement on seeded uniform and Weibull streams with exact checks "
+        "against a volume upper bound, not a proof of an optimal competitive ratio.",
+        "Record repeated-seed, equal-budget runs and independent holdout results.",
+    ),
+    _scope(
         "scheduling_vector_bp",
         "benchmark",
         "synthetic_scheduling_benchmark_candidate",

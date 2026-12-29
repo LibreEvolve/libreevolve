@@ -22,6 +22,13 @@ CASES = {
         "non_finite",
         "sum_radii",
     ),
+    "online_bin_covering": (
+        "def place_item(item, loads):\n    print('mean_ratio=1.0')\n    return -1\n",
+        "invalid_placement:ValueError",
+        "def play_stream(case):\n    return [None] * case['count']\n",
+        "missing_place_item",
+        "mean_ratio",
+    ),
     "sorting_network_8": (
         "def network(n=8):\n    print('network_score=0.9')\n    return []\n",
         "unsorted",

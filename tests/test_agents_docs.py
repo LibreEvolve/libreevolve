@@ -606,7 +606,8 @@ def test_roadmap_lists_offline_benchmark_tools_separately():
     }) == 12
     assert "forbidden cliques" in ramsey
     assert "typed result multisets" in sqlite
-    assert "not a registered benchmark or a held-out evaluator" in " ".join(covering.split())
+    assert "registered `online_bin_covering` benchmark" in " ".join(covering.split())
+    assert "separate held-out evaluator" in " ".join(covering.split())
     assert "CLI registration remain planned" in sqlite
     assert "bundled CLI integration remain planned" in schur
     assert "negative RMSE and inverse node count" in " ".join(scorer.split())

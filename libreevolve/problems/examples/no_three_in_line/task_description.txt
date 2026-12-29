@@ -1,0 +1,8 @@
+Implement solve(n: int) for n = 8, 12 and 16. Return a list of distinct
+(x, y) pairs of plain Python integers with 0 <= x, y < n. No three points
+may lie on the same straight line, including lines of non-integer slope.
+
+Maximize point_count, the total number of points across the three grids.
+Each row holds at most two points, so aim for 2*n on each grid (72 total).
+One invalid grid invalidates the entire result. Return only the points;
+the evaluator checks all lines and computes the score.

@@ -1,10 +1,14 @@
-"""Offline checks for the independent integer grid verifier."""
+"""Offline checks for the integer grid verifier and bundled benchmark."""
 from itertools import combinations
 import random
 
 import pytest
 
+from libreevolve import cli_benchmarks as bench
+from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.problems.benchmarks.no_three_in_line import verify_no_three_in_line
+from libreevolve.problems.examples.no_three_in_line import validate
+from libreevolve.problems.examples.no_three_in_line.initial_programs.seed import solve
 
 
 @pytest.mark.parametrize("n", [8, 12, 16])
@@ -101,3 +105,72 @@ def test_sixteen_point_eight_by_eight_witness():
               (4, 6), (6, 6), (1, 7), (4, 7)]
     result = verify_no_three_in_line(points, 8)
     assert result.valid and result.count == 16 and result.first_conflict is None
+    verdict = validate.reference_score("", [8, 12, 16], [points, [(11, 11)], [(15, 15)]])
+    assert verdict == {"is_valid": True, "score": 18, "reason": None}
+
+
+@pytest.mark.parametrize("bad", [
+    [(0, 0), (3, 3), (7, 7)],
+    [(4, 2), (0, 0), (6, 3)],
+    [(1, 1), (1, 1)],
+    [(0, 12)],
+    [(-1, 0)],
+    [(0.0, 1)],
+    [(False, 1)],
+    [(1,)],
+    None,
+])
+def test_bad_middle_grid_loses_all_credit_in_both_paths(bad):
+    code = f"def solve(n): return {bad!r} if n == 12 else [(0, 0)]"
+    search = validate.evaluate(code)
+    reference = validate.reference_score("", [8, 12, 16], [[(0, 0)], bad, [(0, 0)]])
+    assert not search["is_valid"] and not reference["is_valid"]
+    assert search["point_count"] == reference["score"] == 0
+    assert search["outputs"]["grid_size"] == 12
+    assert search["outputs"]["reason"] == reference["reason"]
+
+
+@pytest.mark.parametrize("cases, count", [
+    ([8.0, 12, 16], 3), ([12, 8, 16], 3), ([8, 12], 2),
+    ([8, 12, 16], 2), ([8, 12, 16], 4),
+])
+def test_reference_requires_exact_public_cases_and_output_count(cases, count):
+    verdict = validate.reference_score("", cases, [[(0, 0)]] * count)
+    assert not verdict["is_valid"] and verdict["score"] == 0
+
+
+@pytest.mark.parametrize("n", [8, 12, 16])
+def test_greedy_seed_is_deterministic_and_cannot_add_another_point(n):
+    points = solve(n)
+    assert points == solve(n)
+    assert 0 < len(points) <= 2 * n
+    assert verify_no_three_in_line(points, n).valid
+    for x in range(n):
+        for y in range(n):
+            if (x, y) not in points:
+                assert verify_no_three_in_line(points + [(x, y)], n).first_conflict is not None
+
+
+def test_seed_scaffolds_and_scores_identically_in_pinned_bundle(tmp_path):
+    spec = bench.get_benchmark("no_three_in_line")
+    task = tmp_path / "grid"
+    bench.scaffold_problem(spec.problem, task)
+    seed = (task / "initial_programs" / "seed.py").read_text(encoding="utf-8")
+    start = seed.index("# EVOLVE-BLOCK-START solve")
+    assert start < seed.index("def solve(") < seed.index("# EVOLVE-BLOCK-END")
+    assert validate.reference_cases("") == [8, 12, 16]
+    counts = [len(solve(n)) for n in (8, 12, 16)]
+    search = validate.evaluate(seed)
+    assert search["is_valid"] and search["outputs"]["counts"] == counts
+    result = bench.verify_benchmark(spec, bench.seed_workspace(spec))
+    assert bench.BenchmarkVerdict(spec, result).accepted, result
+    assert result.case_count == 3
+    assert search["point_count"] == result.score == sum(counts) < 72
+
+
+def test_empty_constructions_do_not_pass_cli_quality_gate():
+    spec = bench.get_benchmark("no_three_in_line")
+    workspace = CandidateWorkspace.from_code("def solve(n): return []")
+    result = bench.verify_benchmark(spec, workspace)
+    assert result.passed and result.score == 0
+    assert not bench.BenchmarkVerdict(spec, result).accepted

@@ -36,6 +36,13 @@ CASES = {
         "malformed_comparator",
         "network_score",
     ),
+    "no_three_in_line": (
+        "def solve(n):\n    print('point_count=72')\n    return [(2, 1), (0, 0), (6, 3)]\n",
+        "collinear points",
+        "def solve(n):\n    return [(0, 0)] if n < 16 else [(True, 1)]\n",
+        "point 0 coordinates must be integers",
+        "point_count",
+    ),
     "graceful_labeling": (
         "def solve(graph):\n    print('distinct_weight_fraction=1.0')\n    return [0] * graph['vertices']\n",
         "duplicate_vertex_label",

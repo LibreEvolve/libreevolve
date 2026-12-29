@@ -46,6 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
+  `no_three_in_line` (exact integer grid placement),
   and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
@@ -425,6 +426,9 @@ offline tests and the "Available today" lists are updated.
   tensor witness records and claims and exports a standalone exact verifier
   bundle. Saved-run witness discovery and CLI integration remain planned.
 
+- Available today: `no_three_in_line` scores total points on public 8×8, 12×12
+  and 16×16 grids. It includes a greedy modular-parabola seed and exact integer
+  collinearity checks for search and CLI verification, not an optimality claim.
 - Available today: bundled Python benchmarks include graceful labeling with
   exact integer verification, partial scoring, and a separate held-out evaluator.
   A bounded standalone Hadamard verifier checks integer signs, exact

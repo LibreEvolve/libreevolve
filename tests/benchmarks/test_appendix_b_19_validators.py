@@ -95,6 +95,27 @@ def test_circle_counts_and_strict_square():
         assert verify_witness(row, CircleWitness(grid_circle_packing(n, width=2))).status == "invalid_witness"
 
 
+@pytest.mark.parametrize("n", [26, 32])
+def test_circle_rows_preserve_exact_sum_and_reject_tiny_overlaps(n: int) -> None:
+    from fractions import Fraction
+
+    row = f"b12_n{n}_sum_radii"
+    # A line of tangent circles. Vary one interior radius by less than a float ulp.
+    radius = Fraction(1, 80)
+    delta = Fraction(1, 10**30)
+    circles = [((2 * i + 1) * radius, Fraction(1, 2), radius) for i in range(n)]
+    x, y, _ = circles[1]
+    circles[1] = (x, y, radius - delta)
+    valid = verify_witness(row, CircleWitness(circles))
+    assert valid.status == "valid_witness"
+    assert valid.value == n * radius - delta
+
+    circles[1] = (x, y, radius + delta)
+    invalid = verify_witness(row, CircleWitness(circles))
+    assert invalid.status == "invalid_witness" and invalid.value is None
+    assert any("overlap" in issue for issue in invalid.issues)
+
+
 def test_kissing_dimension_and_count_is_computed():
     row = "b11_d11_lower"
     result = verify_witness(row, KissingWitness(cross_polytope_kissing(11)))

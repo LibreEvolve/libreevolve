@@ -1,8 +1,11 @@
 """Independent finite U-set verifier; candidates provide only a witness."""
 
+import base64
 import math
 
 MAX_WITNESS_SIZE = 512
+# Python's minimum nonzero limit for decimal integer conversion is 640 digits.
+_FIRST_ENCODED_MAXIMUM = 10**640
 
 
 def _invalid(reason):
@@ -54,5 +57,12 @@ def evaluate(code):
                 verdict = verify(solve())
             except BaseException:
                 verdict = _invalid("candidate_failed")
+    maximum = verdict["maximum"]
+    if maximum is not None and maximum >= _FIRST_ENCODED_MAXIMUM:
+        byte_count = (maximum.bit_length() + 7) // 8
+        verdict["maximum"] = {
+            "encoding": "base64-big-endian",
+            "value": base64.b64encode(maximum.to_bytes(byte_count, "big")).decode("ascii"),
+        }
     return {"theta": verdict["theta"] if verdict["is_valid"] else 0.0,
             "is_valid": verdict["is_valid"], "outputs": verdict}

@@ -135,3 +135,32 @@ def test_lcb_nonsquare_margin_nearly_cancels_mean(extra, sign):
     else:
         assert result.upper_bound == pytest.approx(expected, rel=1e-14, abs=0)
     json.dumps(result.to_record(), allow_nan=False)
+
+
+@pytest.mark.parametrize("minimum", [-5e-324, 5e-324])
+def test_lcb_smallest_subnormal_z_score_in_record_and_trace(minimum):
+    spec = _spec(minimum)
+    decision, trace = sequential_gate(spec, [-2.024022533073106, 2.024022533073106])
+    record = cascade_stats.gate_record(spec, decision, trace, executed_samples=2)
+
+    assert record["statistic"] == -minimum
+    assert record["trace"][-1]["statistic"] == -minimum
+    assert record["p_value"] == 0.5
+    assert record["decision"] == CONTINUE
+
+
+@pytest.mark.parametrize(
+    "lower, offset, expected",
+    [
+        (0, 0, None),
+        (1, -1, 5e-324),
+        (1, 0, 1e-323),
+        (2, 0, 1e-323),
+        (2, 1, 1.5e-323),
+        (2**52 - 1, 0, 2.0**-1022),
+    ],
+)
+def test_subnormal_root_rounds_once_at_midpoints(lower, offset, expected):
+    midpoint = Fraction(2 * lower + 1, 2**1075)
+    squared = midpoint**2 + Fraction(offset, 2**2250)
+    assert cascade_stats._sqrt_fraction(squared) == expected

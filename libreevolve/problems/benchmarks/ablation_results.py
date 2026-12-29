@@ -34,7 +34,6 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -66,6 +65,7 @@ REASON_RECEIPT_UNEXPECTED = "receipt_unexpected_arm_or_seed"
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _FAMILY_RE = re.compile(r"[a-z][a-z0-9_]{1,79}")
 _ABS_TOL = 1e-9
+_SUBPROCESS_ATTEMPTS = "evaluator_subprocess_attempts_used"
 
 
 class AblationResultsError(ValueError):
@@ -279,6 +279,14 @@ def _build_source(source: ResultSource, registry: AblationRegistry) -> dict[str,
     }
 
 
+def _is_count(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _valid_counts(usage: object, fields: Sequence[str]) -> bool:
+    return isinstance(usage, Mapping) and all(_is_count(usage.get(name)) for name in fields)
+
+
 def _index_score(scored: dict[str, dict[int, _runner.RunRecord]], run: Mapping[str, Any]) -> None:
     """Restore the fields used by the runner's pairing and evaluation accounting."""
     usage = {field: run.get(field) for field in (*_runner._SPEND_FIELDS, *_runner._EVALUATION_FIELDS)}
@@ -287,36 +295,73 @@ def _index_score(scored: dict[str, dict[int, _runner.RunRecord]], run: Mapping[s
         provider_models=[], best_public_score=run["best_public_score"], **usage)
 
 
+def _gains_at_bound(scores: list[float], seed: int) -> tuple[list[float], float]:
+    """Compute the runner's unrounded mean even when the trial seed is far off."""
+    try:
+        gains = [score - seed for score in scores]
+        return gains, math.fsum(gains) / len(gains)
+    except OverflowError:
+        # A search endpoint may overflow even for a valid finite summary.
+        # Only the direction matters when comparing it to a finite mean.
+        positive = sum(int(score) for score in scores) > seed * len(scores)
+        return [], math.inf if positive else -math.inf
+
+
+def _could_change_summary(scores: list[float], mean: float, low: int, high: int) -> bool:
+    """Can another seed in this interval match a summary that failed at its midpoint?"""
+    # Gains and their mean are non-increasing as the integer baseline rises.
+    # Use the runner's conversions, including subtraction before rounding ints.
+    left, upper = _gains_at_bound(scores, low)
+    right, lower = _gains_at_bound(scores, high)
+    if not _runner._r(lower) <= mean <= _runner._r(upper):
+        return False
+    if lower != upper:
+        return True
+    # With the unrounded mean fixed, each deviation is also monotone. If
+    # none changes, neither the sample deviation nor the interval can change.
+    return any(a - upper != b - lower for a, b in zip(left, right))
+
+
 def _matches_integer_baseline(table: Mapping[str, Any],
                               scored: Mapping[str, Mapping[int, _runner.RunRecord]]) -> bool:
-    """Try a single supplied integer baseline for the whole original v1 table."""
-    candidates: set[int] = set()
+    """Find one supplied integer baseline reproducing the entire original v1 table."""
+    by_variant = {}
+    limit = None
     for variant, summary in table.items():
-        if not isinstance(summary, Mapping) or not _finite(summary.get("mean")):
-            continue
         scores = [r.best_public_score for r in scored.get(variant, {}).values()
                   if r.best_public_score is not None]
-        n_int = sum(type(score) is int for score in scores)
-        if not n_int:
+        if not scores:
+            if not _comparison_supported(summary, variant, "seed", scored, (), 0):
+                return False
             continue
-        # Sum(scores) - n * mean(gains) estimates n * seed. Keep integer
-        # offsets exact until we have a candidate to test against the runs.
-        total = sum(Fraction(score) for score in scores) - len(scores) * Fraction(summary["mean"])
-        n_float = len(scores) - n_int
-        if n_float:
-            # Float scores subtracted float(seed). Remove their contribution
-            # before solving for the seed used by the integer scores.
-            try:
-                float_seed = float(total / len(scores))
-            except OverflowError:
-                continue
-            total -= n_float * Fraction(float_seed)
-        candidates.add(round(total / n_int))
+        if not isinstance(summary, Mapping) or not _finite(summary.get("mean")):
+            return False
+        by_variant[variant] = scores
+        # Outside this bound all gains have the same sign and exceed the
+        # magnitude of the saved mean, even after float conversion.
+        if limit is None and any(type(score) is int for score in scores):
+            limit = 2 * (1 + math.ceil(max(map(abs, scores))) + math.ceil(abs(summary["mean"])))
+    if limit is None:
+        return False
 
-    # A rounded mean may hide the exact seed in one variant but reveal it
-    # in another. Accept only a candidate that reproduces every statistic.
-    return any(all(_comparison_supported(summary, variant, "seed", scored, (), seed)
-                   for variant, summary in table.items()) for seed in candidates)
+    # A rounded mean can hide many integer baselines. Bisect instead of
+    # enumerating them, discarding whole ranges on the first failed variant.
+    pending = [(-limit, limit)]
+    while pending:
+        low, high = pending.pop()
+        seed = (low + high) // 2
+        for variant, scores in by_variant.items():
+            summary = table[variant]
+            if _comparison_supported(summary, variant, "seed", scored, (), seed):
+                continue
+            if low < high and _could_change_summary(scores, summary["mean"], low, high):
+                if low < seed:
+                    pending.append((low, seed - 1))
+                pending.append((seed + 1, high))
+            break
+        else:
+            return True
+    return False
 
 
 @dataclass
@@ -372,19 +417,14 @@ class _OriginalV1Comparisons:
 
     def restore_attempts(self, expected: dict[str, Any], summary: Mapping[str, Any],
                          variant: str, baseline: str) -> bool:
-        usage = summary.get("paired_evaluation_use")
+        usage = summary["paired_evaluation_use"]
         pairs = expected["paired_evaluation_use"]
-        if not isinstance(usage, list) or len(usage) != len(pairs):
+        if len(usage) != len(pairs):
             return False
-        name = "evaluator_subprocess_attempts_used"
         for pair, saved in zip(pairs, usage):
             for side, arm in (("arm", variant), ("baseline", baseline)):
-                if not isinstance(saved, Mapping) or not isinstance(saved.get(side), Mapping):
-                    return False
-                count = saved[side].get(name)
-                if type(count) is not int or count < 0:
-                    return False
-                pair[side][name] = self.attempts.setdefault((arm, pair["seed"]), count)
+                count = saved[side][_SUBPROCESS_ATTEMPTS]
+                pair[side][_SUBPROCESS_ATTEMPTS] = self.attempts.setdefault((arm, pair["seed"]), count)
         return True
 
 
@@ -392,7 +432,7 @@ def _comparison_supported(summary: object, variant: str, baseline: str,
                           scored: Mapping[str, Mapping[int, _runner.RunRecord]],
                           seeds: Sequence[int], seed_score: Any,
                           original: _OriginalV1Comparisons | None = None) -> bool:
-    if not isinstance(summary, Mapping) or type(summary.get("n")) is not int:
+    if not isinstance(summary, Mapping) or not _is_count(summary.get("n")):
         return False
     arm = scored.get(variant, {})
     try:
@@ -413,6 +453,13 @@ def _comparison_supported(summary: object, variant: str, baseline: str,
                     not isinstance(entry, Mapping) or type(entry.get("seed")) is not int
                     for entry in entries
                 ):
+                    return False
+            if not _is_count(summary.get("pairs_with_unequal_evaluations")):
+                return False
+            for pair in summary["paired_evaluation_use"]:
+                if (type(pair.get("evaluations_equal")) is not bool
+                        or not _valid_counts(pair.get("arm"), _runner._EVALUATION_FIELDS)
+                        or not _valid_counts(pair.get("baseline"), _runner._EVALUATION_FIELDS)):
                     return False
             expected = _runner._paired(arm, scored.get(baseline, {}), seeds)
             if original is not None and not original.restore_attempts(expected, summary, variant, baseline):
@@ -443,9 +490,8 @@ def _run_receipt(raw: Mapping[str, Any], target_id: str, registry: AblationRegis
     reason = raw.get("invalid_reason") if isinstance(raw.get("invalid_reason"), str) else None
     if raw.get("status") not in _runner.RUN_STATUSES:
         reason = _runner.REASON_UNKNOWN_STATUS
-    counts = {name: raw.get(name) for name in ("llm_calls_used", "provider_attempts_used",
-                                                "provider_responses", "evaluations_used",
-                                                "evaluation_cache_hits", "evaluator_subprocess_attempts_used")}
+    counts = {name: raw.get(name) for name in (*_runner._SPEND_FIELDS, "provider_responses",
+                                              *_runner._EVALUATION_FIELDS)}
     curve = raw.get("best_so_far")
     best = raw.get("best_public_score")
     if status != _runner.STATUS_INVALID:
@@ -456,7 +502,7 @@ def _run_receipt(raw: Mapping[str, Any], target_id: str, registry: AblationRegis
         elif (status == _runner.STATUS_COMPLETED and duplicate_identities
               and (variant.variant_id, target_id, seed) in duplicate_identities):
             status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_UNEXPECTED
-        elif any(type(v) is not int or v < 0 for v in counts.values()):
+        elif not all(map(_is_count, counts.values())):
             status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_INVALID_COUNT
         elif counts["llm_calls_used"] > max_calls or counts["evaluations_used"] > max_evals:
             status, reason = _runner.STATUS_INVALID, REASON_RECEIPT_OVER_BUDGET
@@ -475,7 +521,7 @@ def _run_receipt(raw: Mapping[str, Any], target_id: str, registry: AblationRegis
         "stop_reason": raw.get("stop_reason") if isinstance(raw.get("stop_reason"), str) else None,
     }
     for name, value in counts.items():
-        receipt[name] = value if type(value) is int and value >= 0 else None
+        receipt[name] = value if _is_count(value) else None
     return receipt
 
 
@@ -621,6 +667,12 @@ def validate_ablation_results(record: object, *,
     runs = record.get("runs") if isinstance(record.get("runs"), list) else []
     records = record.get("records") if isinstance(record.get("records"), list) else []
     _validate_evidence(record.get("evidence"), sources, runs, records, issue)
+    # Only the original layout omits both fields throughout the file. An
+    # explicit null baseline or a partially edited record stays on the strict path.
+    original_v1 = (all("seed_public_score" not in source for source in source_maps)
+                   and all(isinstance(run, Mapping) and _SUBPROCESS_ATTEMPTS not in run for run in runs))
+    evaluation_fields = tuple(name for name in _runner._EVALUATION_FIELDS
+                              if not original_v1 or name != _SUBPROCESS_ATTEMPTS)
     scored_by_target: dict[str, dict[str, dict[int, _runner.RunRecord]]] = {}
     completed: set[tuple[str, str, int]] = set()
     for run in runs:
@@ -646,15 +698,12 @@ def validate_ablation_results(record: object, *,
                 completed.add(identity)
                 if _finite(run.get("best_public_score")):
                     scored = scored_by_target.setdefault(target_id, {})
-                    if any(type(run.get(field)) is not int or run[field] < 0 for field in _runner._SPEND_FIELDS):
+                    if not _valid_counts(run, _runner._SPEND_FIELDS):
                         issue("invalid_run_spend", "scored runs require non-negative integer provider spend")
+                    elif not _valid_counts(run, evaluation_fields):
+                        issue("invalid_run_evaluations", "scored runs require non-negative integer evaluation counts")
                     else:
                         _index_score(scored, run)
-    # Only the original layout omits both fields throughout the file. An
-    # explicit null baseline or a partially edited record stays on the strict path.
-    original_v1 = (all("seed_public_score" not in source for source in source_maps)
-                   and all(isinstance(run, Mapping) and "evaluator_subprocess_attempts_used" not in run
-                           for run in runs))
     comparisons = record.get("comparisons", {})
     for target_id in target_ids:
         tables = comparisons.get(target_id, {}) if isinstance(comparisons, Mapping) else None
@@ -782,6 +831,7 @@ def _validate_summaries(value: object, records: Sequence[Any], issue) -> None:
     for want, got in zip(expected, value):
         if (not isinstance(got, Mapping)
                 or not _is_budget_fraction(got.get("budget_fraction"))
+                or not _is_count(got.get("n"))
                 or any(got.get(k) != want[k] for k in ("variant_id", "target_id", "budget_fraction", "n"))):
             issue("curve_summary_identity_mismatch", "curve summaries must match the records")
             return

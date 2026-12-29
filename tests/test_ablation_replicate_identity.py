@@ -386,6 +386,16 @@ def test_saved_spend_must_be_an_integer_even_when_numerically_equal():
     assert "invalid_run_spend" in _codes(record)
 
 
+@pytest.mark.parametrize("bad", [True, 1.0])
+def test_curve_sample_count_requires_an_integer(monkeypatch, bad):
+    monkeypatch.setattr(fx, "SEEDS", (1,))
+    record = _record()
+    summary = record["curve_summaries"][0]
+    assert summary["n"] == bad
+    summary["n"] = bad
+    assert "curve_summary_identity_mismatch" in _codes(record)
+
+
 def test_pair_evaluation_usage_is_checked_separately_from_provider_spend():
     def extra_attempt(run):
         if run.arm == "full" and run.seed == 1:
@@ -411,6 +421,67 @@ def _original_v1(report=None):
     for run in record["runs"]:
         del run["evaluator_subprocess_attempts_used"]
     return record
+
+
+@pytest.mark.parametrize("field", ar._EVALUATION_FIELDS)
+@pytest.mark.parametrize("bad", [-1, False, 0.0, None])
+def test_matching_bad_evaluation_counts_do_not_validate(field, bad):
+    record = _record()
+    receipt = next(run for run in record["runs"] if run["variant_id"] == "full_system"
+                   and run["seed"] == 1)
+    receipt[field] = bad
+    # Keep one comparison and make all its accounting agree with the edited receipt.
+    summary = record["comparisons"]["target"]["vs_full_system"]["no_evolution"]
+    record["comparisons"]["target"] = {"vs_full_system": {"no_evolution": summary}}
+    pair = summary["paired_evaluation_use"][0]
+    assert pair["seed"] == receipt["seed"]
+    pair["baseline"][field] = bad
+    if field == "evaluations_used":
+        pair["evaluations_equal"] = False
+        summary["pairs_with_unequal_evaluations"] = 1
+    assert "invalid_run_evaluations" in _codes(record)
+    record["comparisons"].clear()
+    assert "invalid_run_evaluations" in _codes(record)
+
+
+@pytest.mark.parametrize("original, field", [
+    (False, "evaluator_subprocess_attempts_used"),
+    (True, "evaluation_cache_hits"),
+    (True, "evaluations_used"),
+])
+def test_missing_evaluation_counts_on_scored_runs(original, field):
+    record = _original_v1() if original else _record()
+    record["comparisons"].clear()
+    del record["runs"][0][field]
+    assert "invalid_run_evaluations" in _codes(record)
+
+
+@pytest.mark.parametrize("side", ["arm", "baseline"])
+@pytest.mark.parametrize("field, bad", [
+    ("evaluations_used", float(fx.MAX_EVALS)),
+    ("evaluation_cache_hits", False),
+    ("evaluator_subprocess_attempts_used", 0.0),
+])
+def test_paired_counts_require_integers_even_when_numerically_equal(side, field, bad):
+    report = fx.runner_report()
+    for record in (_record(report), _original_v1(report)):
+        pair = record["comparisons"]["target"]["vs_full_system"]["no_evolution"]["paired_evaluation_use"][0]
+        assert pair[side][field] == bad
+        pair[side][field] = bad
+        assert "unsupported_comparison" in _codes(record)
+
+    report["comparisons"]["vs_full"]["no_evolution"]["paired_evaluation_use"][0][side][field] = bad
+    assert "no_evolution" not in _record(report)["comparisons"]["target"]["vs_full_system"]
+
+
+@pytest.mark.parametrize("field, bad", [("pairs_with_unequal_evaluations", False), ("evaluations_equal", 1)])
+def test_pair_equality_flag_and_count_have_distinct_types(field, bad):
+    record = _record()
+    summary = record["comparisons"]["target"]["vs_full_system"]["no_evolution"]
+    entry = summary if field in summary else summary["paired_evaluation_use"][0]
+    assert entry[field] == bad
+    entry[field] = bad
+    assert "unsupported_comparison" in _codes(record)
 
 
 def test_original_v1_results_render_figure8(tmp_path):
@@ -483,6 +554,47 @@ def test_original_v1_integer_gains_render_figure8(tmp_path, monkeypatch, baselin
     # Internally consistent statistics, but the implied baseline is off by one.
     table["full_system"] = ar.summarize([2, 3])
     assert "unsupported_comparison" in _codes(loaded)
+
+
+@pytest.mark.parametrize("scale", [1, 2**40])
+def test_original_v1_rounded_integer_mean_renders_figure8(tmp_path, monkeypatch, scale):
+    monkeypatch.setattr(fx, "SEEDS", (1, 2))
+    baseline = 10**18 * scale
+    gains = [2**53 * scale, (2**53 + 98) * scale]
+
+    def integer_scores(run):
+        run.best_public_score = baseline + gains[run.seed - 1]
+        run.best_so_far = [0] * (fx.MAX_EVALS - 1) + [run.best_public_score]
+
+    original = _original_v1(fx.runner_report(mutate=integer_scores, seed_public_score=baseline))
+    path = res.write_ablation_results(original, tmp_path / "results.json")
+    loaded = res.load_ablation_results(path)
+    table = loaded["comparisons"]["target"]["vs_seed"]
+    assert table["full_system"]["mean"] == (2**53 + 48) * scale
+    assert res.validate_ablation_results(loaded).ok
+    manifest = exhibits.write_figure8_exhibits(loaded, tmp_path)
+    assert exhibits.verify_exhibit_artifacts(manifest, tmp_path)["ok"]
+
+    # The same rounded mean also occurs for a different standard deviation.
+    other = ar.summarize([gain - scale for gain in gains])
+    assert other["mean"] == table["full_system"]["mean"]
+    assert other["std"] != table["full_system"]["std"]
+    table["full_system"] = other
+    assert "unsupported_comparison" in _codes(loaded)
+
+
+def test_original_v1_integer_search_handles_extreme_finite_scores(monkeypatch):
+    monkeypatch.setattr(fx, "SEEDS", (1,))
+    baseline = 10**308
+
+    def integer_score(run):
+        run.best_public_score = baseline + 1
+        run.best_so_far = [0] * (fx.MAX_EVALS - 1) + [run.best_public_score]
+
+    original = _original_v1(fx.runner_report(mutate=integer_score, seed_public_score=baseline))
+    assert res.validate_ablation_results(original).ok
+    original["comparisons"]["target"]["vs_seed"]["full_system"]["mean"] = 2
+    assert "unsupported_comparison" in _codes(original)
 
 
 def test_original_v1_integer_baseline_with_mixed_score_types(monkeypatch):

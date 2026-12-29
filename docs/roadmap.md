@@ -46,7 +46,7 @@ on `main`.
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
-  and the `candidate_runner` examples
+  `graph_bandwidth` (synthetic sparse graph ordering), and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
@@ -524,8 +524,10 @@ offline tests and the "Available today" lists are updated.
   deterministic Cuthill–McKee baseline. `score_layout` accepts a permutation of
   integer vertex IDs as a list, tuple, `range`, `collections.UserList`, or
   another non-text sequence. Strings, `bytes`, and `bytearray` are invalid
-  orderings. Graph generation, held-out evaluation and runnable graph benchmark
-  packaging remain planned.
+  orderings. The bundled [graph_bandwidth example](../libreevolve/problems/examples/graph_bandwidth/README.md)
+  requires `order_vertices(n, edges)` to return a list. It scores shuffled grids,
+  trees, hypercubes and sparse random graphs against that baseline, with separate
+  reporting-only graphs for `evaluate_holdout`.
 - Available today: `problems/benchmarks/resilient_routing.py` provides a bounded
   synthetic routing evaluator with failure sampling and an equal-cost baseline.
   It does not include a training task or held-out topology corpus.

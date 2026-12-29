@@ -141,8 +141,11 @@ offline tests and the "Available today" lists are updated.
   validation using coordinator tickets and workspace and result digests, plus
   an authenticated HTTP transport tested on loopback with an ephemeral port.
   The server accepts `127.0.0.1` or `localhost` and binds IPv4 loopback.
-  The transport reads its bearer credential from a named environment variable,
-  limits each message to 16 MiB and checks returned receipt identity.
+  The named environment variable must contain one ASCII bearer token with
+  no whitespace, including trailing newlines. The transport limits messages
+  to 16 MiB and checks receipt identity and declared response length.
+  Shutdown stops admission of pending requests. Evaluations already admitted
+  may finish after the context exits.
   One client deadline covers connection through response body. A separate
   server deadline covers request headers and body. Neither cancels evaluation.
   These digests do not authenticate senders; production listeners, remote

@@ -13,7 +13,7 @@ import os
 import re
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Lock, Thread
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -214,6 +214,10 @@ def _credential_env_name(value: object) -> str:
     return value
 
 
+def _is_bearer_token(value: str) -> bool:
+    return re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", value) is not None
+
+
 class _DeadlineSocket(socket.socket):
     """Apply one deadline even when a buffered HTTP read needs several receives."""
 
@@ -293,6 +297,8 @@ class EvaluationHTTPServer:
         self.evaluate = evaluate
         self.worker_id = worker_id
         self.timeout_sec = float(timeout_sec)
+        self._dispatch_lock = Lock()
+        self._closed = False
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -312,17 +318,20 @@ class EvaluationHTTPServer:
                 if self.path != "/evaluate":
                     self._reply(404, b'{"error":"not found"}')
                     return
-                credential = os.environ.get(owner.credential_env_var)
-                authorization = self.headers.get("Authorization", "")
+                credential = os.environ.get(owner.credential_env_var, "")
+                credentials = self.headers.get_all("Authorization", [])
+                authorization = credentials[0] if len(credentials) == 1 else ""
                 supplied = authorization[7:] if authorization.startswith("Bearer ") else ""
-                if not credential:
+                if not _is_bearer_token(credential):
                     self._reply(503, b'{"error":"service unavailable"}')
                     return
-                if not supplied or not hmac.compare_digest(supplied, credential):
+                if not _is_bearer_token(supplied) or not hmac.compare_digest(supplied, credential):
                     self._reply(401, b'{"error":"unauthorized"}')
                     return
-                length = self.headers.get("Content-Length")
-                if (length is None or len(length) > 8 or not length.isascii()
+                lengths = self.headers.get_all("Content-Length", [])
+                length = lengths[0] if len(lengths) == 1 else None
+                if ("Transfer-Encoding" in self.headers or length is None
+                        or len(length) > 8 or not length.isascii()
                         or not length.isdecimal() or int(length) > MAX_MESSAGE_BYTES):
                     self._reply(413, b'{"error":"invalid request"}')
                     return
@@ -334,6 +343,13 @@ class EvaluationHTTPServer:
                     if len(payload) != int(length):
                         raise ValueError()
                     ticket, workspace = decode_request(payload)
+                    # Admit only fully decoded requests. Already admitted callbacks
+                    # can finish without blocking shutdown or other evaluations.
+                    with owner._dispatch_lock:
+                        closed = owner._closed
+                    if closed:
+                        self._reply(503, b'{"error":"service unavailable"}')
+                        return
                     try:
                         result = owner.evaluate(workspace, None)
                         if not isinstance(result, EvaluationResult):
@@ -373,6 +389,8 @@ class EvaluationHTTPServer:
         return self._thread is not None and self._thread.is_alive()
 
     def __enter__(self):
+        if self._closed:
+            raise RuntimeError("server already closed")
         if self._thread is not None:
             raise RuntimeError("server already started")
         self._thread = Thread(target=self._server.serve_forever, daemon=True)
@@ -380,6 +398,8 @@ class EvaluationHTTPServer:
         return self
 
     def close(self) -> None:
+        with self._dispatch_lock:
+            self._closed = True
         if self._thread is not None:
             self._server.shutdown()
             self._server.server_close()
@@ -396,8 +416,8 @@ def evaluate_over_http(url: str, ticket: EvaluationTicket, workspace: CandidateW
                        credential_env_var: str, timeout_sec: float = 5.0) -> EvaluationReceipt:
     """Send one authenticated local evaluation and validate its receipt."""
     name = _credential_env_name(credential_env_var)
-    credential = os.environ.get(name)
-    if not credential:
+    credential = os.environ.get(name, "")
+    if not _is_bearer_token(credential):
         raise RuntimeError("credential is unavailable")
     if (not isinstance(timeout_sec, (int, float)) or isinstance(timeout_sec, bool)
             or not 0 < timeout_sec <= 300):
@@ -420,7 +440,18 @@ def evaluate_over_http(url: str, ticket: EvaluationTicket, workspace: CandidateW
             # HTTPConnection can detach its socket on a Connection: close reply.
             sock = connection.sock
             with connection.getresponse() as response:
-                body = response.read(MAX_MESSAGE_BYTES + 1)
+                lengths = response.headers.get_all("Content-Length", [])
+                if lengths:
+                    length = lengths[0].strip()
+                    if (len(lengths) != 1 or "Transfer-Encoding" in response.headers
+                            or not length.isascii() or not length.isdecimal()
+                            or response.length is None or response.length > MAX_MESSAGE_BYTES):
+                        raise ValueError("invalid result message")
+                    # With a bounded Content-Length, read() raises IncompleteRead
+                    # at premature EOF. read(n) would return a short body instead.
+                    body = response.read()
+                else:
+                    body = response.read(MAX_MESSAGE_BYTES + 1)
                 sock.remaining()
             if len(body) > MAX_MESSAGE_BYTES:
                 raise ValueError("invalid result message")

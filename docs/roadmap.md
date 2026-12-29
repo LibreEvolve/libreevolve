@@ -232,9 +232,14 @@ offline tests and the "Available today" lists are updated.
 - Available today (offline only, not wired into the ensemble):
   `llm/model_mix.py` compares fixed fast/strong call allocations over shared
   fixture seeds and declared compute limits, reporting coverage of usage data.
-- Available today (standalone): `llm/response_schema.py` validates a bounded
+- Available today: `llm/response_schema.py` validates a bounded
   schema subset and strictly parses JSON responses with content-free errors.
-  Provider requests, feedback parsing and retries do not yet use this contract.
+  Ollama’s `generate` and `generate_cancellable` accept `response_json_schema`
+  per call. They send the schema in the chat request’s `format` field and
+  validate the reply before returning its text. The adapter preserves usage
+  counts and does not retry schema failures. Tests use offline chat clients only.
+  Other providers, ensemble configuration and feedback parsing do not yet
+  use this contract.
 - Planned: a config-level custom-backend opt-in and integration of the
   fixed-call allocator from `llm/model_mix.py` into the ensemble.
   Provider SDKs stay out of the core dependencies.

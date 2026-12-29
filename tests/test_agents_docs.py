@@ -1042,8 +1042,15 @@ def test_ensemble_roadmap_distinguishes_routing_replay_and_gemini_limits():
     assert "offline only" in available and "`llm/model_mix.py`" in available
     assert "`api_key_env`" in available and "Config currently rejects" in available
     assert "fixed-call allocator" in planned
-    assert "`llm/response_schema.py`" in available
-    assert "Provider requests, feedback parsing and retries do not yet use this contract." in available
+    schema = next(
+        " ".join(entry.split()) for entry in available.split("\n- ")
+        if "`llm/response_schema.py`" in entry
+    )
+    assert "Ollama" in schema and "`response_json_schema`" in schema
+    assert "`generate`" in schema and "`generate_cancellable`" in schema
+    assert "`format`" in schema and "offline" in schema
+    assert "Other providers, ensemble configuration and feedback parsing" in schema
+    assert "does not retry schema failures" in schema
 
 
 def test_roadmap_keeps_standalone_benchmarks_after_merge():

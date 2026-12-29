@@ -409,6 +409,8 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: the loadable source-tree [cluster scheduling benchmark](../libreevolve/problems/benchmarks/cluster_scheduling/README.md) uses synthetic training traces and offers separate explicit evaluation via `evaluate_evaluation(code)`.
+
 - Available today: `problems/benchmarks/cuda_ptx_occupancy.py` simulates launch
   resource limits, warp occupancy, lane-address bank conflicts and global
   segments, and checks claimed tile index coverage against a CPU reference.

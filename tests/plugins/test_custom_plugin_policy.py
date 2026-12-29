@@ -241,6 +241,41 @@ def test_inherited_plugin_version_precedes_module_and_distribution(monkeypatch):
     }
 
 
+@pytest.mark.parametrize("descriptor", ["slot", "property"])
+def test_inherited_version_descriptor_uses_instance_or_fallback(monkeypatch, descriptor):
+    if descriptor == "slot":
+        class BasePlugin(PluginBase):
+            __slots__ = ("__version__",)
+    else:
+        class BasePlugin(PluginBase):
+            @property
+            def __version__(self):
+                return self._version
+
+    class Plugin(BasePlugin):
+        pass
+
+    entry = EntryPoint("example", Plugin, "1.0", "example:Plugin")
+    monkeypatch.setattr(registry.metadata, "entry_points", lambda: EntryPoints([entry]))
+    monkeypatch.setattr(sys.modules[__name__], "__version__", "module-version", raising=False)
+    [plugin] = load_plugins([spec()])
+    assert plugin_identity_record(plugin, 0)["version"] == {
+        "status": "present", "source": "module", "value": "module-version",
+    }
+    monkeypatch.delattr(sys.modules[__name__], "__version__")
+    assert plugin_identity_record(plugin, 0)["version"] == {
+        "status": "present", "source": "entry_point_distribution", "value": "1.0",
+    }
+    assert plugin_identity_record(Plugin(), 0)["version"] == {"status": "missing"}
+    if descriptor == "slot":
+        plugin.__version__ = "2.0"
+    else:
+        plugin._version = "2.0"
+    assert plugin_identity_record(plugin, 0)["version"] == {
+        "status": "present", "source": "instance", "value": "2.0",
+    }
+
+
 def test_missing_package_version_does_not_claim_an_empty_version(monkeypatch):
     class Plugin(PluginBase):
         pass

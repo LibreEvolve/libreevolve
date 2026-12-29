@@ -5,6 +5,7 @@ from email.parser import Parser
 import functools
 import hashlib
 import importlib
+import inspect
 import io
 import ntpath
 import os
@@ -2389,11 +2390,19 @@ def _plugin_version_record(
     plugin: object, cls: type, module_name: str, package_version: str | None,
 ) -> dict:
     candidates: list[tuple[str, object]] = []
-    instance_dict = getattr(plugin, "__dict__", {})
-    if isinstance(instance_dict, dict) and "__version__" in instance_dict:
-        candidates.append(("instance", instance_dict["__version__"]))
-    if hasattr(cls, "__version__"):
-        candidates.append(("class", getattr(cls, "__version__")))
+    missing = object()
+    class_version = inspect.getattr_static(cls, "__version__", missing)
+    if class_version is not missing and hasattr(type(class_version), "__get__"):
+        # Slots and properties belong to instances, even when inherited.
+        instance_version = getattr(plugin, "__version__", missing)
+        if instance_version is not missing and instance_version is not class_version:
+            candidates.append(("instance", instance_version))
+    else:
+        instance_dict = getattr(plugin, "__dict__", {})
+        if isinstance(instance_dict, dict) and "__version__" in instance_dict:
+            candidates.append(("instance", instance_dict["__version__"]))
+        if class_version is not missing:
+            candidates.append(("class", class_version))
     module = sys.modules.get(module_name)
     if module is not None and hasattr(module, "__version__"):
         candidates.append(("module", getattr(module, "__version__")))

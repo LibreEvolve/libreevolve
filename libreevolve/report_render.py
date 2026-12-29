@@ -182,3 +182,63 @@ def render_edit_counts(report: Mapping[str, object]) -> str:
         out.append(f'<tr><td>{_text(label)}</td><td>{count}</td></tr>')
     out.append('</tbody></table></section>')
     return ''.join(out)
+
+
+def render_objectives(rows: Sequence[Mapping[str, object]], objectives: Sequence[tuple[str, str]]) -> str:
+    """Render one recorded objective as a table or two as a Pareto plot."""
+    if len(objectives) == 2:
+        return render_pareto(rows, objectives[0], objectives[1])
+    if len(objectives) != 1:
+        return '<section><h2>Recorded objectives</h2><p>Unavailable: objective definitions are missing.</p></section>'
+    name, direction = _objective(objectives[0])
+    out = [f'<section><h2>Recorded objective: {_text(name)} ({direction})</h2>',
+           '<table><caption>Saved objective values</caption><thead><tr>'
+           '<th scope="col">Program</th><th scope="col">Value</th></tr></thead><tbody>']
+    for row in _rows(rows):
+        metrics = row.get('metrics')
+        value = _number(metrics.get(name)) if isinstance(metrics, Mapping) else None
+        if value is not None:
+            out.append(f'<tr><td>{_text(_label(row.get("id")))}</td><td>{value}</td></tr>')
+    out.append('</tbody></table></section>')
+    return ''.join(out)
+
+
+def render_island_movements(
+    movements: Sequence[Mapping[str, object]], denominator: int | None = None,
+) -> str:
+    """Render only migrations attributed to saved program and island IDs."""
+    rows = _rows(movements)
+    total = len(rows) if denominator is None else denominator
+    if isinstance(total, bool) or not isinstance(total, int) or total < len(rows):
+        raise ValueError('migration denominator must cover attributed records')
+    out = ['<section><h2>Recorded island movements</h2>',
+           f'<p>Attributed migration events: {len(rows)} of {total} recorded migration events.</p>',
+           '<table><caption>Saved migration records</caption><thead><tr>'
+           '<th scope="col">Program</th><th scope="col">Source island</th>'
+           '<th scope="col">Target island</th></tr></thead><tbody>']
+    for row in rows:
+        pid = _text(_label(row.get('program_id')))
+        source, target = row.get('source_island'), row.get('target_island')
+        if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (source, target)):
+            raise ValueError('island IDs must be nonnegative integers')
+        out.append(f'<tr><td>{pid}</td><td>{source}</td><td>{target}</td></tr>')
+    out.append('</tbody></table></section>')
+    return ''.join(out)
+
+
+def render_backend_rewards(backends: Sequence[Mapping[str, object]]) -> str:
+    """Render reward wins with each backend's explicitly attributed denominator."""
+    rows = _rows(backends)
+    out = ['<section><h2>Recorded backend wins</h2>',
+           '<table><caption>Positive saved rewards per attributed reward</caption><thead><tr>'
+           '<th scope="col">Backend index</th><th scope="col">Wins</th>'
+           '<th scope="col">Attributed rewards</th><th scope="col">Win rate</th>'
+           '</tr></thead><tbody>']
+    for row in rows:
+        idx, wins, denominator = row.get('backend_idx'), row.get('wins'), row.get('denominator')
+        if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (idx, wins, denominator)):
+            raise ValueError('backend counts must be nonnegative integers')
+        out.append(f'<tr><td>{idx}</td><td>{wins}</td><td>{denominator}</td>'
+                   f'<td>{wins / denominator:.1%}</td></tr>')
+    out.append('</tbody></table></section>')
+    return ''.join(out)

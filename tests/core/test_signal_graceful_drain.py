@@ -324,3 +324,89 @@ def test_seed_interrupt_survives_checkpoint_and_manifest_failures(tmp_path):
     assert len(caught.value.__notes__) == 2
     assert "checkpoint unavailable" in caught.value.__notes__[0]
     assert "manifest unavailable" in caught.value.__notes__[1]
+
+
+@pytest.mark.parametrize("site", ["validate", "preflight", "database"])
+def test_setup_failure_after_signal_is_cancelled_without_claiming_saved_state(tmp_path, site):
+    prepared = cli._PreparedRun(_problem(tmp_path), _config(tmp_path, "setup"), [])
+
+    def fail(*args, **kwargs):
+        _request(signal.SIGTERM)
+        raise RuntimeError("setup failed")
+
+    target = {
+        "validate": (type(prepared.config), "validate"),
+        "preflight": (loop, "preflight_evaluator_contracts"),
+        "database": (loop, "ProgramDatabase"),
+    }[site]
+    with (
+        patch.object(cli, "_prepare_run", return_value=prepared),
+        patch.object(cli, "_preflight_llm_backends_if_needed"),
+        patch.object(*target, side_effect=fail),
+    ):
+        result = CliRunner().invoke(cli.cli, ["run", str(tmp_path)])
+
+    assert result.exit_code == 143, (result.output, result.exception)
+    assert "Cancelled" in result.output
+    assert "Inspect saved state" not in result.output
+    assert not prepared.run_dir.exists()
+
+
+@pytest.mark.parametrize("pipeline", ["window", "lookahead"])
+@pytest.mark.parametrize("signal_at", ["drain", "barrier"])
+def test_failed_worker_does_not_discard_later_success(tmp_path, pipeline, signal_at):
+    options = _async()
+    if pipeline == "lookahead":
+        options["async_generation_window"] = 2
+    config = _config(tmp_path, "settle", **options)
+    llm = _FakeLLM([TO_3, TO_2])
+    failure = RuntimeError("first worker failed")
+    second_started = threading.Event()
+    release_second = threading.Event()
+
+    def worker(code):
+        if code == "x=3\n":
+            raise failure
+        second_started.set()
+        assert release_second.wait(WAIT)
+
+    gate = _GatedEvaluate(before=worker)
+    submit = loop.AsyncEvaluationWindow.submit if pipeline == "window" else loop.CrossGenerationLookahead.submit
+    release = loop.AsyncEvaluationWindow.release_next if pipeline == "window" else loop.CrossGenerationLookahead._release_head
+    count = 0
+
+    def on_submit(obj, *args, **kwargs):
+        nonlocal count
+        result = submit(obj, *args, **kwargs)
+        count += 1
+        if count == 2 and signal_at == "drain":
+            assert second_started.wait(WAIT)
+            _request(signal.SIGTERM)
+            release_second.set()
+        return result
+
+    def on_release(obj):
+        if signal_at == "barrier" and not release_second.is_set():
+            assert second_started.wait(WAIT)
+            _request(signal.SIGTERM)
+            release_second.set()
+        return release(obj)
+
+    cls = loop.AsyncEvaluationWindow if pipeline == "window" else loop.CrossGenerationLookahead
+    release_name = "release_next" if pipeline == "window" else "_release_head"
+    with (
+        patch.object(loop, "build_llm", return_value=llm),
+        patch.object(loop.CascadeEvaluator, "evaluate", autospec=True, side_effect=gate),
+        patch.object(cls, "submit", on_submit),
+        patch.object(cls, release_name, on_release),
+        cli._run_signals(),
+        pytest.raises(loop.RunCancelledError) as caught,
+    ):
+        loop.evolve(_problem(tmp_path), config)
+
+    assert caught.value.signum == signal.SIGTERM
+    assert any("first worker failed" in note for note in caught.value.__notes__)
+    run_dir = tmp_path / "runs" / "settle"
+    assert [row["fitness"] for row in _rows(run_dir, "history.jsonl")] == [0.25, 1.0]
+    assert (run_dir / "best_workspace" / "main.py").read_text() == "x=2\n"
+    assert _runtime(run_dir)["status"] == "aborted"

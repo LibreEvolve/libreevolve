@@ -227,7 +227,14 @@ def _run_signals() -> Iterator[None]:
             # A native handler (reported as None) cannot be restored by Python.
             if signal.getsignal(signum) is not None:
                 previous[signum] = signal.signal(signum, request_cancel)
-        yield
+        try:
+            yield
+        except BaseException as failure:
+            if pending is not None and not isinstance(failure, RunCancelledError):
+                cancelled = RunCancelledError(pending)
+                cancelled.add_note(f"Setup or controller failed: {type(failure).__name__}")
+                raise cancelled from failure
+            raise
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
@@ -255,7 +262,7 @@ def _execute_evolve(prepared: _PreparedRun, *, progress: bool, **evolve_kwargs):
                 if value is not None and value is not False
             })
     except KeyboardInterrupt as exc:
-        click.echo(f"Cancelled. Inspect saved state in {run_dir}; "
+        click.echo(f"Cancelled. Any available state may be in {run_dir}; "
                    "the latest work may be incomplete.", err=True)
         signum = exc.signum if isinstance(exc, RunCancelledError) else signal.SIGINT
         raise click.exceptions.Exit(128 + signum) from exc

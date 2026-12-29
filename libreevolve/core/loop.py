@@ -720,6 +720,7 @@ def evolve(
     validator_boundary_validation: dict | None = None
     lookahead: CrossGenerationLookahead | None = None
     controller_telemetry: dict | None = None
+    settle_cancelled_work = None
 
     try:
         evaluator = CascadeEvaluator(
@@ -1374,21 +1375,42 @@ def evolve(
         # the controller all the way to final export before cancellation.
         seeds_complete = len(seed_validations) == len(seed_entries)
 
+        def settle_cancelled_work(cancelled: RunCancelledError) -> bool:
+            """Settle ordered work despite individual failures, without looping on a stuck head."""
+            clean = True
+            if lookahead is not None:
+                while lookahead.pending_count:
+                    before = lookahead.pending_count
+                    try:
+                        _admit_lookahead_items(lookahead.drain_all())
+                    except BaseException as failure:
+                        clean = False
+                        _note_abort_finalization_failure(cancelled, failure)
+                        if lookahead.pending_count >= before:
+                            break
+            if evaluation_window is not None:
+                while evaluation_window.pending_count:
+                    before = evaluation_window.pending_count
+                    try:
+                        _drain_evaluation_window()
+                    except BaseException as failure:
+                        clean = False
+                        _note_abort_finalization_failure(cancelled, failure)
+                        if evaluation_window.pending_count >= before:
+                            break
+            return clean
+
         def _check_cancelled(boundary: int | None = None) -> None:
             signum = pending_signal()
             if signum is None:
                 return
             cancelled = RunCancelledError(signum)
+            clean = settle_cancelled_work(cancelled)
             try:
-                # Admit already submitted work in order before taking a snapshot.
-                # On drain failure the outer abort path cancels remaining jobs.
-                if lookahead is not None:
-                    _admit_lookahead_items(lookahead.drain_all())
-                _drain_evaluation_window()
-                # A partial generation must keep its previous RNG/budget and
-                # dispatch intents. Writing a checkpoint would rotate them away.
+                # Never checkpoint a partial or failed generation.
                 if (
-                    seeds_complete
+                    clean
+                    and seeds_complete
                     and boundary is not None
                     and checkpoint_recorder is not None
                     and checkpoint_recorder.record["last_generations_completed"] != boundary
@@ -2052,10 +2074,12 @@ def evolve(
         exc = failure
         signum = pending_signal()
         if signum is not None and not isinstance(failure, RunCancelledError):
-            # A failed drain or checkpoint can skip the next cancellation poll.
-            # Don't retry a partial barrier or rotate its dispatch intents.
+            # A failure can skip the next cancellation poll. Settle the rest
+            # without checkpointing the interrupted barrier.
             exc = RunCancelledError(signum)
             _note_abort_finalization_failure(exc, failure)
+            if settle_cancelled_work is not None:
+                settle_cancelled_work(exc)
         if evaluation_window is not None:
             try:
                 evaluation_window.close(cancel_pending=True)

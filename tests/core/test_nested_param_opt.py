@@ -1,5 +1,6 @@
 import pytest
 
+import libreevolve.core.nested_param_opt as nested_param_opt
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.nested_param_opt import (
     extract_parameters,
@@ -163,3 +164,47 @@ def test_large_integer_bounds_are_exact():
 def test_unicode_line_separator_in_comment_does_not_shift_assignment_offsets():
     source = "# note\u2028still a comment\n# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 2)\nx=1\n# EVOLVE-BLOCK-END\n"
     assert rewrite_parameters(workspace(source), {"x": 2}).code == source.replace("x=1", "x=2")
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r"])
+def test_lone_cr_competing_binding_is_rejected(ending):
+    source = ending.join([
+        "# EVOLVE-BLOCK-START", "# EVOLVE-PARAM x=1 bounds=(0, 3)",
+        "x=1\rx=compute()", "# EVOLVE-BLOCK-END", "",
+    ])
+    with pytest.raises(ValueError, match="unambiguous"):
+        extract_parameters(workspace(source))
+
+
+@pytest.mark.parametrize("ending", ["\r", "\r\n"])
+def test_rewrite_preserves_line_endings_and_unicode(ending):
+    source = ending.join([
+        "# π", "# EVOLVE-BLOCK-START", "# EVOLVE-PARAM x=-1 bounds=(-2, 3)",
+        "x=-1", "# EVOLVE-BLOCK-END", "",
+    ])
+    assert rewrite_parameters(workspace(source), {"x": 2}).code == source.replace("x=-1", "x=2")
+
+
+@pytest.mark.parametrize("base", [int, float])
+def test_rejects_numeric_subclasses_with_misleading_repr(base):
+    class Misleading(base):
+        def __repr__(self):
+            return "2"
+
+    source = "# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 3)\nx=1\n# EVOLVE-BLOCK-END\n"
+    with pytest.raises(ValueError, match="finite numeric"):
+        rewrite_parameters(workspace(source), {"x": Misleading(1)})
+
+
+def test_rewrite_checks_rescanned_value_against_request(monkeypatch):
+    source = "# EVOLVE-BLOCK-START\n# EVOLVE-PARAM x=1 bounds=(0, 3)\nx=1\n# EVOLVE-BLOCK-END\n"
+    real_scan = nested_param_opt._scan_file
+
+    def wrong_rescan(path, code):
+        if "x=2" in code:
+            code = code.replace("x=2", "x=3")
+        return real_scan(path, code)
+
+    monkeypatch.setattr(nested_param_opt, "_scan_file", wrong_rescan)
+    with pytest.raises(ValueError, match="value mismatch"):
+        rewrite_parameters(workspace(source), {"x": 2})

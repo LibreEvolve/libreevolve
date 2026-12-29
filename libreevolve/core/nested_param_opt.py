@@ -10,7 +10,7 @@ import math
 import re
 import tokenize
 
-from libreevolve.core.candidate import CandidateWorkspace, extract_evolve_blocks, validate_evolve_blocks
+from libreevolve.core.candidate import CandidateWorkspace, _lone_cr_as_lf, extract_evolve_blocks, validate_evolve_blocks
 
 
 _DECLARATION = re.compile(
@@ -60,7 +60,7 @@ def _char_column(line: str, byte_column: int) -> int:
 
 
 def _absolute(source: str, offsets: list[int], row: int, byte_column: int) -> int:
-    # Python's tokenizer counts LF-delimited lines, unlike str.splitlines(),
+    # The normalized tokenizer view uses LF-delimited lines, unlike str.splitlines(),
     # which also splits on form feeds and Unicode separators in comments.
     line = source.split("\n")[row - 1]
     return offsets[row - 1] + _char_column(line, byte_column)
@@ -118,20 +118,23 @@ def _bindings(tree: ast.AST):
 
 
 def _scan_file(path: str, source: str) -> list[Parameter]:
+    # Match the block parser's same-length view so all offsets still address
+    # the original bytes, including for mixed and lone-CR line endings.
+    view = _lone_cr_as_lf(source)
     try:
-        tree = ast.parse(source, filename=path)
-        tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+        tree = ast.parse(view, filename=path)
+        tokens = list(tokenize.generate_tokens(io.StringIO(view).readline))
         error = validate_evolve_blocks(source, path=path)
         if error is not None:
             raise ValueError(f"malformed_evolve_blocks:{error}")
         blocks = extract_evolve_blocks(source, path=path)
     except (SyntaxError, tokenize.TokenError, IndentationError, ValueError) as exc:
         raise ValueError(f"cannot safely parse {path}: {exc}") from exc
-    offsets = _line_offsets(source)
+    offsets = _line_offsets(view)
     assignments = []
     for node in ast.walk(tree):
         if isinstance(node, ast.stmt):
-            found = _numeric_assignment(node, source)
+            found = _numeric_assignment(node, view)
             if found is not None:
                 assignments.append((node, *found))
     result: list[Parameter] = []
@@ -158,8 +161,8 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
         for node, assigned_name, row, col, value in assignments:
             if assigned_name != name:
                 continue
-            start = _absolute(source, offsets, node.value.lineno, node.value.col_offset)
-            end = _absolute(source, offsets, node.value.end_lineno, node.value.end_col_offset)
+            start = _absolute(view, offsets, node.value.lineno, node.value.col_offset)
+            end = _absolute(view, offsets, node.value.end_lineno, node.value.end_col_offset)
             if containing.content_start <= start < end <= containing.end_marker_start:
                 # An annotation is paired only with the assignment on its line or
                 # the first following nonblank source line.
@@ -176,7 +179,7 @@ def _scan_file(path: str, source: str) -> list[Parameter]:
             for bound_name, binding in _bindings(tree)
             if bound_name == name
             and containing.content_start
-            <= _absolute(source, offsets, binding.lineno, binding.col_offset)
+            <= _absolute(view, offsets, binding.lineno, binding.col_offset)
             < containing.end_marker_start
         ]
         if len(matching_in_block) != 1:
@@ -234,8 +237,9 @@ def rewrite_parameters(
     if set(values) - set(by_name):
         raise ValueError("unknown parameter name")
     replacements: dict[str, list[tuple[int, int, str]]] = {}
+    requested: dict[str, int | float] = {}
     for name, raw in values.items():
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or (
+        if type(raw) not in (int, float) or (
             isinstance(raw, float) and not math.isfinite(raw)
         ):
             raise ValueError(f"updated value for {name} must be finite numeric")
@@ -245,6 +249,7 @@ def rewrite_parameters(
             raise ValueError(f"updated value for {name} is outside bounds")
         # Preserve exact integer values and use Python's round-tripping float representation.
         rendered = repr(value)
+        requested[name] = value
         replacements.setdefault(parameter.path, []).extend(
             [
                 (parameter.start, parameter.end, rendered),
@@ -264,6 +269,9 @@ def rewrite_parameters(
         for start, end, replacement in sorted(edits, reverse=True):
             changed = changed[:start] + replacement + changed[end:]
         rewritten_parameters = _scan_file(path, changed)
+        rescanned = {parameter.name: parameter.value for parameter in rewritten_parameters}
+        if any(rescanned.get(p.name) != requested[p.name] for p in file_parameters if p.name in requested):
+            raise ValueError(f"rewritten parameter value mismatch in {path}")
         adjusted_spans = [
             span
             for parameter in rewritten_parameters

@@ -11,7 +11,9 @@ startup, scheduling and other overhead can change actual consumption.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 import math
+from sys import float_info
 from typing import Mapping
 
 from libreevolve.core.config import Config
@@ -39,8 +41,14 @@ class Pricing:
 def _number(value: object, name: str, *, integer: bool = False) -> None:
     if (isinstance(value, bool) or not isinstance(value, (int, float))
             or (integer and not isinstance(value, int))
-            or not math.isfinite(value) or value < 0):
+            or (isinstance(value, float) and not math.isfinite(value)) or value < 0):
         raise ValueError(f"{name} must be a finite non-negative {'integer' if integer else 'number'}")
+
+
+def _finite_total(total: Fraction, field: str) -> float:
+    if total > float_info.max:
+        raise ValueError(f"{field} exceeds the finite float range")
+    return float(total)
 
 
 def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
@@ -66,6 +74,7 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
     per evaluation is unknown. Zero counters prevent any evaluation or proposal.
     Missing assumptions propagate as None and are listed per scenario.
     Only explicit metered pricing permits a cost estimate, even for zero calls.
+    Known costs and elapsed times outside the finite float range raise ValueError.
     Meta-prompt evolution is not modeled and enabled configurations are rejected.
     """
     if config.meta_prompt_interval:
@@ -148,12 +157,11 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
                 break
             proposals += 1
             for name in names:
-                if name == "feedback":
-                    logical_roles = ([f"feedback:{label}" for label in feedback_labels]
-                                     if feedback_labels is not None else
-                                     [anonymous] * roles[name].calls_per_proposal)
+                if name == "feedback" and feedback_labels is not None:
+                    logical_roles = (f"feedback:{grader}" for grader in feedback_labels)
                 else:
-                    logical_roles = [name] * roles[name].calls_per_proposal
+                    repeated_role = anonymous if name == "feedback" else name
+                    logical_roles = (repeated_role for _ in range(roles[name].calls_per_proposal))
                 for logical_role in logical_roles:
                     route_cap = limits["llm_role_route_call_limits"].get(name)
                     if route_cap is not None and calls[name] >= route_cap:
@@ -176,12 +184,17 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
                         if blocked:
                             break
                     if blocked:
+                        # Only labelled feedback can switch scopes within a role.
+                        if name != "feedback" or feedback_labels is None:
+                            break
                         continue
                     calls[name] += 1
                     logical_calls[logical_role] = logical_calls.get(logical_role, 0) + 1
                     total += 1
         missing = []
-        prompt = completion = duration = 0
+        prompt = completion = 0
+        # Keep weighted totals exact until the scenario results are known.
+        duration = Fraction()
         for name, count in calls.items():
             if not count:
                 continue
@@ -194,15 +207,18 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
             if role.completion_tokens is not None:
                 completion += count * role.completion_tokens
             if role.seconds is not None:
-                duration += count * role.seconds
+                duration += count * Fraction(role.seconds)
         prompt_total = None if any(x.endswith('.prompt_tokens') for x in missing) else prompt
         completion_total = None if any(x.endswith('.completion_tokens') for x in missing) else completion
         if seed_evaluations + proposals and evaluation_seconds is None:
             missing.append("evaluation_seconds")
         elif evaluation_seconds is not None:
-            duration += (seed_evaluations + proposals) * evaluation_seconds
-        elapsed = None if any(x.endswith('.seconds') or x == 'evaluation_seconds' for x in missing) else duration
-        cost = None
+            duration += (seed_evaluations + proposals) * Fraction(evaluation_seconds)
+        elapsed_total = (
+            None if any(x.endswith('.seconds') or x == 'evaluation_seconds' for x in missing)
+            else duration
+        )
+        cost_total = None
         if pricing is None or pricing.kind == "metered":
             if total:
                 if pricing is None or pricing.input_per_million is None:
@@ -210,11 +226,13 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
                 if pricing is None or pricing.output_per_million is None:
                     missing.append("pricing.output_per_million")
             if total == 0 and pricing is not None:
-                cost = 0.0
+                cost_total = Fraction()
             elif (prompt_total is not None and completion_total is not None and pricing is not None
                   and pricing.input_per_million is not None and pricing.output_per_million is not None):
-                cost = (prompt_total * pricing.input_per_million + completion_total * pricing.output_per_million) / 1_000_000
-        status = "estimated" if cost is not None else "cost_unknown"
+                cost_total = (
+                    prompt_total * Fraction(pricing.input_per_million)
+                    + completion_total * Fraction(pricing.output_per_million)
+                ) / 1_000_000
         unresolved = (feedback_labels is None and calls.get("feedback", 0) > 0
                       and any(scope.startswith("feedback:") and not scope.endswith(":*")
                               for budgets in (config.llm_role_call_limits,
@@ -224,8 +242,10 @@ def estimate(config: Config, *, seed_tokens: int, context_tokens: int,
             missing.append("feedback_labels")
             proposals = None
             calls = {name: None for name in calls}
-            prompt_total = completion_total = cost = elapsed = None
-            status = "cost_unknown"
+            prompt_total = completion_total = cost_total = elapsed_total = None
+        cost = None if cost_total is None else _finite_total(cost_total, f"{label}.cost_usd")
+        elapsed = None if elapsed_total is None else _finite_total(elapsed_total, f"{label}.elapsed_seconds")
+        status = "estimated" if cost is not None else "cost_unknown"
         scenarios[label] = {"proposals": proposals, "calls": calls, "prompt_tokens": prompt_total,
                             "completion_tokens": completion_total, "cost_usd": cost,
                             "cost_status": status, "elapsed_seconds": elapsed,

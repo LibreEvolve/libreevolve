@@ -65,6 +65,7 @@ def test_failures_redacted_and_cleaned(tmp_path, outcome, message):
 def test_missing_symbol_and_success_cleanup(tmp_path, monkeypatch):
     dirs = []
     def launch(argv, cwd, timeout, env):
+        assert timeout == 10.0  # Check the default independently of real compiler speed.
         dirs.append(cwd)
         return ProcessOutcome(0, "", "")
     class Library:
@@ -163,12 +164,15 @@ import ctypes, sys
 from libreevolve.runners.ctypes_jit import compile_kernel
 src = "double dot(const double *a, const double *b, int n) { double s=0; for(int i=0;i<n;i++) s+=a[i]*b[i]; return s; }"
 p = ctypes.POINTER(ctypes.c_double)
-with compile_kernel(src, "dot", [p, p, ctypes.c_int], ctypes.c_double, scratch_parent=sys.argv[1]) as dot:
+# Hosted macOS compiles can exceed the default. Use the compiler cap for this smoke test.
+with compile_kernel(src, "dot", [p, p, ctypes.c_int], ctypes.c_double,
+                    timeout=30, scratch_parent=sys.argv[1]) as dot:
     a = (ctypes.c_double * 3)(1, 2, 3)
     b = (ctypes.c_double * 3)(4, 5, 6)
     assert dot(a, b, 3) == 32
 '''
-    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=30)
+    # Leave time for worker startup and cleanup outside the compiler deadline.
+    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=50)
     assert list(tmp_path.iterdir()) == []
 
 

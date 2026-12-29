@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -133,6 +134,21 @@ def test_inventory_reports_byte_budget_without_hashing_partial_file(
     inventory = provenance.plugin_artifact_hashes(tmp_path)
     assert inventory["files"] == [_record(f"{prefix}/first", b"123")]
     assert inventory["skipped"] == {"budget_exceeded": 1}
+
+
+def test_inventory_hashes_complete_file_after_short_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if os.name != "posix":
+        pytest.skip("POSIX descriptor read simulation")
+    from libreevolve.core import artifact_source_identity as identity
+
+    _write(tmp_path, _ARTIFACT, _PAYLOAD)
+    native_read = os.read
+    monkeypatch.setattr(identity.os, "read", lambda fd, size: native_read(fd, min(size, 3)))
+    inventory = provenance.plugin_artifact_hashes(tmp_path)
+    assert inventory["files"] == [_record(_ARTIFACT, _PAYLOAD)]
+    assert inventory["skipped"] == {}
 
 
 @pytest.mark.parametrize("abort", [False, True])

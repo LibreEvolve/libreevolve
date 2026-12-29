@@ -7,6 +7,11 @@ from fractions import Fraction
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+from libreevolve.population.descriptors import (
+    AST_STRUCTURAL_AXES,
+    DEFAULT_DESCRIPTOR_AXES,
+    ast_structural_coordinates,
+)
 from libreevolve.population.program import (
     Program,
     validate_program_identity,
@@ -75,7 +80,7 @@ DIVERSITY_QUANTIZATION_RULE = (
     "to_1e-9_grid_bin_edges_on_nearest_grid_point_value_at_edge_joins_upper_bin"
 )
 NEUTRAL_DIVERSITY = 0.5
-_BUILTIN_DESCRIPTOR_AXES = ("performance", "complexity", "diversity")
+_BUILTIN_DESCRIPTOR_AXES = DEFAULT_DESCRIPTOR_AXES
 _OBJECTIVE_ARCHIVE_POLICY_REQUIRED_FIELDS = {
     "schema",
     "status",
@@ -499,7 +504,10 @@ class MAPElites:
     """3D MAP-Elites: selection score x workspace complexity x diversity.
 
     The default axes are a fixed local quality-diversity heuristic, not a
-    canonical user-defined behavior descriptor implementation.
+    canonical user-defined behavior descriptor implementation. The opt-in
+    ``ast_structural`` preset selects ``AST_STRUCTURAL_AXES`` as a unit,
+    using only the primary Python source and fixed unit bounds. Selection
+    score still governs scalar competition within each cell.
 
     ``descriptor_bounds`` calibrates ``metric:``, ``evaluation_metadata:``,
     ``candidate_metadata:`` and ``descriptor:`` axes to declared finite
@@ -548,6 +556,12 @@ class MAPElites:
         descriptor_axes = _validate_descriptor_axes(descriptor_axes)
         if not isinstance(fixed_descriptor_model, bool):
             raise ValueError("MAP-Elites fixed_descriptor_model must be a boolean")
+        self._ast_structural = descriptor_axes == AST_STRUCTURAL_AXES
+        if self._ast_structural:
+            if descriptor_bounds is not None:
+                raise ValueError("ast_structural has fixed unit bounds")
+            descriptor_bounds = dict.fromkeys(AST_STRUCTURAL_AXES, (0.0, 1.0))
+            fixed_descriptor_model = True
         bounds = _validate_descriptor_bounds(descriptor_bounds, descriptor_axes)
         if fixed_descriptor_model:
             _require_fixed_descriptor_axes(descriptor_axes, bounds)
@@ -595,7 +609,14 @@ class MAPElites:
         return max(0.0, min(1.0, n / self._complexity_max_chars))
 
     def _commit_descriptor_state(self, program: Program) -> None:
-        self._descriptor_model_revision += 1
+        if not self._ast_structural:
+            self._descriptor_model_revision += 1
+
+    @property
+    def _revision_policy(self) -> str:
+        if self._ast_structural:
+            return "fixed_ast_structural_v1"
+        return "increments_on_search_state_change"
 
     def _raw_diversity(self, descriptor_text: str) -> float:
         """Mean TF-IDF char-ngram cosine distance to global elite archive.
@@ -642,10 +663,24 @@ class MAPElites:
         descriptors: dict[str, float] = {}
         cell: list[int] = []
         missing: list[str] = []
+        structural = None
+        if self._ast_structural:
+            try:
+                # Program.code is a construction-time copy of the primary file.
+                source = p.files.get(p.primary_file)
+                structural = ast_structural_coordinates(source) if isinstance(source, str) else {}
+            except (SyntaxError, ValueError, OverflowError, RecursionError):
+                # Unparseable Python has no coordinates. Reject via the existing
+                # strict fixed-descriptor path, never falling back to TF-IDF.
+                structural = {}
         for axis in self._descriptor_axes:
             bounds = self._descriptor_bounds.get(axis)
             if bounds is not None:
-                raw = _descriptor_axis_raw_value(axis, p)
+                raw = (
+                    structural.get(axis)
+                    if structural is not None
+                    else _descriptor_axis_raw_value(axis, p)
+                )
                 if raw is None:
                     missing.append(axis)
                     raw = bounds[0]
@@ -1132,6 +1167,7 @@ class MAPElites:
         }
 
     def _base_state_snapshot(self) -> dict:
+        reference_ids = [] if self._ast_structural else [p.id for p in self._elite]
         return {
             "schema": "libreevolve.map_elites_state.v1",
             "bins": self.bins,
@@ -1223,15 +1259,16 @@ class MAPElites:
                 "axes": list(self._descriptor_axes),
                 "performance": "selection_score_normalized_by_fixed_perf_bounds",
                 "complexity": "workspace_descriptor_chars_clamped_to_configured_bound",
-                "diversity": "tfidf_char_ngram_distance_to_current_elite_archive",
+                "diversity": (
+                    "ast_structural" if self._ast_structural
+                    else "tfidf_char_ngram_distance_to_current_elite_archive"
+                ),
                 "metric": "normalized_metrics_axis_else_raw_metric_clamped_to_unit_interval",
                 "evaluation_metadata": "numeric_evaluation_metadata_path_clamped_to_unit_interval",
                 "candidate_metadata": "numeric_candidate_metadata_path_clamped_to_unit_interval",
-                "diversity_reference_program_ids": [
-                    program.id for program in self._elite
-                ],
+                "diversity_reference_program_ids": list(reference_ids),
                 "diversity_update_policy": (
-                    "reference_updates_after_search_state_change"
+                    "fixed" if self._ast_structural else "reference_updates_after_search_state_change"
                 ),
                 "rebin_policy": (
                     "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots"
@@ -1240,14 +1277,12 @@ class MAPElites:
             "descriptor_model": {
                 "schema": "libreevolve.map_elites_descriptor_model.v1",
                 "revision": self._descriptor_model_revision,
-                "revision_policy": "increments_on_search_state_change",
+                "revision_policy": self._revision_policy,
                 "axes": list(self._descriptor_axes),
                 "performance_bounds": [self._perf_min, self._perf_max],
                 "complexity_max_chars": self._complexity_max_chars,
-                "diversity_reference_program_ids": [
-                    program.id for program in self._elite
-                ],
-                "dynamic_diversity_reference": True,
+                "diversity_reference_program_ids": reference_ids,
+                "dynamic_diversity_reference": not self._ast_structural,
                 "rebin_policy": (
                     "no_rebin_existing_cells_cell_coordinates_are_insertion_time_snapshots"
                 ),
@@ -1264,6 +1299,33 @@ class MAPElites:
         grid: dict[tuple[int, int, int], Program] = {}
         cell_descriptors: dict[tuple[int, int, int], dict[str, float]] = {}
         program_descriptors: dict[str, dict[str, float]] = {}
+
+        ast_cells: dict[str, tuple[int, int, int]] = {}
+
+        def record_descriptors(
+            program_id: str,
+            descriptors: dict[str, float],
+            cell: tuple[int, int, int] | None = None,
+        ) -> None:
+            if self._ast_structural:
+                # Cache both source-derived values, even for elite-only migrants.
+                missing: list[str] = []
+                if program_id not in ast_cells:
+                    expected_cell, expected, missing = self._locate(programs_by_id[program_id])
+                    ast_cells[program_id] = expected_cell
+                    program_descriptors[program_id] = expected
+                if missing or program_descriptors[program_id] != descriptors:
+                    raise ValueError(
+                        f"MAP-Elites snapshot has conflicting AST descriptors for program {program_id!r}"
+                    )
+                if cell is not None and cell != ast_cells[program_id]:
+                    raise ValueError(
+                        f"MAP-Elites snapshot has conflicting AST cell for program {program_id!r}: "
+                        f"expected {ast_cells[program_id]}, got {cell}"
+                    )
+            elif descriptors:
+                program_descriptors[program_id] = dict(descriptors)
+
         for cell_record in restored["cells"]:
             program_id = cell_record["program_id"]
             if program_id not in programs_by_id:
@@ -1274,8 +1336,7 @@ class MAPElites:
             cell = tuple(cell_record["cell"])
             grid[cell] = programs_by_id[program_id]
             cell_descriptors[cell] = dict(cell_record["descriptors"])
-            if cell_record["descriptors"]:
-                program_descriptors[program_id] = dict(cell_record["descriptors"])
+            record_descriptors(program_id, cell_record["descriptors"], cell)
         elite: list[Program] = []
         for program_id in restored["elite_program_ids"]:
             if program_id not in programs_by_id:
@@ -1284,8 +1345,7 @@ class MAPElites:
                     f"{program_id!r}"
                 )
             elite.append(programs_by_id[program_id])
-            if descriptors := restored["elite_descriptor_records"].get(program_id):
-                program_descriptors[program_id] = dict(descriptors)
+            record_descriptors(program_id, restored["elite_descriptor_records"].get(program_id, {}))
         pareto_elite: list[Program] = []
         for program_id in restored["pareto_frontier_program_ids"]:
             if program_id not in programs_by_id:
@@ -1294,10 +1354,9 @@ class MAPElites:
                     f"{program_id!r}"
                 )
             pareto_elite.append(programs_by_id[program_id])
-            if descriptors := restored["pareto_frontier_descriptor_records"].get(
-                program_id
-            ):
-                program_descriptors[program_id] = dict(descriptors)
+            record_descriptors(
+                program_id, restored["pareto_frontier_descriptor_records"].get(program_id, {})
+            )
         metric_cell_elites: dict[str, dict[tuple[int, int, int], Program]] = {
             metric: {} for metric in self._metric_order
         }
@@ -1312,8 +1371,7 @@ class MAPElites:
                 )
                 cell = tuple(cell_record["cell"])
                 metric_cell_elites[metric][cell] = programs_by_id[program_id]
-                if cell_record["descriptors"]:
-                    program_descriptors[program_id] = dict(cell_record["descriptors"])
+                record_descriptors(program_id, cell_record["descriptors"], cell)
         cell_fronts: dict[tuple[int, int, int], list[Program]] = {}
         for front_record in restored["cell_pareto_fronts"]:
             cell = tuple(front_record["cell"])
@@ -1335,8 +1393,7 @@ class MAPElites:
                         f"does not match program {program_id!r}"
                     )
                 members.append(program)
-                if member["descriptors"]:
-                    program_descriptors[program_id] = dict(member["descriptors"])
+                record_descriptors(program_id, member["descriptors"], cell)
             if grid.get(cell) is None or grid[cell].id != members[0].id:
                 raise ValueError(
                     "MAP-Elites snapshot cell Pareto front representative must match "
@@ -1442,9 +1499,11 @@ def _validate_descriptor_axes(
     value: list[str] | tuple[str, ...] | None,
 ) -> tuple[str, str, str]:
     if value is None:
-        value = ("performance", "complexity", "diversity")
+        return DEFAULT_DESCRIPTOR_AXES
     if not isinstance(value, (list, tuple)) or len(value) != 3:
         raise ValueError("MAP-Elites descriptor_axes must contain exactly three axes")
+    if tuple(value) == AST_STRUCTURAL_AXES:
+        return AST_STRUCTURAL_AXES
     normalized: list[str] = []
     seen: set[str] = set()
     for index, axis in enumerate(value):
@@ -1948,6 +2007,11 @@ def _validate_map_elites_snapshot(snapshot: object, archive: MAPElites) -> dict:
         != "libreevolve.map_elites_descriptor_policy.v1"
     ):
         raise ValueError("MAP-Elites snapshot descriptor_policy schema is unsupported")
+    if archive._ast_structural and (
+        descriptor_policy.get("diversity") != "ast_structural"
+        or descriptor_policy.get("diversity_update_policy") != "fixed"
+    ):
+        raise ValueError("MAP-Elites snapshot descriptor_policy must match ast_structural")
     policy_axes = _validate_descriptor_axes(descriptor_policy.get("axes"))
     if policy_axes != archive._descriptor_axes:
         raise ValueError("MAP-Elites snapshot descriptor_policy.axes must match archive")
@@ -2007,14 +2071,15 @@ def _validate_map_elites_snapshot(snapshot: object, archive: MAPElites) -> dict:
         descriptor_policy["diversity_reference_program_ids"],
         "descriptor_policy.diversity_reference_program_ids",
     )
-    if diversity_reference_ids != elite_program_ids:
+    expected_reference_ids = [] if archive._ast_structural else elite_program_ids
+    if diversity_reference_ids != expected_reference_ids:
         raise ValueError(
-            "MAP-Elites snapshot diversity_reference_program_ids must match elite_program_ids"
+            "MAP-Elites snapshot diversity_reference_program_ids must match archive policy"
         )
     descriptor_model = _validate_map_elites_descriptor_model(
         snapshot["descriptor_model"],
         archive,
-        elite_program_ids,
+        expected_reference_ids,
     )
     return {
         "cells": cells,
@@ -2364,7 +2429,7 @@ def _validate_objective_archive_policy(
 def _validate_map_elites_descriptor_model(
     value: object,
     archive: MAPElites,
-    elite_program_ids: list[str],
+    expected_reference_ids: list[str],
 ) -> dict:
     if not isinstance(value, dict):
         raise ValueError("MAP-Elites snapshot descriptor_model must be an object")
@@ -2397,7 +2462,9 @@ def _validate_map_elites_descriptor_model(
         raise ValueError(
             "MAP-Elites snapshot descriptor_model.revision must be a non-negative integer"
         )
-    if value["revision_policy"] != "increments_on_search_state_change":
+    if archive._ast_structural and revision != 0:
+        raise ValueError("MAP-Elites snapshot ast_structural revision must be zero")
+    if value["revision_policy"] != archive._revision_policy:
         raise ValueError(
             "MAP-Elites snapshot descriptor_model.revision_policy is unsupported"
         )
@@ -2421,13 +2488,14 @@ def _validate_map_elites_descriptor_model(
         value["diversity_reference_program_ids"],
         "descriptor_model.diversity_reference_program_ids",
     )
-    if reference_ids != elite_program_ids:
+    if reference_ids != expected_reference_ids:
         raise ValueError(
-            "MAP-Elites snapshot descriptor_model.diversity_reference_program_ids must match elite_program_ids"
+            "MAP-Elites snapshot descriptor_model.diversity_reference_program_ids must match archive policy"
         )
-    if value["dynamic_diversity_reference"] is not True:
+    expected_dynamic = not archive._ast_structural
+    if value["dynamic_diversity_reference"] is not expected_dynamic:
         raise ValueError(
-            "MAP-Elites snapshot descriptor_model.dynamic_diversity_reference must be true"
+            "MAP-Elites snapshot descriptor_model.dynamic_diversity_reference must match archive policy"
         )
     rebin_policy = value["rebin_policy"]
     expected_rebin_policy = (
@@ -2576,6 +2644,9 @@ def _validate_descriptor_record_list(
     descriptor_axes: tuple[str, str, str],
 ) -> dict[str, dict[str, float]]:
     if value is None:
+        # AST novelty needs vectors even for programs retained outside the grid.
+        if descriptor_axes == AST_STRUCTURAL_AXES and expected_program_ids:
+            raise ValueError(f"MAP-Elites snapshot {field} required for ast_structural")
         return {}
     if not isinstance(value, list):
         raise ValueError(f"MAP-Elites snapshot {field} must be a list")
@@ -2620,7 +2691,7 @@ def _validate_map_elites_snapshot_descriptors(
 ) -> dict[str, float]:
     if not isinstance(value, dict):
         raise ValueError(f"MAP-Elites snapshot {label} must be an object")
-    if not value:
+    if not value and descriptor_axes != AST_STRUCTURAL_AXES:
         return {}
     actual_axes = set(value)
     expected_axes = set(descriptor_axes)

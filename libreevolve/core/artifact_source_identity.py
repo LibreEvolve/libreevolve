@@ -66,6 +66,8 @@ SOURCE_STATUS_DIGEST_MISMATCH = "digest_mismatch"
 _MAX_RELATIVE_PATH_CHARS = 1_024
 _MAX_SHARED_PATHS = 32
 MAX_READ_BYTES = 64 * 1024 * 1024
+# Windows allocates a buffer for each read, including short reads.
+_READ_CHUNK_BYTES = 1024 * 1024
 DEFAULT_MAX_ENTRIES = 100_000
 _IDENTITY_FIELDS = (
     "device",
@@ -1023,9 +1025,17 @@ class _OpenedSource:
     windows: bool = False
 
     def read(self, max_bytes: int) -> bytes:
-        if self.windows:
-            return _windows_read_handle(self.fd, max_bytes)
-        return os.read(self.fd, max_bytes)
+        data = bytearray()
+        while len(data) < max_bytes:
+            count = min(max_bytes - len(data), _READ_CHUNK_BYTES)
+            if self.windows:
+                chunk = _windows_read_handle(self.fd, count)
+            else:
+                chunk = os.read(self.fd, count)
+            if not chunk:
+                break
+            data.extend(chunk)
+        return bytes(data)
 
     def snapshot(self) -> dict[str, Any]:
         if self.windows:
@@ -1393,11 +1403,11 @@ def read_selected_artifact(
 ) -> ArtifactSourceReadResult:
     """Read one selection through a bounded, identity-checked descriptor.
 
-    The descriptor is opened with no-follow semantics, every intermediate
-    directory is opened relative to an anchored directory descriptor, and the
-    final file is read with ``os.read(fd, max_bytes + 1)``.  Any source identity
-    drift causes the bytes to be discarded and no retained-file claim should be
-    made by the caller.
+    The file is opened with no-follow semantics through an anchored directory
+    descriptor or verified Windows handles. Reads continue on the same open
+    file until EOF or ``max_bytes + 1`` bytes. Any source identity drift causes
+    the bytes to be discarded and no retained-file claim should be made by the
+    caller.
 
     ``expected_sha256`` (optional) must be a canonical lowercase SHA-256 hex
     digest.  It is compared with the digest of the verified bytes only after

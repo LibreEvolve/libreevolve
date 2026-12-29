@@ -1023,13 +1023,13 @@ class MemorySystem:
         retriever: Retriever | None = None,
         manager: Manager | None = None,
     ) -> None:
-        self.config = config or MemoryConfig()
-        self.encoder = encoder or RuleBasedEncoder(self.config.max_record_chars)
-        self.store = store or InMemoryStore()
-        self.retriever = retriever or WeightedRetriever.from_weights(
+        self.config = config if config is not None else MemoryConfig()
+        self.encoder = encoder if encoder is not None else RuleBasedEncoder(self.config.max_record_chars)
+        self.store = store if store is not None else InMemoryStore()
+        self.retriever = retriever if retriever is not None else WeightedRetriever.from_weights(
             self.config.weights, self.config.half_life_steps
         )
-        self.manager = manager or CapacityManager(
+        self.manager = manager if manager is not None else CapacityManager(
             self.config.max_records,
             half_life_steps=self.config.half_life_steps,
             max_age_steps=self.config.max_age_steps,

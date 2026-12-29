@@ -131,6 +131,29 @@ def test_unsupported_best_of_n_limits_are_refused_before_spending(tmp_path, limi
     assert tracker.calls == []
 
 
+def test_targeted_mutation_is_refused_before_any_ablation_arm(tmp_path):
+    spec = _spec(mutation_mode='ast_evolve_block_diff')
+    problem = _problem(tmp_path)
+    tracker = _SpendTracker()
+    with pytest.raises(ar.AblationSpecError, match='ast_evolve_block_diff'):
+        ar.run_ablation(spec, problem, tracker, output_dir=tmp_path)
+    assert tracker.calls == []
+
+    # The mode remains usable when the Best-of-N arm is absent.
+    ar.prepare_ablation(_spec(arms=('full',), mutation_mode='ast_evolve_block_diff'),
+                        problem, output_dir=tmp_path)
+
+    plan = next(p for p in ar.plan_arms(spec) if p.kind == ar.KIND_BEST_OF_N)
+    config = ar.run_config(spec, plan, 7, log_dir=str(tmp_path),
+                           problem_name='direct', run_id='direct')
+    executor = ar.LoopArmExecutor(problem, offline_fixture=True,
+                                  llm_factory=lambda _: pytest.fail('sampler created'))
+    record = executor.run(plan, 7, config)
+    assert record.status == ar.STATUS_FAILED
+    assert 'ast_evolve_block_diff' in record.error
+    assert record.llm_calls_used == 0
+
+
 def test_unequal_actual_spend_is_not_paired(tmp_path):
     spec = _spec()
     plans = {p.name: p for p in ar.plan_arms(spec)}

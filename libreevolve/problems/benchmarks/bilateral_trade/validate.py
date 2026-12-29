@@ -78,6 +78,26 @@ class TradeScore:
     fb_over_ro: Fraction | None
 
 
+SELLER_SUPPORT = (Fraction(0), Fraction(1), Fraction(2))
+BUYER_HORIZON = 2
+
+
+@dataclass(frozen=True)
+class EvaluationResult:
+    fb_over_ro: float
+    first_best_gft: float
+    random_offerer_gft: float
+    is_valid: bool
+
+    def to_dict(self) -> dict[str, float | bool]:
+        return {
+            "fb_over_ro": self.fb_over_ro,
+            "first_best_gft": self.first_best_gft,
+            "random_offerer_gft": self.random_offerer_gft,
+            "is_valid": self.is_valid,
+        }
+
+
 def score(seller: Iterable, buyer: Iterable) -> TradeScore:
     """Enumerate optimal take-it-or-leave-it prices and expected gains.
 
@@ -113,3 +133,37 @@ def score(seller: Iterable, buyer: Iterable) -> TradeScore:
     else:
         ratio = first_best / random_offerer
     return TradeScore(first_best, seller_gains, buyer_gains, random_offerer, ratio)
+
+
+def _invalid_result() -> dict[str, float | bool]:
+    return EvaluationResult(0.0, 0.0, 0.0, False).to_dict()
+
+
+def evaluate(code: str) -> dict[str, float | bool]:
+    """Run a seller-CDF candidate and score it with the fixed trade oracle."""
+    try:
+        namespace: dict[str, object] = {}
+        exec(compile(code, "<bilateral-trade-candidate>", "exec"), namespace)  # noqa: S102
+        if set(namespace) != {"__builtins__", "seller_cdf"}:
+            return _invalid_result()
+        candidate = namespace["seller_cdf"]
+        if not callable(candidate):
+            return _invalid_result()
+        cdf = candidate()
+        if type(cdf) is not tuple:
+            return _invalid_result()
+        seller = distribution_from_cdf(SELLER_SUPPORT, cdf)
+        buyer = equal_revenue_buyer(BUYER_HORIZON)
+        result = score(seller, buyer)
+        ratio = 0.0 if result.fb_over_ro is None else float(result.fb_over_ro)
+        first_best = float(result.first_best)
+        random_offerer = float(result.random_offerer)
+        if not all(map(_is_finite_nonnegative, (ratio, first_best, random_offerer))):
+            return _invalid_result()
+        return EvaluationResult(ratio, first_best, random_offerer, True).to_dict()
+    except Exception:
+        return _invalid_result()
+
+
+def _is_finite_nonnegative(value: float) -> bool:
+    return value >= 0 and value not in (float("inf"), float("-inf")) and value == value

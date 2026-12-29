@@ -1,0 +1,10 @@
+metrics:
+  - name: fb_over_ro
+    direction: maximize
+    primary: true
+  - name: first_best_gft
+    direction: maximize
+    primary: false
+  - name: random_offerer_gft
+    direction: maximize
+    primary: false

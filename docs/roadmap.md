@@ -51,6 +51,8 @@ on `main`.
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
   `--pull=never`, `--network=none`, live check gated by `LIBREEVOLVE_RUN_OCI_FIXTURE=1`).
+- The [`symbolic_regression`](../libreevolve/problems/examples/symbolic_regression/README.md)
+  toy task fits a polynomial from nine samples and reports extrapolation separately.
 - `consistent_hashing_lb` is a standalone synthetic simulator for weighted shard
   routing. It measures p99 load imbalance and key remapping as nodes join or
   leave. CLI registration and held-out evaluation remain planned.
@@ -550,7 +552,9 @@ offline tests and the "Available today" lists are updated.
 - Available today: the standalone [symbolic regression scorer](../libreevolve/problems/benchmarks/symbolic_regression.py)
   scores bounded arithmetic expressions by negative RMSE and inverse node count.
   Callers supply samples, choose training and holdout splits, and handle archive
-  integration.
+  integration. The bundled `symbolic_regression` example supplies fixed splits,
+  declares both maximization objectives and reserves `evaluate_holdout` for
+  post-search reporting.
 - Available today: the offline register-allocation scoring kernel validates explicit
   synthetic interference graphs and allocations, and reports weighted spill costs
   and move savings with a deterministic greedy baseline. CFG extraction, packaged

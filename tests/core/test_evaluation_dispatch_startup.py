@@ -1,0 +1,115 @@
+"""Lifecycle regressions for the synchronous evaluation dispatcher."""
+
+import asyncio
+import threading
+
+import pytest
+
+from libreevolve.core.async_coordinator import STATUS_EVALUATED, EvaluationJob
+from libreevolve.core.async_evaluation_dispatch import (
+    ControllerEvaluationDispatcher,
+    validate_dispatch_ledger,
+)
+from libreevolve.core.candidate import CandidateWorkspace
+from libreevolve.core.evaluator import EvaluationResult
+
+_LOOP_THREAD = "libreevolve-async-evaluation-dispatch"
+_FIRST_WORKER = "libreevolve-eval-worker-000"
+_SECOND_WORKER = "libreevolve-eval-worker-001"
+_WAIT = 5.0
+
+
+def _evaluate(workspace, diff_error):
+    return EvaluationResult(fitness=1.0, metrics={}, is_valid=True)
+
+
+def _job():
+    return EvaluationJob("candidate", CandidateWorkspace.from_code("x = 1\n"))
+
+
+@pytest.mark.parametrize(
+    ("failed_thread", "expected_threads"),
+    [
+        pytest.param(_LOOP_THREAD, [_LOOP_THREAD], id="private-thread"),
+        pytest.param(
+            _SECOND_WORKER,
+            [_LOOP_THREAD, _FIRST_WORKER, _SECOND_WORKER],
+            id="second-evaluator-worker",
+        ),
+    ],
+)
+def test_dispatcher_start_failure_cleans_up(monkeypatch, failed_thread, expected_threads):
+    dispatcher = ControllerEvaluationDispatcher(_evaluate, worker_count=2, queue_capacity=2)
+    initial_ledger = dispatcher.ledger()
+    failure = RuntimeError(f"could not start {failed_thread}")
+    threads = {}
+    loops = []
+    original_start = threading.Thread.start
+    original_new_event_loop = asyncio.new_event_loop
+
+    def new_event_loop():
+        loop = original_new_event_loop()
+        loops.append(loop)
+        return loop
+
+    def start(thread):
+        if thread.name in (_LOOP_THREAD, _FIRST_WORKER, _SECOND_WORKER):
+            threads[thread.name] = thread
+        if thread.name == failed_thread:
+            if failed_thread == _SECOND_WORKER:
+                assert threads[_FIRST_WORKER].is_alive()
+            raise failure
+        original_start(thread)
+
+    monkeypatch.setattr(asyncio, "new_event_loop", new_event_loop)
+    monkeypatch.setattr(threading.Thread, "start", start)
+    try:
+        with pytest.raises(RuntimeError) as exc_info:
+            dispatcher.submit(_job())
+        assert exc_info.value is failure
+        assert list(threads) == expected_threads
+        assert all(not thread.is_alive() for thread in threads.values())
+        assert len(loops) == 1
+        assert loops[0].is_closed()
+        assert dispatcher.outstanding_count == 0
+        assert dispatcher.ledger() == initial_ledger
+        assert dispatcher.ledger()["dispatched"] == 0
+        assert dispatcher.collect() == []
+
+        snapshot = dispatcher.close()
+        assert snapshot["submitted_count"] == 0
+        assert dispatcher.close() == snapshot
+    finally:
+        dispatcher.close()
+        # Dispose of resources left behind if the cleanup assertions regress.
+        loop_thread = threads.get(_LOOP_THREAD)
+        for loop in loops:
+            if loop.is_running():
+                loop.call_soon_threadsafe(loop.stop)
+                assert loop_thread is not None
+                loop_thread.join(_WAIT)
+            if not loop.is_running() and not loop.is_closed():
+                loop.close()
+
+
+def test_dispatcher_normal_lifecycle_accounts_for_collected_work():
+    dispatcher = ControllerEvaluationDispatcher(_evaluate, worker_count=2, queue_capacity=2)
+    job = _job()
+    try:
+        ticket = dispatcher.submit(job)
+        assert dispatcher.outstanding_count == 1
+        completed = dispatcher.collect(wait=True, timeout=_WAIT)
+        assert [(item.sequence, item.candidate_id, item.status) for item in completed] == [
+            (ticket.sequence, job.candidate_id, STATUS_EVALUATED),
+        ]
+        assert dispatcher.outstanding_count == 0
+    finally:
+        snapshot = dispatcher.close()
+
+    assert snapshot["closed"]
+    assert snapshot["submitted_count"] == 1
+    ledger = dispatcher.ledger()
+    assert ledger["dispatched"] == ledger["accounted"] == ledger["charged_evaluations"] == 1
+    assert ledger["started"] == 1
+    assert ledger["dispositions"]["released:evaluated"] == 1
+    assert validate_dispatch_ledger(ledger)["ok"]

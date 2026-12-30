@@ -825,7 +825,10 @@ def test_roadmap_describes_quantum_recovery_checker_and_limits():
     assert "`quantum_decoder.py`" in text
     assert "x component of pauli errors" in text
     assert "repetition and rotated planar surface codes" in text
-    assert "candidate execution, scoring and held-out evaluation remain planned" in text
+    assert "ideal z-check measurements" in text
+    assert "search uses training logical accuracy only" in text
+    assert "`evaluate_holdout` separately reports accuracy on larger codes at higher noise" in text
+    assert "candidate execution, scoring and held-out evaluation remain planned" not in text
 
 
 def test_charter_docs_keep_honest_boundaries_and_avoid_win_claims():

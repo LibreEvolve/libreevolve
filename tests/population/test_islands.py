@@ -79,6 +79,31 @@ def test_island_archives_use_configured_complexity_bound():
     assert [archive._complexity_max_chars for archive in model.islands] == [17, 17]
 
 
+def test_parsimony_tiebreaker_runtime_and_snapshot_restore():
+    config = Config(n_islands=2, map_elites_bins=1, parsimony_tiebreaker=True)
+    model = IslandModel(config)
+    long = [_pm(code=f"x = {i} + 1\ny = x + 1\n") for i in range(2)]
+    short = [_pm(code=f"x = {i}\n") for i in range(2)]
+    for program in long:
+        model.add(program)
+    for program in short:
+        event = model.add(program)
+        assert event["cell_replacement_reason"] == "parsimony_tiebreaker"
+    snapshot = model.state_snapshot()
+    records = snapshot["archive_contents"]["islands"]
+    assert all(record["archive"]["parsimony_tiebreaker"] is True for record in records)
+    programs = {p.id: p for p in long + short}
+    restored = IslandModel(config)
+    restored.restore_archive_state(snapshot, programs)
+    assert [island._grid[(0, 0, 0)].id for island in restored.islands] == [
+        program.id for program in short
+    ]
+    with pytest.raises(ValueError, match="parsimony_tiebreaker must match"):
+        IslandModel(Config(n_islands=2, map_elites_bins=1)).restore_archive_state(
+            snapshot, programs
+        )
+
+
 def test_island_archives_use_configured_descriptor_axes():
     config = Config(
         n_islands=2,

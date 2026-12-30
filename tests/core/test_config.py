@@ -20,8 +20,15 @@ def test_defaults_match_bounded_reference_lane():
     assert config.llm_max_retries == 0
     assert config.llm_max_call_attempts == 1
     assert config.llm_fallback is False
+    assert config.parsimony_tiebreaker is False
     assert config.backends == [{"type": "codex", "model": "gpt-5.6-luna",
                                 "reasoning_effort": "high"}]
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true"])
+def test_parsimony_tiebreaker_requires_boolean(value):
+    with pytest.raises(ConfigError, match="parsimony_tiebreaker must be boolean"):
+        Config(parsimony_tiebreaker=value)
 
 
 @pytest.mark.parametrize("field", [

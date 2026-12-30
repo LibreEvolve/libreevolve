@@ -3472,6 +3472,7 @@ def _startup_manifest_payload(
             "map_elites_descriptor_axes": list(config.map_elites_descriptor_axes),
             "elite_archive_size": config.elite_archive_size,
             "archive_replacement_policy": config.archive_replacement_policy,
+            **({"parsimony_tiebreaker": True} if config.parsimony_tiebreaker else {}),
             "pareto_cell_front_size": config.pareto_cell_front_size,
             "pareto_epsilon": config.pareto_epsilon,
             "backends": config.backends,

@@ -143,6 +143,23 @@ def test_database_replay_verifies_its_own_run(tmp_path):
     assert result["archive_state"] == json.loads(json.dumps(db.archive_state_snapshot()))
 
 
+def test_enabled_parsimony_is_recorded_and_replayed(tmp_path):
+    config = _config(tmp_path, n_islands=1, map_elites_bins=1, parsimony_tiebreaker=True)
+    db = ProgramDatabase(config, objective_schema=OBJECTIVE_SCHEMA)
+    long = Program(id="long", code="x = 1\ny = x + 1\n", fitness=0.5,
+                   evaluation={"is_valid": True}, metrics={"score": 0.5})
+    short = Program(id="short", code="x = 1\n", fitness=0.5,
+                    evaluation={"is_valid": True}, metrics={"score": 0.5})
+    for program in (long, short):
+        db.admit(program)
+        db.log(program)
+    run_dir = Path(config.log_dir) / config.problem_name
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    assert manifest["config"]["parsimony_tiebreaker"] is True
+    assert db._islands.islands[0]._grid[(0, 0, 0)].id == short.id
+    assert db.replay_archive_events()["status"] == "verified"
+
+
 def test_replay_verifies_saved_parent_visits(visit_balanced_run):
     db, config, seed, _child = visit_balanced_run
     expected = db.archive_state_snapshot()
@@ -252,10 +269,14 @@ def test_replay_run_dir_uses_persisted_manifest_evidence(tmp_path):
     # Without runtime evidence the replay is only diagnostic.
     assert engine.replay_run_dir(run_dir)["status"] == "diagnostic"
 
+    # Manifests saved before the parsimony option have no such island field.
+    state = db.archive_state_snapshot()
+    for island in state["archive_contents"]["islands"]:
+        island["archive"].pop("parsimony_tiebreaker", None)
     db.update_manifest_runtime(
         {
             "history": {
-                "archive_state": db.archive_state_snapshot(),
+                "archive_state": state,
                 "archive_admission_stream_commitment": db.admission_stream_commitment(),
             }
         }

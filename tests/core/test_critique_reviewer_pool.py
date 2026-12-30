@@ -5,7 +5,9 @@ import threading
 
 import pytest
 
-from libreevolve.core.critique_pool import Reviewer, review_proposal
+from libreevolve.core.critique_pool import (
+    ReviewResult, Reviewer, ReviewerOutcome, _log_review_improvement, review_proposal,
+)
 from libreevolve.core.diff import validate_diff_payload_shape
 from libreevolve.llm.adapter_contract import (
     GenerationRequest, ProviderAdapterError, ProviderErrorKind, TextBackendAdapter, run_generation,
@@ -170,6 +172,161 @@ def test_rankings_override_input_order_and_empty_pool_falls_back():
     assert (result.proposal, result.selected_reviewers) == ("two", ("b",))
     empty = run(review_proposal("original", [], lambda _: True))
     assert (empty.proposal, empty.selected_reviewers, empty.outcomes) == ("original", (), ())
+
+
+def test_review_improvement_logs_selected_consensus_supporters_in_reviewer_order(caplog):
+    async def response(text):
+        return text
+
+    result = run(review_proposal("original body", [
+        Reviewer("x-reviewer", lambda _: response("alternative x")),
+        Reviewer("y-reviewer", lambda _: response("alternative y")),
+        Reviewer("z-reviewer", lambda _: response("alternative y")),
+    ], lambda _: True, policy="consensus"))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    _log_review_improvement("original body", result, original_score=2, selected_score=5)
+
+    records = [record.getMessage() for record in caplog.records]
+    assert len(records) == 3
+    assert [f"reviewer={identity}" in record for identity, record in zip(
+        ("x-reviewer", "y-reviewer", "z-reviewer"), records)] == [True, True, True]
+    assert "status=accepted selected=false improvement_delta=None" in records[0]
+    assert "status=accepted selected=true improvement_delta=3.000000" in records[1]
+    assert "status=accepted selected=true improvement_delta=3.000000" in records[2]
+    assert "original body" not in caplog.text and "alternative y" not in caplog.text
+    assert "original_score" not in caplog.text and "selected_score" not in caplog.text
+
+
+@pytest.mark.parametrize("original_score,selected_score,expected", [
+    (5, 2, "-3.000000"), (2, 2, "0.000000"),
+])
+def test_review_improvement_preserves_negative_and_zero(original_score, selected_score, expected, caplog):
+    async def call(_):
+        return "changed"
+    result = run(review_proposal("before", [Reviewer("a", call)], lambda _: True))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    _log_review_improvement("before", result, original_score=original_score,
+                            selected_score=selected_score)
+
+    assert f"improvement_delta={expected}" in caplog.text
+
+
+@pytest.mark.parametrize("selected_score", [0.9999999, 1.0000001, 1.0])
+def test_review_improvement_preserves_small_deltas_and_ties(selected_score, caplog):
+    result = ReviewResult("changed", ("a",), (ReviewerOutcome("a", 0.1, "accepted"),))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    _log_review_improvement("before", result, original_score=1.0, selected_score=selected_score)
+
+    logged_delta = float(caplog.records[0].getMessage().split("improvement_delta=")[1])
+    expected = selected_score - 1.0
+    assert (logged_delta > 0) == (expected > 0)
+    assert (logged_delta < 0) == (expected < 0)
+    if expected:
+        assert logged_delta == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("original_score,selected_score,expected", [
+    (9007199254740993, 9007199254740992.0, "-1.000000"),
+    (9007199254740992.0, 9007199254740993, "1.000000"),
+])
+def test_review_improvement_subtracts_mixed_scores_exactly(
+        original_score, selected_score, expected, caplog):
+    result = ReviewResult("changed", ("a",), (ReviewerOutcome("a", 0.1, "accepted"),))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    _log_review_improvement("before", result, original_score=original_score,
+                            selected_score=selected_score)
+
+    assert f"improvement_delta={expected}" in caplog.text
+
+
+@pytest.mark.parametrize("selected_score", [0.00000051, -0.00000051, 0.00000149, -0.00000149])
+def test_review_improvement_preserves_small_delta_magnitude(selected_score, caplog):
+    result = ReviewResult("changed", ("a",), (ReviewerOutcome("a", 0.1, "accepted"),))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    _log_review_improvement("before", result, original_score=0.0, selected_score=selected_score)
+
+    logged_delta = float(caplog.records[0].getMessage().split("improvement_delta=")[1])
+    assert logged_delta == pytest.approx(selected_score, rel=1e-6, abs=0)
+
+
+@pytest.mark.parametrize("scores", [(-1e308, 1e308), (1e308, -1e308),
+                                    (-(10**308), 10**308)])
+def test_review_improvement_rejects_overflow_before_any_logs(scores, caplog):
+    result = ReviewResult("changed", ("b",), (
+        ReviewerOutcome("a", 0.1, "accepted"), ReviewerOutcome("b", 0.1, "accepted"),
+    ))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    with pytest.raises(ValueError, match="delta"):
+        _log_review_improvement("before", result, original_score=scores[0], selected_score=scores[1])
+    assert not caplog.records
+
+
+def test_review_improvement_does_not_log_best_ranked_preferences(caplog):
+    async def first(_):
+        return "first revision"
+    async def second(_):
+        return "selected revision"
+    result = run(review_proposal("before", [Reviewer("a", first), Reviewer("b", second)],
+                                 lambda _: True, policy="best_ranked", rankings={"a": 237, "b": 941}))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    _log_review_improvement("before", result, original_score=10, selected_score=14)
+
+    assert len(caplog.records) == 2
+    assert "rank" not in caplog.text
+
+
+@pytest.mark.parametrize("scores", [
+    (None, None), (2, None), (None, 5), (True, 5), (2, False),
+    (float("nan"), 5), (2, float("inf")), (10**400, 5),
+])
+def test_review_improvement_requires_valid_paired_scores_before_logging(scores, caplog):
+    async def call(_):
+        return "changed"
+    result = run(review_proposal("before", [Reviewer("a", call)], lambda _: True))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+    before = len(caplog.records)
+
+    if scores == (None, None):
+        _log_review_improvement("before", result)
+    else:
+        with pytest.raises(ValueError):
+            _log_review_improvement("before", result, original_score=scores[0], selected_score=scores[1])
+    assert len(caplog.records) == before + (1 if scores == (None, None) else 0)
+
+
+@pytest.mark.parametrize("selected_text", ["before", None])
+def test_review_improvement_has_no_attribution_for_unchanged_or_fallback(selected_text, caplog):
+    if selected_text is None:
+        async def reject(_):
+            return "unchanged"
+        result = run(review_proposal("before", [Reviewer("a", reject)], lambda _: False))
+    else:
+        async def call(_):
+            return selected_text
+        result = run(review_proposal("before", [Reviewer("a", call)], lambda _: True))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    _log_review_improvement("before", result, original_score=2, selected_score=5)
+
+    assert "improvement_delta=None" in caplog.text
+
+
+def test_review_improvement_rejects_invalid_identity_before_logging(caplog):
+    result = ReviewResult("changed", ("safe",), (
+        ReviewerOutcome("safe", 0.1, "accepted"), ReviewerOutcome("bad identity", 0.1, "accepted"),
+    ))
+    caplog.set_level(logging.INFO, logger="libreevolve.core.critique_pool")
+
+    with pytest.raises(ValueError):
+        _log_review_improvement("before", result, original_score=2, selected_score=5)
+    assert not caplog.records
 
 
 def test_reviewer_cancellation_propagates():

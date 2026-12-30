@@ -265,6 +265,8 @@ def _scan_line_states(lines: list[str], lexer: str) -> tuple[list[str], str, boo
 
 
 _CPP_RAW_STRING = re.compile(r'(?:u8|[uUL])?R"([^()\\ \t\v\f]{0,16})\(')
+# Scan preprocessing numbers so digit separators stay within their token.
+_CPP_PP_NUMBER = re.compile(r"\.?[0-9](?:[eEpP][+-]|[\w.]|'[A-Za-z_0-9])*")
 _RUST_RAW_STRING = re.compile(r'b?r(#*)"')
 _RUST_CHAR_LITERAL = re.compile(
     r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\r\n])'"
@@ -346,6 +348,10 @@ def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
                     state = ("raw", ")" + raw.group(1) + '"')
                     i = raw.end()
                     continue
+                number = _CPP_PP_NUMBER.match(body, i)
+                if number is not None:
+                    i = number.end()
+                    continue
             if lexer == "rust" and not _is_ident_char(previous):
                 raw = _RUST_RAW_STRING.match(body, i)
                 if raw is not None:
@@ -353,6 +359,12 @@ def _scan_c_like(lines: list[str], lexer: str) -> tuple[list[str], str, bool]:
                     i = raw.end()
                     continue
             char = body[i]
+            if lexer == "verilog" and char == "\\":
+                # Comment punctuation can be part of an escaped identifier.
+                i += 1
+                while i < n and not body[i].isspace():
+                    i += 1
+                continue
             if lexer == "rust" and char == "'":
                 literal = _RUST_CHAR_LITERAL.match(body, i)
                 i = literal.end() if literal is not None else i + 1

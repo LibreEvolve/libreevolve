@@ -1306,6 +1306,20 @@ def test_roadmap_keeps_gym_and_symbolic_regression_as_separate_entries():
     assert "training and holdout splits" in symbolic[0]
 
 
+def test_prompt_roadmap_keeps_inspection_and_concurrent_reward_updates():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    available = section.split("- Planned:", 1)[0]
+    entries = [" ".join(entry.split()) for entry in available.split("\n- ")]
+    inspection, = [entry for entry in entries if "libreevolve inspect-prompt" in entry]
+    rewards, = [entry for entry in entries if "workers sharing one `PromptDatabase`" in entry]
+    assert "without printing source" in inspection
+    assert "record_result(id, reward)" in rewards
+    assert "Separate instances writing the same file are not coordinated" in rewards
+    assert inspection != rewards
+    assert not re.search(r"^(?:<<<<<<< |=======$|>>>>>>> )", section, re.MULTILINE)
+
+
 def test_roadmap_distinguishes_reward_diagnosis_from_promotion():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     entry, = (item for item in roadmap.split("\n- ") if "adaptive_reward_shaping.py" in item)
@@ -1316,3 +1330,11 @@ def test_roadmap_distinguishes_reward_diagnosis_from_promotion():
     assert "inert reward term" in entry
     assert "promote_diagnosis()" in entry
     assert "requires explicit paired evidence" in entry
+
+
+def test_roadmap_keeps_prompt_inspection_and_reward_diagnosis():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    assert "libreevolve inspect-prompt" in prompt.split("- Planned:", 1)[0]
+    assert "promote_diagnosis()" in plugins.split("- Planned:", 1)[0]

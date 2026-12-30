@@ -1,7 +1,7 @@
 """Private, offline inspection of an unevaluated generation-zero seed prompt.
 
 Section measurements describe the packed template before the final whole-prompt
-cap; they do not attribute characters remaining after middle truncation.
+cap. Final truncation is reported separately for each affected field.
 """
 from __future__ import annotations
 
@@ -59,6 +59,7 @@ def inspect_assembled_prompt(
     prompt = sampler.build(
         parent, [], problem, "", mutation_mode=mode,
         capture_proposal_metadata=config.capture_proposal_metadata,
+        inspect_final_cap=True,
     )
     metadata = sampler.last_metadata
     report = metadata["section_budget"]
@@ -97,5 +98,6 @@ def inspect_assembled_prompt(
         "final_tokens_fit": None if token_limit is None else final_token_count <= token_limit,
         "packing": {"status": report["packing_status"], "decisions": decisions},
         "final_truncated": metadata["truncated"],
+        "final_truncated_sections": metadata["final_truncated_sections"],
         "holdout_guard": "passed" if guard.active else "not_active",
     }

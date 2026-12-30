@@ -1199,10 +1199,15 @@ class ProgramDatabase:
             for metric in self._objective_metric_order
         ]
         unique: dict[str, Program] = {}
+        seen_evaluations: set[str] = set()
         for row in zip_longest(*rankings):
             for program in row:
                 if program is not None:
-                    unique.setdefault(program.id, program)
+                    source = _resurfacing._duplicate_work_source_id(program)
+                    evaluation_id = program.id if source is None else source
+                    if evaluation_id not in seen_evaluations:
+                        unique[program.id] = program
+                        seen_evaluations.add(evaluation_id)
             if len(unique) >= limit:
                 break
         return list(unique.values())[:limit], {"metric_order": list(self._objective_metric_order)}

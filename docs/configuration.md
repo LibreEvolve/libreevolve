@@ -312,7 +312,11 @@ In `config.yaml` or Python `Config` (not the CLI choice list),
 - `resurface_lineage` ranks programs from the parent’s root lineage.
 
 These queries exclude the parent, failures and invalid or gate-rejected rows,
-collapse local evaluation reuses and return at most 256 distinct programs.
+then collapse local evaluation reuses among the rows matching each query.
+They prefer the original when it matches, otherwise the matching reuse with
+the smallest program ID. An eligible reuse of an excluded parent can therefore
+appear. Interleaved metric rankings include at most one representative per
+local evaluation. The queries return at most 256 distinct programs.
 A valid program need not have won its cell unless `sampling_eligibility_scope`
 is `cell_occupants`. Missing scores or coordinates do not trigger a fallback.
 The saved `inspiration_selection.sampling_decision` describes the ranked draw

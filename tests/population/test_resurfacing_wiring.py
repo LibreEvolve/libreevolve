@@ -59,10 +59,10 @@ def _archive(tmp_path, *, elite_archive_size=1, **options):
 
 
 @pytest.mark.parametrize(("strategy", "expected"), [
-    ("resurface_metric", ["fast", "accurate", "mid"]),
-    ("resurface_feedback", ["accurate", "mid", "fast"]),
-    ("resurface_novelty", ["fast", "mid", "accurate"]),
-    ("resurface_lineage", ["fast", "mid"]),
+    ("resurface_metric", ["parent-repeat", "fast", "accurate", "mid"]),
+    ("resurface_feedback", ["parent-repeat", "accurate", "mid", "fast"]),
+    ("resurface_novelty", ["parent-repeat", "fast", "mid", "accurate"]),
+    ("resurface_lineage", ["parent-repeat", "fast", "mid"]),
 ])
 def test_ranked_history_excludes_failures_reuses_and_parent(tmp_path, strategy, expected):
     db, parent, rng = _archive(
@@ -129,6 +129,45 @@ def test_failed_source_reuses_share_one_deterministic_candidate(tmp_path):
     assert "failed" not in db.last_sampling_decision()["candidate_pool_ids"]
     assert [p.id for p in eligible_programs(reuses)] == ["reuse-a"]
     assert [p.id for p in eligible_programs(reuses[::-1])] == ["reuse-a"]
+
+
+@pytest.mark.parametrize("scope", ["lineage", "cell_occupants"])
+def test_failed_source_reuse_matches_parent_lineage_or_live_cell(tmp_path, scope):
+    options = {"sampling_eligibility_scope": "cell_occupants"} if scope == "cell_occupants" else {}
+    db, parent, _ = _archive(tmp_path, **options)
+    for pid, root, fitness in (("reuse-a", "other", 0.95), ("reuse-z", "seed", 1.1)):
+        program = Program(
+            id=pid, code=f"value = {pid!r}", fitness=fitness, generation=1,
+            parent_id=root, lineage=[root], metrics={"speed": 0.95},
+            evaluation={"is_valid": True},
+            metadata={"normalized_metrics": {"speed": 0.95},
+                      "duplicate_work_lineage": {"original_evaluation": {"program_id": "failed"}}},
+        )
+        db.admit(program)
+        db.log(program)
+
+    strategy = "resurface_lineage" if scope == "lineage" else "resurface_metric"
+    selected = db.sample_inspirations(10, parent=parent, strategy=strategy)
+    assert "reuse-z" in [p.id for p in selected]
+    assert "reuse-a" not in [p.id for p in selected]
+    assert "failed" not in db.last_sampling_decision()["candidate_pool_ids"]
+
+
+def test_interleaved_metrics_collapse_reuses_matching_different_metrics(tmp_path):
+    db, parent, _ = _archive(tmp_path)
+    for pid, metric in (("reuse-a", "speed"), ("reuse-z", "accuracy")):
+        program = Program(
+            id=pid, code=f"value = {pid!r}", fitness=0.99,
+            metrics={metric: 0.99}, evaluation={"is_valid": True},
+            metadata={"normalized_metrics": {metric: 0.99},
+                      "duplicate_work_lineage": {"original_evaluation": {"program_id": "failed"}}},
+        )
+        db.admit(program)
+        db.log(program)
+    selected = db.sample_inspirations(10, parent=parent, strategy="resurface_metric")
+    ids = [p.id for p in selected]
+    assert "reuse-a" in ids
+    assert "reuse-z" not in ids
 
 
 def test_default_keeps_retained_draw_and_seed_state(tmp_path):

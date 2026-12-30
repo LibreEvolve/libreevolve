@@ -19,8 +19,8 @@ Every query here is a pure function of the programs it is given:
   (newer first) and finally program id;
 * results are bounded by ``k`` and by :data:`MAX_RESURFACING_COUNT`;
 * local attempts that reused the same evaluation (see
-  ``duplicate_work_lineage`` metadata) are collapsed into the eligible original,
-  or the eligible reuse with the smallest program id if the original is absent.
+  ``duplicate_work_lineage`` metadata) are collapsed after query and exclusion
+  filters, into the matching original or the matching reuse with the smallest id.
 """
 
 from __future__ import annotations
@@ -324,14 +324,19 @@ def _rank(
 ) -> list[Program]:
     if k == 0:
         return []
-    ranked: list[tuple[RankKey, Program]] = []
-    for program in eligible_programs(programs, failed_program_ids=failed_program_ids):
-        if program.id in exclude_ids:
+    failed = frozenset(failed_program_ids)
+    candidates = []
+    keys: dict[int, RankKey] = {}
+    for program in programs:
+        if not is_resurfacing_eligible(program, failed_program_ids=failed):
             continue
-        key = primary(program)
-        if key is None:
-            continue
-        ranked.append(((*key, *tie_break_key(program)), program))
+        if program.id not in exclude_ids and (key := primary(program)) is not None:
+            candidates.append(program)
+            keys[id(program)] = key
+    ranked = [
+        ((*keys[id(program)], *tie_break_key(program)), program)
+        for program in eligible_programs(candidates, failed_program_ids=failed)
+    ]
     ranked.sort(key=lambda item: item[0])
     return [program for _, program in ranked[:k]]
 

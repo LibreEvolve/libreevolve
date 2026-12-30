@@ -8,6 +8,7 @@ recursive-include libreevolve/problems/examples/workspace_math *.md *.txt *.yaml
 recursive-include libreevolve/problems/examples/geospatial_downscaling *.md *.txt *.yaml *.py *.json
 recursive-include libreevolve/problems/examples/graceful_labeling *.md *.txt *.yaml *.py
 recursive-include libreevolve/problems/examples/latin_squares_mols *.md *.txt *.yaml *.py
+recursive-include libreevolve/problems/examples/low_discrepancy_seq *.md *.txt *.yaml *.py
 recursive-include libreevolve/problems/examples/sorting *.md *.txt *.yaml
 recursive-include libreevolve/problems/examples/symbolic_regression *.md *.txt *.yaml *.py
 recursive-include libreevolve/problems/examples/sorting_network_8 *.md *.txt *.yaml

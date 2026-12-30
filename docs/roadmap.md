@@ -54,7 +54,8 @@ on `main`.
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `geospatial_downscaling` (synthetic precipitation with block-mean conservation),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
-  `latin_squares_mols` (public Latin square constructions), and the `candidate_runner` examples
+  `latin_squares_mols` (public Latin square constructions),
+  `low_discrepancy_seq` (2D sequence construction), and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
@@ -592,8 +593,10 @@ offline tests and the "Available today" lists are updated.
   straight-line segment intersections for a given drawing; these distinct
   models do not establish graph crossing-number optima. They do not include a
   runnable graph crossing task.
-  An exact rational 2D star-discrepancy utility supports up to 64 points;
-  a runnable low-discrepancy example is not yet bundled.
+  The standalone exact rational 2D star-discrepancy utility supports up to 64 points.
+  The runnable `low_discrepancy_seq` Python example uses it to score the
+  16-, 32-, and 64-point prefixes of one sequence and compares them with a
+  deterministic Halton baseline offline.
   A standalone cache-policy simulator supports set-associative traces and a
   reference LRU policy. A runnable cache benchmark is still planned.
   The standalone MOLS verifier checks Latin squares and pairwise orthogonality

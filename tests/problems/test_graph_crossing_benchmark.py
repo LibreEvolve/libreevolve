@@ -20,7 +20,7 @@ def test_roadmap_preserves_standalone_benchmark_descriptions():
     assert 'offline three-tier storage simulator scores caller-supplied synthetic traces' in text
     assert 'it is not a registered example or a measurement of real devices' in text
     assert "exact rational 2D star-discrepancy utility supports up to 64 points" in text
-    assert "a runnable low-discrepancy example is not yet bundled" in text
+    assert "runnable `low_discrepancy_seq` Python example" in text
     assert 'standalone cache-policy simulator supports set-associative traces' in text
     assert 'reference LRU policy. A runnable cache benchmark is still planned' in text
     assert 'standalone binary codebook verifier checks exact Hamming distances' in text

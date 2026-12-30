@@ -591,7 +591,10 @@ offline tests and the "Available today" lists are updated.
   reports payoffs, best-response values, NashConv and exploitability.
 - Available today: `problems/benchmarks/vehicle_routing.py` checks supplied
   multi-depot tours for capacity, time windows and one visit per customer.
-  Search, scoring and holdout maps remain planned.
+  `vehicle_routing_regret.py` builds deterministic regret-insertion and
+  nearest-neighbor tours and compares complete feasible results by distance
+  and fleet count. Example packaging, candidate evaluation and holdout maps
+  remain planned.
 - Available today: the standalone DNA consensus scorer reports exact edit
   distance, bounded accuracy and a capped Phred-like score. Separate synthetic
   training and held-out fixtures provide aligned reads and quality scores.

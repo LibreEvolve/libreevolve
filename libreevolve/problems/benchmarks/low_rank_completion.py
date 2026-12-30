@@ -8,14 +8,42 @@ lower-density test cases use independent random streams and different matrices;
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Set
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 
+def _checked_values(value: object, name: str, depth: int = 2) -> object:
+    # Preserve subclasses until their masks have been checked. NumPy selects
+    # the appropriate array protocol without relying on positional indexing.
+    if not isinstance(value, np.ndarray) and any(
+        hasattr(value, attr) for attr in ("__array__", "__array_interface__", "__array_struct__")
+    ):
+        value = np.asanyarray(value)
+    if isinstance(value, np.ma.MaskedArray):
+        mask = np.ma.getmask(value)
+        if mask.dtype.names is not None:
+            mask = np.ma.flatten_mask(mask)
+        if mask.any():
+            raise ValueError(f"{name} must not contain masked entries")
+        return value
+    if not depth or isinstance(value, (np.ndarray, Mapping, Set, str, bytes, bytearray, memoryview)):
+        return value
+    # Materialize once so iteration and conversion see the same rows, including
+    # containers whose indexing uses labels and positional iteration fallback.
+    if hasattr(value, "__len__") and (hasattr(value, "__iter__") or hasattr(value, "__getitem__")):
+        return [_checked_values(item, name, depth - 1) for item in value]
+    return value
+
+
+def _completion_array(value: ArrayLike, name: str) -> np.ndarray:
+    return np.asarray(_checked_values(value, name))
+
+
 def _real_matrix(value: ArrayLike, name: str) -> NDArray[np.float64]:
     try:
-        array = np.asarray(value)
+        array = _completion_array(value, name)
         if array.ndim != 2 or array.dtype.kind not in "iuf":
             raise ValueError(f"{name} must be a real numeric matrix")
         array = np.array(array, dtype=np.float64, copy=True)
@@ -29,6 +57,8 @@ def _real_matrix(value: ArrayLike, name: str) -> NDArray[np.float64]:
 class CompletionCase:
     """Own a reference matrix and mask; provide copies for a candidate.
 
+    Truth, the sampling mask and recovered matrices must have explicit values
+    at every cell.
     Observed values must match with absolute and relative tolerance 1e-8.
     A zero missing-entry reference norm scores 0 for an exact reconstruction;
     otherwise the relative error is undefined and raises ValueError.
@@ -37,7 +67,7 @@ class CompletionCase:
 
     def __init__(self, truth: ArrayLike, mask: ArrayLike):
         self._truth = _real_matrix(truth, "truth")
-        mask_array = np.asarray(mask)
+        mask_array = _completion_array(mask, "mask")
         if (mask_array.dtype.kind != "b" or mask_array.shape != self._truth.shape
                 or not mask_array.any() or mask_array.all()):
             raise ValueError("mask must match truth and contain observed and missing entries")

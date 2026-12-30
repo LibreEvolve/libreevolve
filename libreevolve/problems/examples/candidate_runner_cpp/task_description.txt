@@ -1,0 +1,1 @@
+Evolve solution.cpp and solution.hpp so the compiled program prints an integer as close as possible to 42. The pinned toolchain.lock defines the local C++17 build contract.

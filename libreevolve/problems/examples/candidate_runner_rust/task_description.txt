@@ -1,0 +1,1 @@
+Evolve src/main.rs so the compiled program prints an integer as close as possible to 42. The dependency-free seed builds with a local rustc and does not download crates.

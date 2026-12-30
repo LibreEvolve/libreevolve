@@ -1,0 +1,51 @@
+max_generations: 20
+initial_program_validity_policy: alphaevolve_strict
+validator_network_policy: host
+validator_env_allowlist:
+  - PATH
+  - TMPDIR
+candidate_language_runners:
+  - language: cpp
+    candidate_role: task_primary_text
+    file_patterns:
+      - solution.cpp
+      - solution.hpp
+    runner_command:
+      - "{workspace}/program.exe"
+    execution_status: executable_local_subprocess
+    notes: Runs the locally compiled C++ executable; this is not a security sandbox.
+candidate_build_systems:
+  - name: cpp_compiler
+    build_files:
+      - solution.cpp
+      - solution.hpp
+      - toolchain.lock
+    build_command:
+      - "{toolchain}"
+      - -O2
+      - -std=c++17
+      - -Wall
+      - -Wextra
+      - -Werror
+      - solution.cpp
+      - -o
+      - program.exe
+    artifact_patterns:
+      - program.exe
+    toolchain_candidates:
+      - g++
+      - c++
+    toolchain_version_command:
+      - "{toolchain}"
+      - --version
+    dependency_lock_sha256:
+      toolchain.lock: c7bfbee1144fc40b337840c9f5aeb08f963a58f6d912d7b982ba69ab64633c8a
+    execution_status: executable_local_subprocess
+    notes: Resolves a host C++ compiler and records its identity; compiler versions are not pinned.
+eval_stages:
+  - name: run_cpp
+    role: main_test
+    mode: candidate_runner
+    language_runner: cpp
+    build_system: cpp_compiler
+    timeout_sec: 20

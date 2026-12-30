@@ -530,6 +530,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `problems/benchmarks/compiler_ir_harness.py` checks seeded
+  simulator inputs before timing complete pass sequences offline. Sampled
+  checks do not prove equivalence, and simulator timings do not measure native
+  compiler performance.
 - Available today: the standalone `verify_nikodym` checks supplied point sets
   over small prime fields within enumeration limits. It checks that every
   ambient point has a punctured line in the set and reports the first failure

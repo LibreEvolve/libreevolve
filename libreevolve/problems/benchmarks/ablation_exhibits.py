@@ -44,6 +44,7 @@ MANIFEST_NAME = "figure8_exhibit.json"
 CURVES_NAME = "figure8_curves.csv"
 SUMMARY_NAME = "figure8_summary.md"
 ARTIFACT_KINDS = ("panel_svg", "curve_table_csv", "summary_markdown")
+ARTIFACT_SUFFIXES = {"panel_svg": ".svg", "curve_table_csv": ".csv", "summary_markdown": ".md"}
 RENDERING = {
     "renderer": "libreevolve_builtin_svg_v1",
     "interactive_backend": False,
@@ -401,35 +402,90 @@ def validate_figure8_exhibit(manifest: object) -> list[str]:
     if manifest.get("source_parity_verified") is not False:
         issues.append("parity_claimed")
     artifacts = manifest.get("artifacts")
-    paths: set[str] = set()
+    unsafe_paths: set[str] = set()
+    artifact_kinds: dict[Path, str | None] = {}
     if not isinstance(artifacts, list) or not artifacts:
         issues.append("invalid_artifacts")
     else:
         for artifact in artifacts:
-            if not isinstance(artifact, Mapping) or artifact.get("kind") not in ARTIFACT_KINDS:
-                issues.append("invalid_artifact_kind")
+            if not isinstance(artifact, Mapping):
+                issues.append("invalid_artifact_shape")
                 continue
-            if safe_relative_path(artifact.get("path")) is None:
+            kind = artifact.get("kind")
+            if kind not in ARTIFACT_KINDS:
+                issues.append("invalid_artifact_kind")
+            raw_path = artifact.get("path")
+            path = safe_relative_path(raw_path)
+            if path is None:
                 issues.append("unsafe_artifact_path")
+                if isinstance(raw_path, str):
+                    if raw_path in unsafe_paths:
+                        issues.append("duplicate_artifact_path")
+                    unsafe_paths.add(raw_path)
             else:
-                paths.add(artifact["path"])
+                if path in artifact_kinds:
+                    issues.append("duplicate_artifact_path")
+                artifact_kinds[path] = kind if kind in ARTIFACT_KINDS else None
+                if kind in ARTIFACT_KINDS and path.suffix != ARTIFACT_SUFFIXES[kind]:
+                    issues.append("artifact_kind_mismatch")
             if not isinstance(artifact.get("sha256"), str) or not _SHA256_RE.fullmatch(artifact["sha256"]):
                 issues.append("invalid_artifact_sha256")
             size = artifact.get("bytes")
             if type(size) is not int or size <= 0:
                 issues.append("invalid_artifact_bytes")
+
+    expected_artifacts = (
+        (Path(CURVES_NAME), "curve_table_csv", "missing_curve_table"),
+        (Path(SUMMARY_NAME), "summary_markdown", "missing_summary"),
+    )
+    for path, kind, missing_code in expected_artifacts:
+        if path not in artifact_kinds:
+            issues.append(missing_code)
+        elif artifact_kinds.get(path) != kind:
+            issues.append("artifact_kind_mismatch")
+
     panels = manifest.get("panels")
+    panel_ids: set[str] = set()
+    panel_references: list[Path] = []
     if not isinstance(panels, list) or not panels:
         issues.append("invalid_panels")
     else:
         for panel in panels:
-            if not isinstance(panel, Mapping) or panel.get("artifact") not in paths:
-                issues.append("panel_artifact_missing")
+            if not isinstance(panel, Mapping):
+                issues.append("invalid_panel_shape")
                 continue
-            for s in panel.get("series", []) if isinstance(panel.get("series"), list) else []:
+            panel_id = panel.get("panel_id")
+            if not isinstance(panel_id, str) or not panel_id:
+                issues.append("invalid_panel_id")
+            elif panel_id in panel_ids:
+                issues.append("duplicate_panel_id")
+            else:
+                panel_ids.add(panel_id)
+
+            panel_path = safe_relative_path(panel.get("artifact"))
+            if panel_path is None or panel_path not in artifact_kinds:
+                issues.append("panel_artifact_missing")
+            else:
+                panel_references.append(panel_path)
+                if artifact_kinds.get(panel_path) != "panel_svg" or panel_path.suffix != ".svg":
+                    issues.append("panel_artifact_kind_mismatch")
+
+            series = panel.get("series", [])
+            if not isinstance(series, list):
+                issues.append("invalid_series_status")
+                continue
+            for s in series:
                 if not isinstance(s, Mapping) or (s.get("plotted") is True) != (s.get("status") == "plotted"):
                     issues.append("invalid_series_status")
                     break
+
+    panel_svg_paths = {path for path in artifact_kinds if path.suffix == ".svg"}
+    if len(panel_references) != len(set(panel_references)):
+        issues.append("duplicate_panel_artifact")
+    if panel_svg_paths - set(panel_references):
+        issues.append("orphan_panel_svg")
+    if set(panel_references) - panel_svg_paths:
+        issues.append("panel_artifact_kind_mismatch")
     return sorted(set(issues))
 
 

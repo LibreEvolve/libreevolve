@@ -1,0 +1,9 @@
+metrics:
+  - name: logical_accuracy
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: logical_error_rate
+    direction: minimize
+    primary: false
+    bounds: [0.0, 1.0]

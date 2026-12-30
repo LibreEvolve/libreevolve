@@ -8,6 +8,7 @@ Host-subprocess launch points are patched to fail the test if reached, so
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 from pathlib import Path
@@ -251,6 +252,37 @@ def test_run_isolated_uses_only_the_container_runtime() -> None:
     assert "--network=none" in argv
     assert result.boundary["untrusted_boundary"]["decision"] == "isolated"
     assert result.boundary["untrusted_boundary"]["host_fallback"] == "never"
+
+
+def test_strict_preflight_checks_private_seccomp_copy(tmp_path, monkeypatch):
+    source = tmp_path / "profile.json"
+    source.write_bytes(b"{}")
+    config = _config(
+        seccomp_profile=str(source),
+        seccomp_profile_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+    )
+    cli = FakeRuntimeCli()
+    runner = OciCandidateRunner(config, runtime=PODMAN, run_process=cli)
+    boundary = UntrustedEvaluatorBoundary(mode="strict_untrusted", runner=runner)
+    copies = []
+
+    def check(argv, config, *, seccomp_profile_path=None):
+        assert seccomp_profile_path
+        copy = Path(seccomp_profile_path)
+        assert copy != source and copy.read_bytes() == source.read_bytes()
+        copies.append(copy)
+        option = f"--security-opt=seccomp={copy}"
+        assert option in argv[:argv.index(IMAGE)]
+        stripped = tuple(arg for arg in argv if arg != option)
+        with pytest.raises(UntrustedBoundaryError) as error:
+            check_untrusted_oci_launch(stripped, config, seccomp_profile_path=seccomp_profile_path)
+        assert error.value.reason == "isolation_option_missing"
+        return check_untrusted_oci_launch(argv, config, seccomp_profile_path=seccomp_profile_path)
+
+    monkeypatch.setattr(evaluator_module, "check_untrusted_oci_launch", check)
+    result = boundary.run_isolated(_workspace(), ["true"], timeout_sec=1)
+    assert len(copies) == 1 and not copies[0].exists()
+    assert result.returncode == 0 and len(cli.run_calls) == 1
 
 
 def test_host_boundary_cannot_run_isolated() -> None:

@@ -438,6 +438,30 @@ def test_evaluator_contract_sha256_tracks_validator_and_timeout():
         shutil.rmtree(root)
 
 
+def test_subprocess_source_change_invalidates_bound_evaluator(monkeypatch, tmp_path):
+    from libreevolve.core import evaluation_operation
+
+    monkeypatch.setattr(evaluation_operation, "__file__", str(tmp_path / "evaluation_operation.py"))
+    (tmp_path / "evaluator.py").write_bytes(b"# unchanged evaluator\n")
+    runner = tmp_path / "evaluator_subprocess.py"
+    runner.write_bytes(b"_RUNNER = 'first'\n")
+    problem, root = _problem("def evaluate(code): return {'score': 1.0, 'is_valid': True}\n")
+    try:
+        evaluator = CascadeEvaluator(problem)
+        original = evaluation_operation.evaluator_contract_sha256(evaluator)
+        context = EvaluationOperationContext(
+            operation_id="op", budget_id="budget", candidate_id="candidate",
+            evaluator_sha256=original,
+        )
+
+        runner.write_bytes(b"_RUNNER = 'other'\n")
+        assert evaluation_operation.evaluator_contract_sha256(evaluator) != original
+        with pytest.raises(evaluation_operation.EvaluationOperationContextError, match="evaluator_sha256"):
+            evaluator.evaluate("x = 1", None, operation_context=context)
+    finally:
+        shutil.rmtree(root)
+
+
 def test_evaluator_contract_sha256_tracks_anti_cheat_policy_without_paths():
     from libreevolve.core.evaluation_operation import evaluator_contract_sha256
 

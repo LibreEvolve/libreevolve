@@ -217,6 +217,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Record repeated-seed results and score attribution artifacts.",
     ),
     _scope(
+        "geospatial_downscaling",
+        "benchmark",
+        "synthetic_precipitation_downscaling",
+        "Seeded synthetic regions test block conservation, spatial RMSE and extreme "
+        "skill. They do not establish performance on observed precipitation.",
+        "Compare equal-budget runs on independent terrain regimes.",
+        "Validate against observed fields before making real-world skill claims.",
+    ),
+    _scope(
         "graceful_labeling",
         "toy",
         "exact_graph_labeling_control",
@@ -268,6 +277,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "known rank-7 scheme; it is kept as an exactly checkable control.",
         "Use larger tensor targets with coefficient-domain certificates.",
         "Emit per-seed rank hit-rate reports.",
+    ),
+    _scope(
+        "quantum_syndrome_decoder",
+        "benchmark",
+        "synthetic_quantum_decoding_benchmark_candidate",
+        "Scores logical accuracy under seeded Pauli noise with ideal Z checks. "
+        "Larger codes are evaluated separately; this is not hardware evidence.",
+        "Record repeated-seed, equal-budget searches with a fixed noise model.",
+        "Independently verify held-out logical accuracy for frozen decoders.",
     ),
     _scope(
         "scheduling_vector_bp",

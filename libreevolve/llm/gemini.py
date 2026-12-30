@@ -7,9 +7,8 @@ Engineering-preview boundary: this module is exercised only by offline tests
 with a mocked SDK client.  Nothing here claims live access to any Gemini model,
 dollar caps, or stopped remote billing.
 
-Private helpers in this module (``_lazy_import_genai``, ``_resolve_api_key``,
-``_redact_secret``, ``_classify_exception``, ``_backoff_delay``) are candidates
-for consolidation into a shared provider helper by issue #235.
+SDK loading and typed error translation stay local; key resolution, redaction,
+HTTP retry policy and backoff use the SDK-free provider helpers.
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 from types import ModuleType
 
-from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.llm.ensemble import (
     ProviderResponseError,
     validate_backend_max_tokens,
@@ -35,6 +33,12 @@ from libreevolve.llm.prompt_roles import (
     prompt_role_spec_for_role,
     validate_prompt_role_policy,
 )
+from libreevolve.llm.provider_helpers import (
+    classify_http_status_failure,
+    compute_backoff_delay,
+    redact_provider_secret as _redact_secret,
+    resolve_env_api_key,
+)
 from libreevolve.llm.provider_metadata import (
     copy_provider_response_metadata,
     safe_provider_response_metadata,
@@ -44,6 +48,11 @@ from libreevolve.llm.provider_retry import (
     provider_retry_failure,
     validate_provider_max_retries,
     with_provider_retry_metadata,
+)
+from libreevolve.llm.response_schema import (
+    ResponseSchemaError,
+    parse_response,
+    validate_schema,
 )
 
 GEMINI_BACKEND_TYPE = "gemini"
@@ -66,7 +75,6 @@ _NON_TEXT_MODEL_MARKERS = ("embedding", "imagen", "veo", "aqa", "-tts", "lyria")
 DEFAULT_RETRY_BACKOFF_SEC = 1.0
 MAX_RETRY_BACKOFF_SEC = 30.0
 MAX_TIMEOUT_SEC = 3600.0
-_RETRYABLE_HTTP_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 
 _BLOCKED_FINISH_REASONS = frozenset(
     {
@@ -285,12 +293,14 @@ class GeminiBackend:
         return f"{GEMINI_BACKEND_TYPE}/{self._model}"
 
     def generate(self, prompt: str, **kwargs: object) -> str:
+        self._provider_response_metadata = {}
         prompt = validate_llm_prompt(prompt)
         role = kwargs.get("role", "mutation")
         if not isinstance(role, str):
             role = "mutation"
-        config = self._generate_config(role)
-        self._provider_response_metadata = {}
+        raw_schema = kwargs.get("response_json_schema")
+        schema = validate_schema(raw_schema) if raw_schema is not None else None
+        config = self._generate_config(role, raw_schema if schema is not None else None)
         failures: list[dict] = []
         attempts_allowed = self._provider_max_retries + 1
         for attempt in range(attempts_allowed):
@@ -316,7 +326,17 @@ class GeminiBackend:
             self._record_retry(attempt, failures)
             # Response-shape failures (blocked, truncated, tool-only) are
             # deterministic for the same request and are not retried.
-            return _gemini_response_text(response)
+            text = _gemini_response_text(response)
+            if schema is not None:
+                try:
+                    parse_response(text, schema)
+                except ResponseSchemaError as exc:
+                    raise ProviderResponseError(
+                        f"{GEMINI_SOURCE} structured response failed validation ({exc.category})",
+                        category="incomplete",
+                        source=GEMINI_SOURCE,
+                    ) from None
+            return text
         raise AssertionError("unreachable: retry loop exits by return or raise")
 
     # -- Introspection ------------------------------------------------------
@@ -388,12 +408,15 @@ class GeminiBackend:
 
     # -- Internals ----------------------------------------------------------
 
-    def _generate_config(self, role: str) -> dict:
+    def _generate_config(self, role: str, response_json_schema: object = None) -> dict:
         config: dict[str, object] = {"max_output_tokens": self._max_tokens}
         config.update(self._request_parameters)
         system = _system_instruction(self._prompt_roles, role)
         if system is not None:
             config["system_instruction"] = system
+        if response_json_schema is not None:
+            config["response_mime_type"] = "application/json"
+            config["response_json_schema"] = _gemini_json_schema(response_json_schema)
         return config
 
     def _record_retry(self, attempt: int, failures: list[dict]) -> None:
@@ -406,8 +429,25 @@ class GeminiBackend:
 
 
 # --------------------------------------------------------------------------
-# Private helpers (#235 consolidation candidates)
+# Gemini-specific helpers
 # --------------------------------------------------------------------------
+
+
+def _gemini_json_schema(schema: object) -> dict:
+    """Copy the accepted schema and make the shared closed-object rule explicit."""
+    result = deepcopy(schema)
+
+    def close_objects(node: dict) -> None:
+        kind = node.get("type")
+        if kind == "object":
+            node["additionalProperties"] = False
+            for child in node.get("properties", {}).values():
+                close_objects(child)
+        elif kind == "array":
+            close_objects(node["items"])
+
+    close_objects(result)
+    return result
 
 
 def _lazy_import_genai() -> ModuleType:
@@ -419,19 +459,12 @@ def _lazy_import_genai() -> ModuleType:
 
 
 def _resolve_api_key(explicit: object, environ: Mapping[str, str]) -> tuple[str, str]:
-    if explicit is not None:
-        if not isinstance(explicit, str) or not explicit.strip():
-            raise GeminiConfigurationError("api_key must be a non-empty string")
-        return explicit.strip(), "api_key"
-    for name in GEMINI_API_KEY_ENV_VARS:
-        value = environ.get(name)
-        if isinstance(value, str) and value.strip():
-            return value.strip(), name
-    raise GeminiConfigurationError(
-        "gemini backend requires an API key: set "
-        + " or ".join(GEMINI_API_KEY_ENV_VARS)
-        + f" ({GEMINI_API_KEY_ENV_VARS[0]} takes precedence)"
-    )
+    try:
+        return resolve_env_api_key(
+            explicit, environ, provider=GEMINI_BACKEND_TYPE, env_names=GEMINI_API_KEY_ENV_VARS
+        )
+    except ValueError as exc:
+        raise GeminiConfigurationError(str(exc)) from None
 
 
 def _build_client(api_key: str, *, api_version: str, timeout_sec: float | None) -> object:
@@ -448,21 +481,6 @@ def _build_client(api_key: str, *, api_version: str, timeout_sec: float | None) 
             "could not construct Gemini client: "
             + _redact_secret(f"{type(exc).__name__}: {exc}", (api_key,))
         ) from None
-
-
-def _redact_secret(text: str, secrets: tuple[str, ...]) -> str:
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, "[REDACTED]")
-    return redact_sensitive_text(text)
-
-
-def _exception_status_code(exc: BaseException) -> int | None:
-    for attr in ("code", "status_code"):
-        value = getattr(exc, attr, None)
-        if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599:
-            return value
-    return None
 
 
 def _mro_names(exc: BaseException) -> set[str]:
@@ -499,9 +517,10 @@ def _classify_exception(
             ),
             True,
         )
-    status = _exception_status_code(exc)
+    status, retryable = classify_http_status_failure(getattr(exc, "code", None))
+    if status is None:
+        status, retryable = classify_http_status_failure(getattr(exc, "status_code", None))
     if status is not None:
-        retryable = status in _RETRYABLE_HTTP_STATUS
         detail = getattr(exc, "message", None)
         if not isinstance(detail, str) or not detail:
             detail = getattr(exc, "status", None) or ""
@@ -540,9 +559,7 @@ def _classify_exception(
 
 
 def _backoff_delay(base: float, attempt: int) -> float:
-    if base <= 0:
-        return 0.0
-    return min(MAX_RETRY_BACKOFF_SEC, base * (2**attempt))
+    return compute_backoff_delay(base, attempt, cap=MAX_RETRY_BACKOFF_SEC)
 
 
 def _system_instruction(prompt_roles: dict, role: str) -> str | None:

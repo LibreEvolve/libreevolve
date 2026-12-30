@@ -51,7 +51,14 @@ def test_roadmap_distinguishes_local_scheduler_from_distributed_workers():
     core = roadmap.split("Core Loop & Async Distributed", 1)[1].split("\n### ", 1)[0]
     available, planned = core.split("- Planned:", 1)
     assert "`FairScheduler`" in available
-    assert "distributed evaluation workers" in " ".join(planned.split())
+    assert "`core/cascade_worker.py`" in available
+    assert "`ProcessWorkerPool`" in available
+    assert "offline spawn tests" in " ".join(available.lower().split())
+    planned = " ".join(planned.split())
+    assert "distributed evaluation workers" in planned
+    assert "route cascade jobs" in planned
+    assert "release results in submission order" in planned
+    assert "`RunBudget`" in planned
 
 
 def test_roadmap_keeps_scheduler_throughput_and_evaluation_patience_available():
@@ -198,6 +205,15 @@ def test_benchmark_roadmap_keeps_both_standalone_tools_and_limits():
     assert "distinguishing conservative spectral bounds from exact eigenvalues" in section
     assert "This is not a registered benchmark" in section
     assert "does not provide spectral scoring" not in section
+
+
+def test_math_roadmap_retains_geospatial_and_finite_c6_entries():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 7. Math & Systems Benchmarks", 1)[1].split("- Planned:", 1)[0]
+    assert "geospatial_downscaling/README.md" in section
+    assert "Separate terrain regimes" in section
+    assert "sums_differences/README.md" in section
+    assert "This example does not cover the asymptotic sequence problem" in section
 
 
 def test_ramsey_verifier_is_listed_in_math_benchmarks():
@@ -809,7 +825,10 @@ def test_roadmap_describes_quantum_recovery_checker_and_limits():
     assert "`quantum_decoder.py`" in text
     assert "x component of pauli errors" in text
     assert "repetition and rotated planar surface codes" in text
-    assert "candidate execution, scoring and held-out evaluation remain planned" in text
+    assert "ideal z-check measurements" in text
+    assert "search uses training logical accuracy only" in text
+    assert "`evaluate_holdout` separately reports accuracy on larger codes at higher noise" in text
+    assert "candidate execution, scoring and held-out evaluation remain planned" not in text
 
 
 def test_charter_docs_keep_honest_boundaries_and_avoid_win_claims():
@@ -1287,6 +1306,20 @@ def test_roadmap_keeps_gym_and_symbolic_regression_as_separate_entries():
     assert "training and holdout splits" in symbolic[0]
 
 
+def test_prompt_roadmap_keeps_inspection_and_concurrent_reward_updates():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    available = section.split("- Planned:", 1)[0]
+    entries = [" ".join(entry.split()) for entry in available.split("\n- ")]
+    inspection, = [entry for entry in entries if "libreevolve inspect-prompt" in entry]
+    rewards, = [entry for entry in entries if "workers sharing one `PromptDatabase`" in entry]
+    assert "without printing source" in inspection
+    assert "record_result(id, reward)" in rewards
+    assert "Separate instances writing the same file are not coordinated" in rewards
+    assert inspection != rewards
+    assert not re.search(r"^(?:<<<<<<< |=======$|>>>>>>> )", section, re.MULTILINE)
+
+
 def test_roadmap_distinguishes_reward_diagnosis_from_promotion():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     entry, = (item for item in roadmap.split("\n- ") if "adaptive_reward_shaping.py" in item)
@@ -1297,3 +1330,11 @@ def test_roadmap_distinguishes_reward_diagnosis_from_promotion():
     assert "inert reward term" in entry
     assert "promote_diagnosis()" in entry
     assert "requires explicit paired evidence" in entry
+
+
+def test_roadmap_keeps_prompt_inspection_and_reward_diagnosis():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    prompt = roadmap.split("### 4. Prompt Evolution", 1)[1].split("\n### ", 1)[0]
+    plugins = roadmap.split("### 9. Optional Plugins/ThetaEvolve", 1)[1].split("\n### ", 1)[0]
+    assert "libreevolve inspect-prompt" in prompt.split("- Planned:", 1)[0]
+    assert "promote_diagnosis()" in plugins.split("- Planned:", 1)[0]

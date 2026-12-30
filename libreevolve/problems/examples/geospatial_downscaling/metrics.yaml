@@ -1,0 +1,13 @@
+metrics:
+  - name: quality
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: rmse
+    direction: minimize
+    weight: 0
+    bounds: [0.0, 15.0]
+  - name: extreme_skill
+    direction: maximize
+    weight: 0
+    bounds: [-20.0, 1.0]

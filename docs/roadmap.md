@@ -49,6 +49,7 @@ on `main`.
   `hello_world` (quickstart), `embedded_evaluate_math` (candidate-owned `evaluate`),
   `kernel_tiling` (CPU-only modeled efficiency toy), `matrix_multiplication`, `matrix_4x4_complex` (4x4 complex, target <= 48 multiplications),
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
+  `geospatial_downscaling` (synthetic precipitation with block-mean conservation),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
   `latin_squares_mols` (public Latin square constructions), and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
@@ -502,6 +503,12 @@ offline tests and the "Available today" lists are updated.
 - Available today: `tools.witness_export.export_witness` rechecks supplied
   tensor witness records and claims and exports a standalone exact verifier
   bundle. Saved-run witness discovery and CLI integration remain planned.
+
+- Available today: the bundled [geospatial_downscaling example](../libreevolve/problems/examples/geospatial_downscaling/README.md)
+  uses `problems/benchmarks/geospatial.py` to downscale synthetic precipitation
+  from 8×8 to 32×32 with elevation inputs. It checks each 4×4 block mean and
+  scores spatial RMSE and 95th-percentile skill. Separate terrain regimes are
+  for explicit post-search reporting only, not evidence of real weather skill.
 
 - Available today: the [finite sums and differences example (C6)](../libreevolve/problems/benchmarks/sums_differences/README.md)
   checks lists or tuples of 2–512 distinct nonnegative built-in integers including

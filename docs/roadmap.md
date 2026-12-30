@@ -260,6 +260,16 @@ offline tests and the "Available today" lists are updated.
   `gemini:gemini-2.5-flash` with an optional `api_key_env` variable name,
   but Config currently rejects that field for Gemini, so the optional CLI
   `--api-key-env` cannot yet be used with it. Literal credentials are rejected.
+- Available today (standalone, tested with offline fakes): `llm/seed_semantics.py`
+  maps sampling seeds by API mode. OpenAI Chat Completions, Gemini and Ollama
+  forward best-effort seeds. OpenAI Responses, Anthropic Messages and Codex
+  do not; Anthropic's constructor seed controls retry jitter only.
+  `probe_repeated_call_reproducibility` calls the supplied backend directly,
+  outside ensemble budgets. Use mocks or explicitly authorized runs only.
+  Its optional `seed` checks the configured request seed before calling, or
+  warns on unsupported routes. It compares later replies exactly to the first
+  and checks OpenAI fingerprint or Gemini model-version drift when available.
+  Matching replies do not guarantee replay.
 - Available today (offline only, not wired into the ensemble):
   `llm/model_mix.py` compares fixed fast/strong call allocations over shared
   fixture seeds and declared compute limits, reporting coverage of usage data.

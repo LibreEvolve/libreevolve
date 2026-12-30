@@ -831,8 +831,9 @@ def verify_construction_record(record: Mapping[str, Any]) -> GeometryVerificatio
         return fail("record must be a mapping")
     if record.get("schema") != CONSTRUCTION_SCHEMA:
         return fail(f"schema must be {CONSTRUCTION_SCHEMA!r}")
-    if record.get("version") != SCHEMA_VERSION:
-        return fail(f"unsupported version {record.get('version')!r}")
+    version = record.get("version")
+    if type(version) is not int or version != SCHEMA_VERSION:
+        return fail(f"unsupported version {version!r}")
     n = record.get("n")
     if n is not None and (type(n) is not int or n < 0):
         return fail("n must be a non-negative integer")

@@ -217,6 +217,15 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Record repeated-seed results and score attribution artifacts.",
     ),
     _scope(
+        "geospatial_downscaling",
+        "benchmark",
+        "synthetic_precipitation_downscaling",
+        "Seeded synthetic regions test block conservation, spatial RMSE and extreme "
+        "skill. They do not establish performance on observed precipitation.",
+        "Compare equal-budget runs on independent terrain regimes.",
+        "Validate against observed fields before making real-world skill claims.",
+    ),
+    _scope(
         "graceful_labeling",
         "toy",
         "exact_graph_labeling_control",

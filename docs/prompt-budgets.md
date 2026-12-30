@@ -4,6 +4,36 @@ This page describes how `PromptSampler` fits a prompt into a configured
 budget, and how `PromptDatabase` accepts prompt mutations. Everything here is
 local and deterministic; none of it makes model requests.
 
+## Inspect a seed prompt
+
+```sh
+libreevolve inspect-prompt my_problem
+libreevolve inspect-prompt my_problem --config profile.yaml --generation 0 --json
+```
+
+This engineering-preview command measures the first unevaluated seed (including
+multi-file workspaces), without inspirations, plugins, evaluation, a run directory
+or a model backend. Only generation 0 is supported. The optional YAML profile
+can override the problem's `config.yaml`, for example with
+`prompt_max_estimated_tokens: 500`. The result does not predict a later run's
+parent selection or feedback.
+
+`--json` emits `libreevolve.cli_inspect_prompt.v1`. In `sections`, each template
+field has its packed `chars` and `estimated_tokens` (one token per four characters,
+rounded up), `occurrences` and total `rendered_estimate_chars` after formatting.
+Only fields present in the template appear. Provider counts are `null` offline.
+`packing.decisions` lists optional sections replaced by omission markers. Section
+lengths precede the final whole-prompt cap. `final_truncated_sections` maps each
+field cut by that cap to `partial` if some rendered characters remain across its
+occurrences, or `removed` if none remain. Text output lists the same fields under
+`Final cap`. A cut affecting only template literals leaves the map empty.
+Use `final_truncated`, `prompt_chars` and `estimated_tokens` for the final result,
+not the sum of section estimates.
+
+Neither format prints prompt text. `holdout_guard` is `passed` when the configured
+partition or labels were checked and `not_active` when neither is present. A guard
+failure exits nonzero without printing a report or the matched content.
+
 ## Budgets
 
 A budget is configured with `prompt_max_chars` and/or

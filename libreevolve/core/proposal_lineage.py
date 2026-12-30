@@ -606,6 +606,8 @@ def _inspiration_refs(
     # snapshot can exclude a sampled inspiration, or omit it due to truncation.
     snapshot = _mapping(prompt_diagnostics.get("prompt_context_snapshot"))
     rendered: dict[str, bool] = {}
+    if prompt_diagnostics.get("truncated"):
+        visible = None
     if snapshot.get("schema") == PROMPT_CONTEXT_SNAPSHOT_SCHEMA:
         visible = None
         programs = snapshot.get("programs")
@@ -614,7 +616,7 @@ def _inspiration_refs(
                 if not isinstance(entry, Mapping) or entry.get("role") != PROGRAM_ROLE_INSPIRATION:
                     continue
                 pid, included = entry.get("program_id"), entry.get("included")
-                if isinstance(pid, str) and isinstance(included, bool):
+                if isinstance(pid, str) and isinstance(included, bool) and not prompt_diagnostics.get("truncated"):
                     rendered[pid] = included or rendered.get(pid, False)
     strategy = _optional_str(selection.get("strategy"))
     default_role = f"{_DEFAULT_INSPIRATION_ROLE}:{strategy}" if strategy else _DEFAULT_INSPIRATION_ROLE

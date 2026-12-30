@@ -18,6 +18,7 @@ from libreevolve.population.program import (
     validate_program_metrics,
 )
 from libreevolve.population.sampling import validate_exclude_ids, validate_sample_count
+from libreevolve.population.parsimony import measure_program_size
 from libreevolve.population.pareto import (
     PARETO_REJECTION_REASON,
     FrontMember,
@@ -542,6 +543,7 @@ class MAPElites:
         pareto_epsilon: float = 0.0,
         descriptor_bounds: object = None,
         fixed_descriptor_model: bool = False,
+        parsimony_tiebreaker: bool = False,
     ):
         if isinstance(bins, bool) or not isinstance(bins, int) or bins < 1:
             raise ValueError("MAP-Elites bins must be a positive integer")
@@ -556,6 +558,8 @@ class MAPElites:
         descriptor_axes = _validate_descriptor_axes(descriptor_axes)
         if not isinstance(fixed_descriptor_model, bool):
             raise ValueError("MAP-Elites fixed_descriptor_model must be a boolean")
+        if not isinstance(parsimony_tiebreaker, bool):
+            raise ValueError("MAP-Elites parsimony_tiebreaker must be a boolean")
         self._ast_structural = descriptor_axes == AST_STRUCTURAL_AXES
         if self._ast_structural:
             if descriptor_bounds is not None:
@@ -589,6 +593,7 @@ class MAPElites:
         self._descriptor_axes: tuple[str, str, str] = descriptor_axes
         self._descriptor_bounds: dict[str, tuple[float, float]] = bounds
         self._fixed_descriptor_model: bool = fixed_descriptor_model
+        self._parsimony_tiebreaker: bool = parsimony_tiebreaker
         self._metric_order: tuple[str, ...] = metric_order
         self._metric_cell_elites: dict[str, dict[tuple[int, int, int], Program]] = {
             metric: {} for metric in self._metric_order
@@ -812,15 +817,16 @@ class MAPElites:
         elif self._replacement_policy == "lexicographic":
             event.update(self._replace_lexicographic_cell(program, cell, descriptors))
         else:
-            if occ is None or _selection_key(program) > _selection_key(occ):
+            replacement_reason = _scalar_cell_replacement_reason(
+                program, occ, self._parsimony_tiebreaker
+            )
+            if replacement_reason is not None:
                 self._grid[cell] = program
                 self._cell_descriptors[cell] = dict(descriptors)
                 event["entered_cell"] = True
                 event["cell_replaced"] = occ is not None
             event["cell_replacement_reason"] = (
-                "scalar_selection_key_improved"
-                if event["entered_cell"]
-                else "not_improving_cell"
+                replacement_reason or "not_improving_cell"
             )
             event["cell_front_size"] = 1 if cell in self._grid else 0
         self._elite.append(program)
@@ -1119,6 +1125,8 @@ class MAPElites:
 
     def state_snapshot(self) -> dict:
         snapshot = self._base_state_snapshot()
+        if self._parsimony_tiebreaker:
+            snapshot["parsimony_tiebreaker"] = True
         if self._descriptor_bounds or self._fixed_descriptor_model:
             snapshot["fixed_descriptor_model"] = self._fixed_descriptor_model_record()
         if self._replacement_policy != "scalar":
@@ -1441,6 +1449,31 @@ def _selection_score(program: Program) -> float:
 def _selection_key(program: Program) -> tuple[float, float]:
     fitness = float(program.fitness) if _is_finite_real(program.fitness) else float("-inf")
     return (_selection_score(program), fitness)
+
+
+def _scalar_cell_replacement_reason(
+    candidate: Program,
+    incumbent: Program | None,
+    parsimony_tiebreaker: bool,
+) -> str | None:
+    if incumbent is None:
+        return "scalar_selection_key_improved"
+    candidate_key = _selection_key(candidate)
+    incumbent_key = _selection_key(incumbent)
+    if candidate_key > incumbent_key:
+        return "scalar_selection_key_improved"
+    if not parsimony_tiebreaker or candidate_key != incumbent_key:
+        return None
+    candidate_size = measure_program_size(candidate)
+    incumbent_size = measure_program_size(incumbent)
+    if candidate_size is None or incumbent_size is None:
+        return None
+    if (candidate_size.ast_nodes, candidate_size.effective_lines) < (
+        incumbent_size.ast_nodes,
+        incumbent_size.effective_lines,
+    ):
+        return "parsimony_tiebreaker"
+    return None
 
 
 def _json_finite_selection_score(program: Program) -> float | None:
@@ -1973,6 +2006,7 @@ def _validate_map_elites_snapshot(snapshot: object, archive: MAPElites) -> dict:
         "archive_replacement",
         "cell_pareto_fronts",
         "fixed_descriptor_model",
+        "parsimony_tiebreaker",
     }
     missing = required - set(snapshot)
     if missing:
@@ -1982,6 +2016,13 @@ def _validate_map_elites_snapshot(snapshot: object, archive: MAPElites) -> dict:
         raise ValueError(f"MAP-Elites snapshot has unsupported fields: {sorted(unsupported)}")
     if snapshot["schema"] != "libreevolve.map_elites_state.v1":
         raise ValueError("MAP-Elites snapshot schema is unsupported")
+    parsimony_tiebreaker = snapshot.get("parsimony_tiebreaker", False)
+    if not isinstance(parsimony_tiebreaker, bool):
+        raise ValueError("MAP-Elites snapshot parsimony_tiebreaker must be a boolean")
+    if parsimony_tiebreaker != archive._parsimony_tiebreaker:
+        raise ValueError(
+            "MAP-Elites snapshot parsimony_tiebreaker must match archive"
+        )
     if snapshot["bins"] != archive.bins:
         raise ValueError("MAP-Elites snapshot bins must match archive")
     if snapshot["elite_archive_size"] != archive._elite_size:

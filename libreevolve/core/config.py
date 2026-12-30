@@ -49,11 +49,14 @@ from libreevolve.population.pareto import (
 )
 from libreevolve.population.program import validate_program_metrics
 
+RESURFACING_STRATEGIES = frozenset({
+    "resurface_metric", "resurface_novelty", "resurface_feedback", "resurface_lineage",
+})
 MAX_LLM_RETRIES = 10
 MAX_LLM_CALL_ATTEMPTS = 32
 MAX_EVAL_STAGE_RETRIES = 10
 MAX_EVALUATOR_STDIN_CHARS = 100_000
-# ``adaptive`` picks diff or full per proposal (see mutation_mode_selection).
+# AST-targeted diffs are run-wide only. Adaptive still picks diff or full.
 CONFIGURED_MUTATION_MODES = frozenset({*MUTATION_MODES, "adaptive"})
 ADAPTIVE_MUTATION_TASK_PREFERENCES = frozenset({"auto", "diff", "full"})
 MAX_ADAPTIVE_MUTATION_FAILURE_SWITCH_COUNT = 5
@@ -144,6 +147,8 @@ class Config:
     novelty_similarity_threshold: float = 0.95
     novelty_max_comparisons: int = 64
     inspiration_strategy:   str = "mixed"
+    resurface_feedback_name: str | None = field(default=None, kw_only=True)
+    resurface_descriptor_name: str | None = field(default=None, kw_only=True)
     mutation_mode:          str   = "full"
     adaptive_mutation_full_max_chars: int = 2000
     adaptive_mutation_full_max_files: int = 1
@@ -215,6 +220,8 @@ class Config:
     # (bounded non-dominated set per cell) or "lexicographic" (declared
     # objective metric order). Non-scalar policies need declared objectives.
     archive_replacement_policy: str = "scalar"
+    # Break tied scalar selection keys by bounded program size when enabled.
+    parsimony_tiebreaker: bool = field(default=False, kw_only=True)
     pareto_cell_front_size: int = 8
     pareto_epsilon:         float = 0.0
     # Per-candidate workspace copies under RUN/candidate_workspaces/ (opt-in)
@@ -387,8 +394,26 @@ class Config:
                 "novelty",
                 "recency",
                 "metric_diverse",
+                *RESURFACING_STRATEGIES,
             },
         )
+        for field_name in ("resurface_feedback_name", "resurface_descriptor_name"):
+            value = getattr(self, field_name)
+            if value is not None:
+                # Keep the archive and its numerical dependencies off the default config path.
+                from libreevolve.population.resurfacing import validate_query_key
+
+                try:
+                    label = validate_query_key(value, field_name)
+                except ValueError as exc:
+                    raise ConfigError(str(exc)) from exc
+                if redact_sensitive_text(label) != label:
+                    raise ConfigError(f"{field_name} must be a manifest-safe label")
+        if (
+            self.inspiration_strategy == "resurface_feedback"
+            and self.resurface_feedback_name is None
+        ):
+            raise ConfigError("resurface_feedback requires resurface_feedback_name")
         _require_enum(
             "mutation_mode",
             self.mutation_mode,
@@ -472,6 +497,7 @@ class Config:
             self.archive_replacement_policy,
             set(ARCHIVE_REPLACEMENT_POLICIES),
         )
+        _require_bool("parsimony_tiebreaker", self.parsimony_tiebreaker)
         _require_int("pareto_cell_front_size", self.pareto_cell_front_size, minimum=1)
         try:
             self.pareto_epsilon = validate_pareto_epsilon(self.pareto_epsilon)

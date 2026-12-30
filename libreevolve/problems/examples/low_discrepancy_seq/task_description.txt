@@ -1,0 +1,11 @@
+Implement solve(n) to return an ordered list or tuple of n (x, y) points in
+[0, 1)^2. Coordinates must be plain ints, finite floats, or fractions.Fraction.
+The evaluator calls solve(64) once and checks the first 16, 32, and 64 points.
+Duplicate points count with multiplicity.
+
+Maximize negative_star_discrepancy: the negative mean of the three prefix
+star discrepancies, so values closer to zero are better. For each prefix,
+star discrepancy is the supremum over origin-anchored half-open boxes of
+the absolute difference between the fraction of points inside and the box's
+area. The evaluator also reports how each prefix compares to a Halton
+sequence in bases 2 and 3. The comparison is informational, not a validity gate.

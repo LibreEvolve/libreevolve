@@ -8,6 +8,8 @@ chosen call, never by timing. No model requests are made.
 from __future__ import annotations
 
 import json
+import dataclasses
+import hashlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -342,6 +344,73 @@ def test_resume_refuses_a_changed_config_before_writing(tmp_path):
         _run(tmp_path, changed, resume_from=bundle)
     assert caught.value.code == "fingerprint_mismatch"
     assert not (Path(changed.log_dir) / "changed").exists()
+
+
+def test_resume_checkpoint_with_pre_resurfacing_fingerprint(tmp_path):
+    # Reproduce the v1 fingerprint algorithm against the old config fields.
+    def old_fingerprint(config, *, seed_workspace_sha256, evaluation_cache_contract_sha256):
+        excluded = {"log_dir", "problem_name", "run_id", "run_collision_policy",
+                    "resurface_feedback_name", "resurface_descriptor_name",
+                    "map_elites_descriptor_mode"}
+        value = {
+            "schema": "libreevolve.evolve_resume_fingerprint.v1",
+            "config": {f.name: getattr(config, f.name) for f in dataclasses.fields(config)
+                       if f.name not in excluded},
+            "seed_workspace_sha256": list(seed_workspace_sha256),
+            "evaluation_cache_contract_sha256": evaluation_cache_contract_sha256,
+        }
+        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                         default=str).encode()).hexdigest()
+
+    with patch.object(loop_module, "evolve_run_fingerprint", old_fingerprint):
+        _, source = _interrupted(tmp_path, "old-source")
+    bundle = load_evolve_resume_bundle(source)
+    for option in ({"resurface_feedback_name": "clarity"},
+                   {"resurface_descriptor_name": "diversity"}):
+        with pytest.raises(EvolveResumeError, match="different config"):
+            _run(tmp_path, _config(tmp_path, "changed-name", max_generations=4, **option),
+                 resume_from=bundle)
+    _run(tmp_path, _config(tmp_path, "old-resumed", max_generations=4),
+         offset=bundle.start_step, resume_from=bundle)
+
+
+def test_failed_valid_seed_stays_excluded_across_resumes(tmp_path):
+    databases = []
+    original = loop_module.ProgramDatabase
+
+    class CapturingDatabase(original):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            databases.append(self)
+
+    def run(config, **kwargs):
+        problem = _problem(tmp_path)
+        problem.initial_programs = ["x=2\n", "x=1\ny=0\n"]
+        llm = _ScriptedLLM(RESPONSES, offset=kwargs.pop("offset", 0),
+                           interrupt_at=kwargs.pop("interrupt_at", None))
+        with patch.object(loop_module, "build_llm", return_value=llm):
+            evolve(problem, config, **kwargs)
+
+    options = dict(max_generations=4, n_islands=1, map_elites_bins=1,
+                   elite_archive_size=1, inspiration_strategy="resurface_metric")
+    with patch.object(loop_module, "ProgramDatabase", CapturingDatabase):
+        with pytest.raises(_Interrupt):
+            run(_config(tmp_path, "failed-source", **options), interrupt_at=2,
+                controller_checkpoint=True)
+        bundle = load_evolve_resume_bundle(tmp_path / "runs" / "failed-source")
+        seed_failure = next(r for r in bundle.failure_records if r["record_type"] == "seed")
+        failed_id = seed_failure["program_id"]
+        assert seed_failure["is_valid"] and seed_failure["admission_reason"] == "not_improving_cell"
+        for name, stop in (("failed-resumed", 4), ("failed-resumed-again", 6)):
+            with pytest.raises(_Interrupt):
+                run(_config(tmp_path, name, **options), offset=bundle.start_step,
+                    interrupt_at=stop, resume_from=bundle, controller_checkpoint=True)
+            db = databases[-1]
+            assert failed_id not in [p.id for p in db.resurface_by_metric("score", 100)]
+            db._failed_program_ids.remove(failed_id)
+            assert failed_id in [p.id for p in db.resurface_by_metric("score", 100)]
+            bundle = load_evolve_resume_bundle(tmp_path / "runs" / name)
+            assert failed_id in {r["program_id"] for r in bundle.failure_records}
 
 
 def test_resume_refuses_its_own_run_directory(tmp_path):

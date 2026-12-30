@@ -1,0 +1,12 @@
+# Execution steps are measured with SQLite's progress callback at each VM
+# instruction during execution and fetching. Values vary by SQLite build.
+metrics:
+  - name: steps
+    direction: minimize
+    primary: true
+    bounds: [1, 200000]
+  # Wall-clock latency is recorded for context; it is not part of the score.
+  - name: elapsed_seconds
+    direction: minimize
+    primary: false
+    bounds: [0.0, 3600.0]

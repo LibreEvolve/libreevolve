@@ -13,9 +13,10 @@ no-op by default, so a plugin overrides only what it needs.
 | Hook | When `evolve()` calls it | Return value |
 |---|---|---|
 | `on_run_start(run_dir)` | Once, before the seeds are evaluated | Ignored |
+| `on_seed_evaluated(program, score)` | After each valid seed is evaluated, before admission | Ignored |
 | `on_generation_start(gen, db)` | Before the first proposal of generation `gen` (0-based) | Ignored |
 | `on_prompt_build(parent, inspirations)` | While each mutation prompt is built | A `str` of extra prompt context; the default delegates to `build_extra_context()`, which returns `""` |
-| `on_candidate_evaluated(program, score)` | After each generated candidate is evaluated (not the seeds) | A finite number; the default delegates to `on_evaluated()`, which returns `score` unchanged |
+| `on_candidate_evaluated(program, score)` | After each generated candidate is evaluated, before admission | A finite number; the default delegates to `on_evaluated()`, which returns `score` unchanged |
 | `on_generation_end(gen, best)` | After the generation's last proposal and any migration | Ignored |
 | `on_run_end(best)` | On normal completion, including a budget stop | Ignored |
 
@@ -39,7 +40,8 @@ Rules enforced by `libreevolve/core/loop.py`:
   `invalid_plugin_score`; it does not abort the run. A hook that mutates the
   program's `fitness`, `evaluation` or `metrics` fails the run. The adjusted
   score feeds only the prompt-database reward (policy
-  `plugin_score_feeds_prompt_reward_only`), never admission.
+  `plugin_score_feeds_prompt_reward_only`), never admission. Seed observers
+  cannot change fitness, metrics or evaluation; their return values are ignored.
 - `evolve()` rejects a plugin list that is not a sequence, holds an object
   that is not a `PluginBase`, or holds the same instance twice.
 - A resumed run starts plugins fresh: `plugin_state` is listed in
@@ -182,6 +184,25 @@ target, so only install plugins you trust. The target is built as
 `libreevolve_constructor_option_schema` class attribute to type its options;
 without one, the options only need to be manifest-safe JSON. LibreEvolve
 itself declares no entry points in this group.
+
+`load_plugins()` checks the whole list before calling any constructor.
+Malformed schemas and invalid distribution versions raise `PluginRegistryError`.
+A declared package version must be a PEP 440 string without whitespace.
+`plugin_entry_point_spec(plugin)` returns the `libreevolve.plugin_entry_point.v1`
+record, including the constructor option policy and the original package
+version and its SHA-256 digest. If the distribution or its version is missing,
+the distribution status is `unavailable`. The record includes supplied option
+values, so do not put secrets in constructor options.
+
+For an entry-point instance returned by `load_plugins()`, run provenance
+includes an `entry_point` summary: schema, group, name, constructor option
+policy and distribution identity. Names and versions use the usual plugin
+redaction and length limits; the distribution digests cover the original
+strings. The summary omits constructor options, schema values and installer
+diagnostics. An instance, class or module `__version__` still takes precedence
+(in that order). Otherwise the validated package version supplies `version`
+with source `entry_point_distribution`, or the status stays `missing` if no
+version is available.
 
 Plugin code runs in the LibreEvolve process with the same host access as the
 rest of the run. It is not a security sandbox.

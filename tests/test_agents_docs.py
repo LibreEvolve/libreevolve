@@ -518,7 +518,7 @@ def test_benchmark_roadmap_retains_merged_verifier_descriptions():
     assert "symbolic regression scorer" in section
     assert "Callers supply samples, choose training and holdout splits" in section
     assert "exact rational 2D star-discrepancy utility supports up to 64 points" in section
-    assert "a runnable low-discrepancy example is not yet bundled" in section
+    assert "runnable `low_discrepancy_seq` Python example" in section
     assert "standalone binary codebook verifier" in section
     assert "optional constant weight; it is not a runnable benchmark example" in section
     assert "standalone integer van der Waerden coloring verifier" in section
@@ -603,7 +603,7 @@ def test_math_roadmap_retains_standalone_verifiers():
                      "van der waerden coloring verifier", "regular graph verifier"):
         assert verifier in text
     assert "exact rational 2d star-discrepancy utility supports up to 64 points" in text
-    assert "a runnable low-discrepancy example is not yet bundled" in text
+    assert "runnable `low_discrepancy_seq` python example" in text
     assert "standalone cache-policy simulator" in text
     assert "a runnable cache benchmark is still planned" in text
 
@@ -749,6 +749,18 @@ def test_roadmap_keeps_harness_ladder_and_benchmark_bundle_scopes():
     assert "does not ingest run directories or publish bundles" in bundle
 
 
+def test_population_roadmap_describes_expanded_seed_placement():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 5. Population/QD", 1)[1].split("- Planned:", 1)[0]
+    entry = section.split("- Available today: `core/seed_expander.py`", 1)[1].split("\n- ", 1)[0]
+    summary = " ".join(entry.split())
+    assert "private helper" in summary
+    assert "original seed and accepted variants" in summary
+    assert "seed index modulo island count" in summary
+    assert "Neither step calls models or evaluates seeds" in summary
+    assert "Loop integration remains planned" in summary
+
+
 def test_population_roadmap_lists_standalone_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     assert not re.search(r"^(<<<<<<< |=======$|>>>>>>> )", roadmap, re.MULTILINE)
@@ -776,7 +788,11 @@ def test_population_roadmap_lists_standalone_tools():
     assert "epsilon-lexicase selection" in lexicase
     assert "not yet wired into parent selection" in lexicase
     assert "training evidence" in novelty and "AST novelty sampling" in novelty
-    assert "not connected to mutation execution" in graph and "archive sampling" in graph
+    graph_scope = " ".join(graph.split())
+    assert "standalone `population/mcgs.py`" in graph_scope
+    assert "not connected to mutation execution or archive sampling" in graph_scope
+    assert "optional `MCGSPlugin` observer" in graph_scope
+    assert "does not change prompts or scores" in graph_scope
 
 
 def test_charter_docs_cover_every_epic_with_available_and_planned_split():

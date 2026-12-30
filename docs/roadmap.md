@@ -54,7 +54,8 @@ on `main`.
   `workspace_math` (multi-file package seed with JSON and immutable binary assets),
   `geospatial_downscaling` (synthetic precipitation with block-mean conservation),
   `sorting` (quickstart), `sorting_network_8`, `sorting_network_9`, `graceful_labeling`,
-  `latin_squares_mols` (public Latin square constructions), and the `candidate_runner` examples
+  `latin_squares_mols` (public Latin square constructions),
+  `low_discrepancy_seq` (2D sequence construction), and the `candidate_runner` examples
   `candidate_runner_expression` (host expression DSL), `candidate_runner_c`
   (host C compiler, sha256-pinned `toolchain.lock`) and
   `candidate_runner_python_oci` (pre-pulled digest-pinned rootless OCI image,
@@ -300,6 +301,15 @@ offline tests and the "Available today" lists are updated.
 - Available today: SEARCH/REPLACE diff and full-rewrite mutation modes over
   `EVOLVE-BLOCK` regions, with strict parsing (`core/diff.py`,
   `core/string_edit_parser.py`, `core/candidate.py`).
+- Available today (#667): opt in with `mutation_mode: ast_evolve_block_diff`.
+  Wrap SEARCH/REPLACE hunks in one `<<<BLOCK name` / `>>>BLOCK` section
+  per existing `.py` file (`block_0` for the first unnamed region). Each
+  SEARCH must match exactly once in the target, counting overlapping matches.
+  Before and after the edit, the target must contain only complete Python
+  statements in one suite, comments and whitespace. The surrounding AST and
+  fixed text must stay unchanged. AST rejections record source, line and node
+  type when available in `mutation_mode_selection`. No topology edits or
+  fallback to unrestricted diff; this is a structural check, not runtime validation.
 - Available today (operator only, not yet wired into the loop): a
   CodeEvolve-style semantic crossover operator (`core/mutation_operators.py`,
   `crossover_probability`, default 0.0) that picks a seeded, distant second
@@ -377,11 +387,14 @@ offline tests and the "Available today" lists are updated.
 
 ### 5. Population/QD
 
-- Available today: `core/seed_expander.py` provides a standalone bounded seed
-  expansion helper with injected proposals, candidate edit validation,
-  workspace deduplication, `simple_baseline` origins and
-  `automated_baseline_generator` contribution roles. It does not call models, evaluate
-  seeds or assign islands; loop integration remains planned.
+- Available today: `core/seed_expander.py` validates edits from injected
+  proposals and deduplicates workspaces within a bounded batch. Accepted
+  variants retain the `simple_baseline` origin and
+  `automated_baseline_generator` contribution role. A separate private helper
+  plans island pins for the original seed and accepted variants by seed index
+  modulo island count, starting with the original at index zero and following
+  proposal order. Neither step calls models or evaluates seeds. Loop
+  integration remains planned.
 - Available today (standalone, not wired into prompt selection): offline failed
   proposal retrieval using bounded Python AST bigrams and normalized exception
   signatures, with held-out filtering (`population/semantic_failure_retrieval.py`).
@@ -389,6 +402,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: `ProgramDatabase` combines an island model with migration
   and MAP-Elites cell retention (`population/islands.py`,
   `population/map_elites.py`). Admission and sampling eligibility are distinct.
+- Available today: opt-in `resurface_metric`, `resurface_novelty`,
+  `resurface_feedback` and `resurface_lineage` prompt inspirations can revisit
+  valid logged programs that lost their cell. `ProgramDatabase.sample_inspirations`
+  uses `population/resurfacing.py` and records deterministic sampling decisions.
+  The default `mixed` sampler and parent selection are unchanged.
 - Available today: the TF-IDF `diversity` descriptor is snapped onto a fixed
   1e-9 grid (exact half-to-even rounding; NaN maps to 0.5, infinities clamp)
   before binning, admission events and archive snapshots. Cells and snapshot
@@ -422,7 +440,16 @@ offline tests and the "Available today" lists are updated.
   ensure descriptors come from training evidence.
 - Available today: standalone `population/mcgs.py` provides a code-state DAG,
   reference provenance and budget-scheduled UCB selection with path updates.
-  It is not connected to mutation execution, plugins or archive sampling.
+  It is not connected to mutation execution or archive sampling.
+  The optional `MCGSPlugin` observer runs before archive admission. Pass an
+  instance from `plugins/mcgs_plugin.py` to `evolve(plugins=[...])` in Python
+  to inspect its per-run, in-memory `graph`. Seed evaluations are observed
+  before admission too, without changing their scores. For valid evaluations with hook
+  scores in [0, 1], it credits the program's lineage and records prompt-visible
+  inspirations evidenced by the bounded prompt snapshot as reference edges.
+  Inspirations beyond the snapshot limit are not credited; if the final prompt
+  is truncated after section packing, no inspiration references are credited.
+  The observer has no registry entry and does not change prompts or scores.
 - Planned: configurable behavior descriptors and multi-objective archives.
 
 ### 6. Evaluation & Sandboxing
@@ -521,6 +548,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: `problems/benchmarks/compiler_ir_harness.py` checks seeded
+  simulator inputs before timing complete pass sequences offline. Sampled
+  checks do not prove equivalence, and simulator timings do not measure native
+  compiler performance.
 - Available today: the standalone `verify_nikodym` checks supplied point sets
   over small prime fields within enumeration limits. It checks that every
   ambient point has a punctured line in the set and reports the first failure
@@ -579,8 +610,10 @@ offline tests and the "Available today" lists are updated.
   straight-line segment intersections for a given drawing; these distinct
   models do not establish graph crossing-number optima. They do not include a
   runnable graph crossing task.
-  An exact rational 2D star-discrepancy utility supports up to 64 points;
-  a runnable low-discrepancy example is not yet bundled.
+  The standalone exact rational 2D star-discrepancy utility supports up to 64 points.
+  The runnable `low_discrepancy_seq` Python example uses it to score the
+  16-, 32-, and 64-point prefixes of one sequence and compares them with a
+  deterministic Halton baseline offline.
   A standalone cache-policy simulator supports set-associative traces and a
   reference LRU policy. A runnable cache benchmark is still planned.
   The standalone MOLS verifier checks Latin squares and pairwise orthogonality
@@ -729,6 +762,10 @@ offline tests and the "Available today" lists are updated.
 
 ### 9. Optional Plugins/ThetaEvolve
 
+- Available today: the Python [entry-point registry](plugins.md#third-party-plugins)
+  validates declared constructor schemas and package versions before construction.
+  Run provenance records the entry-point identity and constructor policy without
+  option values, using the package version when no `__version__` is declared.
 - Available today: Python callers can pass `GZeroCoevolutionPlugin` to
   `evolve()` for [synthetic hint diagnostics](plugins.md#internal-synthetic-diagnostics).
   This internal Python-only hook uses caller-supplied callbacks to compare
@@ -793,6 +830,9 @@ offline tests and the "Available today" lists are updated.
   It does not ingest run directories or publish bundles. In its CSV files,
   text beginning (after whitespace) with `=`, `+`, `-`, `@`, or an apostrophe
   gets one leading apostrophe; remove that first apostrophe to recover the text.
+- Available today: with the same inputs and toolchain, a fixed `SOURCE_DATE_EPOCH`
+  makes wheel and sdist builds repeatable. [Release provenance](development.md)
+  compares SHA-256 digests of the actual archives.
 - Available today: `tools/render_geometry_svg.py` renders explicit circle, point,
   hexagon and step data as standalone deterministic SVG with SHA-256 metadata.
   It is an offline building block, independent of reports and verification.

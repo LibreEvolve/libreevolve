@@ -5,6 +5,7 @@ from email.parser import Parser
 import functools
 import hashlib
 import importlib
+import inspect
 import io
 import ntpath
 import os
@@ -2329,6 +2330,8 @@ def plugin_provenance(plugins: list[object]) -> list[dict]:
 
 def plugin_identity_record(plugin: object, index: int) -> dict:
     """Return the manifest-safe identity of ``plugin`` at position ``index``."""
+    from libreevolve.plugins.registry import plugin_entry_point_spec
+
     cls = plugin.__class__
     raw_plugin = str(getattr(cls, "__name__", type(plugin).__name__))
     raw_module = str(getattr(cls, "__module__", "unknown"))
@@ -2352,20 +2355,63 @@ def plugin_identity_record(plugin: object, index: int) -> dict:
     if instance_id != raw_instance_id:
         record["instance_id_hash"] = _hash_text(raw_instance_id)
         record["instance_id_redacted"] = True
-    record["version"] = _plugin_version_record(plugin, cls, raw_module)
+    # Use the registry snapshot from construction, never a fresh package lookup.
+    spec = plugin_entry_point_spec(plugin)
+    package_version = None
+    if spec is not None:
+        record["entry_point"] = _plugin_entry_point_record(spec)
+        package_version = spec["distribution"].get("version")
+    record["version"] = _plugin_version_record(plugin, cls, raw_module, package_version)
     return record
 
 
-def _plugin_version_record(plugin: object, cls: type, module_name: str) -> dict:
+def _plugin_entry_point_record(spec: dict) -> dict:
+    """Allowlist identity fields, excluding options, schema values and installer diagnostics."""
+    name, metadata_record = _safe_plugin_identity_label(spec["name"], "name")
+    distribution = spec["distribution"]
+    package = {"status": distribution["status"]}
+    if distribution["status"] == "available":
+        package["policy"] = distribution["policy"]
+        for field in ("name", "version"):
+            package[field], details = _safe_plugin_identity_label(distribution[field], field)
+            package.update(details)
+            package[f"{field}_sha256"] = distribution[f"{field}_sha256"]
+    return {
+        "schema": spec["schema"],
+        "group": spec["group"],
+        "name": name,
+        **metadata_record,
+        "constructor_option_policy": spec["constructor_option_policy"],
+        "distribution": package,
+    }
+
+
+def _plugin_version_record(
+    plugin: object, cls: type, module_name: str, package_version: str | None,
+) -> dict:
     candidates: list[tuple[str, object]] = []
+    missing = object()
+    class_version = inspect.getattr_static(cls, "__version__", missing)
     instance_dict = getattr(plugin, "__dict__", {})
     if isinstance(instance_dict, dict) and "__version__" in instance_dict:
         candidates.append(("instance", instance_dict["__version__"]))
-    if "__version__" in getattr(cls, "__dict__", {}):
-        candidates.append(("class", getattr(cls, "__version__")))
+    elif class_version is not missing and hasattr(type(class_version), "__get__"):
+        # Slots and properties belong to instances, even when inherited.
+        try:
+            instance_version = getattr(plugin, "__version__", missing)
+        except Exception:
+            # A plugin's version may be unavailable even though it has a descriptor.
+            instance_version = missing
+        if instance_version is not missing and instance_version is not class_version:
+            candidates.append(("instance", instance_version))
+    else:
+        if class_version is not missing:
+            candidates.append(("class", class_version))
     module = sys.modules.get(module_name)
     if module is not None and hasattr(module, "__version__"):
         candidates.append(("module", getattr(module, "__version__")))
+    if package_version is not None:
+        candidates.append(("entry_point_distribution", package_version))
     if not candidates:
         return {"status": "missing"}
     source, raw = candidates[0]

@@ -17,7 +17,9 @@ from importlib import metadata
 import math
 from pathlib import Path
 import re
-from weakref import WeakKeyDictionary
+from weakref import ref
+
+from packaging.version import Version
 
 from libreevolve.plugins.base import PluginBase
 from libreevolve.plugins.causal import CausalPlugin
@@ -63,7 +65,8 @@ _ENTRY_POINT_SCHEMA = {
     "paper_inspiration": {"type": "plugin_label"},
     "constructor_options": {"type": "constructor_options"},
 }
-_ENTRY_POINT_PLUGIN_SPECS: WeakKeyDictionary[object, dict] = WeakKeyDictionary()
+# WeakKeyDictionary uses equality, which would conflate distinct frozen plugins.
+_ENTRY_POINT_PLUGIN_SPECS: dict[int, tuple[ref[PluginBase], dict]] = {}
 _CONSTRUCTOR_SCHEMA_ATTRIBUTE = "libreevolve_constructor_option_schema"
 _CONSTRUCTOR_SCHEMA_ALLOWED_KEYS = {"type", "values", "required"}
 _CONSTRUCTOR_SCHEMA_TYPES = {
@@ -228,14 +231,13 @@ def configured_plugin_labels(specs: list[object]) -> list[str]:
 
 
 def plugin_entry_point_spec(plugin: object) -> dict | None:
-    spec = getattr(plugin, "_libreevolve_entry_point_spec", None)
-    if isinstance(spec, dict):
-        return dict(spec)
-    try:
-        mapped = _ENTRY_POINT_PLUGIN_SPECS.get(plugin)
-    except TypeError:
+    """Return the validated spec only for the exact instance the registry loaded."""
+    entry = _ENTRY_POINT_PLUGIN_SPECS.get(id(plugin))
+    if entry is None or entry[0]() is not plugin:
         return None
-    return dict(mapped) if isinstance(mapped, dict) else None
+    # Keep callers from changing the package identity used by run provenance.
+    spec = entry[1]
+    return {**spec, "distribution": dict(spec["distribution"])}
 
 
 def _split_plugin_spec(spec: object, *, index: int) -> tuple[str, dict]:
@@ -390,15 +392,12 @@ def _load_entry_point_plugin(entry_point_spec: dict, target: type[PluginBase]) -
         raise PluginRegistryError(
             f"Plugin entry point {group!r}:{name!r} failed to instantiate: {exc}"
         ) from exc
-    spec = dict(entry_point_spec)
-    spec["loaded"] = True
-    try:
-        setattr(plugin, "_libreevolve_entry_point_spec", spec)
-    except Exception:
-        try:
-            _ENTRY_POINT_PLUGIN_SPECS[plugin] = spec
-        except TypeError:
-            pass
+    key = id(plugin)
+
+    def forget(_: ref[PluginBase]) -> None:
+        _ENTRY_POINT_PLUGIN_SPECS.pop(key, None)
+
+    _ENTRY_POINT_PLUGIN_SPECS[key] = (ref(plugin, forget), entry_point_spec)
     return plugin
 
 
@@ -438,13 +437,17 @@ def _validate_constructor_option_schema(label: str, schema: object) -> dict:
             raise PluginRegistryError(
                 f"{label} constructor schema {name!r} must be a mapping"
             )
+        if not all(isinstance(key, str) for key in spec):
+            raise PluginRegistryError(
+                f"{label} constructor schema {name!r} field names must be strings"
+            )
         unknown = sorted(set(spec) - _CONSTRUCTOR_SCHEMA_ALLOWED_KEYS)
         if unknown:
             raise PluginRegistryError(
                 f"{label} constructor schema {name!r} has unsupported fields {unknown}"
             )
         kind = spec.get("type")
-        if kind not in _CONSTRUCTOR_SCHEMA_TYPES:
+        if not isinstance(kind, str) or kind not in _CONSTRUCTOR_SCHEMA_TYPES:
             raise PluginRegistryError(
                 f"{label} constructor schema {name!r}.type must be one of: "
                 f"{sorted(_CONSTRUCTOR_SCHEMA_TYPES)}"
@@ -492,8 +495,18 @@ def _validate_constructor_schema_enum_values(label: str, name: str, values: obje
 
 def _entry_point_distribution(entry_point: object) -> dict:
     distribution = getattr(entry_point, "dist", None)
-    if distribution is None:
+    version_text = getattr(distribution, "version", None)
+    if version_text is None:
         return {"status": "unavailable"}
+    # Validate without normalizing the text used for the v1 provenance digest.
+    error = "Plugin entry point distribution version must be a PEP 440 string"
+    if not isinstance(version_text, str) or not re.fullmatch(r"[A-Za-z0-9.!+_-]+", version_text):
+        raise PluginRegistryError(error)
+    try:
+        Version(version_text)
+    except ValueError:
+        # The parser's diagnostic can contain the raw metadata.
+        raise PluginRegistryError(error) from None
     metadata_value = getattr(distribution, "metadata", None)
     name = None
     if metadata_value is not None:
@@ -503,9 +516,7 @@ def _entry_point_distribution(entry_point: object) -> dict:
             name = None
     if name is None:
         name = getattr(distribution, "name", None)
-    version = getattr(distribution, "version", None)
     name_text = str(name or "")
-    version_text = str(version or "")
     return {
         "status": "available",
         "policy": "entry_point_distribution_name_version_hash_v1",

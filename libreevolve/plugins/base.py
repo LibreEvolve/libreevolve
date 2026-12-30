@@ -17,7 +17,8 @@ class PluginBase(ABC):
     Every hook has a no-op default, so a subclass that overrides nothing leaves
     a run unchanged. Hooks run in this order:
 
-    ``on_run_start`` -> (``on_generation_start`` -> ``on_prompt_build`` ->
+    ``on_run_start`` -> valid seed ``on_seed_evaluated`` hooks ->
+    (``on_generation_start`` -> ``on_prompt_build`` ->
     ``on_candidate_evaluated`` -> ``on_generation_end``)* -> ``on_run_end``.
 
     ``on_prompt_build`` defaults to ``build_extra_context`` and
@@ -30,6 +31,9 @@ class PluginBase(ABC):
 
     def on_generation_start(self, gen: int, db: ProgramDatabase | None) -> None:
         """Called before candidates of generation ``gen`` are sampled."""
+
+    def on_seed_evaluated(self, program: Program, score: float) -> None:
+        """Observe a valid seed before admission without changing its score."""
 
     def on_prompt_build(self, parent: Program | None, inspirations: list[Program]) -> str:
         """Return extra prompt context for ``parent``; empty adds nothing."""

@@ -109,6 +109,36 @@ def test_duplicate_work_attempts_collapse_into_their_eligible_original():
     assert _ids(eligible_programs([reuse])) == ["reuse"]
 
 
+@pytest.mark.parametrize("query", ["lineage", "metric", "descriptor", "novelty", "feedback"])
+def test_reuse_representative_matches_query_before_collapsing(query):
+    first = _program("reuse-a", duplicate_of="failed", lineage=["other"])
+    matching = _program(
+        "reuse-z", duplicate_of="failed", lineage=["root"], speed=0.8,
+        descriptors={"diversity": 0.8},
+        feedback=[{"name": "style", "normalized_score": 0.8}],
+    )
+    queries = {
+        "lineage": lambda ps: resurface_by_lineage(ps, "root", k=5),
+        "metric": lambda ps: resurface_by_metric(ps, "speed", metric_order=METRICS, k=5),
+        "descriptor": lambda ps: resurface_by_descriptor(ps, "diversity", k=5),
+        "novelty": lambda ps: resurface_by_novelty(ps, k=5),
+        "feedback": lambda ps: resurface_by_feedback(ps, "style", k=5),
+    }
+    for programs in ([first, matching], [matching, first]):
+        assert _ids(queries[query](programs)) == ["reuse-z"]
+
+
+def test_excluded_reuse_or_original_does_not_hide_matching_reuse():
+    original = _program("source", speed=0.9)
+    first = _program("reuse-a", speed=0.8, duplicate_of="source")
+    matching = _program("reuse-z", speed=0.7, duplicate_of="source")
+    for programs in ([original, first, matching], [matching, first, original]):
+        assert _ids(resurface_by_metric(
+            programs, "speed", metric_order=METRICS, k=5,
+            exclude_ids={"source", "reuse-a"},
+        )) == ["reuse-z"]
+
+
 @pytest.mark.parametrize(
     ("source_run_id", "original_reason", "expected"),
     [

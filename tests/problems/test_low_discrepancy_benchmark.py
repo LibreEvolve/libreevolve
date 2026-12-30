@@ -1,4 +1,5 @@
 from fractions import Fraction
+from pathlib import Path
 from random import Random
 import subprocess
 import sys
@@ -6,7 +7,15 @@ import sys
 import numpy as np
 import pytest
 
+from libreevolve.cli_benchmarks import scaffold_problem
+from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.problems.benchmarks.discrepancy import star_discrepancy
+from libreevolve.problems.examples.low_discrepancy_seq import validate
+from libreevolve.problems.examples.low_discrepancy_seq._star_discrepancy import (
+    star_discrepancy as example_discrepancy,
+)
+from libreevolve.problems.examples.low_discrepancy_seq.initial_programs.seed import solve
+from libreevolve.problems.loader import load_problem
 
 
 def oracle(points):
@@ -38,6 +47,19 @@ def test_known_values():
     assert star_discrepancy(grid) == Fraction(7, 16)
     assert star_discrepancy([(0, 0)]) == 1
     assert isinstance(star_discrepancy(grid), Fraction)
+
+
+def test_standalone_implementation_matches_example_companion():
+    # The standalone utility owns its implementation; the companion is copied
+    # into scaffolded tasks, which may run without the installed package.
+    assert star_discrepancy.__module__ == "libreevolve.problems.benchmarks.discrepancy"
+    points = [(0, Fraction(1, 3)), (Fraction(1, 2), 0), (0, 0)]
+    assert star_discrepancy(iter(points)) == example_discrepancy(iter(points))
+    for scorer in (star_discrepancy, example_discrepancy):
+        with pytest.raises(ValueError):
+            scorer([])
+        with pytest.raises(TypeError):
+            scorer([(0.5, 0)])
 
 
 def test_numpy_integer_fraction_parts():
@@ -87,3 +109,67 @@ def test_maximum_size_and_iterator():
 def test_invalid(points):
     with pytest.raises((TypeError, ValueError)):
         star_discrepancy(points)
+
+
+def test_scaffolded_seed_runs_in_the_cascade(tmp_path: Path) -> None:
+    destination = tmp_path / "task"
+    report = scaffold_problem("low_discrepancy_seq", destination)
+    assert report.seed_count == report.evaluator_contracts == 1
+    problem = load_problem(destination)
+    assert problem.primary_metric == "negative_star_discrepancy"
+    result = CascadeEvaluator(problem).evaluate(problem.initial_programs[0], None)
+    assert result.is_valid, (result.error, result.stderr)
+    assert result.fitness >= 0
+    expected = [oracle(solve(64)[:size]) for size in (16, 32, 64)]
+    outputs = result.metadata["program_outputs"]["value"]
+    assert outputs["reason"] is None
+    assert [prefix["size"] for prefix in outputs["prefixes"]] == [16, 32, 64]
+    assert [prefix["star_discrepancy"] for prefix in outputs["prefixes"]] == list(map(float, expected))
+    assert not any(prefix["beats_halton"] for prefix in outputs["prefixes"])
+    assert result.metrics["negative_star_discrepancy"] == float(-sum(expected) / 3)
+
+
+def test_halton_matches_computed_baseline_for_all_prefixes() -> None:
+    points = [(radical_inverse(i, 2), radical_inverse(i, 3)) for i in range(1, 65)]
+    code = (
+        "from fractions import Fraction\n"
+        "def solve(n):\n"
+        "    assert n == 64\n"
+        f"    return {points!r}\n"
+    )
+    verdict = validate.evaluate(code)
+    assert verdict["is_valid"]
+    expected = [oracle(points[:size]) for size in (16, 32, 64)]
+    assert verdict["negative_star_discrepancy"] == float(-sum(expected) / 3)
+    assert expected[0] < oracle(solve(64)[:16])
+    for size, prefix, score in zip((16, 32, 64), verdict["outputs"]["prefixes"], expected, strict=True):
+        assert prefix == {
+            "size": size,
+            "star_discrepancy": float(score),
+            "halton_star_discrepancy": float(score),
+            "beats_halton": False,
+        }
+
+
+def test_float_coordinates_are_scored_as_exact_binary_rationals() -> None:
+    verdict = validate.evaluate("def solve(n):\n    return ((0.1, 0.1),) * n")
+    assert verdict["is_valid"]
+    expected = oracle([(Fraction(0.1), Fraction(0.1))])
+    assert verdict["negative_star_discrepancy"] == float(-expected)
+
+
+@pytest.mark.parametrize(("expression", "reason"), [
+    ("iter([(0, 0)] * n)", "malformed_sequence"),
+    ("[(0, 0)] * (n - 1)", "wrong_point_count"),
+    ("[(0, 0)] * (n + 1)", "wrong_point_count"),
+    ("[(0, 0)] * (n - 1) + [(0,)]", "malformed_point"),
+    ("[(0, 0)] * (n - 1) + [(0, 1)]", "coordinate_out_of_range"),
+    ("[(-0.1, 0)] * n", "coordinate_out_of_range"),
+    ("[(0, float('nan'))] * n", "invalid_coordinate"),
+    ("[(0, float('inf'))] * n", "invalid_coordinate"),
+    ("[(False, 0)] * n", "invalid_coordinate"),
+])
+def test_invalid_candidate_has_no_prefix_scores(expression: str, reason: str) -> None:
+    verdict = validate.evaluate(f"def solve(n):\n    return {expression}\n")
+    assert not verdict["is_valid"]
+    assert verdict["outputs"] == {"reason": reason, "prefixes": []}

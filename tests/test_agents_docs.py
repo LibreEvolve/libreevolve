@@ -518,7 +518,7 @@ def test_benchmark_roadmap_retains_merged_verifier_descriptions():
     assert "symbolic regression scorer" in section
     assert "Callers supply samples, choose training and holdout splits" in section
     assert "exact rational 2D star-discrepancy utility supports up to 64 points" in section
-    assert "a runnable low-discrepancy example is not yet bundled" in section
+    assert "runnable `low_discrepancy_seq` Python example" in section
     assert "standalone binary codebook verifier" in section
     assert "optional constant weight; it is not a runnable benchmark example" in section
     assert "standalone integer van der Waerden coloring verifier" in section
@@ -603,7 +603,7 @@ def test_math_roadmap_retains_standalone_verifiers():
                      "van der waerden coloring verifier", "regular graph verifier"):
         assert verifier in text
     assert "exact rational 2d star-discrepancy utility supports up to 64 points" in text
-    assert "a runnable low-discrepancy example is not yet bundled" in text
+    assert "runnable `low_discrepancy_seq` python example" in text
     assert "standalone cache-policy simulator" in text
     assert "a runnable cache benchmark is still planned" in text
 

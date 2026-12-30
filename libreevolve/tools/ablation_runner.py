@@ -433,7 +433,11 @@ def check_providers(spec: AblationSpec, plans: Sequence[ArmPlan]) -> dict[str, l
 
 
 def check_best_of_n_supported(config: Any) -> None:
-    """Refuse, before spending, limits Best-of-N cannot enforce like the loop."""
+    """Refuse, before spending, settings Best-of-N cannot enforce like the loop."""
+    if getattr(config, 'mutation_mode', None) == 'ast_evolve_block_diff':
+        raise AblationSpecError(
+            'Best-of-N cannot enforce ast_evolve_block_diff target rules; '
+            'choose another mutation mode or drop the no_evolution arm')
     unsupported = sorted(
         name for name, neutral in BEST_OF_N_NEUTRAL_SETTINGS.items()
         if getattr(config, name) != neutral

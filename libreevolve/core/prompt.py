@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from libreevolve.core.candidate import MUTATION_MODES, normalize_candidate_path
+from libreevolve.core.diff import AST_EVOLVE_BLOCK_DIFF
 from libreevolve.core.evidence_partition import held_out_metric_names
 from libreevolve.core.prompt_variants import (
     PROMPT_ALTERNATIVE_SELECTION_SCHEMA,
@@ -4156,6 +4157,20 @@ Do not wrap colon-style metadata fields onto continuation lines.
 If you add a separate explanation after metadata, put a blank line before it.
 Then include the patch in the required format.
 """
+    if mutation_mode == AST_EVOLVE_BLOCK_DIFF:
+        return proposal + """Target one EVOLVE-BLOCK per edited Python file. Use its exact name
+(or block_N with zero-based region index N for an unnamed block).
+Wrap one or more exact SEARCH/REPLACE hunks like this:
+<<<BLOCK name
+<<<SEARCH
+exact text inside that block
+===
+replacement text
+>>>REPLACE
+>>>BLOCK
+Keep complete Python statements in the same suite. Do not edit markers,
+other blocks or fixed code. For multiple files wrap each block section in
+<<<FILE path.py ... >>>FILE. Existing .py files only; no topology commands."""
     if mutation_mode == "full":
         if instruction_variant == "minimal":
             return proposal + """Return only the required full replacement content.

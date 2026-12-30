@@ -194,6 +194,7 @@ class IslandModel:
                 metric_order=self._metric_order,
                 rng=self._rng,
                 archive_replacement_policy=config.archive_replacement_policy,
+                parsimony_tiebreaker=config.parsimony_tiebreaker,
                 pareto_cell_front_size=config.pareto_cell_front_size,
                 pareto_epsilon=config.pareto_epsilon,
             )

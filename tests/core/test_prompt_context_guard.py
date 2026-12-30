@@ -162,6 +162,17 @@ def test_snapshot_marks_inspirations_beyond_the_policy_limit_as_omitted(tmp_path
     assert evidence["insp-2"] == "dropped_by_inspiration_limit"
 
 
+def test_snapshot_fails_closed_for_formatted_parent(tmp_path):
+    sampler = PromptSampler()
+    sampler.build(_parent(), [_inspiration(1)], _problem(tmp_path), "",
+                  template=DEFAULT_TEMPLATE.replace("{parent_code}", "{parent_code:.0s}"))
+    snapshot = sampler.last_metadata["prompt_context_snapshot"]
+    assert snapshot["programs"][0]["included"] is None
+    assert snapshot["programs"][0]["evidence"] == "unknown_after_template_formatting"
+    assert snapshot["channel_evidence_scope"] == "before_template_formatting"
+    assert "insp-1" in snapshot["included_program_ids"]
+
+
 def test_snapshot_marks_disabled_inspiration_channel(tmp_path):
     sampler = PromptSampler()
     sampler.build(

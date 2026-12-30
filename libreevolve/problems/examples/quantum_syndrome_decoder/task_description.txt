@@ -1,0 +1,13 @@
+Implement decode_syndrome(syndrome: list[int], parity_matrix: list[list[int]]) -> list[int].
+Each call gives the ideal Z-check outcomes s and check matrix H for one noisy
+repetition chain or square rotated planar surface patch. Columns are data
+qubits, in row-major order on a patch. Independent depolarizing noise applies
+I with probability 1-p and each of X, Y, Z with probability p/3. Only X and Y
+contribute to the binary error e, and s = H e modulo 2.
+
+Return a list of one integer 0 or 1 per column, marking where to apply X.
+Every recovery c must satisfy H c = s modulo 2 or the entire run is invalid.
+Maximize logical_accuracy: the fraction of shots with even residual parity
+(e XOR c) on qubit 0 for a chain or the leftmost column for a patch. The
+recovery need not equal the physical error. Training uses 256 shots each on
+distance-3 and distance-5 chains and a distance-3 patch at p = 0.06.

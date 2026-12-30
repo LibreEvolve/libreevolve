@@ -1247,6 +1247,9 @@ class CandidateRunnerExecutor:
             })
             record.execution_environment["security_sandbox"] = False
         else:
+            # A rustup proxy can install a missing toolchain even on --version.
+            if build and "rustc" in build.get("toolchain_candidates", ()):
+                env = {**env, "RUSTUP_AUTO_INSTALL": "0"}
             environment = _HostEnvironment(
                 root, env, self._host_process_runner, self._policy, self._which
             )

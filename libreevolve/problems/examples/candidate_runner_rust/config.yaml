@@ -1,0 +1,50 @@
+max_generations: 20
+initial_program_validity_policy: alphaevolve_strict
+validator_network_policy: host
+validator_env_allowlist:
+  - PATH
+  - TMPDIR
+  - HOME
+  - RUSTUP_HOME
+  - RUSTUP_TOOLCHAIN
+candidate_language_runners:
+  - language: rust
+    candidate_role: task_primary_text
+    file_patterns:
+      - src/main.rs
+    marker_grammar: whole_file_text_v1
+    runner_command:
+      - "{workspace}/program"
+    execution_status: executable_local_subprocess
+    notes: Runs the locally compiled Rust executable; this is not a security sandbox.
+candidate_build_systems:
+  - name: rustc_compiler
+    build_files:
+      - src/main.rs
+      - toolchain.lock
+    build_command:
+      - "{toolchain}"
+      - --edition=2021
+      - -D
+      - warnings
+      - src/main.rs
+      - -o
+      - program
+    artifact_patterns:
+      - program
+    toolchain_candidates:
+      - rustc
+    toolchain_version_command:
+      - "{toolchain}"
+      - --version
+    dependency_lock_sha256:
+      toolchain.lock: beaf2fbc6e95bea8f6143ad945f974e06c23af9b80502fb950bfb5a305d8f9d1  # pragma: allowlist secret
+    execution_status: executable_local_subprocess
+    notes: Requires an installed rustc. The host executor disables rustup auto-install for the probe and build.
+eval_stages:
+  - name: run_rust
+    role: main_test
+    mode: candidate_runner
+    language_runner: rust
+    build_system: rustc_compiler
+    timeout_sec: 20

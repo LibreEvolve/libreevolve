@@ -90,6 +90,8 @@ def test_quickstart_and_contract_fixtures_are_smoke() -> None:
         "workspace_math",
         "candidate_runner_expression",
         "candidate_runner_c",
+        "candidate_runner_cpp",
+        "candidate_runner_rust",
         "candidate_runner_python_oci",
     ):
         assert levels[name] == "smoke", name

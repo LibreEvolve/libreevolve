@@ -181,6 +181,22 @@ _BUNDLED_SCOPE: tuple[ExampleScopeRecord, ...] = (
         "Provision a portable hermetic compiler image and repeated-seed evidence.",
     ),
     _scope(
+        "candidate_runner_cpp",
+        "smoke",
+        "real_cpp_compiler_runner_contract_fixture",
+        "Compiles and runs a toy C++ program with a pinned lock; it exercises the runner contract.",
+        "Use a codebase-scale workload and a hermetic compiler environment.",
+        "Record repeated-seed, equal-budget evidence.",
+    ),
+    _scope(
+        "candidate_runner_rust",
+        "smoke",
+        "real_rust_compiler_runner_contract_fixture",
+        "Compiles and runs a toy Rust program with a pinned lock; it exercises the runner contract.",
+        "Use a codebase-scale workload and a hermetic compiler environment.",
+        "Record repeated-seed, equal-budget evidence.",
+    ),
+    _scope(
         "candidate_runner_expression",
         "smoke",
         "non_python_build_runner_contract_fixture",

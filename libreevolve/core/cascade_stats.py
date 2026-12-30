@@ -43,6 +43,7 @@ each record says which case applies.
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass, field
 from fractions import Fraction
 from statistics import NormalDist
@@ -57,6 +58,8 @@ REJECT = "reject"
 CONTINUE = "continue"
 
 GATE_RECORD_SCHEMA = "libreevolve.cascade_statistical_gate.v1"
+
+_OVERFLOW_MIDPOINT = 2**1024 - 2**970
 
 _COMMON_KEYS = frozenset({"metric", "min_samples", "early_stopping"})
 _POLICY_KEYS: dict[str, frozenset[str]] = {
@@ -93,6 +96,102 @@ def _probability(label: str, value: object, *, upper: Fraction = Fraction(1)) ->
 
 def _to_float(value: Fraction | None) -> float | None:
     return None if value is None else float(value)
+
+
+def _finite_float(value: Fraction) -> float | None:
+    """Return a finite float diagnostic, or ``None`` when it is out of range."""
+
+    try:
+        result = float(value)
+    except OverflowError:
+        return None
+    return result if math.isfinite(result) and (result != 0.0 or value == 0) else None
+
+
+def _sqrt_fraction(value: Fraction) -> float | None:
+    """Take a Fraction square root without first rounding its scale to float."""
+
+    if value < 0:
+        raise ValueError("square root requires a non-negative fraction")
+    if value == 0:
+        return 0.0
+
+    numerator, denominator = value.numerator, value.denominator
+    exponent = numerator.bit_length() - denominator.bit_length()
+    if exponent >= 0:
+        if numerator < denominator << exponent:
+            exponent -= 1
+    elif numerator << -exponent < denominator:
+        exponent -= 1
+    root_exponent = exponent // 2
+    # Rounding the scaled square can hide overflow at the midpoint
+    # between the largest finite binary64 value and 2**1024.
+    if root_exponent > 1023 or (root_exponent == 1023 and value >= _OVERFLOW_MIDPOINT**2):
+        return None
+    if root_exponent < -1022:
+        # Round once in units of 2**-1074. Compare squared values at
+        # the midpoint so no float conversion can turn a near tie into a tie.
+        scaled_numerator = numerator << (2 * 1074)
+        units = math.isqrt(scaled_numerator // denominator)
+        midpoint_squared = (2 * units + 1) ** 2 * denominator
+        four_scaled = 4 * scaled_numerator
+        if four_scaled > midpoint_squared or (four_scaled == midpoint_squared and units % 2):
+            units += 1
+        return math.ldexp(units, -1074) if units else None
+
+    if root_exponent >= 0:
+        scaled = value / (1 << (2 * root_exponent))
+    else:
+        scaled = value * (1 << (-2 * root_exponent))
+    try:
+        result = math.ldexp(math.sqrt(float(scaled)), root_exponent)
+    except OverflowError:
+        return None
+    return result if math.isfinite(result) and result != 0.0 else None
+
+
+def _sqrt_fraction_for_bound(value: Fraction) -> Fraction:
+    """Approximate a square root as a fraction without rounding its scale.
+
+    Retain extra bits for the addition to the mean, including cancellation,
+    before converting the final bound to a float.
+    """
+    if not value:
+        return Fraction(0)
+    numerator_root = math.isqrt(value.numerator)
+    denominator_root = math.isqrt(value.denominator)
+    if numerator_root**2 == value.numerator and denominator_root**2 == value.denominator:
+        return Fraction(numerator_root, denominator_root)
+    exponent = (value.numerator.bit_length() - value.denominator.bit_length()) // 2
+    shift = 160 - exponent
+    scaled = value * (1 << (2 * shift)) if shift >= 0 else value / (1 << (-2 * shift))
+    root = math.isqrt(scaled.numerator // scaled.denominator)
+    return Fraction(root, 1 << shift) if shift >= 0 else Fraction(root * (1 << -shift))
+
+
+def _confidence_bound(mean: Fraction, se_squared: Fraction, z: float, *, upper: bool) -> float | None:
+    """Compute a bound without losing a small difference to cancellation."""
+    z_fraction = Fraction(z)
+    # The mean is finite and the margin is nonnegative. Only the midpoint
+    # in the direction of the margin can be crossed, including an exact tie.
+    distance = _OVERFLOW_MIDPOINT - mean if upper else _OVERFLOW_MIDPOINT + mean
+    margin_squared = z_fraction**2 * se_squared
+    if margin_squared >= distance**2:
+        return None
+
+    margin = z_fraction * _sqrt_fraction_for_bound(se_squared)
+    if (upper and mean < 0) or (not upper and mean > 0):
+        # Rationalize the difference; the numerator must remain exact even
+        # when the approximate square root is indistinguishable from the mean.
+        magnitude = (mean * mean - margin_squared) / (abs(mean) + margin)
+        bound = -magnitude if upper else magnitude
+    else:
+        bound = mean + margin if upper else mean - margin
+    # A truncated denominator in the rationalized difference can push an
+    # exactly finite result just over the midpoint.
+    if abs(bound) >= _OVERFLOW_MIDPOINT:
+        return sys.float_info.max if upper else -sys.float_info.max
+    return _finite_float(bound)
 
 
 @dataclass(frozen=True)
@@ -392,14 +491,21 @@ def _lcb_gate(spec: GateSpec, observations: Sequence[object], *, final: bool) ->
     gap_sq_n = gap * gap * n
     promote = gap >= 0 and gap_sq_n >= Fraction(z_alpha) ** 2 * variance
     reject = gap <= 0 and gap_sq_n >= Fraction(z_beta) ** 2 * variance
-    se = math.sqrt(float(variance) / n)
+    se_fraction = _sqrt_fraction(variance / n)
     mean_f = float(mean)
     if variance == 0:
         z_score = None
         p_value = 0.0 if gap >= 0 else 1.0
     else:
-        z_score = float(gap) / se
-        p_value = 1.0 - NormalDist().cdf(z_score)
+        z_squared = gap * gap / (variance / n)
+        z_score = _sqrt_fraction(z_squared)
+        if gap < 0 and z_score is not None:
+            z_score = -z_score
+        p_value = (
+            (0.5 if z_squared < 1 else (0.0 if gap > 0 else 1.0))
+            if z_score is None
+            else 1.0 - NormalDist().cdf(z_score)
+        )
     decision = CONTINUE
     reason = "continue_sampling"
     if n >= spec.min_samples and (spec.early_stopping or final):
@@ -413,16 +519,16 @@ def _lcb_gate(spec: GateSpec, observations: Sequence[object], *, final: bool) ->
         sample_count=n,
         final=final,
         reason=reason,
-        lower_bound=mean_f - z_alpha * se,
-        upper_bound=mean_f + z_beta * se,
+        lower_bound=_confidence_bound(mean, variance / n, z_alpha, upper=False),
+        upper_bound=_confidence_bound(mean, variance / n, z_beta, upper=True),
         p_value=p_value,
         statistic_name="z_score",
         statistic=z_score,
         critical_values=critical,
         summary={
             "mean": mean_f,
-            "sample_variance": float(variance),
-            "standard_error": se,
+            "sample_variance": _finite_float(variance),
+            "standard_error": se_fraction,
         },
     )
     return _undecided(spec, result, final=final, reason="lower_confidence_bound_below_min")

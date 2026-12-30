@@ -6,8 +6,17 @@ import pytest
 from libreevolve.core.candidate import DEFAULT_MAX_CANDIDATE_FILE_CHARS, CandidateWorkspace
 from libreevolve.core.database import _normalize_seed_idea_metadata
 from libreevolve.core.evaluation_operation import canonical_workspace_sha256
-from libreevolve.core.seed_policy import validate_seed_idea_origins
-from libreevolve.core.seed_expander import Proposal, expand_initial_seeds
+from libreevolve.core.seed_policy import (
+    SEED_INDEX_MODULO,
+    SEED_ISLAND_METADATA_KEY,
+    pinned_seed_island,
+    validate_seed_idea_origins,
+)
+from libreevolve.core.seed_expander import (
+    Proposal,
+    _prepare_expanded_seed_initialization,
+    expand_initial_seeds,
+)
 
 
 def test_order_rejections_and_seed_preserved():
@@ -142,6 +151,88 @@ def test_unchanged_file_section_is_counted_as_unchanged():
     result = expand_initial_seeds(seed, 1, 1, lambda *_: proposal)
     assert result.rejections == {"invalid": 0, "unchanged": 1, "duplicate": 0}
     assert not result.variants
+
+
+def test_expansion_initialization_aligns_accepted_variants_and_island_pins():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    source = {
+        "seed_index": 7,
+        "seed_source_path": "original.py",
+        "seed_idea_origin": "researcher_hint",
+        "nested": {"labels": ["kept"]},
+    }
+    edits = iter([
+        Proposal("x = 2\n", "full"),
+        Proposal("x = 2\n", "full"),  # duplicate: no position in the plan
+        Proposal("x = 3\n", "full"),
+        Proposal("x = 4\n", "full"),
+        Proposal("x = 5\n", "full"),
+    ])
+    result = expand_initial_seeds(seed, 4, 5, lambda *_: next(edits))
+
+    workspaces, sources, plan = _prepare_expanded_seed_initialization(
+        seed, source, result, island_count=3, topology="star"
+    )
+
+    assert [workspace.code for workspace in workspaces] == [
+        "x = 1\n", "x = 2\n", "x = 3\n", "x = 4\n", "x = 5\n"
+    ]
+    assert plan.island_ids == (0, 1, 2, 0, 1)
+    assert plan.assignment == SEED_INDEX_MODULO
+    assert [
+        plan.program_metadata(i)[SEED_ISLAND_METADATA_KEY]["island_id"]
+        for i in range(plan.seed_count)
+    ] == [0, 1, 2, 0, 1]
+    assert [
+        pinned_seed_island(plan.program_metadata(i), 3)
+        for i in range(plan.seed_count)
+    ] == [0, 1, 2, 0, 1]
+    assert sources[0] == source
+    assert [record["seed_idea_origin"] for record in sources] == [
+        "researcher_hint",
+        "simple_baseline",
+        "simple_baseline",
+        "simple_baseline",
+        "simple_baseline",
+    ]
+    assert all(
+        record["seed_contribution_roles"] == ["automated_baseline_generator"]
+        for record in sources[1:]
+    )
+
+
+def test_expansion_initialization_uses_only_seeds_before_budget_exhaustion():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    script = iter([Proposal("x = 2\n", "full"), None])
+    result = expand_initial_seeds(seed, 4, 4, lambda *_: next(script))
+
+    workspaces, sources, plan = _prepare_expanded_seed_initialization(
+        seed, {"seed_source_path": "original.py"}, result, 3, "ring"
+    )
+
+    assert [workspace.code for workspace in workspaces] == ["x = 1\n", "x = 2\n"]
+    assert len(sources) == plan.seed_count == 2
+    assert plan.island_ids == (0, 1)
+
+
+def test_expansion_initialization_copies_source_metadata_and_checks_original():
+    seed = CandidateWorkspace.from_code("x = 1\n")
+    source = {"nested": {"labels": ["input"]}}
+    expansion = expand_initial_seeds(
+        seed, 1, 1, lambda *_: Proposal("x = 2\n", "full")
+    )
+    workspaces, sources, _ = _prepare_expanded_seed_initialization(
+        seed, source, expansion, 2, "line"
+    )
+    sources[0]["nested"]["labels"].append("returned")
+    sources[1]["nested"]["labels"].append("returned")
+    workspaces[0].files["main.py"] = "returned\n"
+    assert source == {"nested": {"labels": ["input"]}}
+    assert seed.code == "x = 1\n"
+
+    changed_seed = CandidateWorkspace.from_code("x = changed\n")
+    with pytest.raises(ValueError, match="does not match expansion result"):
+        _prepare_expanded_seed_initialization(changed_seed, source, expansion, 2, "line")
 
 
 @pytest.mark.parametrize("rejection", ["unchanged", "duplicate"])

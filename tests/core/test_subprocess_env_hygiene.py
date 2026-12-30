@@ -7,7 +7,7 @@ import pytest
 from libreevolve import alpha_report
 from libreevolve.core.candidate import CandidateWorkspace
 from libreevolve.core.config import Config, ConfigError
-from libreevolve.core import evaluator
+from libreevolve.core import evaluator, evaluator_subprocess
 from libreevolve.core.evaluator import CascadeEvaluator
 from libreevolve.core.reference_verifier import pin_reference_bundle, run_reference_verification
 from libreevolve.problems.loader import Problem
@@ -56,6 +56,7 @@ def test_real_validator_sees_hygiene_flags(tmp_path, monkeypatch):
     monkeypatch.setenv("BENCHMARK_DATA_DIR", "private-value")
     monkeypatch.setenv("PYTHONBREAKPOINT", "0")
     monkeypatch.setenv("PythonBreakpoint", "0")
+    monkeypatch.setenv("VALIDATOR_EXTRA_DEFAULT", "default-value")
     validator = tmp_path / "validate.py"
     validator.write_text(
         "import os, sys\n"
@@ -64,7 +65,8 @@ def test_real_validator_sees_hygiene_flags(tmp_path, monkeypatch):
         "os.environ.get('PYTHONDONTWRITEBYTECODE') == '1' and "
         "all(key.upper() != 'PYTHONBREAKPOINT' for key in os.environ) and "
         "sys.flags.no_user_site == 1 and sys.dont_write_bytecode and "
-        "os.environ.get('BENCHMARK_DATA_DIR') == 'private-value')\n"
+        "os.environ.get('BENCHMARK_DATA_DIR') == 'private-value' and "
+        "os.environ.get('VALIDATOR_EXTRA_DEFAULT') == 'default-value')\n"
         "    return {'score': float(ok), 'is_valid': ok}\n", encoding="utf-8")
     problem = Problem(name="t", task_description="t", metrics=[{"name": "score", "primary": True, "bounds": [0.0, 1.0]}],
                       primary_metric="score", primary_bounds=(0.0, 1.0), validate_path=validator,
@@ -75,8 +77,9 @@ def test_real_validator_sees_hygiene_flags(tmp_path, monkeypatch):
     )
     # Defaults reach the builder without passing through allowlist validation.
     monkeypatch.setattr(
-        evaluator, "_DEFAULT_VALIDATOR_ENV_NAMES",
-        (*evaluator._DEFAULT_VALIDATOR_ENV_NAMES, "PYTHONBREAKPOINT", "PythonBreakpoint"),
+        evaluator_subprocess, "_DEFAULT_VALIDATOR_ENV_NAMES",
+        (*evaluator_subprocess._DEFAULT_VALIDATOR_ENV_NAMES,
+         "PYTHONBREAKPOINT", "PythonBreakpoint", "VALIDATOR_EXTRA_DEFAULT"),
     )
     result = cascade.evaluate("x=1", None)
     assert result == 1.0

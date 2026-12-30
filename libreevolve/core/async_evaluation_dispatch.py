@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, replace
 import threading
 import time
@@ -317,12 +318,20 @@ class ControllerEvaluationDispatcher:
         self._entered = False
         self._closed = False
         self._final_report: dict[str, Any] | None = None
+        self._entry_task: asyncio.Task[Any] | None = None
+        self._loop_start_lock = threading.Lock()
+        self._loop_start_cancelled = False
+        self._loop_start_ready = False
 
     # ----------------------------------------------------------------- loop
 
     def _run_loop(self, loop: asyncio.AbstractEventLoop, ready: threading.Event) -> None:
-        asyncio.set_event_loop(loop)
-        ready.set()
+        with self._loop_start_lock:
+            if self._loop_start_cancelled:
+                return
+            asyncio.set_event_loop(loop)
+            self._loop_start_ready = True
+            ready.set()
         try:
             loop.run_forever()
         finally:
@@ -351,20 +360,50 @@ class ControllerEvaluationDispatcher:
             raise RuntimeError("controller evaluation dispatcher is closed")
         if self._entered:
             return
-        loop = asyncio.new_event_loop()
-        ready = threading.Event()
-        thread = threading.Thread(
-            target=self._run_loop,
-            args=(loop, ready),
-            name="libreevolve-async-evaluation-dispatch",
-            daemon=True,
-        )
-        thread.start()
-        ready.wait()
-        self._loop = loop
-        self._thread = thread
-        self._call(self._controller.__aenter__)
-        self._entered = True
+        entry_attempted = False
+
+        async def enter() -> None:
+            self._entry_task = asyncio.current_task()
+            await self._controller.__aenter__()
+
+        async def finish_entry_and_close() -> None:
+            # Entry may still be suspended when the calling thread is interrupted.
+            # Its task also boxes any entry exception in _call's guard.
+            if self._entry_task is not None:
+                with suppress(BaseException):
+                    await self._entry_task
+            try:
+                await self._controller.aclose(cancel_pending=True)
+            except BaseException:
+                # aclose marks the controller closed before starting its executor
+                # thread. No jobs were submitted, so we can join workers inline
+                # even if there is no capacity to start another thread.
+                self._controller._coordinator.close(cancel_pending=True)
+
+        try:
+            self._loop = asyncio.new_event_loop()
+            ready = threading.Event()
+            self._thread = threading.Thread(
+                target=self._run_loop,
+                args=(self._loop, ready),
+                name="libreevolve-async-evaluation-dispatch",
+                daemon=True,
+            )
+            self._thread.start()
+            ready.wait()
+            entry_attempted = True
+            self._call(enter)
+            self._entered = True
+        except BaseException:
+            self._closed = True
+            self._entered = False
+            # Preserve the startup exception even if cleanup fails.
+            if entry_attempted:
+                with suppress(BaseException):
+                    self._call(finish_entry_and_close)
+            with suppress(BaseException):
+                self._stop_loop()
+            raise
 
     # --------------------------------------------------------------- worker
 
@@ -490,7 +529,27 @@ class ControllerEvaluationDispatcher:
 
     def _stop_loop(self) -> None:
         loop, thread = self._loop, self._thread
-        if loop is None or thread is None:
+        if loop is None:
+            return
+        with self._loop_start_lock:
+            self._loop_start_cancelled = True
+            closed_early = not self._loop_start_ready
+            if closed_early:
+                loop.close()
+                # A launch interrupted inside Thread.start can still be in
+                # threading's limbo before the identifier is published. The
+                # gate makes even a later arrival harmless; wait for a pending
+                # launch outside the lock so it can finish and be joined.
+                pending = thread is not None and (
+                    thread.ident is not None or thread in threading.enumerate()
+                )
+            else:
+                pending = False
+        if closed_early:
+            if pending and thread is not None:
+                thread._started.wait(timeout=10.0)
+                if thread.ident is not None:
+                    thread.join(timeout=10.0)
             return
         try:
             asyncio.run_coroutine_threadsafe(loop.shutdown_default_executor(), loop).result(

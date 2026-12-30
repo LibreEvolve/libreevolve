@@ -45,6 +45,11 @@ from libreevolve.llm.provider_retry import (
     validate_provider_max_retries,
     with_provider_retry_metadata,
 )
+from libreevolve.llm.response_schema import (
+    ResponseSchemaError,
+    parse_response,
+    validate_schema,
+)
 
 GEMINI_BACKEND_TYPE = "gemini"
 GEMINI_PROVIDER_SERVICE = "gemini_developer_api"
@@ -285,12 +290,14 @@ class GeminiBackend:
         return f"{GEMINI_BACKEND_TYPE}/{self._model}"
 
     def generate(self, prompt: str, **kwargs: object) -> str:
+        self._provider_response_metadata = {}
         prompt = validate_llm_prompt(prompt)
         role = kwargs.get("role", "mutation")
         if not isinstance(role, str):
             role = "mutation"
-        config = self._generate_config(role)
-        self._provider_response_metadata = {}
+        raw_schema = kwargs.get("response_json_schema")
+        schema = validate_schema(raw_schema) if raw_schema is not None else None
+        config = self._generate_config(role, raw_schema if schema is not None else None)
         failures: list[dict] = []
         attempts_allowed = self._provider_max_retries + 1
         for attempt in range(attempts_allowed):
@@ -316,7 +323,17 @@ class GeminiBackend:
             self._record_retry(attempt, failures)
             # Response-shape failures (blocked, truncated, tool-only) are
             # deterministic for the same request and are not retried.
-            return _gemini_response_text(response)
+            text = _gemini_response_text(response)
+            if schema is not None:
+                try:
+                    parse_response(text, schema)
+                except ResponseSchemaError as exc:
+                    raise ProviderResponseError(
+                        f"{GEMINI_SOURCE} structured response failed validation ({exc.category})",
+                        category="incomplete",
+                        source=GEMINI_SOURCE,
+                    ) from None
+            return text
         raise AssertionError("unreachable: retry loop exits by return or raise")
 
     # -- Introspection ------------------------------------------------------
@@ -388,12 +405,15 @@ class GeminiBackend:
 
     # -- Internals ----------------------------------------------------------
 
-    def _generate_config(self, role: str) -> dict:
+    def _generate_config(self, role: str, response_json_schema: object = None) -> dict:
         config: dict[str, object] = {"max_output_tokens": self._max_tokens}
         config.update(self._request_parameters)
         system = _system_instruction(self._prompt_roles, role)
         if system is not None:
             config["system_instruction"] = system
+        if response_json_schema is not None:
+            config["response_mime_type"] = "application/json"
+            config["response_json_schema"] = _gemini_json_schema(response_json_schema)
         return config
 
     def _record_retry(self, attempt: int, failures: list[dict]) -> None:
@@ -408,6 +428,23 @@ class GeminiBackend:
 # --------------------------------------------------------------------------
 # Private helpers (#235 consolidation candidates)
 # --------------------------------------------------------------------------
+
+
+def _gemini_json_schema(schema: object) -> dict:
+    """Copy the accepted schema and make the shared closed-object rule explicit."""
+    result = deepcopy(schema)
+
+    def close_objects(node: dict) -> None:
+        kind = node.get("type")
+        if kind == "object":
+            node["additionalProperties"] = False
+            for child in node.get("properties", {}).values():
+                close_objects(child)
+        elif kind == "array":
+            close_objects(node["items"])
+
+    close_objects(result)
+    return result
 
 
 def _lazy_import_genai() -> ModuleType:

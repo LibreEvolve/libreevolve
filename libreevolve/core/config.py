@@ -215,6 +215,8 @@ class Config:
     # (bounded non-dominated set per cell) or "lexicographic" (declared
     # objective metric order). Non-scalar policies need declared objectives.
     archive_replacement_policy: str = "scalar"
+    # Break tied scalar selection keys by bounded program size when enabled.
+    parsimony_tiebreaker: bool = field(default=False, kw_only=True)
     pareto_cell_front_size: int = 8
     pareto_epsilon:         float = 0.0
     # Per-candidate workspace copies under RUN/candidate_workspaces/ (opt-in)
@@ -472,6 +474,7 @@ class Config:
             self.archive_replacement_policy,
             set(ARCHIVE_REPLACEMENT_POLICIES),
         )
+        _require_bool("parsimony_tiebreaker", self.parsimony_tiebreaker)
         _require_int("pareto_cell_front_size", self.pareto_cell_front_size, minimum=1)
         try:
             self.pareto_epsilon = validate_pareto_epsilon(self.pareto_epsilon)

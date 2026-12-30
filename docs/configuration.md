@@ -227,10 +227,17 @@ Defaults are shown as Python values; write `null`, `true` and `false` in YAML.
 | `map_elites_descriptor_axes` | `['performance', 'complexity', 'diversity']` |
 | `elite_archive_size` | `50` |
 | `archive_replacement_policy` | `'scalar'` |
+| `parsimony_tiebreaker` | `False` |
 | `pareto_cell_front_size` | `8` |
 | `pareto_epsilon` | `0.0` |
 | `retain_candidate_workspaces` | `False` |
 | `workspace_retention_policy` | `'all'` |
+
+When `parsimony_tiebreaker` is true, scalar cells break equal selection keys
+by preferring fewer AST nodes, then fewer effective lines. If either program's
+bounded size is unavailable, the incumbent stays. Other replacement policies
+are unaffected. Enabled snapshots record the setting and require it on restore;
+older snapshots without the setting are treated as disabled.
 
 ### LLM backends and limits
 

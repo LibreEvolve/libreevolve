@@ -118,6 +118,8 @@ holds the run RNG state, the budget snapshot and counters, and the LLM scheduler
 state. Its fingerprint (`libreevolve.evolve_resume_fingerprint.v1`) covers every
 config field except `log_dir`, `problem_name`, `run_id` and
 `run_collision_policy`, plus the seed workspaces and the evaluator contract.
+The two resurfacing name fields are omitted when both are unset, preserving
+compatibility with checkpoints from before those fields were introduced.
 The manifest adds `runtime.evolve_controller_checkpoint`
 (`libreevolve.evolve_controller_checkpoint.v1`). `checkpoints/` is not a
 registered run artifact, so the run manifest format is unchanged.
@@ -136,14 +138,18 @@ run directory, which must be new:
 - Results already computed come back through the evaluation cache and are not
   re-evaluated.
 - Adaptive mutation's recent failures are reloaded.
+- Checkpoint-covered failure records are copied to the new failure history,
+  and their program IDs remain excluded from resurfacing, including on later resumes.
 - The RNG, budget counters (with the prior wall clock) and LLM scheduler come
   back through `restore_run_state_from_controller_checkpoint`.
 - A config, seed or evaluator change is refused before any file is written.
 
 `runtime.evolve_resume` (`libreevolve.evolve_resume.v1`) records what was
 restored and lists what starts fresh: prompt-bandit statistics, prompt-sampler
-child observations, LLM reward history, the failure stream (earlier failures
-stay in the source run), and plugin state. With those defaults (one prompt
+child observations, LLM reward history, failure memory and repetition counts,
+and plugin state. The legacy `database_failure_stream` label refers to that
+fresh failure memory; checkpoint-covered failure rows are copied as described
+above. With those defaults (one prompt
 variant, one backend, no plugins), the offline tests show that a resumed run
 reproduces the uninterrupted run's programs and scores. This is state
 continuation, not a replay of provider outputs, and a fresh model call can

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import copy
 from fractions import Fraction
+from itertools import zip_longest
 import hashlib
 import json
 import math
@@ -15,7 +16,10 @@ from libreevolve.core.budget import (
     CONTROLLER_BUDGET_EVENT_SCHEMA,
     validate_controller_budget_event,
 )
-from libreevolve.core.config import Config, MAX_EVALUATOR_STDIN_CHARS, _validate_validator_network_policy
+from libreevolve.core.config import (
+    Config, MAX_EVALUATOR_STDIN_CHARS, RESURFACING_STRATEGIES,
+    _validate_validator_network_policy,
+)
 from libreevolve.core.candidate import (
     normalize_candidate_path,
     validate_candidate_workspace_limits,
@@ -655,6 +659,19 @@ class ProgramDatabase:
         if self._retain_candidate_workspaces:
             store_candidate_workspace(self._run_dir, program)
 
+    def restore_failed_program_ids(self, records: tuple[dict, ...]) -> None:
+        """Carry checkpoint-covered failures into this run and later resumes.
+
+        Failure memory and repetition counts still start fresh on resume.
+        """
+        for record in records:
+            program_id = record["program_id"]
+            append_strict_jsonl(
+                self._failures, record, quarantine_path=self._failure_quarantine,
+                quarantine_snapshot_retention_mode=self._quarantine_snapshot_retention_mode,
+            )
+            self._failed_program_ids.add(program_id)
+
     def log_failure(
         self,
         program: Program,
@@ -1096,6 +1113,104 @@ class ProgramDatabase:
 
     def last_sample_metadata(self) -> dict:
         return self._islands.last_sample_metadata()
+
+    def sample_inspirations(
+        self, k: int, *, parent: Program, strategy: str | None = None
+    ) -> list[Program]:
+        """Draw prompt examples, using logged history only for explicit resurfacing."""
+        if strategy is None:
+            strategy = self._config.inspiration_strategy
+        if strategy not in RESURFACING_STRATEGIES:
+            return self.sample_diverse(k, exclude_ids={parent.id}, strategy=strategy)
+
+        k = validate_sample_count(k, "database sample count")
+        # A stricter live-cell policy also excludes displaced or never-retained
+        # history, not just the secondary archives in sampling_ineligible_ids().
+        ineligible: frozenset[str] = frozenset()
+        if self._candidate_status_policy.sampling_eligibility_scope == "cell_occupants":
+            occupied = {p.id for p in self._islands._occupied_programs()}
+            ineligible = frozenset(p.id for p in self._all if p.id not in occupied)
+        exclusions = {parent.id, *ineligible}
+        before = _rng_state_sha256(self._islands._rng)
+        cursor = self._sampling_cursor_state()
+        pool, query = self._resurfacing_pool(strategy, parent, exclusions)
+        selected = pool[:k]
+        self._require_sampling_eligible(selected, ineligible)
+        self._islands._record_diverse_sample_metadata(
+            strategy, selected, k, exclusions, resurfacing_query=query
+        )
+        self._record_sampling_decision(
+            decision_kind="inspiration",
+            strategy=strategy,
+            effective_strategy=strategy,
+            probability_model=_PROBABILITY_MODEL_DETERMINISTIC,
+            pool=pool,
+            probabilities={p.id: Fraction(1) for p in selected},
+            selected=selected,
+            selected_probability=Fraction(1),
+            draws=[],
+            state_before=before,
+            state_after=_rng_state_sha256(self._islands._rng),
+            cursor_state=cursor,
+            policy_metadata=self.last_sample_metadata(),
+            extra={
+                "requested_count": k,
+                "excluded_program_ids": [parent.id],
+                **_ineligible_extra(ineligible),
+            },
+        )
+        return [_program_snapshot(program) for program in selected]
+
+    def _resurfacing_pool(
+        self, strategy: str, parent: Program, exclusions: set[str]
+    ) -> tuple[list[Program], dict]:
+        """Rank a bounded shortlist without copying every candidate's workspace."""
+        limit = _resurfacing.MAX_RESURFACING_COUNT
+        failed = self._failed_program_ids
+        if strategy == "resurface_lineage":
+            root = _resurfacing.lineage_root_id(parent)
+            pool = _resurfacing.resurface_by_lineage(
+                self._all, root, k=limit, exclude_ids=exclusions, failed_program_ids=failed
+            )
+            return pool, {"root_id": root}
+        if strategy == "resurface_feedback":
+            name = self._config.resurface_feedback_name
+            if name is None:
+                raise ValueError("resurface_feedback requires resurface_feedback_name")
+            pool = _resurfacing.resurface_by_feedback(
+                self._all, name, k=limit, exclude_ids=exclusions, failed_program_ids=failed
+            )
+            return pool, {"feedback_name": name}
+        if strategy == "resurface_novelty":
+            axis = self._config.resurface_descriptor_name or _resurfacing.DEFAULT_NOVELTY_DESCRIPTOR
+            pool = _resurfacing.resurface_by_novelty(
+                self._all, descriptor=axis, k=limit, exclude_ids=exclusions,
+                failed_program_ids=failed,
+            )
+            return pool, {"descriptor": axis}
+
+        # Take one rank at a time in declared order, so the primary objective
+        # cannot fill every slot ahead of a secondary metric's specialist.
+        rankings = [
+            _resurfacing.resurface_by_metric(
+                self._all, metric, metric_order=self._objective_metric_order,
+                k=limit, exclude_ids=exclusions, failed_program_ids=failed,
+            )
+            for metric in self._objective_metric_order
+        ]
+        unique: dict[str, Program] = {}
+        seen_evaluations: set[str] = set()
+        for row in zip_longest(*rankings):
+            for program in row:
+                if program is not None:
+                    source = _resurfacing._duplicate_work_source_id(program)
+                    evaluation_id = program.id if source is None else source
+                    if evaluation_id not in seen_evaluations:
+                        unique[program.id] = program
+                        seen_evaluations.add(evaluation_id)
+            if len(unique) >= limit:
+                break
+        return list(unique.values())[:limit], {"metric_order": list(self._objective_metric_order)}
 
     def sample_diverse(
         self, k: int, exclude_ids: set[str] | None = None, strategy: str = "mixed"
@@ -1881,7 +1996,11 @@ def replay_sampling_decision(
     recorded = list(decision.get("selected_program_ids") or [])
     model = decision.get("probability_model")
     if model == _PROBABILITY_MODEL_DETERMINISTIC:
-        replayed = recorded
+        if decision.get("strategy") in RESURFACING_STRATEGIES:
+            count = validate_sample_count(decision.get("requested_count"))
+            replayed = pool_ids[:count]
+        else:
+            replayed = recorded
     elif model == _PROBABILITY_MODEL_UNIFORM_CHOICE:
         replayed = [rng.choice(pool_ids)] if pool_ids else []
     elif model == _PROBABILITY_MODEL_UNIFORM_SAMPLE:
@@ -3435,6 +3554,11 @@ def _startup_manifest_payload(
             "explore_ratio": config.explore_ratio,
             "parent_selection_strategy": config.parent_selection_strategy,
             "inspiration_strategy": config.inspiration_strategy,
+            **{
+                key: getattr(config, key)
+                for key in ("resurface_feedback_name", "resurface_descriptor_name")
+                if getattr(config, key) is not None
+            },
             "mutation_mode": config.mutation_mode,
             "initial_program_validity_policy": (
                 config.initial_program_validity_policy

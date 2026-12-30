@@ -433,6 +433,12 @@ def test_resume_fingerprint_keeps_legacy_default_but_binds_ast_mode_and_axes():
     structural = Config(map_elites_descriptor_mode="ast_structural")
     assert fingerprint(structural) != fingerprint(without_mode(structural))
     assert fingerprint(structural) != fingerprint(default)
+    # Both opt-ins must remain part of the identity when used together.
+    selected = Config(resurface_feedback_name="clarity")
+    both = Config(map_elites_descriptor_mode="ast_structural", resurface_feedback_name="clarity")
+    assert fingerprint(selected) != fingerprint(default)
+    assert fingerprint(both) != fingerprint(selected)
+    assert fingerprint(both) != fingerprint(structural)
 
 
 def _database(tmp_path, mode):

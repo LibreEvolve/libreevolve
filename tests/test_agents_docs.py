@@ -749,6 +749,18 @@ def test_roadmap_keeps_harness_ladder_and_benchmark_bundle_scopes():
     assert "does not ingest run directories or publish bundles" in bundle
 
 
+def test_population_roadmap_describes_expanded_seed_placement():
+    roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
+    section = roadmap.split("### 5. Population/QD", 1)[1].split("- Planned:", 1)[0]
+    entry = section.split("- Available today: `core/seed_expander.py`", 1)[1].split("\n- ", 1)[0]
+    summary = " ".join(entry.split())
+    assert "private helper" in summary
+    assert "original seed and accepted variants" in summary
+    assert "seed index modulo island count" in summary
+    assert "Neither step calls models or evaluates seeds" in summary
+    assert "Loop integration remains planned" in summary
+
+
 def test_population_roadmap_lists_standalone_tools():
     roadmap = Path("docs/roadmap.md").read_text(encoding="utf-8")
     assert not re.search(r"^(<<<<<<< |=======$|>>>>>>> )", roadmap, re.MULTILINE)

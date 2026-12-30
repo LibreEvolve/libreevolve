@@ -399,6 +399,11 @@ offline tests and the "Available today" lists are updated.
 - Available today: `ProgramDatabase` combines an island model with migration
   and MAP-Elites cell retention (`population/islands.py`,
   `population/map_elites.py`). Admission and sampling eligibility are distinct.
+- Available today: opt-in `resurface_metric`, `resurface_novelty`,
+  `resurface_feedback` and `resurface_lineage` prompt inspirations can revisit
+  valid logged programs that lost their cell. `ProgramDatabase.sample_inspirations`
+  uses `population/resurfacing.py` and records deterministic sampling decisions.
+  The default `mixed` sampler and parent selection are unchanged.
 - Available today: the TF-IDF `diversity` descriptor is snapped onto a fixed
   1e-9 grid (exact half-to-even rounding; NaN maps to 0.5, infinities clamp)
   before binning, admission events and archive snapshots. Cells and snapshot

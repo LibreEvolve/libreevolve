@@ -797,10 +797,40 @@ def pre_apply_budget(
 # ------------------------------------------------------------------------ rng
 
 
-def _manifest_rng_record(manifest: Mapping[str, Any]) -> dict | None:
-    record = _manifest_runtime(manifest).get("rng")
-    if not isinstance(record, Mapping) or record.get("status") != "snapshot":
+_SEED_UNSPECIFIED = object()
+
+
+def _manifest_rng_record(
+    manifest: Mapping[str, Any], *, expected_seed: object = _SEED_UNSPECIFIED
+) -> dict | None:
+    runtime = _manifest_runtime(manifest)
+    if "rng" not in runtime:
+        # Runs written before runtime RNG snapshots are supported may omit the
+        # field altogether. Once evidence is present, malformed evidence must
+        # not silently fall back to config.seed.
         return None
+    record = runtime["rng"]
+    if not isinstance(record, Mapping):
+        raise _tampered("rng_state_malformed", "manifest runtime.rng is malformed")
+    if record.get("status") != "snapshot":
+        raise _tampered(
+            "rng_status_inconsistent",
+            "manifest runtime.rng has an unsupported snapshot status",
+            expected="snapshot",
+        )
+    if "seed" in record:
+        recorded_seed = record["seed"]
+        if recorded_seed is not None and (
+            isinstance(recorded_seed, bool) or not isinstance(recorded_seed, int)
+        ):
+            raise _tampered("rng_state_malformed", "manifest runtime.rng seed is malformed")
+        if expected_seed is not _SEED_UNSPECIFIED and recorded_seed != expected_seed:
+            raise _tampered(
+                "rng_seed_mismatch",
+                "manifest runtime.rng seed does not match the recorded run seed",
+                expected=expected_seed,
+                actual=recorded_seed,
+            )
     state = record.get("state")
     if record.get("schema") != CONTROLLER_RNG_STATE_SCHEMA or not isinstance(state, Mapping):
         raise _tampered("rng_state_malformed", "manifest runtime.rng is malformed")
@@ -816,7 +846,9 @@ def _manifest_rng_record(manifest: Mapping[str, Any]) -> dict | None:
     try:
         restore_rng_state(random.Random(), converted)
     except (ControllerCheckpointError, TypeError, ValueError) as exc:
-        raise _tampered("rng_state_malformed", f"manifest runtime.rng is invalid: {exc}") from exc
+        # Do not include state values in diagnostics. Exception strings from
+        # validators can contain implementation details from malformed input.
+        raise _tampered("rng_state_malformed", "manifest runtime.rng state is invalid") from exc
     return converted
 
 
@@ -971,7 +1003,7 @@ def plan_runtime_restore(
     if checkpoint is not None:
         rng_state, rng_source = dict(checkpoint.rng_state), RNG_SOURCE_CHECKPOINT
     else:
-        rng_state = _manifest_rng_record(manifest)
+        rng_state = _manifest_rng_record(manifest, expected_seed=config.seed)
         rng_source = None if rng_state is None else RNG_SOURCE_MANIFEST
         if rng_state is None:
             notes.append("no saved RNG state; the run RNG restarts from config.seed")

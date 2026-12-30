@@ -411,6 +411,8 @@ def test_mutation_introducing_bad_markers_is_rejected(ext):
     [
         ("a.c", "/*\n// EVOLVE-BLOCK-START\n*/\n", "marker_in_comment"),
         ("a.h", "/* open\n/* EVOLVE-BLOCK-START */\n", "marker_in_comment"),
+        ("a.cpp", "// first \\ \nsecond \\\t\r\n// EVOLVE-BLOCK-START\n", "marker_in_comment"),
+        ("a.cu", 'auto s = "a\\ \t\r\n// EVOLVE-BLOCK-START\n";\n', "marker_in_string_literal"),
         ("a.cpp", "// continued \\\n// EVOLVE-BLOCK-START\n", "marker_in_comment"),
         ("a.cpp", 'auto s = R"x(\n// EVOLVE-BLOCK-START\n)x";\n', "marker_in_string_literal"),
         ("a.cu", 'const char* s = "a\\\n// EVOLVE-BLOCK-START\n";\n', "marker_in_string_literal"),
@@ -432,6 +434,112 @@ def test_markers_inside_comments_or_strings_fail_closed(path, code, expected):
     assert validate_evolve_blocks(code, path=path) == expected
     assert validate_workspace_evolve_blocks({path: code}) == (
         f"{path}:malformed_evolve_blocks:{expected}"
+    )
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("ext", [".cpp", ".cu"])
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "1'000", "07'55", "0b10'01", "0xA'BC", "0x1.a'bp+3", "1.25e+0'1",
+        "1\\ \n'000", "1'\\\t\n0\\ \n'000", "0xA\\ \t\n\\\v\f\n'BC",
+        "1'000\\\n'000", "1'\\\n000'000", "0xA\\\n\\\n'BC",
+    ],
+)
+def test_cpp_numeric_separator_does_not_hide_block_comment(ext, literal, newline):
+    path = f"a{ext}"
+    code = (
+        f"int n = {literal}; /*\n"
+        "// EVOLVE-BLOCK-START example\n"
+        "text\n"
+        "*/\n"
+        "// EVOLVE-BLOCK-END\n"
+    ).replace("\n", newline)
+
+    assert validate_evolve_blocks(code, path=path) == "marker_in_comment"
+    assert extract_evolve_blocks(code, path=path) == []
+    assert apply_candidate_mutation(code, _diff("text", "replacement"), path=path) == (
+        code,
+        "malformed_evolve_blocks:marker_in_comment",
+    )
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("ext", [".cpp", ".cu"])
+@pytest.mark.parametrize("splice_count", [1, 2])
+@pytest.mark.parametrize("padding", ["", " ", "\t", " \t\v\f"])
+def test_spliced_utf8_char_prefix_does_not_hide_comment(newline, ext, splice_count, padding):
+    path = f"a{ext}"
+    code = (
+        "auto c = u" + ("\\" + padding + newline) * splice_count + "8'a'; /*" + newline
+        + "// EVOLVE-BLOCK-START example" + newline
+        + "text" + newline + "*/" + newline + "// EVOLVE-BLOCK-END" + newline
+    )
+
+    assert validate_evolve_blocks(code, path=path) == "marker_in_comment"
+    assert extract_evolve_blocks(code, path=path) == []
+    assert apply_candidate_mutation(code, _diff("text", "replacement"), path=path) == (
+        code, "malformed_evolve_blocks:marker_in_comment"
+    )
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_verilog_recognizes_block_comment_after_escaped_identifier(newline):
+    path = "a.sv"
+    code = (
+        "module top;\n"
+        "wire \\looks//like_comment\t/*\n"
+        "// EVOLVE-BLOCK-START example\n"
+        "*/ ;\n"
+        "// EVOLVE-BLOCK-END\n"
+        "endmodule\n"
+    ).replace("\n", newline)
+
+    assert validate_evolve_blocks(code, path=path) == "marker_in_comment"
+    assert extract_evolve_blocks(code, path=path) == []
+    assert apply_candidate_mutation(code, _diff("*/ ;", "replacement"), path=path) == (
+        code,
+        "malformed_evolve_blocks:marker_in_comment",
+    )
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("ext", [".cpp", ".cu", ".sv"])
+def test_native_token_boundaries_preserve_region_offsets_and_mutation(ext, newline):
+    if ext == ".sv":
+        prologue = "module top;\nwire \\looks/*like_comment ;\n"
+        body = "wire value;"
+        replacement = "wire changed_value;"
+        epilogue = "endmodule\n"
+    else:
+        prologue = (
+            "int token = '/*';\nchar quote = '\\'';\nint n = '7' + 1'000; /* note */\n"
+            "int total = 1'000\\\n'000 + '/*';\n"
+        )
+        body = "int value = 0xA'BC;"
+        replacement = "int changed_value = 0b10'01;"
+        epilogue = ""
+    prologue = prologue.replace("\n", newline)
+    start = _line_marker(ext, "START", "example").replace("\n", newline)
+    end = _line_marker(ext, "END").replace("\n", newline)
+    epilogue = epilogue.replace("\n", newline)
+    code = prologue + start + body + newline + end + epilogue
+    path = f"a{ext}"
+
+    assert validate_evolve_blocks(code, path=path) is None
+    [block] = extract_evolve_blocks(code, path=path)
+    assert block.name == "example"
+    assert block.content == body
+    assert block.start == len(prologue)
+    assert block.content_start == len(prologue + start)
+    assert block.content_end == len(prologue + start + body)
+    assert block.end_marker_start == len(prologue + start + body + newline)
+    assert block.end == len(code) - len(epilogue)
+
+    assert apply_candidate_mutation(code, _diff(body, replacement), path=path) == (
+        prologue + start + replacement + newline + end + epilogue,
+        None,
     )
 
 

@@ -1,9 +1,11 @@
 """Offline checks for the internal SQLite query scoring harness."""
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
 from libreevolve.problems.benchmarks.sql_query_opt import validate as sql
+from libreevolve.problems.loader import _load_metrics_yaml, _normalize_metric_schema
 
 
 CTE = """
@@ -24,6 +26,34 @@ def test_equivalent_cte_and_repeatable_steps():
     assert [f.steps for f in first.fixtures] == [f.steps for f in second.fixtures]
     assert all(f.steps > 0 and f.elapsed_seconds >= 0 for f in first.fixtures)
     assert sql.score_query(sql.REFERENCE_QUERY).valid
+
+
+def test_seed_query_scores_every_fixture_repeatably():
+    seed_path = (Path(sql.__file__).parent / "initial_programs" / "seed.sql")
+    seed_query = seed_path.read_text(encoding="utf-8")
+
+    first = sql.score_query(seed_query)
+    second = sql.score_query(seed_query)
+
+    assert first.valid, first.error
+    assert len(first.fixtures) == 3
+    assert [fixture.steps for fixture in first.fixtures] == [
+        fixture.steps for fixture in second.fixtures
+    ]
+    assert all(fixture.steps > 0 for fixture in first.fixtures)
+    assert all(fixture.elapsed_seconds >= 0 for fixture in first.fixtures)
+
+
+def test_metrics_yaml_passes_metric_schema_with_observational_elapsed_seconds():
+    problem_dir = Path(sql.__file__).parent
+    metrics_path = problem_dir / "metrics.yaml"
+
+    raw_metrics = _load_metrics_yaml(metrics_path)
+    metrics, _, _ = _normalize_metric_schema(raw_metrics["metrics"], problem_dir)
+
+    elapsed = next(metric for metric in metrics if metric["name"] == "elapsed_seconds")
+    assert elapsed["primary"] is False
+    assert elapsed["direction"] == "minimize"
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
@@ -64,6 +94,18 @@ def test_orders_first_left_join_is_rejected_on_unmatched_orders():
     """
     assert sql.score_query(query) == sql.QueryScore(
         False, (), 'result mismatch on fixture 0'
+    )
+
+
+def test_rewrite_matching_first_two_fixtures_mismatches_third_without_partial_scores():
+    query = """
+    SELECT c.region, COUNT(o.customer_id), SUM(o.amount)
+    FROM customers AS c JOIN orders AS o ON o.customer_id = c.id
+    WHERE c.id <> 19
+    GROUP BY c.id, c.region
+    """
+    assert sql.score_query(query) == sql.QueryScore(
+        False, (), 'result mismatch on fixture 2'
     )
 
 

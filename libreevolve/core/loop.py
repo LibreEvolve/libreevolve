@@ -100,7 +100,15 @@ from libreevolve.core.prompt_guards import (
 from libreevolve.core.mutation_mode_selection import select_mutation_mode
 from libreevolve.core.prompt import PromptSampler, validate_direct_context_files, validate_direct_task_description, validate_prompt_context_policy
 from libreevolve.core.semantic_delta import CONTEXT_MODE_FULL_CODE, CONTEXT_MODE_SEMANTIC_DELTA
-from libreevolve.core.provenance import git_state, plugin_identity_record, plugin_provenance, problem_provenance, runtime_environment_provenance, source_provenance
+from libreevolve.core.provenance import (
+    git_state,
+    plugin_artifact_hashes,
+    plugin_identity_record,
+    plugin_provenance,
+    problem_provenance,
+    runtime_environment_provenance,
+    source_provenance,
+)
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.core.validator_policy import validate_run_artifact_validator_boundary_consistency
 from libreevolve.llm.ensemble import (
@@ -1969,7 +1977,7 @@ def evolve(
             phase = "plugin_on_run_end"
             plugin.on_run_end(best)
         if active_plugins:
-            orchestration["plugins"] = _plugin_runtime_record(active_plugins)
+            orchestration["plugins"] = _plugin_runtime_record(active_plugins, run_dir)
         phase = "normal_finalization"
         validator_boundary_validation = _finalization_validator_boundary_summary(
             run_dir, budget, best_found=best is not None,
@@ -2010,7 +2018,7 @@ def evolve(
                 _note_abort_finalization_failure(exc, snapshot_exc)
         if active_plugins and "plugins" not in orchestration:
             try:
-                orchestration["plugins"] = _plugin_runtime_record(active_plugins)
+                orchestration["plugins"] = _plugin_runtime_record(active_plugins, run_dir)
             except BaseException as plugin_exc:
                 _note_abort_finalization_failure(exc, plugin_exc)
         if lookahead is not None:
@@ -2142,7 +2150,7 @@ def _apply_plugin_scores(
     }
 
 
-def _plugin_runtime_record(plugins: Sequence[PluginBase]) -> dict:
+def _plugin_runtime_record(plugins: Sequence[PluginBase], run_dir: Path) -> dict:
     return {
         "schema": PLUGIN_RUNTIME_SCHEMA,
         "hook_policy": "main_thread_fatal_run_abort",
@@ -2153,6 +2161,7 @@ def _plugin_runtime_record(plugins: Sequence[PluginBase]) -> dict:
         "run_artifacts": [
             _strict_json_safe(plugin.run_artifacts_metadata()) for plugin in plugins
         ],
+        "artifact_hashes": plugin_artifact_hashes(run_dir),
     }
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import contextlib
 from email.parser import Parser
 import functools
@@ -25,6 +26,12 @@ import tomllib
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.version import Version
 
+from libreevolve.core.artifact_source_identity import (
+    MAX_READ_BYTES,
+    ArtifactSourceSelectionError,
+    read_selected_artifact,
+    select_artifact_sources,
+)
 from libreevolve.core.redaction import redact_sensitive_text
 from libreevolve.tools.git_identity_capture import (
     GitIdentityCaptureError, capture_git_identity, capture_git_root, capture_git_status,
@@ -60,6 +67,15 @@ _RUN_ARTIFACT_MARKER_NAMES = {
 }
 _TREE_PROVENANCE_MAX_FILE_BYTES = 1_000_000
 _PLUGIN_PROVENANCE_MAX_FILE_BYTES = 1_000_000
+_PLUGIN_ARTIFACT_MAX_BYTES = MAX_READ_BYTES
+_PLUGIN_ARTIFACT_MAX_FILES = 1_000
+_PLUGIN_ARTIFACT_DIRECTORIES = ("plugin_artifacts", "ttt_rl")
+_PLUGIN_ARTIFACT_PATTERNS = (
+    "plugin_artifacts/**",
+    "ttt_rl",
+    "ttt_rl/trajectories.jsonl",
+    "ttt_rl/trajectories_invalid.jsonl",
+)
 _PLUGIN_IDENTITY_MAX_CHARS = 240
 _PYPROJECT_METADATA_MAX_CHARS = 512
 _PYPROJECT_DIAGNOSTIC_MAX_CHARS = 512
@@ -2274,6 +2290,52 @@ def _hash_records(records: list[dict]) -> str:
 
 def _hash_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def plugin_artifact_hashes(run_dir: Path) -> dict[str, object]:
+    """Snapshot verified file bytes in the established plugin output locations.
+
+    Only content and run-relative path digests are recorded, not file names,
+    payloads, or exception text. A digest is evidence of the bytes observed at
+    finalization, not proof of which plugin wrote them.
+    """
+    files: list[dict[str, str | int]] = []
+    skipped: Counter[str] = Counter()
+    try:
+        selections, selection_skips = select_artifact_sources(
+            run_dir, _PLUGIN_ARTIFACT_PATTERNS, max_files=_PLUGIN_ARTIFACT_MAX_FILES,
+        )
+    except ArtifactSourceSelectionError as exc:
+        skipped[exc.reason] += 1
+    else:
+        # Directory entries (and other non-files) are not part of the inventory.
+        skipped.update(skip["reason"] for skip in selection_skips if skip["reason"] != "not_file")
+        remaining = _PLUGIN_ARTIFACT_MAX_BYTES
+        for selection in selections:
+            if selection.relative_path in _PLUGIN_ARTIFACT_DIRECTORIES:
+                skipped["not_directory"] += 1
+                continue
+            if selection.shared_file:
+                skipped["shared_file"] += 1
+                continue
+            result = read_selected_artifact(selection, max_bytes=remaining)
+            remaining = max(0, remaining - result.read_length)
+            if not result.ok or result.content_sha256 is None:
+                skipped[result.status] += 1
+                continue
+            path_bytes = selection.relative_path.encode("utf-8", errors="surrogatepass")
+            files.append({
+                "path_sha256": hashlib.sha256(path_bytes).hexdigest(),
+                "sha256": result.content_sha256,
+                "bytes": result.read_length,
+            })
+    return {
+        "schema": "libreevolve.plugin_artifact_hashes.v1",
+        "files": sorted(files, key=lambda item: item["path_sha256"]),
+        "skipped": dict(sorted(skipped.items())),
+        "max_files": _PLUGIN_ARTIFACT_MAX_FILES,
+        "max_bytes": _PLUGIN_ARTIFACT_MAX_BYTES,
+    }
 
 
 def plugin_provenance(plugins: list[object]) -> list[dict]:

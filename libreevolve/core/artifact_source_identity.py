@@ -546,21 +546,29 @@ def _glob_matches(relative_path: str, pattern: str) -> bool:
 
 
 def _glob_match_segments(pattern_parts: list[str], relative_parts: list[str]) -> bool:
-    if not pattern_parts:
-        return not relative_parts
-    head = pattern_parts[0]
-    tail = pattern_parts[1:]
-    if head == "**":
-        return _glob_match_segments(tail, relative_parts) or (
-            bool(relative_parts)
-            and _glob_match_segments(pattern_parts, relative_parts[1:])
-        )
-    if not relative_parts:
-        return False
-    return fnmatch.fnmatchcase(relative_parts[0], head) and _glob_match_segments(
-        tail,
-        relative_parts[1:],
-    )
+    # Track reachable pattern positions without recursion or backtracking.
+    # A ** can match zero segments (advance) or consume one (stay put).
+    reachable = {0}
+    for segment in relative_parts:
+        for index in range(len(pattern_parts)):
+            if index in reachable and pattern_parts[index] == "**":
+                reachable.add(index + 1)
+        next_positions = set()
+        for index in reachable:
+            if index == len(pattern_parts):
+                continue
+            pattern = pattern_parts[index]
+            if pattern == "**":
+                next_positions.add(index)
+            elif fnmatch.fnmatchcase(segment, pattern):
+                next_positions.add(index + 1)
+        reachable = next_positions
+        if not reachable:
+            return False
+    for index in range(len(pattern_parts)):
+        if index in reachable and pattern_parts[index] == "**":
+            reachable.add(index + 1)
+    return len(pattern_parts) in reachable
 
 
 def _skip_record(
@@ -635,8 +643,14 @@ def _iter_candidate_paths(root: Path, max_entries: int | None) -> Iterator[Path]
                 paths.append(Path(entry.path))
                 entries.append(entry)
         for entry in entries:
-            if entry.is_dir(follow_symlinks=False):
-                pending.append(Path(entry.path))
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            child = Path(entry.path)
+            # Windows junctions can look like directories even without following
+            # symlinks. Keep the entry in paths for skip accounting, but never scan it.
+            if os.name == "nt" and _windows_path_is_reparse_point(child):
+                continue
+            pending.append(child)
     yield from sorted(paths, key=lambda path: path.relative_to(root).parts)
 
 
@@ -766,8 +780,9 @@ def select_artifact_sources(
             continue
         if any(_glob_matches(relative_path, pattern) for pattern in exclude_patterns):
             continue
+        attributes = _windows_path_attributes(path) if os.name == "nt" else None
         if path.is_symlink() or (
-            os.name == "nt" and _windows_path_is_reparse_point(path)
+            attributes is not None and attributes & _WINDOWS_FILE_ATTRIBUTE_REPARSE_POINT
         ):
             skipped.append(_skip_record(relative_path, "link_not_followed"))
             continue
@@ -778,6 +793,10 @@ def select_artifact_sources(
             continue
         if resolved != root and root not in resolved.parents:
             skipped.append(_skip_record(relative_path, "path_escape"))
+            continue
+        # CreateFileW without backup semantics cannot open directories as files.
+        if attributes is not None and attributes & _WINDOWS_FILE_ATTRIBUTE_DIRECTORY:
+            skipped.append(_skip_record(relative_path, "not_file"))
             continue
         try:
             if os.name == "nt":
@@ -1004,9 +1023,11 @@ class _OpenedSource:
     opened_identity: dict[str, Any]
     checks: dict[str, bool | None]
     windows: bool = False
+    read_length: int = 0
 
     def read(self, max_bytes: int) -> bytes:
         data = bytearray()
+        self.read_length = 0
         while len(data) < max_bytes:
             count = min(max_bytes - len(data), _READ_CHUNK_BYTES)
             if self.windows:
@@ -1016,6 +1037,7 @@ class _OpenedSource:
             if not chunk:
                 break
             data.extend(chunk)
+            self.read_length += len(chunk)
         return bytes(data)
 
     def snapshot(self) -> dict[str, Any]:
@@ -1463,6 +1485,7 @@ def read_selected_artifact(
                 data=None,
                 source_identity=identity,
                 reason="read_error",
+                read_length=opened.read_length,
             )
 
         try:

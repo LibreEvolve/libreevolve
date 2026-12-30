@@ -11,7 +11,3 @@ metrics:
     direction: minimize
     primary: false
     bounds: [0.0, 100000.0]
-  - name: p95_scheduling_latency_us
-    direction: minimize
-    primary: false
-    bounds: [0.0, 1000000000.0]

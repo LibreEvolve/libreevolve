@@ -68,19 +68,59 @@ def test_fitness_is_repeatable_and_does_not_depend_on_latency(monkeypatch):
         return replace(original(case, policy), p95_scheduling_latency_us=latency[0])
 
     monkeypatch.setattr(validate.simulator, "simulate", timed)
-    first = validate.evaluate(SEED)
+    first = validate.evaluate_diagnostics(SEED)
     latency[0] = 999.0
-    second = validate.evaluate(SEED)
+    second = validate.evaluate_diagnostics(SEED)
     assert first["quality"] == second["quality"]
     assert first["stranded_capacity_pct"] == second["stranded_capacity_pct"]
     assert first["failed_placements"] == second["failed_placements"]
     assert first["p95_scheduling_latency_us"] != second["p95_scheduling_latency_us"]
 
 
+def test_timing_does_not_change_selection_or_archive_retention(monkeypatch):
+    from libreevolve.core.database import _metric_order_from_objective_schema
+    from libreevolve.core.evaluator import _validate_metrics
+    from libreevolve.core.loop import _annotate_metric_policy
+    from libreevolve.population.map_elites import MAPElites
+    from libreevolve.population.program import Program
+
+    problem = load_problem(PROBLEM)
+    original = validate.simulator.simulate
+    latency = [999999999.0]
+
+    def timed(case, policy):
+        return replace(original(case, policy), p95_scheduling_latency_us=latency[0])
+
+    monkeypatch.setattr(validate.simulator, "simulate", timed)
+    slow_diagnostic = validate.evaluate_diagnostics(SEED)
+    slow = _validate_metrics(validate.evaluate(SEED), problem)
+    latency[0] = 1.0
+    fast_diagnostic = validate.evaluate_diagnostics(SEED)
+    fast = _validate_metrics(validate.evaluate(SEED), problem)
+    assert slow_diagnostic["p95_scheduling_latency_us"] != fast_diagnostic["p95_scheduling_latency_us"]
+    assert slow == fast
+    order = _metric_order_from_objective_schema(problem.objective_schema())
+    assert "p95_scheduling_latency_us" not in order
+    programs = [Program(id=name, code=SEED, fitness=result["quality"],
+                        metrics=result, evaluation={"is_valid": True})
+                for name, result in (("slow", slow), ("fast", fast))]
+    for program in programs:
+        _annotate_metric_policy(program, problem)
+        assert "p95_scheduling_latency_us" not in program.metadata["normalized_metrics"]
+    assert programs[0].metadata["selection_score"] == programs[1].metadata["selection_score"]
+    for policy in ("scalar", "lexicographic", "pareto_front"):
+        archive = MAPElites(bins=1, metric_order=order, archive_replacement_policy=policy)
+        assert archive.add(programs[0])["entered_cell"]
+        assert not archive.add(programs[1])["cell_replaced"]
+        assert archive.cell_front((0, 0, 0))[0].id == "slow"
+
+
 def test_metrics_match_validator_outputs():
     declared = yaml.safe_load((PROBLEM / "metrics.yaml").read_text(encoding="utf-8"))
     assert {metric["name"] for metric in declared["metrics"]} | {"is_valid"} == set(validate.evaluate(SEED))
     assert [metric["name"] for metric in declared["metrics"] if metric.get("primary")] == ["quality"]
+    assert "p95_scheduling_latency_us" in validate.evaluate_evaluation(SEED)
+    assert set(validate.evaluate("x = 1")) == {metric["name"] for metric in declared["metrics"]} | {"is_valid"}
 
 
 def test_documented_workspace_and_affinity():

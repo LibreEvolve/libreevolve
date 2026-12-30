@@ -52,6 +52,13 @@ def _evaluate(code: str, cases: tuple[simulator.Case, ...]) -> dict[str, Any]:
 
 def evaluate(code: str) -> dict[str, Any]:
     """Return training-only search fitness."""
+    result = _evaluate(code, _cases(TRAIN_SEEDS))
+    result.pop("p95_scheduling_latency_us")
+    return result
+
+
+def evaluate_diagnostics(code: str) -> dict[str, Any]:
+    """Return training metrics including wall-clock latency for offline reporting."""
     return _evaluate(code, _cases(TRAIN_SEEDS))
 
 

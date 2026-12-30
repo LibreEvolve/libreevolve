@@ -157,7 +157,7 @@ def test_posix_read_error_discards_partial_bytes(tmp_path, read_posix):
 
     checks = assert_discarded(result, identity.SOURCE_STATUS_READ_ERROR)
     assert requests == [21, 18]
-    assert result.read_length == 0
+    assert result.read_length == 3
     assert checks["read_succeeded"] is False
     assert result.source_identity["error"] == {"error_type": "OSError", "errno": errno.EIO}
 

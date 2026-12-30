@@ -151,6 +151,34 @@ def test_inventory_hashes_complete_file_after_short_reads(
     assert inventory["skipped"] == {}
 
 
+def test_inventory_charges_bytes_read_before_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if os.name != "posix":
+        pytest.skip("POSIX descriptor read simulation")
+    from libreevolve.core import artifact_source_identity as identity
+
+    monkeypatch.setattr(provenance, "_PLUGIN_ARTIFACT_MAX_BYTES", 6)
+    prefix = "plugin_artifacts/example"
+    first = _write(tmp_path, f"{prefix}/first", b"1234")
+    _write(tmp_path, f"{prefix}/second", b"4567")
+    _write(tmp_path, f"{prefix}/third", b"890")
+    first_inode = first.stat().st_ino
+    native_read = os.read
+
+    def fail_after_chunk(fd: int, size: int) -> bytes:
+        if os.fstat(fd).st_ino == first_inode:
+            if os.lseek(fd, 0, os.SEEK_CUR):
+                raise OSError("simulated read failure")
+            return native_read(fd, min(size, 3))
+        return native_read(fd, size)
+
+    monkeypatch.setattr(identity.os, "read", fail_after_chunk)
+    inventory = provenance.plugin_artifact_hashes(tmp_path)
+    assert inventory["files"] == [_record(f"{prefix}/third", b"890")]
+    assert inventory["skipped"] == {"budget_exceeded": 1, "read_error": 1}
+
+
 @pytest.mark.parametrize("abort", [False, True])
 def test_deep_plugin_tree_preserves_finalization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, abort: bool,

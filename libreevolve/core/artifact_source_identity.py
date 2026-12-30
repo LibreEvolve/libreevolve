@@ -1023,9 +1023,11 @@ class _OpenedSource:
     opened_identity: dict[str, Any]
     checks: dict[str, bool | None]
     windows: bool = False
+    read_length: int = 0
 
     def read(self, max_bytes: int) -> bytes:
         data = bytearray()
+        self.read_length = 0
         while len(data) < max_bytes:
             count = min(max_bytes - len(data), _READ_CHUNK_BYTES)
             if self.windows:
@@ -1035,6 +1037,7 @@ class _OpenedSource:
             if not chunk:
                 break
             data.extend(chunk)
+            self.read_length += len(chunk)
         return bytes(data)
 
     def snapshot(self) -> dict[str, Any]:
@@ -1482,6 +1485,7 @@ def read_selected_artifact(
                 data=None,
                 source_identity=identity,
                 reason="read_error",
+                read_length=opened.read_length,
             )
 
         try:

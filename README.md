@@ -5,7 +5,7 @@
 <!-- showcase:banner:end -->
 
 <!-- showcase:nav:start -->
-**LibreEvolve** · [All repositories](https://github.com/LibreEvolve) · [Docs](docs/) · [Contributing](https://github.com/LibreEvolve/.github/blob/main/CONTRIBUTING.md) · [Security](https://github.com/LibreEvolve/.github/blob/main/SECURITY.md)
+**LibreEvolve** · [All repositories](https://github.com/LibreEvolve) · [Docs](docs/README.md) · [Contributing](https://github.com/LibreEvolve/.github/blob/main/CONTRIBUTING.md) · [Security](https://github.com/LibreEvolve/.github/blob/main/SECURITY.md)
 <!-- showcase:nav:end -->
 
 ![Icon of an open-top deep emerald bin packed with rectangular blocks and a golden square at its center, on a flat pale background](assets/intro.svg)

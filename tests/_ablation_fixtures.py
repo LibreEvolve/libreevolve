@@ -39,7 +39,8 @@ def spec(**overrides: Any) -> ar.AblationSpec:
 
 
 def runner_report(*, offline: bool = True, responses: int = MAX_CALLS,
-                  arms: tuple[str, ...] = ar.ALL_ARMS, mutate=None) -> dict[str, Any]:
+                  arms: tuple[str, ...] = ar.ALL_ARMS, mutate=None,
+                  seed_public_score: float | None = None) -> dict[str, Any]:
     """A JSON round-tripped ``ablation_runner_report_v1`` built from fake records."""
     the_spec = spec(arms=arms)
     plans = ar.plan_arms(the_spec)
@@ -67,5 +68,6 @@ def runner_report(*, offline: bool = True, responses: int = MAX_CALLS,
     budget = {'max_llm_calls': MAX_CALLS, 'max_evaluations': MAX_EVALS, 'seeds': list(SEEDS),
               'shared_budget_sha256': '0' * 64, 'evaluator_identity_sha256': '1' * 64,
               'arms_verified': runnable, 'shared_hard_limits': {}}
-    report = ar.build_report(the_spec, plans, records, budget=budget, providers={})
+    report = ar.build_report(the_spec, plans, records, budget=budget, providers={},
+                             seed_public_score=seed_public_score)
     return json.loads(json.dumps(report, sort_keys=True))

@@ -98,7 +98,8 @@ Python callers can pass `evolve(problem, config, plugins=[...])` with
 fills the prompt's extra-context slot and is recorded per candidate as
 `metadata.plugin_context` (digests, not text). The score that
 `on_candidate_evaluated` returns feeds only the prompt reward
-(`metadata.plugin_scores`). Archive admission always uses the evaluator's
+(`metadata.plugin_scores`). Valid seeds reach the separate observation hook,
+whose return value is ignored. Archive admission always uses the evaluator's
 fitness, and a hook that changes the fitness, metrics or evaluation aborts the
 run. `runtime.plugins` records plugin provenance and the plugins'
 `run_artifacts_metadata()`. Runs without these options write none of these

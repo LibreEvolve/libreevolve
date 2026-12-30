@@ -35,6 +35,8 @@ Supported scalar fields:
 
 Rational coefficients may be given as ``int``, :class:`fractions.Fraction` or a
 string such as ``"-3/4"`` so that witnesses round-trip through JSON.
+Factor matrices and their rows must be sequences, excluding strings and raw
+byte buffers. A witness record requires the exact integer version ``1``.
 
 Scope and honesty boundary: this module only *checks* a supplied witness. It
 imports no search, sampling or LLM code and never constructs decompositions. A
@@ -48,7 +50,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 import re
-from typing import Any, Literal, Mapping, Sequence, Union
+from typing import Any, Callable, Iterator, Literal, Mapping, Sequence, Union
 
 Field = Literal["Z", "Q", "R", "C", "F2"]
 FIELDS: tuple[Field, ...] = ("Z", "Q", "R", "C", "F2")
@@ -206,12 +208,37 @@ def _parse_rational(value: object, where: str) -> Fraction:
     raise _WitnessError(f"{where}: unsupported coefficient type {type(value).__name__}")
 
 
+def _sequence_length(items: Sequence[object], where: str) -> int:
+    try:
+        return len(items)
+    except Exception as exc:
+        raise _WitnessError(f"{where} has an invalid sequence length") from exc
+
+
+def _exact_items(items: Sequence[object], expected: int, where: str) -> Iterator[object]:
+    """Check iteration independently of len(), stopping at the first extra item."""
+    count = 0
+    try:
+        for item in items:
+            if count == expected:
+                raise _WitnessError(f"{where} yielded more than {expected} items")
+            count += 1
+            yield item
+    except _WitnessError:
+        raise
+    except Exception as exc:
+        raise _WitnessError(f"{where} failed during iteration") from exc
+    if count != expected:
+        raise _WitnessError(f"{where} yielded {count} items, expected {expected}")
+
+
 def _parse_scalar(value: object, field: Field, where: str) -> _Scalar:
     if field == "C":
         if isinstance(value, (list, tuple)):
-            if len(value) != 2:
+            if _sequence_length(value, where) != 2:
                 raise _WitnessError(f"{where}: complex coefficient must be [re, im]")
-            return (_parse_rational(value[0], where), _parse_rational(value[1], where))
+            real, imag = _exact_items(value, 2, where)
+            return (_parse_rational(real, where), _parse_rational(imag, where))
         return (_parse_rational(value, where), Fraction(0))
     if isinstance(value, (list, tuple)):
         raise _WitnessError(f"{where}: complex coefficient is not allowed over {field}")
@@ -274,23 +301,42 @@ def _equals_target(value: _Scalar, target_is_one: bool, field: Field) -> bool:
     return _is_zero(value, field)
 
 
+def _factor_sequence(value: object, message: str) -> Sequence[object]:
+    if isinstance(value, (str, bytes, bytearray, memoryview)) or not isinstance(
+        value, Sequence
+    ):
+        raise _WitnessError(message)
+    return value
+
+
+def _check_factor_rows(
+    rows: Sequence[object], name: str, rank: int, width: int, field: Field
+) -> list[list[object]]:
+    checked: list[list[object]] = []
+    for r, raw in enumerate(_exact_items(rows, rank, name)):
+        row = _factor_sequence(raw, f"{name}[{r}] must be a list of coefficients")
+        count = _sequence_length(row, f"{name}[{r}]")
+        if count != width:
+            raise _WitnessError(f"{name}[{r}] has {count} entries, expected {width}")
+        snapshot: list[object] = []
+        for index, value in enumerate(_exact_items(row, width, f"{name}[{r}]")):
+            if field == "C" and isinstance(value, (list, tuple)):
+                where = f"{name}[{r}][{index}]"
+                if _sequence_length(value, where) != 2:
+                    raise _WitnessError(f"{where}: complex coefficient must be [re, im]")
+                value = tuple(_exact_items(value, 2, where))
+            snapshot.append(value)
+        checked.append(snapshot)
+    return checked
+
+
 def _parse_factor(
-    rows: object, name: str, width: int, rank: int, field: Field
+    rows: Sequence[Sequence[object]], name: str, field: Field
 ) -> list[list[tuple[int, _Scalar]]]:
     """Parse one factor matrix into sparse rows of ``(index, nonzero value)``."""
 
-    if isinstance(rows, (str, bytes)) or not isinstance(rows, Sequence):
-        raise _WitnessError(f"{name} must be a list of rows")
-    if len(rows) != rank:
-        raise _WitnessError(
-            f"{name} has {len(rows)} rows but the claimed rank is {rank}"
-        )
     parsed: list[list[tuple[int, _Scalar]]] = []
     for r, row in enumerate(rows):
-        if isinstance(row, (str, bytes)) or not isinstance(row, Sequence):
-            raise _WitnessError(f"{name}[{r}] must be a list of coefficients")
-        if len(row) != width:
-            raise _WitnessError(f"{name}[{r}] has {len(row)} entries, expected {width}")
         sparse: list[tuple[int, _Scalar]] = []
         for index, raw in enumerate(row):
             value = _parse_scalar(raw, field, f"{name}[{r}][{index}]")
@@ -309,23 +355,53 @@ def _positive_dimension(value: object, label: str) -> int:
 def verify_witness(witness: TensorRankWitness, field: Field) -> WitnessVerification:
     """Verify ``witness`` exactly over ``field``; never raises on bad input."""
 
+    return _verify_factors(
+        witness.n,
+        witness.m,
+        witness.p,
+        witness.rank,
+        lambda name: getattr(witness, name),
+        field,
+    )
+
+
+def _verify_factors(
+    raw_n: object,
+    raw_m: object,
+    raw_p: object,
+    rank: object,
+    get_factor: Callable[[str], object],
+    field: Field,
+) -> WitnessVerification:
     shape: tuple[int, int, int] | None = None
-    claimed: int | None = witness.rank if type(witness.rank) is int else None
+    claimed: int | None = rank if type(rank) is int else None
     factor_count: int | None = None
     try:
         if field not in FIELDS:
             raise _WitnessError(f"field must be one of {', '.join(FIELDS)}")
-        n = _positive_dimension(witness.n, "n")
-        m = _positive_dimension(witness.m, "m")
-        p = _positive_dimension(witness.p, "p")
+        n = _positive_dimension(raw_n, "n")
+        m = _positive_dimension(raw_m, "m")
+        p = _positive_dimension(raw_p, "p")
         shape = (n, m, p)
         if claimed is None or not 1 <= claimed <= MAX_RANK:
             raise _WitnessError(f"rank must be an integer in [1, {MAX_RANK}]")
-        counts = {len(witness.u), len(witness.v), len(witness.w)}
-        factor_count = len(witness.u) if len(counts) == 1 else None
-        u = _parse_factor(witness.u, "u", n * m, claimed, field)
-        v = _parse_factor(witness.v, "v", m * p, claimed, field)
-        w = _parse_factor(witness.w, "w", n * p, claimed, field)
+        names = ("u", "v", "w")
+        counts: list[int] = []
+        checked: list[list[list[object]]] = []
+        for name, width in zip(names, (n * m, m * p, n * p)):
+            # A lookup can overwrite the previous matrix's backing storage.
+            rows = _factor_sequence(get_factor(name), f"{name} must be a list of rows")
+            counts.append(_sequence_length(rows, name))
+            # After a rank mismatch only collect counts for the verdict.
+            if all(count == claimed for count in counts):
+                checked.append(_check_factor_rows(rows, name, claimed, width, field))
+        factor_count = counts[0] if len(set(counts)) == 1 else None
+        for name, count in zip(names, counts):
+            if count != claimed:
+                raise _WitnessError(
+                    f"{name} has {count} rows but the claimed rank is {claimed}"
+                )
+        u, v, w = (_parse_factor(rows, name, field) for rows, name in zip(checked, names))
     except _WitnessError as exc:
         return WitnessVerification(
             valid=False,
@@ -399,13 +475,16 @@ def verify_witness_record(
         return fail("witness record must be a mapping")
     if record.get("schema") != WITNESS_SCHEMA:
         return fail(f"witness record schema must be {WITNESS_SCHEMA!r}")
-    if record.get("version") != WITNESS_VERSION:
+    version = record.get("version")
+    if type(version) is not int or version != WITNESS_VERSION:
         return fail(f"witness record version must be {WITNESS_VERSION}")
     allowed = {"schema", "version", "n", "m", "p", "rank", "field", "u", "v", "w"}
-    unknown = sorted(str(key) for key in record if key not in allowed)
+    # Mapping.__contains__ may read values, including the factor buffers.
+    keys = set(record)
+    unknown = sorted(str(key) for key in keys if key not in allowed)
     if unknown:
         return fail(f"witness record has unknown keys: {', '.join(unknown)}")
-    missing = sorted(key for key in ("n", "m", "p", "rank", "u", "v", "w") if key not in record)
+    missing = sorted(key for key in ("n", "m", "p", "rank", "u", "v", "w") if key not in keys)
     if missing:
         return fail(f"witness record is missing keys: {', '.join(missing)}")
     recorded = record.get("field")
@@ -416,24 +495,14 @@ def verify_witness_record(
     used = field if field is not None else recorded
     if used is None:
         return fail("no field given and the record does not name one")
-    factors = []
-    for name in ("u", "v", "w"):
-        rows = record[name]
-        if isinstance(rows, (str, bytes)) or not isinstance(rows, Sequence) or any(
-            isinstance(row, (str, bytes)) or not isinstance(row, Sequence) for row in rows
-        ):
-            return fail(f"{name} must be a list of coefficient lists", used)
-        factors.append(tuple(tuple(row) for row in rows))
-    witness = TensorRankWitness(
-        n=record["n"],
-        m=record["m"],
-        p=record["p"],
-        rank=record["rank"],
-        u=factors[0],
-        v=factors[1],
-        w=factors[2],
+    return _verify_factors(
+        record["n"],
+        record["m"],
+        record["p"],
+        record["rank"],
+        record.__getitem__,
+        used,
     )
-    return verify_witness(witness, used)
 
 
 __all__ = [

@@ -530,6 +530,8 @@ offline tests and the "Available today" lists are updated.
 
 ### 7. Math & Systems Benchmarks
 
+- Available today: the loadable source-tree [cluster scheduling benchmark](../libreevolve/problems/benchmarks/cluster_scheduling/README.md) uses synthetic training traces and offers separate explicit evaluation via `evaluate_evaluation(code)`.
+
 - Available today: the standalone `verify_nikodym` checks supplied point sets
   over small prime fields within enumeration limits. It checks that every
   ambient point has a punctured line in the set and reports the first failure

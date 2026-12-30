@@ -1,0 +1,13 @@
+metrics:
+  - name: quality
+    direction: maximize
+    primary: true
+    bounds: [0.0, 1.0]
+  - name: stranded_capacity_pct
+    direction: minimize
+    primary: false
+    bounds: [0.0, 100.0]
+  - name: failed_placements
+    direction: minimize
+    primary: false
+    bounds: [0.0, 100000.0]

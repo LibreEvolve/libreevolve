@@ -413,7 +413,10 @@ offline tests and the "Available today" lists are updated.
 
 - Available today: a staged local evaluator cascade (`core/evaluator.py`) and
   fresh-subprocess candidate verification on named training and held-out cases
-  (`alpha_verify_worker.py`).
+  (`alpha_verify_worker.py`). `core/evaluator_subprocess.py` holds the validator,
+  embedded evaluation and preflight scripts, the environment builder, and
+  Windows job and POSIX process-group cleanup. `core/evaluator.py` re-exports
+  these names and still controls when to launch each subprocess.
   Validator allowlists reject the following variables case-insensitively.
   The environment builder also filters them for direct callers.
   - Python: `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONBREAKPOINT`,

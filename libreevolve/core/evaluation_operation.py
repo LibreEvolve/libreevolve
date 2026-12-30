@@ -158,27 +158,25 @@ def canonical_workspace_sha256(workspace: object) -> str:
     return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
 
+def _source_sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
 def evaluator_contract_sha256(evaluator: object) -> str:
-    """Hash the evaluator contract and validator source used by one evaluator."""
+    """Hash the evaluator configuration and evaluator, runner and validator sources."""
 
     problem = getattr(evaluator, "_problem", None)
     validate_path = getattr(problem, "validate_path", None)
-    validator_sha256 = None
-    if validate_path is not None:
-        try:
-            validator_sha256 = hashlib.sha256(Path(validate_path).read_bytes()).hexdigest()
-        except OSError:
-            validator_sha256 = None
-    evaluator_source_sha256 = None
-    try:
-        evaluator_source_sha256 = hashlib.sha256(Path(__file__).with_name("evaluator.py").read_bytes()).hexdigest()
-    except OSError:
-        evaluator_source_sha256 = None
+    core_dir = Path(__file__).parent
     payload = {
         "schema": "libreevolve.evaluator_contract_identity.v1",
         "problem_name": getattr(problem, "name", None),
-        "validator_sha256": validator_sha256,
-        "evaluator_source_sha256": evaluator_source_sha256,
+        "validator_sha256": _source_sha256(Path(validate_path)) if validate_path is not None else None,
+        "evaluator_source_sha256": _source_sha256(core_dir / "evaluator.py"),
+        "evaluator_subprocess_source_sha256": _source_sha256(core_dir / "evaluator_subprocess.py"),
         "timeout_sec": getattr(evaluator, "_timeout", None),
         "stages": getattr(evaluator, "_stages", []),
         "validator_network_policy": getattr(evaluator, "_validator_network_policy", None),
